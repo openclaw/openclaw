@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: mantle-claude-effort
+extends: openclaw/base
+appliesTo:
+  providers: [amazon-bedrock-mantle]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:mantle-claude-effort"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

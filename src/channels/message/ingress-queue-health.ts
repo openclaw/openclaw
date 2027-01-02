@@ -1,4 +1,3 @@
-/** Redacted health diagnostics for durable channel ingress queues. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";

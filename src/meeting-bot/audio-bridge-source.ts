@@ -1,4 +1,3 @@
-// Shared page-side source identity and restoration rules for status and leave.
 export const MEETING_AUDIO_BRIDGE_SOURCE = `  const mediaSourceUrl = (element) => String(element?.currentSrc || element?.src || "");
   const bridgeSources = (entry) => Array.isArray(entry?.sources)
     ? entry.sources

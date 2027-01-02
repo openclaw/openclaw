@@ -14,6 +14,7 @@ import { t } from "../../i18n/index.ts";
 import { registerAgentsHomeEnglish } from "../../i18n/locales/en-agents-home.ts";
 import { registerTemplateCreatorEnglish } from "../../i18n/locales/en-template-creator.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
@@ -29,6 +30,7 @@ import {
   type TemplatePackagePreview,
   type TemplateReviewTarget,
 } from "./creator-publication.ts";
+import { TemplateCreatorSignIn } from "./creator-sign-in.ts";
 import { canCreateTemplateDraft } from "./draft-navigation.ts";
 import { readTemplatePackagePreview } from "./template-package-preview.ts";
 
@@ -50,9 +52,11 @@ function hasCompleteScope(content: string) {
     return false;
   }
   const scope = document.scope;
+  if (scope === null) {
+    return true;
+  }
   return (
     typeof scope === "object" &&
-    scope !== null &&
     ["input", "job", "output", "authority"].every((key) => {
       const value = Reflect.get(scope, key);
       return typeof value === "string" && value.trim().length > 0;
@@ -60,7 +64,6 @@ function hasCompleteScope(content: string) {
   );
 }
 
-/** Connection-scoped presentation; the Gateway owns draft bytes and publication authority. */
 export class TemplateCreatorFlow implements TemplateCreator {
   private readonly listeners = createChangeListeners();
   private target: Target | null = null;
@@ -85,7 +88,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
   }
 
   constructor(private readonly context: ApplicationContext) {
-    // Admission installs retirement before the cold presentation can mount.
     const router = context.router;
     let pathname = router.getState().location.pathname;
     router.subscribe(() => {
@@ -109,9 +111,44 @@ export class TemplateCreatorFlow implements TemplateCreator {
   readonly subscribe = this.listeners.subscribe;
 
   private readonly changed = this.listeners.publish;
+  private readonly clawHubSignIn = new TemplateCreatorSignIn(this.changed, () => {
+    const target = this.target;
+    if (!target) {
+      return;
+    }
+    this.error = null;
+    this.seenRevision = null;
+    this.changed();
+    this.schedulePoll(target, this.generation, 0);
+  });
+
+  get signIn() {
+    return this.clawHubSignIn.state;
+  }
+
+  startClawHubSignIn() {
+    if (this.target) {
+      void this.clawHubSignIn.start(this.target);
+    }
+  }
+
+  cancelClawHubSignIn() {
+    if (this.target) {
+      void this.clawHubSignIn.cancel(this.target);
+    }
+  }
+
+  private canSignIn() {
+    return canCallGatewayMethod(
+      this.context.gateway.snapshot,
+      "templates.drafts.signIn",
+      "operator.admin",
+    );
+  }
 
   retirePresentation() {
     this.presentationActive = false;
+    this.clawHubSignIn.retire();
     if (this.pollTimer) {
       clearTimeout(this.pollTimer);
     }
@@ -149,6 +186,7 @@ export class TemplateCreatorFlow implements TemplateCreator {
   private reset(target: Target | null) {
     this.retirePendingStart();
     this.retirePresentation();
+    this.clawHubSignIn.reset();
     this.generation += 1;
     this.reviewRequest += 1;
     if (this.pollTimer) {
@@ -268,6 +306,9 @@ export class TemplateCreatorFlow implements TemplateCreator {
       return;
     }
     if (this.matches({ agentId, draftId, sessionKey })) {
+      if (this.canSignIn()) {
+        this.clawHubSignIn.show(this.target!);
+      }
       this.inlineReview = true;
       this.presentationActive = true;
       this.changed();
@@ -287,6 +328,9 @@ export class TemplateCreatorFlow implements TemplateCreator {
     this.busy = null;
     const target = { agentId, draftId, sessionKey, client };
     const generation = this.reset(target);
+    if (this.canSignIn()) {
+      this.clawHubSignIn.show(target);
+    }
     this.inlineReview = true;
     this.presentationActive = true;
     this.changed();
@@ -294,7 +338,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
   }
 
   private schedulePoll(target: Target, generation: number, delay = 2500) {
-    // A read or write can settle after the card unmounts. Keep its result, not its timer.
     if (!this.presentationActive) {
       return;
     }
@@ -334,10 +377,9 @@ export class TemplateCreatorFlow implements TemplateCreator {
           this.reviewCurrent = false;
         }
         this.seenRevision = draft.revision;
-        if (hasCompleteScope(draft.content)) {
+        if (!this.signIn && !this.clawHubSignIn.checking && hasCompleteScope(draft.content)) {
           await this.refreshReview(target, generation);
         } else if (this.review) {
-          // No refresh will notify the card to retire its stale preview.
           this.changed();
         }
       }
@@ -383,7 +425,15 @@ export class TemplateCreatorFlow implements TemplateCreator {
       this.error = null;
     } catch (error) {
       if (this.current(target, generation) && request === this.reviewRequest) {
-        this.error = formatUiError(error);
+        const details =
+          error instanceof GatewayRequestError ? asOptionalRecord(error.details) : null;
+        if (this.canSignIn() && asOptionalRecord(details?.templateSignIn)?.required === true) {
+          this.clawHubSignIn.require();
+          this.clawHubSignIn.show(target);
+          this.error = null;
+        } else {
+          this.error = formatUiError(error);
+        }
       }
     } finally {
       if (this.current(target, generation) && request === this.reviewRequest) {
@@ -443,7 +493,6 @@ export class TemplateCreatorFlow implements TemplateCreator {
           error instanceof GatewayRequestError
             ? asOptionalRecord(asOptionalRecord(error.details)?.templatePublication)?.effect
             : undefined;
-        // A lost transport is not evidence that the registry write did not happen.
         this.publicationIssue = effect === "none" ? "failed" : "unconfirmed";
         this.error = formatUiError(error);
       }

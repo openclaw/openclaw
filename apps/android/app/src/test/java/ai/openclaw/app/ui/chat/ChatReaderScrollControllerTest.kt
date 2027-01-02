@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.gateway.QuestionAnswers
 import ai.openclaw.app.gateway.QuestionRecord
 import androidx.compose.runtime.saveable.SaverScope
@@ -57,6 +58,36 @@ class ChatReaderScrollControllerTest {
 
     assertNull(transition.scrollIndex)
     assertTrue(transition.state.hasNewerContent)
+  }
+
+  @Test
+  fun olderPrependAndRemoteUserTurnPreserveSavedReadingAnchor() {
+    val prompt = user("prompt")
+    val reply = assistant("reply")
+    val before = timeline(prompt, reply)
+    val reading =
+      initialChatReaderTransition(before, "gateway|agent|session").state.copy(
+        followTarget = null,
+        readingItemKey = "message:reply",
+        readingOffset = 37,
+      )
+    val prepended = timeline(user("older"), prompt, reply)
+    val older = reading.onTimelineChanged(prepended)
+    assertEquals(before.latestContentVersion, prepended.latestContentVersion)
+    assertNull(older.scrollIndex)
+    assertFalse(older.state.hasNewerContent)
+    val saver = createChatReaderStateSaver("gateway|agent|session")
+    val saved = with(saver) { SaverScope { true }.save(older.state) }
+    val restored = requireNotNull(saver.restore(requireNotNull(saved)))
+    val remote = restored.onTimelineChanged(timeline(user("older"), prompt, reply, user("remote")))
+    assertNull(remote.scrollIndex)
+    assertNull(remote.state.followTarget)
+    assertTrue(remote.state.hasNewerContent)
+    assertEquals("message:reply", remote.state.readingItemKey)
+    assertEquals(37, remote.state.readingOffset)
+    val explicit = remote.state.jumpToLatest(timeline(prompt, reply, user("remote")))
+    assertEquals(0, explicit.scrollIndex)
+    assertNull(explicit.state.readingItemKey)
   }
 
   @Test
@@ -216,7 +247,7 @@ class ChatReaderScrollControllerTest {
 
     val restored = createChatReaderStateSaver("session-new").restore(requireNotNull(saved))
 
-    assertNull(restored)
+    assertEquals(ChatReaderState(ownerSessionKey = "session-new"), restored)
   }
 
   @Test
@@ -330,6 +361,37 @@ class ChatReaderScrollControllerTest {
 
     assertNotEquals(pendingTimeline.latestContentVersion, unavailableTimeline.latestContentVersion)
     assertNotEquals(answeredWithoutValues.latestContentVersion, answeredWithValues.latestContentVersion)
+
+    val history =
+      listOf(
+        user("first", timestampMs = 100).copy(runId = "a"),
+        assistant("reply").copy(runId = "a", timestampMs = 1_100),
+        user("next", timestampMs = 900).copy(runId = "b"),
+        user("reset", timestampMs = 2_000).copy(role = "system", transcriptMarker = ChatTranscriptMarker("reset", "r")),
+        assistant("latest").copy(timestampMs = 3_000),
+      )
+    val questions =
+      listOf(
+        answered.copy(record = answered.record.copy(runId = "a")),
+        pending.copy(record = pending.record.copy(id = "skip", status = "cancelled", runId = "stopped", createdAtMs = 1_500)),
+        pending.copy(record = pending.record.copy(id = "late", status = "expired", createdAtMs = 2_500)),
+        pending.copy(record = pending.record.copy(id = "open")),
+      )
+    val chat = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null, questions = questions)
+    assertEquals(
+      listOf(
+        "question:open",
+        "message:latest",
+        "question-history:late",
+        "divider:reset:r",
+        "question-history:skip",
+        "message:next",
+        "message:reply",
+        "question-history:ask-1",
+        "message:first",
+      ),
+      chat.items.map(::chatTimelineItemKey),
+    )
   }
 
   @Test

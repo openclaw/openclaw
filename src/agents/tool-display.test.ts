@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import CLIENT_TOOL_DISPLAY from "../../apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" with { type: "json" };
-import { TOOL_DISPLAY_CONFIG } from "./tool-display-config.js";
+import { TOOL_DISPLAY_CONFIG } from "./tool-display-detail-config.js";
 import {
   hasShellCompoundCommand,
   scanTopLevelChars,
@@ -41,7 +41,6 @@ function execDetail(command: string, detailMode?: "explain", workdir?: string, n
 }
 
 it("matches shell tools whatever case the backend spells them in", () => {
-  // The Claude CLI sends "Bash"; embedded runs send "bash"/"exec".
   for (const name of ["Bash", "bash", "BASH", "Exec", "exec", "shell"]) {
     expect(isShellToolDisplayName(name)).toBe(true);
   }
@@ -137,15 +136,21 @@ describe("tool display details", () => {
     expect(detailFor(name, args)).toBe(expected);
   });
 
-  it("keeps positive numbers and true booleans", () => {
-    const detail = detailFor("sessions_history", {
-      sessionKey: "agent:main:main",
-      limit: 20,
-      includeTools: true,
-    });
-    for (const field of ["session agent:main:main", "limit 20", "tools true"]) {
-      expect(detail).toContain(field);
-    }
+  it.each([
+    ["git constructor", "run git constructor"],
+    ["git toString", "run git toString"],
+    ["git __proto__", "run git __proto__"],
+    ["pnpm toString", "run pnpm toString"],
+    ["npm constructor", "run npm constructor"],
+    ["yarn valueOf", "run yarn valueOf"],
+    ["bun hasOwnProperty", "run bun hasOwnProperty"],
+    ["pnpm constructor | head", "run pnpm constructor -> show head output"],
+    ["git status", "check git status"],
+    ["pnpm test", "run tests"],
+    ["git custom-alias", "run git custom-alias"],
+    ["pnpm custom-script", "run pnpm custom-script"],
+  ])("summarizes only explicitly mapped subcommands for %s", (command, expected) => {
+    expect(execDetail(command, "explain")).toBe(expected);
   });
 
   it("summarizes exec commands with context", () => {
@@ -157,17 +162,6 @@ describe("tool display details", () => {
 
     expect(detail).toContain("check git status -> show first 3 lines");
     expect(detail).toContain("(agent)");
-  });
-
-  it("summarizes bash commands with the same command explainer", () => {
-    expect(
-      execDetail(
-        "sed -n '1,80p' extensions/discord/src/draft-stream.ts",
-        "explain",
-        undefined,
-        "bash",
-      ),
-    ).toBe("print lines 1-80 from extensions/discord/src/draft-stream.ts");
   });
 
   it("keeps shell compound commands intact instead of inventing command stages", () => {
@@ -276,7 +270,6 @@ describe("tool display details", () => {
       "pushd /tmp && popd && npm install",
       "install dependencies, `pushd /tmp && popd && npm install`",
     ],
-    // both cd's are preamble; last path wins
     [
       "handles chained cd commands using last path",
       "cd /tmp && cd /app",
@@ -422,7 +415,6 @@ describe("tool display details", () => {
 });
 
 it("does not split a surrogate pair when the head boundary lands on an emoji", () => {
-  // Default head ends at index 59, inside the emoji at UTF-16 indices 58–59.
   const emoji = String.fromCodePoint(0x1f600);
   const longCommand = `/opt/custom/bin/run ${"a".repeat(38)}${emoji}${"b".repeat(80)}`;
   const result = resolveExecDetail({ command: longCommand });

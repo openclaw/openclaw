@@ -8,7 +8,6 @@ import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { ActiveWorkerPlacement } from "./worker-turn-failure.js";
 import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js";
 
-/** Explicit input may wake its original disk; pending results and maintenance never do. */
 export async function prepareRetainedWorkerTurn(params: {
   options: WorkerTurnLauncherOptions;
   placement: ActiveWorkerPlacement;
@@ -95,7 +94,6 @@ export async function prepareRetainedWorkerTurn(params: {
       assertCurrent,
       signal: turn.abortSignal,
     });
-    // Runtime refresh may change the bundle, never the original placement or input.
     await assertIdle();
     if (!isWorkerRetainedWindowOpen(environments.get(placement.environmentId))) {
       throw new Error("Retained worker runtime is not ready for turn admission");

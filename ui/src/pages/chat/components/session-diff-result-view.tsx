@@ -114,7 +114,14 @@ export function createSessionDiffPanelFrame(
                     ) : null
                   }
                 >
-                  {(view) => <File view={view()} result={result()} />}
+                  {(view, index) => (
+                    <File
+                      view={view()}
+                      result={result()}
+                      scrollRoot={() => viewport ?? null}
+                      eagerSyntax={index() < 2}
+                    />
+                  )}
                 </For>
               </div>
             }
@@ -271,7 +278,14 @@ export function createSessionDiffPanelFrame(
                       ) : null
                     }
                   >
-                    {(view) => <File view={view()} result={result()} />}
+                    {(view, index) => (
+                      <File
+                        view={view()}
+                        result={result()}
+                        scrollRoot={() => readingViewport() ?? null}
+                        eagerSyntax={index() < 2}
+                      />
+                    )}
                   </For>
                 )}
                 {result().truncated === true && (
@@ -363,8 +377,6 @@ export function SessionDiffNativeGaps(props: {
       if (!parsed || !expandedGaps?.size) {
         continue;
       }
-      // Native fully expanded gaps keep their context without a disclosure
-      // marker. Retaining the desktop marker would insert that context twice.
       parsed.lines = parsed.lines.filter((line) => !expandedGaps.has(line));
       expandedGaps.clear();
       changed = true;

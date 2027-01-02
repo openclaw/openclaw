@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { isIncompleteTerminalAssistantTurn } from "./incomplete-turn-classification.js";
 import {
   resolveSettledToolBatchEvidence,
@@ -15,10 +17,10 @@ import {
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 const CONTINUATION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 
 function continuation(
-  attemptOverrides: Partial<EmbeddedRunAttemptResult> = {},
+  attemptOverrides: Partial<EmbeddedRunAttemptResult>,
   overrides: Partial<
     Omit<Parameters<typeof resolveSettledToolTerminalContinuation>[0], "attempt">
   > = {},
@@ -79,7 +81,7 @@ function failedToolInput(
   };
 }
 
-function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
+function emptyStop(overrides: Partial<EmbeddedRunAttemptResult>) {
   const assistant = textAssistant();
   return {
     assistantTexts: [],
@@ -90,6 +92,8 @@ function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
     ...overrides,
   };
 }
+
+const helper = { runId: "run-child", childSessionKey: "agent:main:subagent:child" };
 
 describe("runEmbeddedAgent incomplete-turn safety", () => {
   it("marks incomplete-turn retries as replay-invalid abandoned runs", () => {
@@ -172,6 +176,26 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
       ).toBe(terminate ? null : CONTINUATION);
     },
   );
+
+  it.each([false, true])("keeps sibling receipts after a terminal prompt (failed=%s)", (failed) => {
+    const batch = settledBatch(["ask", "ask_user"], ["save", "write", failed]);
+    const attempt = makeAttempt({
+      ...batch,
+      messagesSnapshot: [
+        batch.lastAssistant,
+        textAssistant("Question shown."),
+        ...batch.messagesSnapshot.slice(1),
+      ],
+      toolMetas: [
+        { toolCallId: "ask", toolName: "ask_user", terminate: true },
+        { toolCallId: "save", toolName: "write", isError: failed },
+      ],
+    });
+    expect(continuation(attempt)).toEqual({
+      instruction: failed ? `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}` : CONTINUATION,
+      disableTools: true,
+    });
+  });
 
   it("continues when the current requested batch mixes terminal and nonterminal results", () => {
     const attempt = makeSettledIdleWriteAttempt();
@@ -259,6 +283,270 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(instruction).toBeNull();
   });
 
+  it.each([
+    ["read-id", "read"],
+    ["write-id", "write"],
+  ])("does not settle a missing write result from a real %s receipt", (id, name) => {
+    const assistant = toolAssistant([id, name], ["write-id", "write"]);
+    const attempt = makeAttempt({
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      toolMetas: [{ toolName: name, toolCallId: id, replaySafe: name === "read" }],
+      messagesSnapshot: [
+        assistant,
+        makeTextToolResult(id, name, "Receipt found", false, 1),
+        makeMissingToolResult({ toolCallId: "write-id", toolName: "write", timestamp: 2 }),
+      ],
+    });
+    expect(resolveSettledToolBatchEvidence(attempt).allToolsProvenSettled).toBe(false);
+    expect(continuation(attempt)).toBeNull();
+  });
+
+  it.each([
+    { failed: false, terminate: false },
+    { failed: true, terminate: false },
+    { failed: false, terminate: true },
+  ])(
+    "answers after two writes with the same call ID (first failed=$failed, last terminal=$terminate)",
+    ({ failed, terminate }) => {
+      const attempt = makeAttempt({
+        ...settledBatch(["shared", "write", failed], ["shared", "write"]),
+        toolMetas: [
+          { toolName: "write", toolCallId: "shared", isError: failed },
+          { toolName: "write", toolCallId: "shared", terminate },
+        ],
+      });
+      expect(continuation(attempt)).toEqual({
+        instruction: failed ? `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}` : CONTINUATION,
+        disableTools: true,
+      });
+    },
+  );
+
+  it.each([
+    ["missing", null],
+    ["placeholder", null],
+    ["early", CONTINUATION],
+    ["late", CONTINUATION],
+    ["failed", `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}`],
+    ["other response", CONTINUATION],
+  ] as const)("checks the streamed write before finishing a read (%s)", (kind, instruction) => {
+    const failed = kind === "failed";
+    const write = textAssistant(undefined, {
+      stopReason: "toolUse",
+      turnId: "turn",
+      ...(kind === "other response" ? { responseId: "previous" } : {}),
+      content: [{ type: "toolCall", id: "save", name: "write", arguments: {}, async: true }],
+    });
+    const read = { ...toolAssistant(["lookup", "read"]), turnId: "turn", responseId: "response" };
+    const result = makeTextToolResult("save", "write", "Result", failed, 2);
+    const attempt = makeAttempt({
+      lastAssistant: read,
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+      toolMetas: [
+        { toolName: "write", toolCallId: "save", replaySafe: false, isError: failed },
+        { toolName: "read", toolCallId: "lookup" },
+      ],
+      messagesSnapshot: [
+        write,
+        ...(kind === "early" ? [result] : []),
+        read,
+        makeTextToolResult("lookup", "read", "Read", false, 1),
+        ...(kind === "late" || failed ? [result] : []),
+        ...(kind === "placeholder" || kind === "other response"
+          ? [makeMissingToolResult({ toolCallId: "save", toolName: "write", timestamp: 2 })]
+          : []),
+      ],
+    });
+    expect(continuation(attempt)).toEqual(instruction ? { instruction, disableTools: true } : null);
+    expect(resolveSettledToolBatchEvidence(attempt).allToolCallsRecorded).toBe(
+      instruction !== null,
+    );
+  });
+
+  it.each([
+    ["success", [false], "toolUse"],
+    ["failure", [true], "toolUse"],
+    ["success followed by failure", [false, true], "toolUse"],
+    ["failure followed by success", [true, false], "toolUse"],
+    ["success before an empty stop", [false], "stop"],
+  ] as const)(
+    "does not credit a repeated streamed write with a late %s",
+    (_, errors, stopReason) => {
+      const first = textAssistant(undefined, {
+        stopReason: "toolUse",
+        responseId: "response",
+        content: [{ type: "toolCall", id: "shared", name: "write", arguments: {}, async: true }],
+      });
+      const second = textAssistant(undefined, {
+        stopReason,
+        responseId: "response",
+        content: [
+          {
+            type: "toolCall",
+            id: "shared",
+            name: "write",
+            arguments: { path: "second" },
+            ...(stopReason === "stop" ? { async: true } : {}),
+          },
+        ],
+      });
+      const stopped = textAssistant();
+      const attempt = makeAttempt({
+        lastAssistant: stopped,
+        messagesSnapshot: [
+          first,
+          second,
+          ...errors.map((error) => makeTextToolResult("shared", "write", "", error, 1)),
+          stopped,
+        ],
+        itemLifecycle: {
+          startedCount: errors.length,
+          completedCount: errors.length,
+          activeCount: 0,
+        },
+        toolMetas: errors.map((isError) => ({
+          toolName: "write",
+          toolCallId: "shared",
+          isError,
+          replaySafe: false,
+        })),
+      });
+      expect(resolveSettledToolBatchEvidence(attempt).allToolCallsRecorded).toBe(false);
+      expect(continuation(attempt, { allowEmptyStopContinuation: true })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["responseId", "responseId"],
+    ["turnId", "turnId"],
+    ["turnId", "responseId"],
+    ["responseId", "turnId"],
+  ] as const)(
+    "answers after a skipped write ID is reused across responses (%s to %s)",
+    (first, next) => {
+      const write = (identity: "turnId" | "responseId", id: string) =>
+        textAssistant(undefined, {
+          [identity]: id,
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "shared", name: "write", arguments: {}, async: true }],
+        });
+      const stopped = textAssistant();
+      const attempt = makeAttempt({
+        lastAssistant: stopped,
+        messagesSnapshot: [
+          write(first, "first"),
+          write(first, "first"),
+          textAssistant(undefined, {
+            responseId: "first",
+            ...(first === "turnId" ? { turnId: "first" } : {}),
+          }),
+          makeTextToolResult("shared", "write", "Saved first", false, 1),
+          write(next, "next"),
+          makeTextToolResult("shared", "write", "Saved next", false, 2),
+          stopped,
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        toolMetas: [
+          { toolCallId: "shared", toolName: "write", replaySafe: false },
+          { toolCallId: "shared", toolName: "write", replaySafe: false },
+        ],
+      });
+      expect(continuation(attempt, { allowEmptyStopContinuation: true })).toEqual({
+        instruction: CONTINUATION,
+        disableTools: true,
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a late read from consuming a same-ID result or terminal flag (terminal=%s)",
+    (terminate) => {
+      const name = terminate ? "ask_user" : "write";
+      const read = textAssistant(undefined, {
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "shared", name: "read", arguments: {}, async: true }],
+      });
+      const current = toolAssistant(["shared", name]);
+      const late = makeTextToolResult("shared", "read", "Read", false, 2);
+      const result = makeTextToolResult("shared", name, "Done", false, 2);
+      const attempt = makeAttempt({
+        lastAssistant: current,
+        messagesSnapshot: [read, current, ...(terminate ? [result, late] : [late, result])],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        toolMetas: [
+          { toolCallId: "shared", toolName: name, terminate },
+          { toolCallId: "shared", toolName: "read" },
+        ],
+      });
+      expect(continuation(attempt)).toEqual(
+        terminate ? null : { instruction: CONTINUATION, disableTools: true },
+      );
+    },
+  );
+
+  it.each([
+    ["missing", []],
+    ["wrong name", [makeTextToolResult("shared", "read", "", false, 2)]],
+    [
+      "next batch",
+      [toolAssistant(["shared", "write"]), makeTextToolResult("shared", "write", "", false, 2)],
+    ],
+    [
+      "next input",
+      [
+        { role: "user", content: "Next", timestamp: 1 },
+        makeTextToolResult("shared", "write", "", false, 2),
+      ],
+    ],
+  ] satisfies [string, EmbeddedRunAttemptResult["messagesSnapshot"]][])(
+    "does not reuse a result for a repeated write ID (%s)",
+    (_, tail) => {
+      const batch = settledBatch(["shared", "write"], ["shared", "write"]);
+      const attempt = makeAttempt({
+        ...batch,
+        messagesSnapshot: [...batch.messagesSnapshot.slice(0, 2), ...tail],
+      });
+      expect(resolveSettledToolBatchEvidence(attempt, { midTurn: true }).allToolCallsRecorded).toBe(
+        false,
+      );
+      expect(continuation(attempt)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["same response", { responseId: "one" }, { responseId: "one" }, true],
+    ["late response ID", { turnId: "turn" }, { turnId: "turn", responseId: "one" }, true],
+    ["new response", { responseId: "one" }, { responseId: "two" }, false],
+    ["unidentified fragment", {}, {}, false],
+    [
+      "new batch",
+      { responseId: "one" },
+      { responseId: "one", content: toolAssistant(["shared", "write"]).content },
+      false,
+    ],
+  ] as const)(
+    "checks a late write result after a streamed fragment (%s)",
+    (_, first, tail, settled) => {
+      const issued = textAssistant(undefined, {
+        ...first,
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", name: "write", id: "shared", arguments: {}, async: true }],
+      });
+      const attempt = makeAttempt({
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        lastAssistant: issued,
+        messagesSnapshot: [
+          issued,
+          textAssistant(undefined, tail),
+          makeTextToolResult("shared", "write", "Saved", false, 1),
+        ],
+      });
+      expect(resolveSettledToolBatchEvidence(attempt).allToolsProvenSettled).toBe(settled);
+    },
+  );
+
   it("does not use a settled prior-turn batch to authorize idle-timeout finalization", () => {
     const instruction = continuation(makeSettledIdleWriteAttempt({ stalePriorTurn: true }), {
       timedOut: true,
@@ -290,9 +578,7 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
       });
 
       expect(instruction?.instruction).toContain(CONTINUATION);
-      expect(instruction?.instruction).toContain(
-        "If a tool failed, say so; never claim completion or success.",
-      );
+      expect(instruction?.instruction).toContain(TOOL_FAILURE_INSTRUCTION);
     },
   );
 
@@ -380,21 +666,97 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(attempt.lastToolError).toBe(lastToolError);
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output beside a non-terminal read as terminal=%s",
+    (_label, recorded) => {
+      const toolUseAssistant = toolAssistant(["tool_1", "read"], ["tool_2", "structured_output"]);
+      const attempt = makeAttempt({
+        assistantTexts: [],
+        toolMetas: [
+          { toolName: "read", toolCallId: "tool_1", isError: false },
+          {
+            toolName: "structured_output",
+            toolCallId: "tool_2",
+            isError: false,
+            ...(recorded ? { terminate: true } : {}),
+          },
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        messagesSnapshot: [
+          { role: "user", content: "Collect the answer.", timestamp: 0 },
+          toolUseAssistant,
+          makeTextToolResult("tool_1", "read", "file text", false, 1),
+          makeTextToolResult("tool_2", "structured_output", "recorded", false, 2),
+        ],
+        lastAssistant: toolUseAssistant,
+        currentAttemptAssistant: toolUseAssistant,
+      });
+
+      expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(recorded);
+    },
+  );
+
+  it("treats a recorded structured_output as terminal when Codex projects read last without call IDs", () => {
+    const outputAssistant = toolAssistant(["tool_2", "structured_output"]);
+    const readAssistant = toolAssistant(["tool_1", "read"]);
+    const attempt = makeAttempt({
+      assistantTexts: [],
+      toolMetas: [
+        { toolName: "structured_output", terminate: true, isError: false },
+        { toolName: "read", isError: false },
+      ],
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+      messagesSnapshot: [
+        { role: "user", content: "Collect the answer.", timestamp: 0 },
+        outputAssistant,
+        makeTextToolResult("tool_2", "structured_output", "recorded", false, 1),
+        readAssistant,
+        makeTextToolResult("tool_1", "read", "file text", false, 2),
+      ],
+      lastAssistant: readAssistant,
+      currentAttemptAssistant: readAssistant,
+    });
+
+    expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(true);
+  });
+
   it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
     ["async tool", { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] }],
     [
-      "accepted child",
-      {
-        acceptedSessionSpawns: [
-          { runId: "run-child", childSessionKey: "agent:main:subagent:child" },
-        ],
-      },
+      "a child that will announce its result",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: true }] },
     ],
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
     ["pending client tool", { clientToolCalls: [{ name: "pending", params: {} }] }],
     ["yielded turn", { yieldDetected: true }],
     ["delivered approval", { didSendDeterministicApprovalPrompt: true }],
   ])("does not finalize a failed terminal tool with %s (#118274)", (_label, overrides) => {
     expect(continuation({ ...failedToolInput(), ...overrides })).toBeNull();
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a collected helper", { acceptedSessionSpawns: [helper] }],
+    [
+      "a helper that owes nothing further",
+      { acceptedSessionSpawns: [{ ...helper, expectsCompletionMessage: false }] },
+    ],
+  ])("asks for a final reply after an empty stop that follows %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toMatchObject({
+      disableTools: true,
+    });
+  });
+
+  it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
+    ["a running collector", { acceptedSessionSpawns: [{ ...helper, collector: true }] }],
+    [
+      "a helper that will announce its result",
+      { acceptedSessionSpawns: [helper, { ...helper, expectsCompletionMessage: true }] },
+    ],
+  ])("does not ask for a final reply after an empty stop with %s", (_label, overrides) => {
+    expect(continuation(emptyStop(overrides), { allowEmptyStopContinuation: true })).toBeNull();
   });
 
   it.each([

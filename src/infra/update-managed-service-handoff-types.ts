@@ -15,8 +15,7 @@ import type {
 export type ManagedServiceUpdateHandoffParams = Parameters<typeof resolveUpdateCliArgv>[0] & {
   runId?: string;
   beforePark?: () => Promise<void>;
-  /** Local original admission; never serialized to the detached helper. */
-  requesterAuthority?: Readonly<{ assertCurrent: () => void; signal?: AbortSignal }>;
+  requesterAuthority?: Readonly<{ signal?: AbortSignal }>;
   root: string;
   recoveryTimeoutMs?: number;
   restartDrainTimeoutMs: number;
@@ -47,15 +46,9 @@ export type ManagedServiceUpdateHandoffResult = {
   | { status: "joined"; handoffId?: string; message: string }
 );
 
-/**
- * Independent custody facts, not an ordered phase enum. Claiming is local;
- * transfer is provisional until the helper acknowledges it. Parking admits a
- * service effect. Helper exit alone proves neither settlement nor lease release;
- * `settled` joins the cleanup receipt with normal process close. Update success
- * still belongs to the durable run report.
- */
 export type ActiveManagedServiceUpdateHandoff = {
   handoffId: string;
+  updateRunId?: string;
   operatorRestartWarning?: string;
   recoveryTimeoutMs: number;
   parentExitTimeoutMs: number;

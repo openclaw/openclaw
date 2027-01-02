@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   createGatewayServiceRunArgs as createServiceRunArgs,
   lifecycleTestRuntime,
@@ -45,14 +46,6 @@ vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: () => loadConfig(),
   loadConfig: () => loadConfig(),
   readConfigFileSnapshot: () => readConfigFileSnapshotMock(),
-}));
-
-vi.mock("../../config/issue-format.js", () => ({
-  formatConfigIssueLines: (
-    issues: Array<{ path: string; message: string }>,
-    _prefix: string,
-    _opts?: unknown,
-  ) => issues.map((i) => `${i.path}: ${i.message}`),
 }));
 
 vi.mock("../../runtime.js", async (importOriginal) => ({
@@ -126,6 +119,21 @@ it("restarts the recorded service and warns without repairing from invalid confi
     }),
   );
   expectWarning("restarted", "openclaw doctor --fix");
+});
+
+it("keeps an explicit default profile in the service config repair warning", async () => {
+  const profile = await import("../profile.js");
+  using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
+  setInvalidConfig("agents.defaults.pdfModel");
+
+  await withEnvAsync(
+    { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+    async () => {
+      await expect(runServiceRestart(createServiceRunArgs())).resolves.toBe(true);
+    },
+  );
+
+  expectWarning("restarted", "openclaw --profile default doctor --fix");
 });
 
 it("restarts the recorded service when config was written by a newer binary", async () => {

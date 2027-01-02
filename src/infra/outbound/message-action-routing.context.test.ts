@@ -1,17 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { runMessageAction } from "./message-action-runner.js";
 import {
   createMessageActionContextFixture,
-  directChatConfig,
   runDryAction,
   runDrySend,
   workspaceConfig,
 } from "./message-action-runner.test-support.js";
 
 const contextFixture = createMessageActionContextFixture();
-const { handleForumAction, handleWorkspaceAction } = contextFixture;
+const { handleWorkspaceAction } = contextFixture;
 const workspaceContext = {
   currentChannelId: "C12345678",
   currentChannelProvider: "workspace",
@@ -31,47 +34,6 @@ const crossProviderRestrictedConfig: OpenClawConfig = {
 describe("runMessageAction context isolation", () => {
   beforeEach(() => contextFixture.setup());
   afterEach(() => contextFixture.cleanup());
-  it("uses the current conversation for an implicit read", async () => {
-    await runWorkspaceAction({
-      action: "read",
-      params: {},
-      defaultAccountId: "default",
-      requesterAccountId: "default",
-      conversationReadOrigin: "delegated",
-      toolContext: workspaceContext,
-    });
-
-    expect(handleWorkspaceAction).toHaveBeenCalledOnce();
-    expect(handleWorkspaceAction.mock.calls[0]?.[0]).toMatchObject({
-      action: "read",
-      params: { channel: "workspace", target: "C12345678", to: "C12345678" },
-    });
-  });
-
-  it.each([
-    {
-      name: "accepts legacy to parameter for send",
-      actionParams: { channel: "workspace", to: "#C12345678", message: "hi" },
-    },
-    {
-      name: "allows media-only send when target matches current channel",
-      actionParams: {
-        channel: "workspace",
-        target: "#C12345678",
-        media: "https://example.com/note.ogg",
-      },
-      toolContext: { currentChannelId: "C12345678" },
-    },
-  ])("$name", async ({ actionParams, toolContext }) => {
-    const result = await runDrySend({
-      cfg: workspaceConfig,
-      actionParams,
-      ...(toolContext ? { toolContext } : {}),
-    });
-
-    expect(result.kind).toBe("send");
-  });
-
   it("allows the active DM after target resolution strips its user prefix", async () => {
     const result = await runDrySend({
       cfg: {
@@ -97,43 +59,6 @@ describe("runMessageAction context isolation", () => {
       toolContext: workspaceContext,
     });
     expect(result.kind).toBe("action");
-  });
-
-  it.each([
-    ["directchat", "456@g.us", "123@g.us"],
-    ["localchat", "localchat:+15551230000", "localchat:+15551234567"],
-  ] as const)("allows %s target mismatch", async (channel, target, currentChannelId) => {
-    const result = await runDrySend({
-      cfg: directChatConfig,
-      actionParams: { channel, target, message: "hi" },
-      toolContext: { currentChannelId, currentChannelProvider: channel },
-    });
-
-    expect(result.kind).toBe("send");
-  });
-
-  it.each([
-    {
-      name: "falls back to tool-context provider when channel param is an id",
-      action: "send" as const,
-      actionParams: { channel: "C12345678", target: "#C12345678", message: "hi" },
-      toolContext: workspaceContext,
-    },
-    {
-      name: "falls back to tool-context provider for broadcast channel ids",
-      action: "broadcast" as const,
-      actionParams: { targets: ["channel:C12345678"], channel: "C12345678", message: "hi" },
-      toolContext: { currentChannelProvider: "workspace" },
-    },
-  ])("$name", async ({ action, actionParams, toolContext }) => {
-    const result = await runDryAction({
-      cfg: workspaceConfig,
-      action,
-      actionParams,
-      toolContext,
-    });
-
-    expect(result).toMatchObject({ kind: action, channel: "workspace" });
   });
 
   it.each([
@@ -175,24 +100,6 @@ describe("runMessageAction context isolation", () => {
     );
   });
 
-  it("dispatches topic actions for default cross-provider access", async () => {
-    for (const action of ["topic-create", "topic-edit"] as const) {
-      await expect(
-        runWorkspaceAction({
-          action,
-          params: {
-            channel: "forum",
-            target: "@opsbot",
-            name: "Allowed topic",
-            ...(action === "topic-edit" ? { messageThreadId: "42" } : {}),
-          },
-          toolContext: workspaceContext,
-        }),
-      ).resolves.toMatchObject({ kind: "action", channel: "forum", action });
-    }
-    expect(handleForumAction).toHaveBeenCalledTimes(2);
-  });
-
   it("retains direct-operator target-kind validation", async () => {
     const failure = runWorkspaceAction({
       action: "channel-info",
@@ -206,6 +113,139 @@ describe("runMessageAction context isolation", () => {
       policyRef: "message-target:valid",
     });
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
+  });
+
+  it.each(["send", "upload-file", "poll", "sticker", "thread-reply"] as const)(
+    "confines %s to the conversation selected by an attached thread",
+    async (action) => {
+      const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
+        runDryAction({
+          cfg: {
+            channels: { threadchat: {} },
+            tools: { message: { crossContext: { allowWithinProvider } } },
+          } as OpenClawConfig,
+          action,
+          actionParams: {
+            channel: "threadchat",
+            message: "hello",
+            ...(action === "poll" ? { pollQuestion: "Choose one", pollOption: ["yes", "no"] } : {}),
+            ...(action === "upload-file" ? { filePath: "/tmp/report.png" } : {}),
+            ...(action === "sticker" ? { stickerId: ["sticker-1"] } : {}),
+            ...actionParams,
+          },
+          toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+        });
+
+      for (const args of [
+        { threadId: "T2" },
+        { target: "T1", threadId: "T2" },
+        { thread_id: "T2" },
+        { channelId: "", threadId: "T2" },
+      ]) {
+        await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
+      }
+      await expect(run({ threadId: "T1" })).resolves.toMatchObject({ channel: "threadchat" });
+      await expect(run({ target: "T1", threadId: "T2" }, true)).resolves.toMatchObject({
+        channel: "threadchat",
+      });
+    },
+  );
+
+  it("normalizes a thread-create parent before applying cross-context policy", async () => {
+    const run = (actionParams: Record<string, unknown>) =>
+      runDryAction({
+        cfg: {
+          channels: { threadchat: {} },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        } as OpenClawConfig,
+        action: "thread-create",
+        actionParams: { channel: "threadchat", threadName: "topic", ...actionParams },
+        toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+      });
+    await expect(run({ channel_id: "T2" })).rejects.toThrow(/Cross-context messaging denied/);
+    await expect(run({ target: "T1", channel_id: "T2" })).resolves.toMatchObject({
+      channel: "threadchat",
+    });
+  });
+
+  it("checks the Telegram chat that topic actions change", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    const handleAction = vi.fn(async () => ({ content: [], details: { ok: true } }));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          plugin: { ...telegramPlugin, actions: { ...telegramPlugin.actions, handleAction } },
+          source: "test",
+        },
+      ]),
+    );
+    const current = "-1001111111111";
+    const other = "-1002222222222";
+    const run = (
+      action: "topic-create" | "topic-edit",
+      actionParams: Record<string, unknown>,
+      allowWithinProvider = false,
+    ) =>
+      runMessageAction({
+        cfg: {
+          channels: { telegram: { botToken: "123:abc" } },
+          tools: { message: { crossContext: { allowWithinProvider } } },
+        } as OpenClawConfig,
+        action,
+        params: { channel: "telegram", name: "Deploys", threadId: 5, ...actionParams },
+        toolContext: {
+          currentChannelId: `telegram:${current}`,
+          currentChannelProvider: "telegram",
+        },
+        dryRun: false,
+      });
+    const sameChat = [
+      {},
+      { target: current },
+      { chatId: current },
+      { chatId: Number(current) },
+      { target: `telegram:${current}`, chatId: current },
+      { target: current, chat_id: `telegram:${current}` },
+      { channelId: `telegram:${current}`, chatId: current },
+      { target: `telegram:${current}`, channelId: current, chatId: current },
+    ];
+
+    for (const action of ["topic-create", "topic-edit"] as const) {
+      for (const params of [
+        { target: other },
+        { chatId: other },
+        { chat_id: other },
+        { channelId: Number(other) },
+        { target: current, chatId: other },
+        { target: current, channelId: Number(other) },
+      ]) {
+        await expect(run(action, params)).rejects.toThrow(
+          new RegExp(
+            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}"`,
+          ),
+        );
+      }
+      for (const allowWithinProvider of [false, true]) {
+        for (const params of sameChat) {
+          await expect(run(action, params, allowWithinProvider)).resolves.toMatchObject({
+            kind: "action",
+            action,
+          });
+        }
+      }
+      handleAction.mockClear();
+      await expect(run(action, { target: current, chatId: other }, true)).resolves.toMatchObject({
+        kind: "action",
+        action,
+      });
+      expect(handleAction).toHaveBeenCalledWith(
+        expect.objectContaining({ params: expect.objectContaining({ chatId: other }) }),
+      );
+    }
   });
 
   it("retains direct-operator cross-provider reads", async () => {

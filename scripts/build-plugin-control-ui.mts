@@ -43,12 +43,10 @@ async function buildBundledPluginControlUi(
       throw new Error("Missing package.json openclaw.controlUi browser entrypoint.");
     }
     const controlUi = await buildPluginControlUi({ rootDir, source });
-    // Runtime builds own generated artifacts, never the authored source manifest.
     await writePluginBuildManifest(path.join(rootDir, "dist"), { ...manifest, controlUi });
   }
 }
 
-/** UI-only commands need static Settings presenters even without a runtime build. */
 async function prepareBundledSettingsControlUi(repoRoot: string): Promise<void> {
   const { controlUiSource, normalizeManifestControlUi } =
     await import("../src/plugins/manifest-control-ui.js");
@@ -65,7 +63,11 @@ async function prepareBundledSettingsControlUi(repoRoot: string): Promise<void> 
     const manifest = JSON.parse(
       await fs.readFile(path.join(rootDir, "openclaw.plugin.json"), "utf8"),
     );
-    const declaration = normalizeManifestControlUi(manifest.controlUi, manifest.channels);
+    const declaration = normalizeManifestControlUi(
+      manifest.controlUi,
+      manifest.channels,
+      manifest.id,
+    );
     if (!declaration.ok) {
       throw new Error(`Invalid Control UI declaration for ${entry.id}: ${declaration.error}`);
     }

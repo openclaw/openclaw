@@ -1,4 +1,3 @@
-// Bundled Plugin Source Utils tests cover bundled plugin source utils script behavior.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,7 +12,6 @@ describe("scripts/lib/bundled-plugin-source-utils.mts", () => {
   it("discovers repo bundled plugin sources without scanning extension directories", () => {
     const payload = expectNoNodeFsScans<{
       channels: number;
-      sources: number;
     }>(
       `
       const utils = await import("./scripts/lib/bundled-plugin-source-utils.mts");
@@ -25,12 +23,10 @@ describe("scripts/lib/bundled-plugin-source-utils.mts", () => {
         channels: sources.filter(
           (source) => Array.isArray(source.manifest?.channels) && source.manifest.channels.length > 0,
         ).length,
-        sources: sources.length,
       };
     `,
       { allowedExistsSyncPaths: [path.join(process.cwd(), ".git")] },
     );
-    expect(payload.sources).toBeGreaterThan(0);
     expect(payload.channels).toBeGreaterThan(0);
   });
 

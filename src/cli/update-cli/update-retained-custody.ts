@@ -1,7 +1,6 @@
 import type { ManagedHandoffRetainedCustody } from "../../infra/update-managed-service-handoff-lease-types.js";
 import { formatCliCommand } from "../command-format.js";
 
-/** Repair finished its own work, but cancelled custody still blocks the next update. */
 export type RetainedUpdateCustodyReport = {
   nextAction: string;
   retainedUpdateCustody: ManagedHandoffRetainedCustody;

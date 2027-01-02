@@ -1,7 +1,17 @@
 import "./sessions-spawn-tool.mocks.test-support.js";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -10,6 +20,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
@@ -19,6 +30,7 @@ import { readParentExecutionIdentity } from "../subagents/spawn/execution-identi
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
+  withSpawnTestModel,
 } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -71,6 +83,27 @@ describe("sessions_spawn tool", () => {
     clearRuntimeConfigSnapshot();
   });
 
+  it("checks a pending spawn without retaining the parent tool options", async () => {
+    const controller = new AbortController();
+    const retained = await (async () => {
+      const options = { agentSessionKey: "agent:main:main", config: withSpawnTestModel() };
+      setRuntimeConfigSnapshot(options.config);
+      const tool = createSessionsSpawnTool(options);
+      await tool.execute("spawn", { task: "Read the project" }, controller.signal);
+      const context = mockCallArg(hoisted.spawnSubagentDirectMock, 0, 1, "spawn context");
+      const assertActive = context.assertActive;
+      if (typeof assertActive !== "function") {
+        throw new Error("Missing spawn admission check");
+      }
+      hoisted.spawnSubagentDirectMock.mockClear();
+      return { options: new WeakRef(options), assertActive };
+    })();
+    await expectCollected(retained.options);
+    retained.assertActive();
+    controller.abort(new Error("Parent stopped"));
+    expect(() => retained.assertActive()).toThrow("Parent stopped");
+  });
+
   function registerAcpBackendForTest(healthy = true) {
     acpRuntimeRegistry.registerAcpRuntimeBackend({
       id: "acpx",
@@ -109,23 +142,87 @@ describe("sessions_spawn tool", () => {
     return gateway.call;
   }
 
-  function makeTool(options: SpawnOptions = {}) {
-    return createTool({ agentSessionKey: "agent:main:main", ...options });
-  }
+  const makeTool = (options: SpawnOptions = {}) =>
+    createTool({ agentSessionKey: "agent:main:main", ...options });
 
   function createTool(options: SpawnOptions = {}) {
-    setRuntimeConfigSnapshot(options.config ?? {});
-    return createSessionsSpawnTool(options);
+    const config = withSpawnTestModel(options.config);
+    setRuntimeConfigSnapshot(config);
+    return createSessionsSpawnTool({ ...options, config });
   }
 
-  function makeVisibleTool(options: SpawnOptions = {}) {
-    return makeTool({
+  const makeVisibleTool = (options: SpawnOptions = {}) =>
+    makeTool({
       config: { agents: { entries: { main: {} } } },
       registerRun: vi.fn(),
       countActiveRuns: () => 0,
       ...options,
     });
-  }
+
+  describe.each(["dispatch_action", "Code Mode"])("%s sidebar discovery", (route) => {
+    it.each([
+      { caller: "ordinary", options: {}, allowed: true },
+      { caller: "one-shot CLI", options: { oneShotCliRun: true }, allowed: false },
+      {
+        caller: "sender-restricted",
+        options: {
+          inheritedToolPolicySource: "sender" as const,
+          inheritedToolAllowlist: ["read", "sessions_spawn"],
+        },
+        allowed: false,
+      },
+    ])("matches visible task admission for $caller", async ({ options, allowed }) => {
+      const callGateway = mockGateway(visibleCreated);
+      const agentSessionKey = "agent:main:dashboard:parent";
+      const tool = makeVisibleTool({ ...options, callGateway, agentSessionKey });
+      const args = { task: "Inspect the build", label: "Review", visible: true };
+      const { clearToolSearchCatalog, createToolSearchTools } = await import("../tool-search.js");
+      const {
+        createCatalogCodeModeHarness,
+        createHeadlessCodeModeHarness,
+        resetCodeModeTestState,
+      } = await import("../code-mode.test-support.js");
+      const description = expect.stringMatching(
+        /^One-shot CLI or restricted sender: hidden only\. Else sub-thread: `visible=true`, `label`; omit `group`\/`thread`.*Home: top level.*Custom groups: `group` puts child at root/,
+      );
+      const status = allowed ? "accepted" : "forbidden";
+      if (route === "dispatch_action") {
+        const ctx = createHeadlessCodeModeHarness([tool]);
+        onTestFinished(() => clearToolSearchCatalog(ctx));
+        const controls = createToolSearchTools(ctx);
+        const dispatch = controls.find((entry) => entry.name === "dispatch_action")!;
+        const search = controls.find((entry) => entry.name === "tool_search")!;
+        const discovery = await search.execute("search", { queries: [{ query: tool.name }] });
+        expect(discovery.details).toMatchObject({
+          results: [{ candidates: [{ description }] }],
+        });
+        const result = await dispatch.execute("review", { id: tool.name, args });
+        expect(result.details).toMatchObject({ result: { details: { status } } });
+      } else {
+        const harness = createCatalogCodeModeHarness([tool], { codeMode: { executor: "quickjs" } });
+        onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+        onTestFinished(resetCodeModeTestState);
+        const result =
+          await harness.complete(`const [spawn] = await catalog.search("sessions_spawn");
+          const info = await spawn.describe();
+          return { description: info.description, child: await spawn(${JSON.stringify(args)}) };`);
+        expect(result).toMatchObject({
+          status: "completed",
+          value: {
+            description,
+            child: { status },
+          },
+        });
+      }
+      if (!allowed) {
+        expect(callGateway).not.toHaveBeenCalled();
+        return;
+      }
+      const created = mockCallArg(callGateway, 0, 1, "sessions.create");
+      expect(created).toMatchObject({ parentSessionKey: agentSessionKey, label: "Review" });
+      expect(created).not.toHaveProperty("category");
+    });
+  });
 
   registerSessionsSpawnCompletionTests({
     createTool,
@@ -213,6 +310,29 @@ describe("sessions_spawn tool", () => {
     );
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["suggests", true],
+    ["omits", false],
+  ] as const)(
+    "%s collectors when the active-child cap rejects a spawn (agents_wait callable=%s)",
+    async (_label, readerCallable) => {
+      const error =
+        "sessions_spawn has reached max active children for this session (8/8; agents.defaults.subagents.maxChildrenPerAgent).";
+      hoisted.spawnSubagentDirectMock.mockResolvedValueOnce({ status: "forbidden", error });
+      const tool = makeTool({ config: { tools: { swarm: true } } });
+      finalizeAgentToolAvailability(readerCallable ? [tool, createAgentsWaitTool({})] : [tool]);
+
+      const result = await tool.execute("capped", { task: "one more" });
+
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: readerCallable
+          ? expect.stringMatching(/^sessions_spawn has reached .* collect=true .* agents_wait/u)
+          : error,
+      });
+    },
+  );
 
   it("requires collector children to delegate only through collect mode", async () => {
     const tool = makeTool({
@@ -1111,4 +1231,3 @@ describe("sessions_spawn tool", () => {
     expect(result.details).toMatchObject({ status: "accepted", owner });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

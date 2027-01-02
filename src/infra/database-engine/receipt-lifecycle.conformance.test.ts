@@ -9,7 +9,37 @@ import {
 import { retireSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
 import * as receipts from "../sqlite-worker-operation-admission.js";
 import { withEngineStoreAdmission as admit } from "./admission-scope.js";
-import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
+import {
+  mixedAgentConnection,
+  traceWrites,
+  useMixedAgentPair,
+} from "./mixed-agent.conformance.test-support.js";
+
+describe.skipIf(!mixedAgentConnection)(
+  "shared auth with a PostgreSQL source and SQLite state",
+  () => {
+    useMixedAgentPair("sqlite", "postgres");
+
+    it("times the blocking source lock separately from legacy auth inspection", async () => {
+      admit(() => openOpenClawAgentDatabase({ agentId: "main" }));
+      const writes = await traceWrites(async (sample) => {
+        sample();
+        await expect(
+          prepareFreshSharedAuthStoreWriteAsync({
+            agentDir: undefined,
+            allowExplicitMain: false,
+            env: process.env,
+          }),
+        ).resolves.toBe(true);
+      }, "authProfiles");
+      const bootstrap = writes.find(({ request }) => request === "authProfiles");
+      expect(bootstrap?.owner?.engine).toBe("sqlite");
+      expect(bootstrap?.owner?.postgresTiming?.lockWaitMs).toBeGreaterThan(0);
+      expect(bootstrap?.owner?.postgresTiming?.statementMs).toBeGreaterThan(0);
+      expect(resolveSharedAuthStoreOwnership(process.env)).toEqual({ location: "state-db" });
+    });
+  },
+);
 
 describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
   "%s receipt lifecycle",
@@ -19,7 +49,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
     it("bootstraps empty shared auth after reopening an unsealed legacy source", async () => {
       const source = admit(() => openOpenClawAgentDatabase({ agentId: "main" }));
       if (engine === "postgres") {
-        // An older server seal requires real schema verification on the next native open.
         admit(() =>
           source.db.exec("UPDATE openclaw_schema_meta SET server_major = 0 WHERE store = 'agent'"),
         );

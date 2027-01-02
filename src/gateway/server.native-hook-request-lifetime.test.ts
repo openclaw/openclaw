@@ -1,4 +1,3 @@
-// Real Gateway proof: run only with isolated SQLite coordination.
 import { once } from "node:events";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -6,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { nativeHookRelayState } from "../agents/harness/native-hook-relay-state.js";
 import {
@@ -167,10 +166,7 @@ it.for([false, true])(
   "keeps accepted approval ownership across a lost callback (admitted host: %s)",
   async (owned, { signal }) => {
     const beforeSettlement = <T>(gate: PromiseLike<T>, operation: PromiseLike<unknown>) =>
-      withinTest(
-        awaitGateBeforeSettlement(gate, operation, "relay settled before approval"),
-        signal,
-      );
+      waitForGate(gate, operation, "relay settled before approval", signal);
     const accepted = createDeferredCore<string>();
     const otherRecorded = createDeferredCore();
     const retryRecorded = createDeferredCore();
@@ -211,8 +207,6 @@ it.for([false, true])(
               "status" in payload &&
               payload.status === "accepted"
             ) {
-              // Delay only delivery of the real accepted acknowledgement, after
-              // the owner has persisted and published its approval request.
               responses.push(() => params.respond(...args));
               accepted.resolve(params.record.id);
             } else {
@@ -330,8 +324,6 @@ it.for([false, true])(
       relay?.unregister();
       host?.closeHost();
       host?.closeAdmission();
-      // Public requests intentionally survive disconnection; explicitly settle
-      // only this fixture's still-pending approvals before closing the server.
       if (reviewer?.readyState === 1) {
         for (const values of records.values()) {
           for (const { id } of values) {

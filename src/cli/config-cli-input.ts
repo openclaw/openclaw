@@ -192,7 +192,6 @@ function buildAssignmentOperation(params: {
         ? resolved.refPathSegments
         : params.requestedPath,
     value: params.value,
-    // Parser-validated refs skip full schema checks only on registered secret targets.
     ...(params.validatedRef && resolved ? { schemaValidated: true } : {}),
   };
 }
@@ -434,11 +433,17 @@ export function buildUnsetOperation(
 
 export async function readConfigPatchOperations(
   opts: ConfigPatchOptions,
+  onWarning?: (message: string) => void,
 ): Promise<ConfigSetOperation[]> {
   const file = readNonBlankString(opts.file);
   const stdin = Boolean(opts.stdin);
   if (Boolean(file) === stdin) {
     throw configPatchModeError("provide exactly one of --file <path> or --stdin.");
+  }
+  if (stdin && opts.file !== undefined) {
+    onWarning?.(
+      "Warning: --file is blank. Selected --stdin instead. Omit --file to use stdin or provide a file path without --stdin.",
+    );
   }
   const sourceLabel = stdin ? "--stdin" : "--file";
   const raw = file ? readConfigMutationFileSync(file, "--file") : await readStdinText();
@@ -489,8 +494,6 @@ export async function readConfigPatchOperations(
     (replacePath) => !matchedReplacePathKeys.has(pathKey(replacePath)),
   );
   if (unusedReplacePath) {
-    // The message names the argument to correct, so it must print the bracketed form this
-    // command's parser reads back; a dot join turns a quoted key into a path to different nodes.
     throw configPatchModeError(
       `--replace-path ${formatConfigSetPath(unusedReplacePath)} did not match any value in the input patch.`,
     );

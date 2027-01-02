@@ -1,6 +1,6 @@
-// Resolves normalized exec approval policy without persistence side effects.
 import {
   DEFAULT_ASK,
+  DEFAULT_ALLOW_ALWAYS,
   DEFAULT_AUTO_ALLOW_SKILLS,
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
   DEFAULT_SECURITY,
@@ -24,14 +24,13 @@ export function resolveExecApprovalsFromFileInternal(params: {
   socketPath?: string;
   token?: string;
 }): ExecApprovalsResolved {
-  const rawFile = params.file;
+  const { agentId, file: rawFile } = params;
   const file = normalizeExecApprovalsInternal(rawFile);
   const defaults = file.defaults ?? {};
-  const agentKey = params.agentId ?? "default";
-  const agent = file.agents?.[agentKey] ?? {};
-  const wildcard = file.agents?.["*"] ?? {};
-  const rawAgent = rawFile.agents?.[agentKey] ?? {};
-  const rawWildcard = rawFile.agents?.["*"] ?? {};
+  const agent = agentId ? file.agents?.[agentId] : undefined;
+  const wildcard = file.agents?.["*"];
+  const rawAgent = agentId ? rawFile.agents?.[agentId] : undefined;
+  const rawWildcard = rawFile.agents?.["*"];
   const fallbackSecurity = params.overrides?.security ?? DEFAULT_SECURITY;
   const fallbackAsk = params.overrides?.ask ?? DEFAULT_ASK;
   const fallbackAskFallback = params.overrides?.askFallback ?? DEFAULT_EXEC_APPROVAL_ASK_FALLBACK;
@@ -41,24 +40,25 @@ export function resolveExecApprovalsFromFileInternal(params: {
     ask: defaults.ask ?? fallbackAsk,
     askFallback: defaults.askFallback ?? fallbackAskFallback,
     autoAllowSkills: defaults.autoAllowSkills ?? fallbackAutoAllowSkills,
+    allowAlways: defaults.allowAlways ?? DEFAULT_ALLOW_ALWAYS,
   };
   const resolveField = <TField extends "security" | "ask" | "askFallback">(
     field: TField,
-  ): { value: Required<ExecApprovalsDefaults>[TField]; source: string | null } => {
+  ): { value: NonNullable<ExecApprovalsDefaults[TField]>; source: string | null } => {
     const defaultValue = defaults[field];
     const fallbackField =
       defaultValue !== undefined
         ? { value: defaultValue, source: `defaults.${field}` }
         : { value: resolvedDefaults[field], source: null };
-    const agentOverrides = rawAgent[field] != null;
+    const agentOverrides = rawAgent?.[field] != null;
     const policy: ExecApprovalsDefaults | undefined = agentOverrides
       ? agent
-      : rawWildcard[field] != null
+      : rawWildcard?.[field] != null
         ? wildcard
         : undefined;
     const value = policy?.[field];
     return value !== undefined
-      ? { value, source: `agents.${agentOverrides ? agentKey : "*"}.${field}` }
+      ? { value, source: `agents.${agentOverrides ? agentId : "*"}.${field}` }
       : fallbackField;
   };
   const resolvedAgentSecurity = resolveField("security");
@@ -69,9 +69,10 @@ export function resolveExecApprovalsFromFileInternal(params: {
     ask: resolvedAgentAsk.value,
     askFallback: resolvedAgentAskFallback.value,
     autoAllowSkills:
-      agent.autoAllowSkills ?? wildcard.autoAllowSkills ?? resolvedDefaults.autoAllowSkills,
+      agent?.autoAllowSkills ?? wildcard?.autoAllowSkills ?? resolvedDefaults.autoAllowSkills,
+    allowAlways: agent?.allowAlways ?? wildcard?.allowAlways ?? resolvedDefaults.allowAlways,
   };
-  const allowlist = [...(wildcard.allowlist ?? []), ...(agent.allowlist ?? [])];
+  const allowlist = [...(wildcard?.allowlist ?? []), ...(agent?.allowlist ?? [])];
   return {
     path: params.path ?? resolveExecApprovalsDisplayPath(),
     socketPath: expandHomePrefix(

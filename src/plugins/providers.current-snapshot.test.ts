@@ -13,14 +13,11 @@ import {
   createColdPluginFixture,
   isColdPluginRuntimeLoaded,
 } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-usage-metadata", () => {
   vi.restoreAllMocks();
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
 
 function createUsageSnapshot(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
@@ -78,12 +75,16 @@ it("reuses the Gateway inventory while applying current alias and activation pol
 it.each(["absent", "workspace", "environment", "partial"] as const)(
   "uses cold metadata when the operation snapshot is %s",
   (scope) => {
-    const root = makeTrackedTempDir("openclaw-usage-metadata", tempDirs);
+    const root = makePluginDir();
     const fixture = createColdPluginFixture({
       rootDir: root,
       pluginId: "cold-usage",
       providerId: "cold-provider",
-      manifest: { contracts: { usageProviders: ["cold-provider", "cold-provider"] } },
+      manifest: {
+        contracts: { usageProviders: ["cold-provider", "cold-provider"] },
+        providerUsageProfileTypes: { "cold-provider": ["token"] },
+        providerRequest: { providers: { "cold-provider": { appliesToUsage: true } } },
+      },
     });
     const config = createColdPluginConfig(root, fixture.pluginId);
     const env = {
@@ -108,8 +109,29 @@ it.each(["absent", "workspace", "environment", "partial"] as const)(
 
     const request = { config, env, workspaceDir };
     expect(resolveUsage(request)).toEqual([
-      { pluginId: "cold-usage", providerIds: ["cold-provider"] },
+      {
+        pluginId: "cold-usage",
+        providerIds: ["cold-provider"],
+        profileTypes: { "cold-provider": ["token"] },
+      },
     ]);
+    const routed = resolveUsage({
+      ...request,
+      config: {
+        ...config,
+        models: {
+          providers: {
+            "cold-provider": {
+              baseUrl: "https://proxy.example.invalid",
+              models: [],
+              request: { auth: { mode: "authorization-bearer", token: "proxy-key" } },
+            },
+          },
+        },
+      },
+    });
+    expect(routed[0]?.providerIds).toEqual(["cold-provider"]);
+    expect(routed[0]?.profileTypes?.["cold-provider"]).toBeUndefined();
     expect(
       resolveUsage({
         ...request,

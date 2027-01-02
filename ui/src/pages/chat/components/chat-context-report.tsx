@@ -27,6 +27,8 @@ export const contextGroupLabelKeys = {
   mcp: "contextMcpTools",
   client: "contextClientTools",
   "unknown-tools": "contextTools",
+  "latest-steps": "contextLatestSteps",
+  "earlier-steps": "contextEarlierSteps",
 } as const;
 
 export type ContextReportProps = {
@@ -38,21 +40,31 @@ export type ContextReportProps = {
 };
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
-/** Both presentations consume the same read owner; the callback retains its DOM across updates. */
 export function ChatContextReport(
-  props: ContextReportProps & {
+  props: Omit<ContextReportProps, "used"> & {
+    used?: number;
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
   },
 ) {
   const binding = createMemo(
-    () => ({
-      gateway: props.gateway,
-      sessionKey: props.session.key,
-      agentId: props.agentId,
-      sessionId: props.session.sessionId,
-      model: props.session.activeModel || props.session.model,
-      provider: props.session.modelProvider,
-    }),
+    () => {
+      const { key, sessionId, model, modelProvider, activeModel, activeModelProvider } =
+        props.session;
+      const hasAlternateRoute =
+        activeModel &&
+        activeModelProvider &&
+        (activeModel !== model || activeModelProvider !== modelProvider);
+      return {
+        gateway: props.gateway,
+        sessionKey: key,
+        agentId: props.agentId,
+        sessionId,
+        model: activeModel && !activeModelProvider ? activeModel : model,
+        provider: modelProvider,
+        activeModel: hasAlternateRoute ? activeModel : undefined,
+        activeProvider: hasAlternateRoute ? activeModelProvider : undefined,
+      };
+    },
     {
       equals: (a, b) =>
         a.gateway === b.gateway &&
@@ -60,7 +72,9 @@ export function ChatContextReport(
         a.agentId === b.agentId &&
         a.sessionId === b.sessionId &&
         a.model === b.model &&
-        a.provider === b.provider,
+        a.provider === b.provider &&
+        a.activeModel === b.activeModel &&
+        a.activeProvider === b.activeProvider,
     },
   );
   return (
@@ -76,16 +90,10 @@ export function ChatContextReport(
           retained = false;
           reports.unwatch(owner);
         });
-        const demand = createMemo(() => (props.presented !== false ? target() : undefined), {
-          equals: (previous, next) => previous?.used === next?.used,
-        });
+        const presented = () => props.presented !== false;
         const refresh = async () => {
           const outcome = await reports.refresh(target());
-          if (
-            retained &&
-            props.presented !== false &&
-            (outcome === "failed" || outcome === "offline")
-          ) {
+          if (retained && presented() && (outcome === "failed" || outcome === "offline")) {
             showToast({
               message: t(
                 outcome === "offline"
@@ -98,16 +106,10 @@ export function ChatContextReport(
         };
         return (
           <>
-            <Show when={demand()} keyed>
-              {(current) => {
-                onSettled(() => {
-                  reports.watch(owner, current);
-                  return () => {
-                    if (retained) {
-                      reports.watch(owner, current, false);
-                    }
-                  };
-                });
+            {}
+            <Show when={`${props.used} ${presented()}`} keyed>
+              {(_key) => {
+                onSettled(() => reports.watch(owner, target(), presented()));
                 return null;
               }}
             </Show>

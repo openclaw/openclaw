@@ -1,4 +1,3 @@
-// Gateway-first agent CLI implementation with explicit --local embedded execution.
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -7,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -18,10 +18,7 @@ import {
   tryResolveAgentOperationAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope-config.js";
-import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
-import { measureAgentStartup } from "../agents/startup-timing.js";
-import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readCliGatewayRunFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
@@ -33,6 +30,7 @@ import {
 } from "../config/gateway-dispatch-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GatewayFeatureUnsupportedError } from "../gateway/call-required-features.js";
 import {
   callGateway,
   isGatewayCredentialsRequiredError,
@@ -41,50 +39,49 @@ import {
   randomIdempotencyKey,
   type GatewayRequestFunction,
 } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
-import { assertGatewayCliMessageContext } from "../gateway/operator-cli-message-input.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
+import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { routeLogsToStderr } from "../logging/console.js";
-import {
-  startOneShotDiagnosticsExporters,
-  type OneShotDiagnosticsHandle,
-} from "../plugins/one-shot-diagnostics.js";
 import {
   buildAgentMainSessionKey,
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   resolveAgentIdFromSessionKey,
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
-import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import type { RuntimeEnv } from "../runtime.js";
 import { normalizeMessageChannel } from "../utils/message-channel-normalize.js";
 import { sleep } from "../utils/sleep.js";
 import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
+import {
+  createYieldFollower,
+  formatGatewayAgentJsonEnvelope,
+  printAgentReplyPayloads,
+  printGatewayAgentReply,
+  readAcceptedRunContext,
+  type GatewayAgentResponse,
+} from "./agent-gateway-reply.js";
+import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.js";
 import { readAgentMessageFile } from "./agent-message-input.js";
 
-type AgentGatewayResult = {
-  payloads?: Array<{
-    text?: string;
-    mediaUrl?: string | null;
-    mediaUrls?: string[];
-  }>;
-  deliveryStatus?: unknown;
-  meta?: EmbeddedAgentRunMeta;
-};
-
-type GatewayAgentResponse = {
-  runId?: string;
-  status?: string;
-  summary?: string;
-  reason?: string;
-  pendingInputId?: string;
-  result?: AgentGatewayResult;
-  deliveryStatus?: unknown;
-};
-
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
+// Retries after 1, 2, 5 and 10 s cover a Gateway that is down for about 18 s, such as an update restart.
+const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 4;
+const GATEWAY_RETURN_WAIT_SECONDS = 600;
+const GATEWAY_RETURN_NOTICE_MS = 60_000;
+
+class GatewayTurnRestartedError extends Error {
+  constructor(readonly turnWasRunning: boolean) {
+    super("The Gateway restarted before this turn finished.");
+    this.name = "GatewayTurnRestartedError";
+  }
+}
 
 type AgentCliOpts = {
   message?: string;
@@ -124,7 +121,6 @@ type AgentDispatchOpts = Omit<AgentCliOpts, "messageFile"> & {
   localGatewayCompatibilityAgentId?: string;
 };
 
-type AgentCliSignal = ProcessSignal;
 type GatewayAbortRequest = (...args: Parameters<GatewayRequestFunction>) => Promise<unknown>;
 
 function usesImplicitRemoteCompatibilityDefault(roster: RemoteGatewayRoster): boolean {
@@ -152,47 +148,10 @@ function resolveImplicitCliAgentId(cfg: OpenClawConfig, remote?: RemoteGatewayRo
 
 const GATEWAY_ABORT_RETRY_DELAYS_MS = [50, 150, 300, 600] as const;
 const GATEWAY_ABORT_REQUEST_TIMEOUT_MS = 2_000;
-const AGENT_CLI_SIGNAL_EXIT_CODES: Record<AgentCliSignal, number> = {
+const AGENT_CLI_SIGNAL_EXIT_CODES: Record<ProcessSignal, number> = {
   SIGINT: 130,
   SIGTERM: 143,
 };
-
-type EmbeddedAgentCommandOpts = Parameters<typeof import("./agent.js").agentCommand>[0];
-
-/**
- * Run the embedded agent command with OTel diagnostics export for this
- * one-shot process: the Gateway only starts diagnostics exporters in its own
- * process, so embedded runs start one here and flush it before the CLI exits
- * (including signal exits, which happen after this returns).
- */
-async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: RuntimeEnv) {
-  const { agentCommand } = await measureAgentStartup("command-import", () => import("./agent.js"));
-  const config = await loadRuntimeConfig();
-  let diagnostics: OneShotDiagnosticsHandle | null = null;
-  try {
-    diagnostics = await startOneShotDiagnosticsExporters({
-      config,
-      suppressStdoutDiagnosticLogs: opts.json === true,
-    });
-  } catch (err) {
-    // Exporter startup must never break the agent run itself.
-    runtime.error?.(`diagnostics exporter startup failed for embedded run: ${String(err)}`);
-  }
-  let stopLocalAuditWriter: (() => Promise<void>) | undefined;
-  if (isExecutionIdentityCollectionEnabled(config)) {
-    try {
-      const { startAgentLocalAuditWriter } = await import("./agent-local-audit.js");
-      stopLocalAuditWriter = startAgentLocalAuditWriter(config);
-    } catch {
-      // Admission emits one bounded warning if evidence cannot be queued.
-    }
-  }
-  try {
-    return await agentCommand(opts, runtime);
-  } finally {
-    await Promise.all([diagnostics?.stop(), stopLocalAuditWriter?.().catch(() => undefined)]);
-  }
-}
 
 async function loadRuntimeConfig(): Promise<OpenClawConfig> {
   const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
@@ -245,11 +204,11 @@ async function loadRemoteGatewayRosterWithShellEnvFallback(
   }
 }
 
-function parseTimeoutSeconds(opts: { cfg: OpenClawConfig; timeout?: string }) {
-  const raw =
-    opts.timeout !== undefined
-      ? parseStrictNonNegativeInteger(opts.timeout)
-      : (opts.cfg.agents?.defaults?.timeoutSeconds ?? 600);
+function parseTimeoutSeconds(timeout: string | undefined) {
+  if (timeout === undefined) {
+    return undefined;
+  }
+  const raw = parseStrictNonNegativeInteger(timeout);
   if (raw === undefined) {
     throwExpectedCliError(
       `Invalid --timeout. Use seconds as a non-negative integer, for example --timeout 600. Use --timeout 0 to disable the timeout.`,
@@ -270,7 +229,8 @@ function shouldRetryGatewayDispatchWithShellEnvFallback(err: unknown): boolean {
   return (
     isGatewayCredentialsRequiredError(err) ||
     isGatewayExplicitAuthRequiredError(err) ||
-    isGatewaySecretRefUnavailableError(err)
+    isGatewaySecretRefUnavailableError(err) ||
+    Boolean(findStartupMaintenanceRequiredError(err))
   );
 }
 
@@ -279,7 +239,17 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
     return false;
   }
   const reason = normalizeOptionalString(err.reason);
-  return err.code === 1000 && (!reason || reason === "no close reason");
+  return [1000, 1005].includes(err.code ?? 0) && (!reason || reason === "no close reason");
+}
+
+function isRefusedGatewayAgentConnect(err: unknown): boolean {
+  return isGatewayTransportError(err) && err.socketCode === "ECONNREFUSED";
+}
+
+function isRestartingGatewayAgentUpgrade(err: unknown): boolean {
+  const details =
+    err instanceof GatewayProtocolRequestError ? asOptionalRecord(err.details) : undefined;
+  return details?.reason === "websocket-upgrade-rejected" && details.httpStatus === 503;
 }
 
 function validateExplicitSessionKeyForDispatch(
@@ -336,8 +306,6 @@ async function normalizeSessionKeyOptsForDispatch(
       usesRemoteGateway(cfg) &&
       classifySessionKeyShape(rawSessionKey) !== "agent"
     ) {
-      // The remote gateway owns its roster and durable session-store metadata. Forward bare keys
-      // unchanged, even with an explicit agent, so stale local state cannot rewrite the target.
       return normalizedOpts;
     }
   }
@@ -392,16 +360,12 @@ async function normalizeSessionKeyOptsForDispatch(
     const implicitAgentSelection = implicitSoleAgent || implicitCompatibilityDefault;
     agentIdRaw = implicitAgentSelection && unscopedSession ? undefined : selectedAgentId;
     if (!remoteGatewayRoster && implicitCompatibilityDefault) {
-      // The retained owner lives on the migrated config sidecar, so carry it past
-      // normalization rather than re-deriving ownership from the raw dispatch config.
       normalizedOpts = {
         ...normalizedOpts,
         localGatewayCompatibilityAgentId: selectedAgentId,
       };
     }
     if (agentIdRaw && implicitCompatibilityDefault && !rawSessionKey && !rawTo) {
-      // Legacy multi-agent owners stay implicit, but a bare per-sender turn still
-      // needs their canonical main session to reach gateway dispatch.
       normalizedOpts = {
         ...normalizedOpts,
         sessionKey: buildAgentMainSessionKey({
@@ -427,8 +391,6 @@ async function normalizeSessionKeyOptsForDispatch(
       ? resolvePersistedSessionStoreOwnerForKey(cfg, rawSessionKey)
       : undefined;
   if (persistedBareOwner?.kind === "configured" || isUnscopedSessionKeySentinel(rawSessionKey)) {
-    // Fixed-store rows and sentinels keep their logical key. Request-time resolution validates
-    // the selected owner separately without changing storage or placement identity.
     return normalizedOpts;
   }
   const sessionKey = scopeLegacySessionKeyToAgent({
@@ -449,18 +411,6 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
-function readAcceptedRunContext(payload: unknown) {
-  const accepted = asOptionalRecord(payload);
-  if (accepted?.status !== "accepted") {
-    return undefined;
-  }
-  return {
-    runId: normalizeOptionalString(accepted.runId),
-    sessionKey: normalizeOptionalString(accepted.sessionKey),
-    agentId: normalizeOptionalString(accepted.agentId),
-  };
-}
-
 function isConfirmedChatAbortResponseForRun(value: unknown, runId: string): boolean {
   const response = asOptionalRecord(value);
   if (response?.aborted !== true) {
@@ -472,7 +422,7 @@ function isConfirmedChatAbortResponseForRun(value: unknown, runId: string): bool
   return Array.isArray(response.runIds) && response.runIds.includes(runId);
 }
 
-function exitForReceivedSignal(signal: AgentCliSignal | undefined, runtime: RuntimeEnv): boolean {
+function exitForReceivedSignal(signal: ProcessSignal | undefined, runtime: RuntimeEnv): boolean {
   if (!signal) {
     return false;
   }
@@ -482,35 +432,30 @@ function exitForReceivedSignal(signal: AgentCliSignal | undefined, runtime: Runt
 
 function returnAfterSignalExit<T>(
   value: T,
-  signal: AgentCliSignal | undefined,
+  signal: ProcessSignal | undefined,
   runtime: RuntimeEnv,
 ): T | undefined {
   return exitForReceivedSignal(signal, runtime) ? undefined : value;
 }
 
-function markAgentRunExitCode(status: unknown): void {
-  if (status === undefined || status === null || status === "") {
-    return;
-  }
-  // Unknown reported statuses fail closed; let Node drain stdout before exiting.
-  process.exitCode = status === "ok" || status === "completed" ? 0 : 1;
-}
-
-function formatInFlightGatewayAgentMessage(response: GatewayAgentResponse): string {
-  return response.runId
-    ? `Agent run ${response.runId} is already in flight; not starting a duplicate run.`
-    : "Agent run is already in flight; not starting a duplicate run.";
-}
+type AgentRunContext = {
+  requestSent?: boolean;
+  accepted?: ReturnType<typeof readAcceptedRunContext>;
+  config?: OpenClawConfig;
+  resendUntil?: number;
+};
 
 async function agentViaGatewayCommand(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
-  runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> },
+  runContext: AgentRunContext,
 ) {
   const body = opts.message;
   const explicitSessionKey = opts.sessionKey?.trim();
-  let cfg: OpenClawConfig = opts.gatewayDispatchConfig ?? readGatewayDispatchConfig();
+  let cfg: OpenClawConfig =
+    runContext.config ?? opts.gatewayDispatchConfig ?? readGatewayDispatchConfig();
+  runContext.config = cfg;
   const remoteGateway = usesRemoteGateway(cfg);
   const remoteRosterIsSole =
     opts.remoteGatewayRoster?.ownership === "sole" ||
@@ -538,8 +483,6 @@ async function agentViaGatewayCommand(
     );
   }
 
-  // Scoped gateway turns need core agent/session/gateway fields only. The
-  // running gateway owns plugin validation and plugin metadata freshness.
   const agentIdRaw = opts.agent?.trim();
   const agentId = agentIdRaw ? normalizeAgentId(agentIdRaw) : undefined;
   if (agentId) {
@@ -551,7 +494,7 @@ async function agentViaGatewayCommand(
       );
     }
   }
-  const timeoutSeconds = parseTimeoutSeconds({ cfg, timeout: opts.timeout });
+  const timeoutSeconds = parseTimeoutSeconds(opts.timeout);
   const channel = normalizeMessageChannel(opts.channel);
   const deferExplicitRecipientSession = Boolean(
     !explicitSessionKey &&
@@ -562,7 +505,6 @@ async function agentViaGatewayCommand(
     opts.to?.trim() &&
     classifySessionKeyShape(opts.to) !== "agent",
   );
-  // The Gateway owns session metadata even when it shares this CLI's filesystem.
   const deferSessionId = Boolean(opts.sessionId?.trim() && !explicitSessionKey);
   const deferRemoteBareSessionKey = Boolean(
     remoteGateway && explicitSessionKey && classifySessionKeyShape(explicitSessionKey) !== "agent",
@@ -606,7 +548,10 @@ async function agentViaGatewayCommand(
   const idempotencyKey = normalizeOptionalString(opts.runId) || randomIdempotencyKey();
   const modelOverride = normalizeOptionalString(opts.model);
   const needsAdminGatewayIdentity = Boolean(modelOverride) || isSessionResetCommand(body);
-  const gatewayIdentity = resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway);
+  const gatewayOptions = {
+    ...resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway),
+    ...cliGatewayTraceOptions(),
+  };
 
   let activeConnectionAbortAttempted = false;
   let activeConnectionAbortSucceeded = false;
@@ -619,10 +564,18 @@ async function agentViaGatewayCommand(
     const abortSessionKeyForRun = runContext.accepted?.sessionKey ?? abortSessionKey;
     const abortAgentId = runContext.accepted?.agentId;
     const abortSignal = signalBridge.getReceivedSignal();
+    if (!abortSessionKeyForRun) {
+      if (shouldLogFailure) {
+        runtime.error?.(
+          `Interrupted by ${abortSignal}; the Gateway has not confirmed run ${abortRunId}, so it may still be running.`,
+        );
+      }
+      return false;
+    }
     for (const [attempt, retryDelayMs] of [...GATEWAY_ABORT_RETRY_DELAYS_MS, 0].entries()) {
       const isFinalAttempt = attempt === GATEWAY_ABORT_RETRY_DELAYS_MS.length;
       const logFailure = shouldLogFailure && isFinalAttempt;
-      if (abortSignal && abortRunId && abortSessionKeyForRun) {
+      if (abortSignal && abortRunId) {
         try {
           const abortResponse = await request(
             "chat.abort",
@@ -642,6 +595,13 @@ async function agentViaGatewayCommand(
             );
           }
         } catch (err) {
+          const unreachable = shouldLogFailure && isGatewayRpcUnavailableError(err);
+          if (unreachable) {
+            runtime.error?.(
+              `Interrupted by ${abortSignal}; the Gateway is not reachable, so run ${abortRunId} may still be running.`,
+            );
+            return false;
+          }
           if (logFailure) {
             runtime.error?.(
               `Interrupted by ${abortSignal}; failed to abort Gateway run ${abortRunId}: ${String(
@@ -658,6 +618,31 @@ async function agentViaGatewayCommand(
     }
     return false;
   };
+  const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
+  let followedResponse: GatewayAgentResponse | undefined;
+  const deliveryChannel = normalizeOptionalString(opts.replyChannel) ?? channel;
+  let turnWasRunning = false;
+  const accepted = runContext.requestSent ? runContext.accepted : undefined;
+  const turnParams = {
+    message: body,
+    agentId: accepted?.agentId ?? agentId,
+    model: modelOverride,
+    to: opts.to,
+    replyTo: opts.replyTo,
+    sessionId: opts.sessionId,
+    sessionKey: accepted?.sessionKey ?? sessionKey,
+    createSessionIfMissing: runContext.requestSent ? false : deferSessionId || undefined,
+    thinking: opts.thinking,
+    deliver: Boolean(opts.deliver),
+    channel,
+    replyChannel: opts.replyChannel,
+    replyAccountId: opts.replyAccount,
+    bestEffortDeliver: opts.bestEffortDeliver,
+    timeout: timeoutSeconds,
+    lane: opts.lane,
+    extraSystemPrompt: opts.extraSystemPrompt,
+    idempotencyKey,
+  };
   const dispatchGatewayAgentCall = async (activeCfg: OpenClawConfig) =>
     await withProgress(
       {
@@ -665,47 +650,68 @@ async function agentViaGatewayCommand(
         indeterminate: true,
         enabled: opts.json !== true,
       },
-      async () =>
+      async (progress) =>
         await callGateway({
           method: "agent",
+          caps: [GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT],
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
-          requiredCapabilities: deferSessionId
-            ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE]
-            : undefined,
-          params: {
-            message: body,
-            agentId,
-            model: modelOverride,
-            to: opts.to,
-            replyTo: opts.replyTo,
-            sessionId: opts.sessionId,
-            sessionKey,
-            createSessionIfMissing: deferSessionId || undefined,
-            thinking: opts.thinking,
-            deliver: Boolean(opts.deliver),
-            channel,
-            replyChannel: opts.replyChannel,
-            replyAccountId: opts.replyAccount,
-            bestEffortDeliver: opts.bestEffortDeliver,
-            timeout: timeoutSeconds,
-            lane: opts.lane,
-            extraSystemPrompt: opts.extraSystemPrompt,
-            idempotencyKey,
-          },
+          requiredCapabilities: [
+            ...(deferSessionId ? [GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE] : []),
+            ...(runContext.requestSent ? [GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY] : []),
+          ],
+          params: turnParams,
           expectFinal: true,
-          // The Gateway owns per-attempt deadlines and bounded cleanup across fallbacks.
-          // Keep connection startup bounded, then wait for its final outcome or cancellation.
           timeoutMs: null,
+          startupDeadlineMs: runContext.resendUntil,
           config: activeCfg,
           signal: signalBridge.signal,
           onAccepted: (payload) => {
             runContext.accepted = readAcceptedRunContext(payload);
+            turnWasRunning = true;
           },
           onSignalAbort: async (request) => {
+            if (follower.following) {
+              return;
+            }
             activeConnectionAbortAttempted = true;
             activeConnectionAbortSucceeded = await abortGatewayRun(request, false);
           },
-          ...gatewayIdentity,
+          onEvent: (event) => follower.onEvent(event, runContext.accepted?.runId),
+          onResponse: async (request, connection, result) => {
+            // SAFETY: the same final `agent` response this call returns as `response` below.
+            let turn = result as GatewayAgentResponse;
+            turnWasRunning ||= turn.status === "in_flight";
+            for (let asks = 0; turn.status === "in_flight"; asks += 1) {
+              if (isSessionResetCommand(body)) {
+                break;
+              }
+              if (!runContext.accepted?.sessionKey) {
+                runContext.accepted = readAcceptedRunContext(turn);
+              }
+              const sessionResolved = Boolean(runContext.accepted?.sessionKey);
+              if (asks > 0 || !sessionResolved) {
+                await sleep(1_000, connection);
+              }
+              if (sessionResolved) {
+                const params = { runId: turn.runId ?? idempotencyKey };
+                await request("agent.wait", params, { timeoutMs: null });
+              }
+              turn = await request("agent", turnParams, { expectFinal: true, timeoutMs: null });
+            }
+            followedResponse = turn;
+            await follower.follow({
+              turn: turn.result ?? {},
+              envelope: formatGatewayAgentJsonEnvelope(turn),
+              gatewayRunId: turn.runId,
+              sessionKey: runContext.accepted?.sessionKey,
+              connection,
+              readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
+              printTurnReply: async () =>
+                await printGatewayAgentReply(turn, { channel: deliveryChannel }, runtime),
+              progress,
+            });
+          },
+          ...gatewayOptions,
         }),
     );
 
@@ -714,20 +720,26 @@ async function agentViaGatewayCommand(
   for (;;) {
     try {
       response = await dispatchGatewayAgentCall(cfg);
+      response = followedResponse ?? response;
       break;
     } catch (err) {
+      if (follower.following) {
+        response = followedResponse;
+        break;
+      }
       if (
         !runContext.accepted &&
         shouldRetryGatewayDispatchWithShellEnvFallback(err) &&
         consumeShellEnvFallbackRetry()
       ) {
         cfg = await readGatewayDispatchConfigWithShellEnvFallback();
+        runContext.config = cfg;
         continue;
       }
       if (
         isAbortError(err) &&
         !activeConnectionAbortSucceeded &&
-        (runContext.accepted || activeConnectionAbortAttempted)
+        (runContext.requestSent || runContext.accepted || activeConnectionAbortAttempted)
       ) {
         await abortGatewayRun((method, params, requestOpts) =>
           callGateway({
@@ -737,7 +749,7 @@ async function agentViaGatewayCommand(
             timeoutMs: requestOpts?.timeoutMs,
             expectFinal: requestOpts?.expectFinal,
             config: cfg,
-            ...gatewayIdentity,
+            ...gatewayOptions,
           }),
         );
       }
@@ -752,7 +764,6 @@ async function agentViaGatewayCommand(
         response = { ...payload, status: "cancelled" };
         break;
       }
-      // Only Gateway responses establish provenance; the idempotency fallback is cancellation-only.
       recordCliGatewayRunFailure(
         err,
         normalizeOptionalString(payload?.runId) ?? runContext.accepted?.runId,
@@ -763,54 +774,32 @@ async function agentViaGatewayCommand(
   if (!response) {
     throw new Error("gateway agent call did not return a response");
   }
+  if (!follower.following && response.status === "timeout" && response.stopReason === "restart") {
+    const restarted = new GatewayTurnRestartedError(turnWasRunning);
+    recordCliGatewayRunFailure(restarted, response.runId);
+    throw restarted;
+  }
   markAgentRunExitCode(response.status);
-
-  if (opts.json) {
-    const deliveryStatus = response.result?.deliveryStatus;
-    writeRuntimeJson(
-      runtime,
-      deliveryStatus === undefined ? response : { ...response, deliveryStatus },
-    );
-    return response;
-  }
-
-  const payloads = response.result?.payloads ?? [];
-  if (response.result?.meta?.requestShaping?.thinkingClamp) {
-    runtime.log(response.result.meta.requestShaping.thinkingClamp);
-  }
-
-  if (response.reason === "input_withdrawn_before_turn") {
-    runtime.error?.(response.summary);
-    return response;
-  }
-
-  if (response.status === "in_flight") {
-    runtime.error?.(formatInFlightGatewayAgentMessage(response));
-    return response;
-  }
-
-  if (payloads.length === 0) {
-    if (response?.status !== "ok") {
-      runtime.log(response?.summary ? response.summary : "No reply from agent.");
+  if (follower.following) {
+    const payloads = follower.finish(runContext.accepted?.sessionKey);
+    if (payloads?.length) {
+      await printAgentReplyPayloads(payloads, runtime);
     }
-    return response;
+  } else {
+    await printGatewayAgentReply(response, { json: opts.json, channel: deliveryChannel }, runtime);
   }
-
-  for (const payload of payloads) {
-    const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
-    const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
-    const parts = resolveSendableOutboundReplyParts({
-      text: payload.text,
-      mediaUrls: payload.mediaUrls,
-      mediaUrl: typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined,
-    });
-    const out = formatOutboundPayloadLog(parts).trimEnd();
-    if (out) {
-      runtime.log(out);
-    }
-  }
-
   return response;
+}
+
+function reportUncertainTurn(runtime: RuntimeEnv, err: unknown) {
+  const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
+  const failureHint = timedOut ? "timed out" : "connection closed";
+  const acceptedRun = readCliGatewayRunFailure(err);
+  const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
+  runtime.error?.(
+    `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
+      "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.",
+  );
 }
 
 async function agentViaGatewayCommandWithTransientRetries(
@@ -818,38 +807,94 @@ async function agentViaGatewayCommandWithTransientRetries(
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
-  // Retries reuse one idempotency key, so retain acceptance across connection attempts.
-  const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
-  for (const [attempt, retryDelayMs] of [
-    ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
-    0,
-  ].entries()) {
+  const runContext: AgentRunContext = {};
+  let nextNoticeAt = 0;
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
     } catch (err) {
       if (isAbortError(err)) {
         throw err;
       }
-      const isFinalAttempt = attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
-      if (isFinalAttempt || !isTransientGatewayAgentConnectClose(err)) {
+      const dispatched = isGatewayTransportError(err) && err.requestDispatched === true;
+      const restarted = err instanceof GatewayTurnRestartedError;
+      runContext.requestSent ||= Boolean(runContext.accepted) || dispatched || restarted;
+      const connectionLost =
+        isGatewayRpcUnavailableError(err) || isTransientGatewayAgentConnectClose(err);
+      if (
+        (runContext.accepted &&
+          dispatched &&
+          connectionLost &&
+          isGatewayTransportError(err) &&
+          err.code) ||
+        (restarted && (err.turnWasRunning || !runContext.resendUntil))
+      ) {
+        runContext.resendUntil =
+          Date.now() +
+          resolveAgentTimeoutMs({
+            cfg: runContext.config,
+            overrideSeconds: parseTimeoutSeconds(opts.timeout) ?? GATEWAY_RETURN_WAIT_SECONDS,
+          });
+        nextNoticeAt = 0;
+      }
+      const resendWaitMs = (runContext.resendUntil ?? 0) - Date.now();
+      const unavailableRetry =
+        resendWaitMs > 0 ||
+        (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !runContext.requestSent);
+      const failure =
+        !runContext.resendUntil && isTransientGatewayAgentConnectClose(err)
+          ? "Gateway agent connection closed during handshake"
+          : unavailableRetry && isRefusedGatewayAgentConnect(err)
+            ? "Gateway refused the connection"
+            : restarted || (unavailableRetry && isRestartingGatewayAgentUpgrade(err))
+              ? "Gateway is restarting"
+              : resendWaitMs > 0 && connectionLost
+                ? "Lost the connection to the Gateway"
+                : undefined;
+      const retriesLeft = runContext.resendUntil
+        ? resendWaitMs > 0
+        : !runContext.requestSent && attempt < GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
+      if (!retriesLeft || !failure) {
+        const unavailable =
+          isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
+        if (
+          restarted ||
+          ((isGatewayTransportError(err) || unavailable) &&
+            (runContext.requestSent || !unavailable)) ||
+          (runContext.requestSent && err instanceof GatewayFeatureUnsupportedError)
+        ) {
+          reportUncertainTurn(runtime, err);
+        }
         throw err;
       }
-      runtime.error?.(
-        `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
-      );
-      await sleep(retryDelayMs, signalBridge.signal);
+      const delayMs = GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[attempt] ?? 15_000;
+      const retryDelayMs = runContext.resendUntil ? Math.min(delayMs, resendWaitMs) : delayMs;
+      if (!runContext.resendUntil) {
+        runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
+      } else if (Date.now() >= nextNoticeAt) {
+        runtime.error?.(
+          `${failure}; waiting up to ${Math.ceil(resendWaitMs / 1_000)}s for it to come back to get the reply.`,
+        );
+        nextNoticeAt = Date.now() + GATEWAY_RETURN_NOTICE_MS;
+      }
+      await sleep(retryDelayMs, signalBridge.signal).catch((cause: unknown) => {
+        if (!runContext.requestSent) {
+          throw cause;
+        }
+      });
+      if (
+        runContext.resendUntil &&
+        Date.now() >= runContext.resendUntil &&
+        !signalBridge.signal.aborted
+      ) {
+        reportUncertainTurn(runtime, err);
+        throw err;
+      }
     }
   }
-  throw new Error("Gateway agent retry loop exhausted unexpectedly.");
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
-  if (opts.local !== true) {
-    // Check the operator entry before model overrides select a backend identity
-    // or target resolution reads another session. Embedded one-shot runs are separate.
-    assertGatewayCliMessageContext("agent");
-  }
-  // A present blank selector must not become an omitted target during normalization.
   for (const [flag, value] of [
     ["--agent", opts.agent],
     ["--session-id", opts.sessionId],
@@ -859,6 +904,11 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     if (value !== undefined && !value.trim()) {
       throwExpectedCliError(`${flag} must not be blank`);
     }
+  }
+  if (opts.agent !== undefined && !normalizeAgentIdSelectorStrict(opts.agent).ok) {
+    throwExpectedCliError(
+      `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+    );
   }
   if (opts.json === true) {
     routeLogsToStderr();
@@ -877,10 +927,6 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       `Missing message. Use ${formatCliCommand('openclaw agent --message "..." --agent <id>')} or ${formatCliCommand("openclaw agent --message-file <path> --agent <id>")}.`,
     );
   }
-  // `/compact` cannot run as a plain CLI agent turn: the slash-command handler
-  // rejects CLI-originated senders, so the message would fall through to a
-  // normal turn and exit 0 without compacting anything (issue #90640 Gap B).
-  // Fail loudly and point at the first-class command instead of no-opping.
   if (isCompactControlCommand(message)) {
     throwExpectedCliError(
       "Slash commands cannot be executed via --message from the CLI. Use: openclaw sessions compact <key>",
@@ -894,6 +940,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   const signalBridge = createProcessSignalBridge();
   try {
     if (dispatchOpts.local === true) {
+      parseTimeoutSeconds(dispatchOpts.timeout);
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       const result = await runWithLocalStateOwner({
         method: "agent --local",
@@ -901,8 +948,9 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
         target: "agent state",
         onForeignOwner: "refuse",
         onlineAlternative: "Omit --local to run it through the Gateway.",
+        signal: signalBridge.signal,
         runLocal: () =>
-          runEmbeddedAgentCommand(
+          runLocalAgentCliTurn(
             {
               ...gatewayDispatchOpts,
               agentId:
@@ -916,40 +964,15 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
             runtime,
           ),
       });
-      markAgentRunExitCode(readAgentRunTerminalOutcome(result));
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     }
 
-    try {
-      const result = await agentViaGatewayCommandWithTransientRetries(
-        gatewayDispatchOpts,
-        runtime,
-        signalBridge,
-      );
-      return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
-    } catch (err) {
-      if (!isAbortError(err) && isGatewayTransportError(err)) {
-        // callGateway's wrapper timer gives this CLI path typed transport errors.
-        // Legacy request-timeout strings belong to lower-level and in-process callers.
-        const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
-        // Transport loss is ambiguous: the Gateway may have accepted and may still
-        // finish this turn. Recommending a blind retry or --local here could
-        // double-execute the message, so point at verification first.
-        const acceptedRun = readCliGatewayRunFailure(err);
-        const acceptedNote = acceptedRun
-          ? ` (accepted run ${acceptedRun.runId}` +
-            (failureHint === "timed out"
-              ? "; use --timeout <seconds> to extend the CLI wait"
-              : "") +
-            ")"
-          : "";
-        const diagnosticMessage =
-          `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
-          "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.";
-        runtime.error?.(diagnosticMessage);
-      }
-      throw err;
-    }
+    const result = await agentViaGatewayCommandWithTransientRetries(
+      gatewayDispatchOpts,
+      runtime,
+      signalBridge,
+    );
+    return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
   } catch (err) {
     if (isAbortError(err) && exitForReceivedSignal(signalBridge.getReceivedSignal(), runtime)) {
       return undefined;
@@ -959,4 +982,3 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     signalBridge.dispose();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

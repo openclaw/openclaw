@@ -1,9 +1,8 @@
-// Runtime controls shared by Node test owners, without application transforms.
 import "../helpers/postgres-pool-roots.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ViteUserConfig } from "vitest/config";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../../scripts/lib/local-check-runtime.mts";
 import {
   isCiLikeEnv,
   resolveLocalVitestScheduling,
@@ -19,6 +18,7 @@ import { shouldPrintVitestThrottle } from "./vitest.system-load.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest.timeouts.ts";
 
 if (process.versions.bun) {
+  await import("./vitest.bun-umask.ts");
   await import("./vitest.sqlite-preload.mts");
 }
 
@@ -47,8 +47,6 @@ export function resolveSharedVitestWorkerConfig(params: {
   const env = params.env ?? process.env;
   const local = params.localScheduling ?? localScheduling;
   const windows = params.isWindows ?? isWindows;
-  // Windows concurrent thread spawns can inherit one another's temporary pipe
-  // handles. Separate processes keep those writers out of unrelated child trees.
   const pool = windows ? "forks" : "threads";
   if (hasWorkerOverride(env)) {
     return {
@@ -99,7 +97,6 @@ export const nodeVitestConfig = {
         order: "pre" as const,
         handler: (config: ViteUserConfig) => ({
           test: {
-            // Generated projects may copy plugins without the shared test block.
             environment: config.test?.environment ?? "node",
             globalSetup: [resolveRepoRootPath("test/vitest/vitest.node-policy.global-setup.ts")],
           },
@@ -112,26 +109,20 @@ export const nodeVitestConfig = {
   test: {
     dir: repoRoot,
     root: repoRoot,
-    // Solid defaults unspecified test environments to jsdom; preserve Node's default.
     environment: "node",
-    // Emit completed cases even under agent detection so healthy runs feed the output watchdog.
+    tags: [{ name: "postgres-backup", description: "Backup tests requiring a PostgreSQL backend" }],
     reporters: ["verbose", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])],
     testTimeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
-    // Preserve calls recorded during shared setup and beforeAll hooks.
     clearMocks: false,
-    // 180s on every platform: GitHub-hosted 4-core fallback runners (Blacksmith
-    // outage breaker) push e2e beforeAll hooks past 120s; Windows always needed it.
     hookTimeout: 180_000,
     unstubEnvs: true,
     unstubGlobals: true,
     isolate: false,
     pool: workerConfig.pool,
-    // Native imports keep the invocation owner's isolated source-cache policy.
     execArgv: [
       ...(process.versions.bun
         ? resolveTestBunSourceArgs(repoRoot)
         : ["--import", resolveTsxImport(repoRoot)]),
-      // Bun's Windows preload resolver requires a filesystem path instead of a file URL.
       process.versions.bun
         ? `--preload=${fileURLToPath(new URL("./vitest.jsdom-preload.mts", import.meta.url))}`
         : `--import=${new URL("./vitest.jsdom-preload.mts", import.meta.url).href}`,
@@ -143,8 +134,6 @@ export const nodeVitestConfig = {
     },
     server: {
       deps: {
-        // Vite versions unoptimized imports; native transitive imports do not.
-        // Keep editor classes and parser properties in one module graph.
         inline: [/@(?:codemirror|lezer)\//u],
         external: dependencyExternalPatterns,
       },

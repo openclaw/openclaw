@@ -79,7 +79,7 @@ async function captureBackup(state: OpenClawTestState) {
   });
   const entries = await listArchiveEntries(result.archivePath);
   const databaseEntry = archiveEntry(entries, "/state/state/openclaw.sqlite");
-  await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+  await tar.x({ file: result.archivePath, cwd: extractDir });
   return { result, entries, extractDir, databasePath: path.join(extractDir, databaseEntry) };
 }
 

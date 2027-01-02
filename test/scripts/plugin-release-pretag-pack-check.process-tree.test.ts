@@ -29,7 +29,6 @@ import { captureOutput } from "./managed-child-process.test-support.js";
 import { toolingTsEntrypoints } from "./tooling-ts-runtime.test-support.js";
 
 const fixtureLifetime = createFixtureLifetime();
-// Join timed-out bodies before releasing their inputs.
 afterEach(() => fixtureLifetime.cleanup());
 const posixIt = process.platform === "win32" ? it.skip : it;
 let receipts: FixtureReceiptChannel;
@@ -48,7 +47,6 @@ function isProcessAlive(pid: number): boolean {
       return true;
     }
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // kill(pid, 0) also succeeds for a terminated process awaiting reaping.
     return stat.charAt(stat.lastIndexOf(")") + 2) !== "Z";
   } catch {
     return false;
@@ -61,9 +59,7 @@ function killProcessIfAlive(pid: number): void {
   }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
-    // The managed runner may have reaped the fixture between the liveness check and signal.
-  }
+  } catch {}
 }
 
 const readPid = (file: string): number =>
@@ -81,7 +77,6 @@ function createProofRepo(leaderExits = false) {
     writeFileSync(join(scriptsDir, name), source);
   const pids = () => [readPid(directPidFile), readPid(descendantPidFile)];
 
-  // The production caller resolves the tsx loader from its cwd before launching this fixture.
   const nodeModulesDir = join(repoDir, "node_modules");
   mkdirSync(nodeModulesDir);
   symlinkSync(realpathSync(resolve("node_modules/tsx")), join(nodeModulesDir, "tsx"), "dir");
@@ -108,7 +103,6 @@ ${leaderExits ? "" : "setInterval(() => {}, 1000);"}
     stallSource,
     pids,
     async ready(operation: PromiseLike<unknown>) {
-      // PID records precede the receipt; settlement can overtake its delivery.
       const requireRecorded = (error: unknown) => {
         if (!pids().every((pid) => pid > 1)) {
           throw error;

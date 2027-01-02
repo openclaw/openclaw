@@ -112,7 +112,6 @@ function assertMount(root: string) {
 export function proofStorageEnvironment(rootValue = process.env.MANTIS_PODMAN_ROOT ?? "") {
   const manifest = load(rootValue),
     mount = assertMount(manifest.root);
-  // Podman 4.9 ignores rootless storage paths when this override is set.
   if (process.env.CONTAINERS_STORAGE_CONF !== undefined) {
     throw new Error("Unset CONTAINERS_STORAGE_CONF to use bounded rootless storage");
   }
@@ -141,7 +140,6 @@ export function proofStorageEnvironment(rootValue = process.env.MANTIS_PODMAN_RO
   return {
     XDG_CONFIG_HOME: configHome,
     CONTAINERS_CONF: containers,
-    // Podman loads this last, so inherited overrides must use the same owned config.
     CONTAINERS_CONF_OVERRIDE: containers,
     XDG_RUNTIME_DIR: runtime,
     DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus`,
@@ -162,7 +160,6 @@ export function assertPodmanProofStorage() {
   if (
     info.host?.security?.rootless !== true ||
     info.host?.logDriver !== "k8s-file" ||
-    // Older Podman omits this field; the verified configuration still pins slirp4netns.
     (info.host?.rootlessNetworkCmd !== undefined &&
       info.host.rootlessNetworkCmd !== "slirp4netns") ||
     info.store?.graphRoot !== `${mount}/graphroot` ||
@@ -179,7 +176,6 @@ function setup() {
     throw new Error("Proof requires a non-root Linux runner");
   }
   command("slirp4netns", ["--version"]);
-  // Podman limits runroot to 50 characters; hosted RUNNER_TEMP prefixes exceed that.
   const parent = realpathSync("/tmp");
   const root = mkdtempSync(path.join(parent, "mantis-podman-"));
   chmodSync(root, 0o700);
@@ -195,7 +191,6 @@ function setup() {
     }),
     { mode: 0o600 },
   );
-  // Publish cleanup identity before privileged setup; a later failure remains recoverable.
   appendFileSync(process.env.GITHUB_ENV!, `MANTIS_PODMAN_ROOT=${root}\n`);
   const image = path.join(root, "storage.img"),
     mount = path.join(root, "volume");
@@ -276,7 +271,6 @@ function cleanupProofStorage() {
       throw new Error("Proof containers remain; storage retained for recovery");
     }
   }
-  // No lazy/forced unmount: live holders leave a visible inconclusive cleanup failure.
   command("sudo", ["umount", path.join(root, "volume")]);
   if (
     command("findmnt", ["--json", "--target", root, "--output", "TARGET"]).includes(

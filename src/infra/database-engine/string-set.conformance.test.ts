@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readSqliteSessionGenerationWindows } from "../../config/sessions/session-accessor.sqlite-generation-copy.js";
-import { readTranscriptAppendIdentities } from "../../config/sessions/session-accessor.sqlite-transcript-identity.js";
+import { readTranscriptAppendIdentities } from "../../config/sessions/session-accessor.sqlite-transcript-metadata-read.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely, sqliteStringSet } from "../kysely-sync.js";

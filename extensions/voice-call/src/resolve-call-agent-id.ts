@@ -4,7 +4,6 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { VoiceCallConfig } from "./config.js";
 import type { CallRecord } from "./types.js";
 
-/** Setup and startup must resolve the same owner before provisioning telephony. */
 export function resolveVoiceCallAgentId(
   config: Pick<VoiceCallConfig, "agentId">,
   coreConfig: OpenClawConfig,

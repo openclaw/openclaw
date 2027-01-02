@@ -1,71 +1,61 @@
-// Plugin catalog search tests cover family queries, score merging, and bounded results.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { ClawHubRequestError, fetchClawHubJson } from "../infra/clawhub-client.js";
+import { searchInstallablePluginPackages } from "./catalog-search.js";
 
-const mocks = vi.hoisted(() => ({
-  searchClawHubPackages: vi.fn(),
+vi.mock(import("../infra/clawhub-client.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  fetchClawHubJson: vi.fn(),
 }));
 
-vi.mock("../infra/clawhub-packages.js", () => ({
-  searchClawHubPackages: mocks.searchClawHubPackages,
-}));
-
-const { searchInstallablePluginPackages } = await import("./catalog-search.js");
-
-function searchResult(name: string, family: "code-plugin" | "bundle-plugin", score: number) {
-  return {
-    score,
-    package: {
-      name,
-      displayName: name,
-      family,
-      channel: "community" as const,
-      isOfficial: false,
-      createdAt: 1,
-      updatedAt: 1,
-    },
-  };
-}
-
-describe("plugin catalog search", () => {
-  beforeEach(() => {
-    mocks.searchClawHubPackages.mockReset();
+it("keeps ClawHub's mixed-family ranking and the best copy of duplicate names", async () => {
+  const results = [
+    { score: 4, package: { name: "shared", family: "code-plugin" } },
+    { score: 6, package: { name: "bundle", family: "bundle-plugin" } },
+    { score: 9, package: { name: "shared", family: "bundle-plugin" } },
+    { score: 12, package: { name: "code", family: "code-plugin" } },
+  ];
+  vi.mocked(fetchClawHubJson).mockResolvedValue({ results });
+  const signal = new AbortController().signal;
+  await expect(
+    searchInstallablePluginPackages({ query: "calendar", limit: 3, signal }),
+  ).resolves.toEqual(results.slice(1));
+  expect(fetchClawHubJson).toHaveBeenCalledWith({
+    path: "/api/v1/plugins/search",
+    search: { q: "calendar", limit: "3" },
+    signal,
   });
+});
 
-  it("queries both installable families and merges duplicate packages by best score", async () => {
-    mocks.searchClawHubPackages
-      .mockResolvedValueOnce([
-        searchResult("shared", "code-plugin", 4),
-        searchResult("code-only", "code-plugin", 8),
-      ])
-      .mockResolvedValueOnce([
-        searchResult("shared", "bundle-plugin", 9),
-        searchResult("bundle-only", "bundle-plugin", 6),
-      ]);
-
-    const request = { query: "calendar", limit: 2, signal: new AbortController().signal };
-    const results = await searchInstallablePluginPackages(request);
-
-    expect(mocks.searchClawHubPackages.mock.calls).toEqual(
-      ["code-plugin", "bundle-plugin"].map((family) => [{ ...request, family }]),
+it("falls back on a missing plugin route to the best-scored legacy package matches", async () => {
+  const code = { score: 8, package: { name: "code", family: "code-plugin" } };
+  const bundle = { score: 9, package: { name: "shared", family: "bundle-plugin" } };
+  vi.mocked(fetchClawHubJson)
+    .mockRejectedValueOnce(
+      new ClawHubRequestError({ path: "/api/v1/plugins/search", status: 404, body: "Not Found" }),
+    )
+    .mockResolvedValueOnce({
+      results: [{ score: 1, package: { name: "shared", family: "code-plugin" } }, code],
+    })
+    .mockResolvedValueOnce({ results: [bundle] });
+  const signal = new AbortController().signal;
+  await expect(
+    searchInstallablePluginPackages({ query: "calendar", limit: 2, signal }),
+  ).resolves.toEqual([bundle, code]);
+  for (const family of ["code-plugin", "bundle-plugin"]) {
+    expect(fetchClawHubJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/packages/search",
+        search: expect.objectContaining({ q: "calendar", limit: "2", family }),
+        signal,
+      }),
     );
-    expect(
-      mocks.searchClawHubPackages.mock.calls.every(([params]) => params.signal === request.signal),
-    ).toBe(true);
-    expect(results.map((entry) => [entry.package.name, entry.score])).toEqual([
-      ["shared", 9],
-      ["code-only", 8],
-    ]);
-    expect(results[0]?.package.family).toBe("bundle-plugin");
-  });
+  }
+});
 
-  it("uses the default limit for invalid programmatic values", async () => {
-    mocks.searchClawHubPackages.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-
-    await searchInstallablePluginPackages({ query: "calendar", limit: Number.NaN });
-
-    const normalized = { query: "calendar", limit: 20, signal: undefined };
-    expect(mocks.searchClawHubPackages.mock.calls).toEqual(
-      ["code-plugin", "bundle-plugin"].map((family) => [{ ...normalized, family }]),
-    );
-  });
+it("uses the default limit for invalid programmatic values", async () => {
+  vi.mocked(fetchClawHubJson).mockResolvedValue({ results: [] });
+  await searchInstallablePluginPackages({ query: "calendar", limit: Number.NaN });
+  expect(fetchClawHubJson).toHaveBeenLastCalledWith(
+    expect.objectContaining({ search: { q: "calendar", limit: "20" } }),
+  );
 });

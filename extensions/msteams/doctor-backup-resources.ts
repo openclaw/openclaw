@@ -10,8 +10,6 @@ export function stateFileBackupResources(
   filename: string,
 ): PluginDoctorMigrationBackupResource[] {
   const filePath = path.join(stateDir, filename);
-  // Every collision suffix stays inside this directory; unrelated state and code
-  // links must not become migration data merely because the token shares a parent.
   return [
     { path: filePath, kind: "file" },
     { path: stateFileArchiveDirectory(filePath), kind: "directory" },

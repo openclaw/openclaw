@@ -59,6 +59,71 @@ afterEach(() => {
 });
 
 describe("release evidence API reads", () => {
+  const sha = "a".repeat(40);
+  const path = ".github/workflows/ci.yml";
+  const pinned = ["api", `repos/openclaw/openclaw/contents/${path}?ref=${sha}`];
+  const workflowBlob = {
+    type: "file",
+    encoding: "base64",
+    path,
+    size: 5,
+    content: "aGVsbG8=",
+    sha: "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0",
+  };
+  function failRead(status: number, headers = "") {
+    transport.read.mockImplementationOnce(() => {
+      const stdout = headers ? `HTTP/2 ${status}\r\n${headers}\r\n\r\n{}` : "";
+      throw Object.assign(new Error(`HTTP ${status}`), { stdout });
+    });
+  }
+
+  it.each([
+    ["", 60_000],
+    ["X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000005", 5000],
+    ["X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1799999999", 1000],
+    ["Retry-After: 2\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000007", 7000],
+  ] as const)("recovers the same workflow after 502 then quota refusal (%s)", (headers, delay) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    failRead(502);
+    failRead(429, headers);
+    transport.read.mockReturnValueOnce("HTTP/2 200 OK\r\n\r\n" + JSON.stringify(workflowBlob));
+    const client = createReleaseEvidenceClient("openclaw/openclaw");
+    expect(client.getWorkflowSource(sha, path)).toBe("hello");
+    expect(wait.mock.calls.map((call) => call[3])).toEqual([2000, delay]);
+    expect(transport.read.mock.calls.map((call) => call[1])).toEqual([
+      pinned,
+      pinned,
+      [...pinned, "--include"],
+    ]);
+  });
+
+  it("rejects a corrupt blob even after quota recovery", () => {
+    vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+    failRead(429, "Retry-After: 1");
+    transport.read.mockReturnValueOnce(
+      "HTTP/2 200 OK\r\n\r\n" + JSON.stringify({ ...workflowBlob, sha }),
+    );
+    const client = createReleaseEvidenceClient("openclaw/openclaw");
+    expect(() => client.getWorkflowSource(sha, path)).toThrow("blob mismatch");
+  });
+
+  it.each([0, 2000])("bounds pinned retries with %i ms oversleep", (oversleep) => {
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const wait = vi.spyOn(Atomics, "wait").mockImplementation((_buffer, _index, _value, delay) => {
+      now += Number(delay) + oversleep;
+      return "timed-out";
+    });
+    failRead(429, "Retry-After: 119");
+    failRead(502);
+    expect(() => runReleaseCiGh(pinned)).toThrow("evidence read budget exhausted");
+    expect(transport.read.mock.calls.map((call) => call[2].timeout)).toEqual(
+      oversleep ? [60_000] : [60_000, 1000],
+    );
+    expect(wait).toHaveBeenCalledOnce();
+  });
+
   it("reads a complete fresh artifact inventory once per authentication", () => {
     let artifacts = Array.from({ length: 101 }, (_, index) => ({ id: index + 1 }));
     transport.read.mockImplementation((_bin: string, args: string[]) => {
@@ -118,7 +183,6 @@ describe("release evidence API reads", () => {
 
   it.each([
     { mode: "sync", failures: 1, network: false },
-    // Job-listing 5xx responses fall back to smaller pages instead (covered below).
     { mode: "async", failures: 1, network: true },
     { mode: "sync", failures: 4, network: false },
     { mode: "async", failures: 4, network: true },
@@ -195,13 +259,11 @@ describe("release evidence API reads", () => {
           evidenceClient.getRunAttemptJobs(...args),
       },
     );
-    expect(evidence.children).toHaveLength(6);
+    expect(evidence.children).toHaveLength(7);
     const pageSizes = transport.read.mock.calls.map((call) => call[1][1].split("per_page=")[1]);
-    // Parent admission and coverage each read jobs; the six children read once.
-    // Every inventory falls back from 100 (502) to 50 without sleeping.
-    expect(pageSizes.filter((size) => size === "100")).toHaveLength(8);
-    expect(pageSizes.filter((size) => size === "50")).toHaveLength(8);
-    expect(pageSizes).toHaveLength(16);
+    expect(pageSizes.filter((size) => size === "100")).toHaveLength(9);
+    expect(pageSizes.filter((size) => size === "50")).toHaveLength(9);
+    expect(pageSizes).toHaveLength(18);
     expect(transport.sleep).not.toHaveBeenCalled();
   });
 
@@ -230,7 +292,6 @@ describe("release evidence API reads", () => {
       } else {
         await expect(read).rejects.toThrow(result);
       }
-      // 100 and 50 each fail once; 30-job pages stop once 1,000 jobs are held (34 pages).
       expect(transport.read).toHaveBeenCalledTimes(2 + 34);
       expect(transport.sleep).not.toHaveBeenCalled();
     },

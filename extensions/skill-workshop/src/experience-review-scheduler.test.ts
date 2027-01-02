@@ -6,7 +6,6 @@ import {
   type SkillExperienceReviewParams,
 } from "./experience-review-scheduler.js";
 
-// Without register(api) the plugin logger is silent, so scheduler failures stay out of log sinks.
 const workshopPluginConfig = (settings: Record<string, unknown>) => ({
   plugins: { entries: { "skill-workshop": { config: settings } } },
 });
@@ -47,6 +46,7 @@ function turn(
       toolNames: ["read", "skill_workshop"],
       agentId: "main",
       trigger: "user",
+      readOnly: false,
     },
     config: {},
     source,
@@ -62,6 +62,26 @@ async function fireTimers(calls = 1) {
   await setImmediate();
   expect(runReview).toHaveBeenCalledTimes(calls);
 }
+
+it.each([true, false, undefined])(
+  "retains a finished turn's read-only restriction (%s)",
+  async (readOnly) => {
+    turn(10, {
+      ctx: {
+        runId: "restricted-source",
+        sessionKey: source.sessionKey,
+        workspaceDir: "/workspace",
+        modelProviderId: "openai",
+        modelId: "gpt-test",
+        toolNames: ["skill_workshop"],
+        agentId: "main",
+        readOnly,
+      },
+    });
+    await fireTimers();
+    expect(runReview.mock.calls[0]?.[0].readOnly).toBe(readOnly !== false);
+  },
+);
 
 it("backs off all sessions after a TPM rejection without replaying the failed review", async () => {
   runReview.mockRejectedValue(new Error("429 Rate limit reached: tokens per min (TPM)"));

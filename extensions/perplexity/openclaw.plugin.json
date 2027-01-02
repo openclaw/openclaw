@@ -3,6 +3,8 @@
   "categories": [
     "web"
   ],
+  "homepage": "https://www.perplexity.ai/api-platform",
+  "termsOfServiceUrl": "https://www.perplexity.ai/hub/legal/perplexity-api-terms-of-service-search",
   "activation": {
     "onStartup": false
   },
@@ -84,6 +86,9 @@
   "providers": [
     "perplexity-decisions"
   ],
+  "providerNames": {
+    "perplexity-decisions": "Perplexity"
+  },
   "providerAuthChoices": [
     {
       "provider": "perplexity-decisions",

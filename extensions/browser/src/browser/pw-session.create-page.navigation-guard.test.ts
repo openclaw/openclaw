@@ -93,14 +93,15 @@ function installBrowserMocks() {
     detach: sessionDetach,
   });
   const newCDPSession = vi.fn(async () => session);
+  const newPage = vi.fn(async () => {
+    openPages.push(page);
+    return page;
+  });
   const context = {
     browser: () => browser,
     pages: () => openPages,
     on: vi.fn(),
-    newPage: vi.fn(async () => {
-      openPages.push(page);
-      return page;
-    }),
+    newPage,
     newCDPSession,
   } as unknown as import("playwright-core").BrowserContext;
   const page = {
@@ -122,8 +123,10 @@ function installBrowserMocks() {
     close: vi.fn(async () => {}),
   } as unknown as import("playwright-core").Browser;
   connectOverCdpSpy.mockResolvedValue(browser);
-  getChromeWebSocketEndpointSpy.mockResolvedValue(null);
+  getChromeWebSocketEndpointSpy.mockImplementation(async (url) => ({ url }));
   return {
+    browser,
+    newPage,
     pageGoto,
     page,
     pageUrl,
@@ -137,6 +140,7 @@ function installBrowserMocks() {
       targetLookupError = new Error("Target lookup failed");
     },
     disconnect: () => browserEvents.emit("disconnected"),
+    emitPage: (event: string, value: unknown) => pageEvents.emit(event, value),
     mainFrame,
     pushOpenPage: () => openPages.push(page),
   };
@@ -144,10 +148,40 @@ function installBrowserMocks() {
 
 let f: ReturnType<typeof installBrowserMocks>;
 function create(opts: Partial<Parameters<typeof createPageViaPlaywright>[0]> = {}) {
-  return createPageViaPlaywright({ cdpUrl, url: publicUrl, ...opts });
+  return createPageViaPlaywright({ cdpPolicy: {}, cdpUrl, url: publicUrl, ...opts });
 }
+function prepareAudioPageMock() {
+  Object.assign(f.page, {
+    exposeBinding: vi.fn(async () => {}),
+    addInitScript: vi.fn(async () => {}),
+    frames: () => [],
+  });
+}
+
+it("opens an agent-muted headed Chromium page in the background", async () => {
+  prepareAudioPageMock();
+  await create({ url: "about:blank", muted: true });
+  expect(f.newPage.mock.calls).toEqual([[{ background: true }]]);
+});
+
+it.each([
+  { name: "manual panel open", options: { muted: false } },
+  { name: "headless agent open", options: { muted: true, headless: true } },
+  { name: "isolated agent open", options: { muted: true, isolatedContext: true } },
+  { name: "other engine", options: { muted: true, engine: "lightpanda" } },
+] as const)("keeps the existing page creation for $name", async ({ options }) => {
+  prepareAudioPageMock();
+  Object.assign(f.page.context(), {
+    addInitScript: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  });
+  Object.assign(f.browser, { newContext: vi.fn(async () => f.page.context()) });
+  await create({ url: "about:blank", ...options });
+  expect(f.newPage.mock.calls).toEqual([[]]);
+});
+
 function getPage(targetId?: string) {
-  return getPageForTargetId({ cdpUrl, targetId });
+  return getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId });
 }
 function navigate(opts: Partial<Parameters<typeof gotoPageWithNavigationGuard>[0]> = {}) {
   return gotoPageWithNavigationGuard({
@@ -226,7 +260,6 @@ function failRouteSetup(error: Error) {
   vi.spyOn(f.page.context(), "newCDPSession").mockRejectedValueOnce(error);
 }
 async function expectClaimReleased() {
-  // Interception stays with the tab; a released invocation no longer decides its documents.
   const route = await dispatch({ url: privateUrl });
   expect(route.fallback).toHaveBeenCalledOnce();
   expect(f.sessionDetach).not.toHaveBeenCalled();
@@ -342,7 +375,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
       throw new errors.TimeoutError("load event timed out");
     });
     await denied(create({ ssrfPolicy: strictPolicy }));
-    expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+    expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
     expect(f.pageClose).toHaveBeenCalledOnce();
   });
   it("closes a timed-out tab if its caller was cancelled", async () => {
@@ -354,7 +387,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
       throw new errors.TimeoutError("load event timed out");
     });
     await expect(create({ signal: controller.signal })).rejects.toBe(error);
-    expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+    expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
     expect(f.pageClose).toHaveBeenCalledOnce();
   });
   it("closes the created page to interrupt an opening navigation on cancellation", async () => {
@@ -381,7 +414,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
       controller.abort(reason);
       expect(f.pageClose).toHaveBeenCalledOnce();
       expect(await result).toBe(reason);
-      expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+      expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
     } finally {
       navigation.reject(closed);
       await result;
@@ -403,7 +436,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     allocation.resolve(f.page);
     expect(await result).toBe(reason);
     expect(f.pageGoto).not.toHaveBeenCalled();
-    expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+    expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
     expect(f.pageClose).toHaveBeenCalledOnce();
   });
   it("releases cancellation cleanup when a committed timed-out page is handed off", async () => {
@@ -419,7 +452,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     expect(f.pageClose).not.toHaveBeenCalled();
     await owned.close();
     expect(f.pageClose).toHaveBeenCalledOnce();
-    expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+    expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
   });
   it("propagates unsupported redirect protocols as navigation errors", async () => {
     blockedRedirect({ url: "file:///etc/passwd" });
@@ -438,7 +471,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     blockedRedirect();
     try {
       await expect(create()).rejects.toThrow(/getaddrinfo EAI_AGAIN internal-hop/);
-      expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+      expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
       expect(f.pageClose).toHaveBeenCalledTimes(1);
     } finally {
       validation.mockRestore();
@@ -460,7 +493,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     });
     try {
       await expect(create()).rejects.toThrow(/getaddrinfo .*postcheck\.example/);
-      expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+      expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
       expect(f.pageClose).toHaveBeenCalledOnce();
       await create({ url: "about:blank" });
       await expect(getPage("TARGET_1")).resolves.toBeDefined();
@@ -473,7 +506,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     blockedRedirect({ isNavigationRequest: false, resourceType: "document" });
     await denied(create());
     expect(f.pageGoto).toHaveBeenCalledOnce();
-    expect(await listPagesViaPlaywright({ cdpUrl })).toHaveLength(0);
+    expect(await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).toHaveLength(0);
     expect(f.disconnect()).toBe(true);
     await expect(getPage("TARGET_1")).rejects.toThrow(blockedTargetMessage);
     await expect(getPage()).rejects.toThrow(blockedTargetMessage);
@@ -485,7 +518,7 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
   });
   it("falls back to caller targetId quarantine when target lookup fails", async () => {
     const page = await quarantineExistingPage("TARGET_1", "TARGET_1");
-    await forceDisconnectPlaywrightForTarget({ page, cdpUrl });
+    await forceDisconnectPlaywrightForTarget({ cdpPolicy: {}, page, cdpUrl });
     f = installBrowserMocks();
     f.pushOpenPage();
     await expect(getPage("TARGET_1")).rejects.toThrow(blockedTargetMessage);
@@ -530,6 +563,65 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     await rejected;
     expect(f.pageGoto).not.toHaveBeenCalled();
     await expectClaimReleased();
+  });
+  it("starts the navigation within its timeout when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    const task = navigate({ timeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.pageGoto).toHaveBeenCalledWith(publicUrl, { timeout: 1000 });
+    vi.useRealTimers();
+    await expect(task).resolves.toBeNull();
+  });
+  it("captures a navigation download within its timeout when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    f.pushOpenPage();
+    const saveAs = vi.fn(async () => {
+      throw new Error("download save stub");
+    });
+    f.pageGoto.mockImplementationOnce(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 700);
+      });
+      f.emitPage("download", {
+        url: () => "https://93.184.216.34/export.csv",
+        suggestedFilename: () => "export.csv",
+        saveAs,
+        cancel: async () => {},
+      });
+      throw new Error("page.goto: Download is starting");
+    });
+    const task = pwAi
+      .navigateViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl,
+        url: publicUrl,
+        timeoutMs: 1000,
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledOnce());
+    vi.useRealTimers();
+    expect(String(await task)).toContain("download save stub");
   });
   it("surfaces navigation interception cleanup failure while the page remains open", async () => {
     const error = cleanupFailure(false);
@@ -616,7 +708,7 @@ describe("pw-session selected-page interaction request guard", () => {
       async () => {
         await Promise.all([
           dispatch({ url: "http://127.0.0.1:18080/first", route: firstRoute }),
-          dispatch({ frame: {}, url: "http://127.0.0.1:18080/second", route: secondRoute }),
+          dispatch({ url: "http://127.0.0.1:18080/second", route: secondRoute }),
         ]);
         throw new Error("locator detached");
       },

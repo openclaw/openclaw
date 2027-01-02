@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: azure-speech
+extends: openclaw/base
+appliesTo:
+  providers: [azure-speech]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: en-US-JennyNeural
+        language: en-US
+        outputFormat: mp3

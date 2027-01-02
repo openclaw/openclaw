@@ -111,7 +111,6 @@ function jsonMember(
   ) {
     throw new Error(`Unsupported JSON predicate ${table}.${column} ${path}`);
   }
-  // The CHECK's CTE selects first members; voice writers stringify unique keys.
   const value = voice ? `(${column}::json -> ${literal(member)})` : quote(`j_${member}`);
   const type = `json_typeof(${value})`;
   const text = `(${value} #>> '{}')`;
@@ -123,7 +122,6 @@ function jsonMember(
     };
   }
   if (navigation && numeric.includes(member)) {
-    // Only bounded integer comparisons consume these values. Larger integers cannot match.
     return {
       sql: `CASE WHEN ${integer} AND char_length(${text}) <= 20 THEN ${text}::numeric END`,
       type: "bigint",
@@ -342,7 +340,6 @@ function expression(source: string, columns: Map<string, string>, table?: string
     if (left.type === "nul-position") {
       requireToken("=");
       requireToken("0");
-      // PostgreSQL text is intrinsically NUL-free; retain SQLite's NULL result.
       return { sql: `(${left.sql} IS NOT NULL OR NULL)`, type: "boolean" };
     }
     if (take("IS")) {
@@ -499,12 +496,12 @@ export function portTables(data: Catalog) {
   }));
 }
 
-function indexExpressions(
+export function postgresIndexExpressions(
   indexSource: string,
   cols: Map<string, string>,
   table: string,
   columns: readonly Column[],
-): string {
+) {
   const ts = tokens(indexSource);
   const on = ts.findIndex((token) => keyword(token, "ON"));
   const keys = group(ts, ts.indexOf("(", on));
@@ -522,11 +519,10 @@ function indexExpressions(
       term.length === 1 &&
       (columns.some((column) => column.name === identifier(term[0]!) && !column.nullable) ||
         predicate?.nonNullColumns?.includes(identifier(term[0]!)));
-    // Schema or predicate-proven non-null keys match PostgreSQL's default ORDER BY.
     const nulls = notNull ? "" : ` NULLS ${order === "DESC" ? "LAST" : "FIRST"}`;
     return `(${expression(term.join(" "), cols, table).sql}) ${order}${nulls}`;
   });
-  return `(${terms.join(", ")})${predicate ? ` WHERE ${predicate.sql}` : ""}`;
+  return { keys: `(${terms.join(", ")})`, predicate: predicate?.sql };
 }
 
 type Row = Record<string, SQLOutputValue>;
@@ -639,7 +635,6 @@ function mapColumns(ctx: Context, mapping: TableMapping, columns: Row[], rowidCo
       const value = translateObject(ctx, mapping, "default", colName, String(col.dflt_value), type);
       if (value.sql && !identity) {
         definition += ` DEFAULT ${value.sql}`;
-        // PostgreSQL drops DEFAULT NULL from pg_attrdef; absence has the same default.
         defaultSql = value.sql === "NULL" ? null : value.sql;
       }
       if (identity && value.sql) {
@@ -696,8 +691,6 @@ function mapChecks(ctx: Context, mapping: TableMapping, sqlTokens: string[]): vo
         const value = member.split(".").reduce(firstJsonMember, "document");
         return `${value} AS ${quote(`j_${member}`)}`;
       });
-      // STRICT skips absent metadata; a fixed builtin path also avoids parsing this
-      // CTE on every INSERT just to discover that SQL-function inlining is impossible.
       ctx.record(
         "function",
         name,
@@ -751,7 +744,8 @@ function mapIndexes(ctx: Context, mapping: TableMapping, indexes: Row[]): void {
       table.indexes++;
     } else {
       try {
-        sql = `CREATE ${Number(index.unique) ? "UNIQUE " : ""}INDEX ${quote(indexName)} ON ${qualified(ctx, name)} ${indexExpressions(source, cols, name, table.columns)};`;
+        const { keys, predicate } = postgresIndexExpressions(source, cols, name, table.columns);
+        sql = `CREATE ${Number(index.unique) ? "UNIQUE " : ""}INDEX ${quote(indexName)} ON ${qualified(ctx, name)} ${keys}${predicate ? ` WHERE ${predicate}` : ""};`;
         table.indexes++;
       } catch (error) {
         reason = `Index omitted: ${error instanceof Error ? error.message : String(error)}`;

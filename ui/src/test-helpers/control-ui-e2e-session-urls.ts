@@ -1,4 +1,3 @@
-// Control UI e2e session URLs and in-app session navigation.
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { Page } from "playwright";
 import type { ControlUiReadiness } from "../app/control-ui-readiness.ts";
@@ -24,8 +23,6 @@ export function controlUiSessionUrl(
   namespace: "chat" | "dashboard" = "chat",
 ): string {
   const url = new URL(baseUrl);
-  // Cold fixture navigation knows the exact key; it must not depend on a warm
-  // short-reference cache or a separately mocked sessions.resolve response.
   url.pathname =
     buildControlUiSessionPath({
       namespace,
@@ -40,7 +37,6 @@ export function controlUiSessionUrl(
 }
 
 export async function navigateToControlUiSession(page: Page, sessionKey: string): Promise<void> {
-  // The hook loads its readiness module on first read, so the first read can be undefined.
   await page.waitForFunction(() => window.openclawControlUi !== undefined);
   const expectedPathname = await page.evaluate((sessionPath) => {
     const app: ControlUiReadiness["hook"] | undefined = window.openclawControlUi;

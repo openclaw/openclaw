@@ -7,7 +7,6 @@ import { Agents } from "./view.tsx";
 export function AgentsPage(props: { routeData?: AgentsRouteData }) {
   const context = useApplication();
   const state = createAgentsPageState(context);
-  // Route receipts retarget requests before the owner starts at settle.
   createEffect(
     () => props.routeData,
     (routeData) => state.setRouteData(routeData),

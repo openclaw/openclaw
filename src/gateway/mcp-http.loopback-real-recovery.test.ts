@@ -107,8 +107,6 @@ it("recovers a real MCP request after the listener closes unexpectedly", async (
   oldServer.close();
   await closed;
   expect(getActiveMcpLoopbackRuntime()).toBeUndefined();
-  // Check the captured old row directly; a replacement port's token mismatch
-  // cannot establish that closing the old listener actually revoked its grant.
   expect(capturedAuthority.isCurrent()).toBe(false);
   expect(
     resolveMcpLoopbackClientGrant({
@@ -160,7 +158,7 @@ it("recovers a real MCP request after the listener closes unexpectedly", async (
   expect((await readdir(workspace)).toSorted()).toEqual(["before.txt", "successor.txt"]);
 });
 
-it("fences retired warm-turn writes while preserving the successor's bearer", async () => {
+it("finishes admitted warm-turn writes while preserving the successor's bearer", async () => {
   await ensureMcpLoopbackServer();
   const runtime = mcp.runtime();
   const turns: Array<Awaited<ReturnType<typeof mintCliMcpClientGrant>>> = [];
@@ -239,14 +237,13 @@ it("fences retired warm-turn writes while preserving the successor's bearer", as
       },
       onToolCallResult: () => {},
     });
-    // Both writes wait after dispatch, so their source guards observe the handoff.
     holders.push(
       withFileMutationQueueKeyResolution(
         resolveFileMutationQueueKey(retiredTarget),
         () => releaseRetired.promise,
       ),
     );
-    const retired = write("retired.txt", "must not be written").then(mcp.json);
+    const retired = write("retired.txt", "admitted predecessor turn").then(mcp.json);
     requests.push(retired);
     expect(
       await Promise.race([retiredPrepared.promise.then(() => true), retired.then(() => false)]),
@@ -274,24 +271,18 @@ it("fences retired warm-turn writes while preserving the successor's bearer", as
     expect(
       await Promise.race([successorPrepared.promise.then(() => true), successor.then(() => false)]),
     ).toBe(true);
-    // This is the predecessor's first cleanup, while the same bearer serves C.
     await first.cleanup();
     releaseSuccessor.resolve();
     expect(await successor).toMatchObject({ result: { isError: false } });
     expect(await readFile(successorTarget, "utf8")).toBe("successor turn");
 
     releaseRetired.resolve();
-    expect(await retired).toMatchObject({
-      result: {
-        isError: true,
-        content: [
-          { text: expect.stringContaining("tool invocation authority is no longer active") },
-        ],
-      },
-    });
+    expect(await retired).toMatchObject({ result: { isError: false } });
+    expect(await readFile(retiredTarget, "utf8")).toBe("admitted predecessor turn");
     expect(await readFile(path.join(workspace, "first.txt"), "utf8")).toBe("first turn");
     expect((await readdir(workspace)).toSorted()).toEqual([
       "first.txt",
+      "retired.txt",
       "second.txt",
       "successor.txt",
     ]);

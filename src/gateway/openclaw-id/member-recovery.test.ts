@@ -12,6 +12,7 @@ import {
 import * as protocol from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import * as membershipViews from "./membership-views.js";
 import {
   linkedClaw,
@@ -60,13 +61,9 @@ describe("Gateway member recovery", () => {
       ).toMatchObject({ ok: true });
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: "recovery-member",
-            role: "viewer",
-            peer_keys: [mail.peerKey],
-            invite_id: invite.inviteId,
-          }),
+          await claw.sign(
+            memberAddition("recovery-member", "viewer", [mail.peerKey], invite.inviteId),
+          ),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });

@@ -56,11 +56,26 @@ function reportTargetPortCollision(server: Server, targetPort: number): void {
   if (!address || typeof address === "string") {
     throw new Error("Missing portal listener address");
   }
-  // Keep the OS allocation owned; only the next collision check sees the target port.
   vi.spyOn(server, "address").mockReturnValueOnce({ ...address, port: targetPort });
 }
 
 describe("gateway portal service", () => {
+  it("refuses Gateway-owned local listeners, including listeners started after a portal", async () => {
+    const { service, httpServers } = makeService();
+    const portal = await service.open({ targetPort: target.port });
+    expect(await requestText(portal.url)).toMatchObject({ status: 200, body: "target" });
+    httpServers.push(target.server);
+    try {
+      await expect(service.open({ targetPort: target.port })).rejects.toThrow(
+        "Portal target cannot be a Gateway-owned listener",
+      );
+      expect(await requestText(portal.url)).toMatchObject({ status: 404 });
+      expect(service.list()).toEqual([]);
+    } finally {
+      httpServers.splice(httpServers.indexOf(target.server), 1);
+    }
+  });
+
   it("keeps a scoped stream after request completion and retires it with its resource owner", async () => {
     target.handler = (_req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -313,7 +328,6 @@ describe("gateway portal service", () => {
     if (lanHost) {
       expect(httpServers[0]?.address()).toMatchObject({ address: bindHost });
       expect(await getStatus("127.0.0.1", portal.listenPort, "/")).toBe(401);
-      // Publication belongs to this listener lifetime, not each listing or caller's hostname.
       resolveHost.mockResolvedValue("192.168.1.21");
       expect(service.list()).toEqual([portal]);
       expect(await service.open({ targetPort: 3000 })).toEqual(portal);
@@ -325,7 +339,6 @@ describe("direct HTTPS portal publication", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let certificates: Record<"dns" | "ip" | "wildcard", { cert: string; key: string }>;
 
-  // Fresh material keeps CA, expiry, and hostname checks enabled in every case.
   function createCertificate(subjectAltName: string) {
     const directory = tempDirs.make("portal-direct-tls-");
     const certPath = join(directory, "cert.pem");
@@ -354,7 +367,6 @@ describe("direct HTTPS portal publication", () => {
     };
   });
 
-  // Own the listener route while keeping CA, expiry, and URL hostname checks enabled.
   async function readPortal(url: string, ca: string) {
     const agent = new HttpsAgent({
       ca,
@@ -379,7 +391,6 @@ describe("direct HTTPS portal publication", () => {
     async (kind, identity, hostname, gatewayOrigins) => {
       const material = certificates[identity];
       if (kind === "LAN") {
-        // A broken candidate must fail on TLS, not routing.
         vi.spyOn(advertisedLanHost, "resolveAdvertisedLanHostCore").mockResolvedValue("127.0.0.2");
       }
       const { service } = makeService({
@@ -405,7 +416,6 @@ describe("direct HTTPS portal publication", () => {
   );
 });
 
-// Every managed route operation is fake: these tests must never change the host's tailnet.
 vi.mock(import("../../infra/tailscale.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   claimTailscaleServePort: vi.fn(),
@@ -563,7 +573,6 @@ describe("private portal ingress", () => {
       withdrawGateway();
     }
     expect(service.list()).toEqual([]);
-    // Explicit close joins the owner teardown instead of polling the event loop.
     await service.close(portal.id);
     expect(claim.stop).toHaveBeenCalledOnce();
     expect(releaseTarget).toHaveBeenCalledOnce();

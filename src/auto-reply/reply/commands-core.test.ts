@@ -1,5 +1,5 @@
-// Tests core command dispatch, reset hooks, authorization, and send policy.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { messageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { HookRunner } from "../../plugins/hooks.js";
 import type {
   CommandDispatchParams,
@@ -7,12 +7,10 @@ import type {
   HandleCommandsParams,
 } from "./commands-types.js";
 
-// Tests core command dispatch, aliases, authorization, and handler outcomes.
-
 const hookRunnerMocks = vi.hoisted(() => ({
   hasHooks: vi.fn<HookRunner["hasHooks"]>(),
   runBeforeReset: vi.fn<HookRunner["runBeforeReset"]>(),
-  loadTranscriptEvents: vi.fn(async (): Promise<unknown[]> => []),
+  loadTranscriptEvents: vi.fn<() => Promise<unknown[]>>(),
 }));
 
 vi.mock("../../config/sessions/session-accessor.js", () => {
@@ -145,30 +143,15 @@ describe("emitResetCommandHooks", () => {
 
   it("keeps leaf-controlled side branches out of before_reset hooks", async () => {
     hookRunnerMocks.loadTranscriptEvents.mockResolvedValueOnce([
-      {
-        type: "message",
-        id: "active-root",
-        parentId: null,
-        message: { role: "user", content: "active root" },
-      },
-      {
-        type: "message",
-        id: "side-entry",
-        parentId: "active-root",
-        message: { role: "assistant", content: "side delivery" },
-      },
+      messageEvent("active-root", null, { role: "user", content: "active root" }),
+      messageEvent("side-entry", "active-root", { role: "assistant", content: "side delivery" }),
       {
         type: "leaf",
         id: "active-leaf",
         parentId: "side-entry",
         targetId: "active-root",
       },
-      {
-        type: "message",
-        id: "active-tail",
-        parentId: "active-root",
-        message: { role: "assistant", content: "active tail" },
-      },
+      messageEvent("active-tail", "active-root", { role: "assistant", content: "active tail" }),
       {
         type: "metadata",
         id: "opaque-after-active-tail",
@@ -206,10 +189,8 @@ describe("emitResetCommandHooks", () => {
   });
 });
 
-// Tests command send policy behavior for visible replies and message-tool routing.
-
 const loadCommandHandlersMock = vi.hoisted((): ReturnType<typeof vi.fn<() => CommandHandler[]>> =>
-  vi.fn<() => CommandHandler[]>(() => []),
+  vi.fn<() => CommandHandler[]>(),
 );
 
 vi.mock("./commands-handlers.runtime.js", () => ({
@@ -295,9 +276,6 @@ describe("handleCommands send policy", () => {
 
   it("allows processing to continue even when send policy is deny (#53328)", async () => {
     const { handleCommands } = await import("./commands-core.js");
-    // sendPolicy deny now only suppresses outbound delivery, not inbound processing.
-    // The deny gate moved to dispatch-from-config.ts where it suppresses delivery
-    // after the agent has processed the message.
     const result = await handleCommands(makeParams());
 
     expect(result).toEqual({ shouldContinue: true });

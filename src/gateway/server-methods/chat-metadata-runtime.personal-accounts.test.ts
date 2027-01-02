@@ -16,7 +16,7 @@ import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-
 import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import * as stateContext from "../../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import * as accountOperations from "../../state/user-model-account-operations.js";
 import {
@@ -54,11 +54,15 @@ describe("gateway chat metadata personal accounts", () => {
       };
       const shared = { accountSelection: { kind: "automatic" } };
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
-      // The retired owner's replacement has not published, so reads use the retained list.
       current = false;
+      using direct = vi.spyOn(stateContext, "captureOpenClawStateReadContext");
+      using worker = vi.spyOn(stateContext, "captureOpenClawStateReadWorkerContext");
       expect(await harness.runtime.readModelsList(request)).toMatchObject(shared);
+      expect(worker).toHaveBeenCalledOnce();
+      expect(direct).not.toHaveBeenCalled();
+      const pending = harness.runtime.readModelsList(request, { retainedOnly: true });
       connectChatMetadataAccount(alice.id);
-      // Personal accounts need their own projection, not the retained shared list.
+      expect(await pending).toBeUndefined();
       expect(await harness.runtime.readModelsList(request)).toBeUndefined();
     });
   });
@@ -78,7 +82,7 @@ describe("gateway chat metadata personal accounts", () => {
         },
         requesterProfileId: owner.id,
       };
-      const captured = captureOpenClawStateWorkerContext();
+      const captured = stateContext.captureOpenClawStateWorkerContext();
       const command = {
         type: "nativeHookRelay.write" as const,
         input: {

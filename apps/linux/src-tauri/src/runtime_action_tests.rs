@@ -108,6 +108,13 @@ impl Fixture {
         .unwrap();
     }
 
+    fn activate_once(&self, fresh: bool) -> Result<Option<Observation>, String> {
+        let cli = self.cli();
+        let runtime = self.runtime();
+        let confirmed = inspect(&cli)?;
+        perform(&cli, &runtime, &confirmed, fresh, &|| true, Duration::ZERO)
+    }
+
     fn installs(&self) -> usize {
         fs::read_to_string(self.0.join("calls"))
             .unwrap_or_default()
@@ -204,6 +211,9 @@ fn fresh_setup_exposes_only_gateway_owned_cli_before_baseline_and_preserves_pare
     }
 }
 
+#[cfg(target_os = "linux")]
+const MAINTENANCE: &str = r#"{"ok":false,"error":{"type":"cli_error","code":"STATE_DATABASE_OFFLINE_MAINTENANCE","message":"busy"}}"#;
+
 #[test]
 fn fresh_setup_initializes_pending_profile_before_gateway_install() {
     let fixture = Fixture::new();
@@ -227,8 +237,11 @@ fn fresh_setup_initializes_pending_profile_before_gateway_install() {
     )
     .unwrap();
 
-    fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap();
-
+    #[cfg(target_os = "linux")]
+    fs::write(fixture.0.join("startup-refusal"), MAINTENANCE).unwrap();
+    assert!(fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap());
+    #[cfg(target_os = "linux")]
+    assert!(fixture.0.join("observed-refusal").exists());
     assert_eq!(fixture.installs(), 1);
     assert_eq!(
         fs::read_to_string(fixture.0.join("setup-calls")).unwrap(),
@@ -256,6 +269,91 @@ fn fresh_setup_failure_does_not_install_or_publish_the_launcher() {
     assert!(error.contains("baseline setup failed"));
     assert_eq!(fixture.installs(), 0);
     assert_eq!(fs::read(wrapper).unwrap(), original);
+}
+
+#[test]
+fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of_a_retry() {
+    let fixture = Fixture::new();
+    let wrapper = fixture.canonical_launcher();
+    let original = fs::read(&wrapper).unwrap();
+    fixture.write_state(&fixture.absent());
+    let refusal = "Gateway install blocked: OpenClaw is running inside the distrobox container \"dev-box\". This container shares the host's systemd user manager, so the service would run on the host, outside the container.";
+    let hints = [
+        "Run the Gateway in the container instead: openclaw gateway run",
+        "To run it as a service, install OpenClaw on the host and install the service there.",
+        "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+    ];
+    fs::write(
+        fixture.0.join("install-refusal"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "action": "install", "ok": false, "error": refusal, "hints": hints,
+            "result": "container-shares-host-manager"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "Bundled runtime activation failed: {refusal}\n{}",
+            hints.join("\n")
+        )
+    );
+    assert_eq!(fixture.installs(), 1);
+    assert_eq!(fs::read(wrapper).unwrap(), original);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fresh_activation_keeps_repair_guidance_and_only_defers_maintenance() {
+    let guidance = "Check /home/test/.config before using chmod go-w.";
+    let blocked = serde_json::json!({"ok":false,"result":"unsafe-permissions","error":guidance});
+    let corrupt =
+        r#"{"ok":false,"error":{"type":"cli_error","message":"database disk image is malformed"}}"#;
+    for (file, failure) in [
+        ("install-refusal", blocked.to_string()),
+        ("startup-refusal", MAINTENANCE.into()),
+        ("startup-refusal", corrupt.into()),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_state(&fixture.absent());
+        fs::write(fixture.0.join(file), &failure).unwrap();
+        let result = fixture.activate_once(true);
+        match failure.as_str() {
+            MAINTENANCE => assert!(result.unwrap().is_none()),
+            _ if file == "install-refusal" => {
+                let error = result.unwrap_err();
+                assert!(error.ends_with(guidance));
+                assert!(!error.contains("--force"));
+            }
+            _ => assert!(result
+                .unwrap_err()
+                .contains("database disk image is malformed")),
+        }
+        assert_eq!(fixture.installs(), 1);
+    }
+}
+
+#[test]
+fn install_refusals_without_the_container_result_keep_the_manual_runtime_command() {
+    let fixture = Fixture::new();
+    let cli = fixture.cli();
+    let confirmed = inspect(&cli).unwrap();
+    fs::write(
+        fixture.0.join("install-refusal"),
+        r#"{"action":"install","ok":false,"error":"Gateway install blocked: fixture policy"}"#,
+    )
+    .unwrap();
+
+    let error = activate(&cli, &fixture.runtime(), &confirmed, &|| true).unwrap_err();
+
+    assert!(error.contains("Gateway install blocked: fixture policy"));
+    assert!(error.ends_with(
+        "No automatic rollback was performed. To select the previous runtime manually, run:\nopenclaw gateway install --force --runtime node --runtime-path '/operator/node'"
+    ));
 }
 
 #[test]
@@ -514,8 +612,6 @@ fn canonical_cli_guard_failure_is_not_retried_or_rolled_back() {
 #[test]
 fn failed_health_reports_manual_previous_runtime_command_without_rollback() {
     let fixture = Fixture::new();
-    let cli = fixture.cli();
-    let confirmed = inspect(&cli).unwrap();
     let mut unhealthy = fixture.healthy();
     unhealthy["rpc"]["ok"] = false.into();
     fs::write(
@@ -523,15 +619,7 @@ fn failed_health_reports_manual_previous_runtime_command_without_rollback() {
         serde_json::to_vec(&unhealthy).unwrap(),
     )
     .unwrap();
-    let error = perform(
-        &cli,
-        &fixture.runtime(),
-        &confirmed,
-        false,
-        &|| true,
-        Duration::ZERO,
-    )
-    .unwrap_err();
+    let error = fixture.activate_once(false).unwrap_err();
     assert!(error.contains("No automatic rollback"));
     assert!(error.contains(
         "openclaw gateway install --force --runtime node --runtime-path '/operator/node'"
@@ -602,20 +690,8 @@ fn activation_accepts_a_healthy_service_without_optional_process_details() {
         serde_json::to_vec(&healthy).unwrap(),
     )
     .unwrap();
-    let cli = fixture.cli();
-    let confirmed = inspect(&cli).unwrap();
-
-    let result = perform(
-        &cli,
-        &fixture.runtime(),
-        &confirmed,
-        false,
-        &|| true,
-        Duration::ZERO,
-    )
-    .unwrap();
-
-    assert!(result.healthy_for(&fixture.runtime()));
+    let healthy = fixture.activate_once(false).unwrap().unwrap();
+    assert!(healthy.healthy_for(&fixture.runtime()));
     assert_eq!(fixture.installs(), 1);
 }
 

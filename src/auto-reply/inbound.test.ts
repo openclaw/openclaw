@@ -17,7 +17,7 @@ import { initSessionState } from "./reply/session.js";
 import { applyTemplate, type MsgContext, type TemplateContext } from "./templating.js";
 
 const normalTurn = { kind: "normal", source: "message", authorized: false } as const;
-const inboundMessage = (overrides: Partial<MsgContext> = {}): MsgContext => ({
+const inboundMessage = (overrides: Partial<MsgContext>): MsgContext => ({
   Provider: "whatsapp",
   OriginatingChannel: "whatsapp",
   OriginatingTo: "whatsapp:+1555",
@@ -51,6 +51,8 @@ function commitInboundForTest(ctx: MsgContext): void {
 
 it.each<[string, unknown, string]>([
   ["MessageSid", 42, "42"],
+  ["Body", "hello", "hello"],
+  ["toString", "own", "own"],
   ["IsNewSession", true, "true"],
   ["MediaPaths", ["a", 2, true, null, { ok: false }], "a,2,true"],
   ["CommandArgs", { raw: "go" }, ""],
@@ -59,6 +61,13 @@ it.each<[string, unknown, string]>([
   Object.assign(ctx, { [key]: value });
   expect(applyTemplate(`{{${key}}}`, ctx)).toBe(expected);
 });
+
+it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+  "renders missing inherited key %s as empty",
+  (key) => {
+    expect(applyTemplate(`{{${key}}}`, {})).toBe("");
+  },
+);
 
 it("never renders channel-owned conversation image references", () => {
   const ctx: TemplateContext = {};

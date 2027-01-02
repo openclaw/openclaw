@@ -51,3 +51,38 @@ export async function makeConnectRuntime(
   });
   return runtime;
 }
+
+export async function makeMixedAuthConnectRuntime(params: {
+  sessionId: string;
+  requesterSenderId: string;
+  publicOrigin?: string;
+}): Promise<SessionMcpRuntime> {
+  const runtime = makeRuntime(params);
+  runtime.requesterConnect = await createRequesterMcpConnect({
+    serverNames: new Set(["user-mail", "calendar"]),
+    mcpServers: {
+      "user-mail": {
+        url: "https://mcp.example/user-mail",
+        auth: "oauth",
+        oauth: { identity: "per-requester" },
+      },
+      calendar: {
+        url: "https://mcp.example/rpc",
+        auth: "oauth",
+        oauth: { identity: "per-requester" },
+      },
+    },
+    safeServerNamesByServer: new Map([
+      ["user-mail", "user-mail"],
+      ["calendar", "calendar"],
+    ]),
+    requesterScope: {
+      requesterSenderId: params.requesterSenderId,
+      messageChannel: "telegram",
+      agentAccountId: "bot",
+    },
+    cfg: params.publicOrigin ? { gateway: { publicOrigin: params.publicOrigin } } : undefined,
+    configFingerprint: "connect-fingerprint",
+  });
+  return runtime;
+}

@@ -18,7 +18,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
@@ -46,7 +46,7 @@ const nativeSessionId = "f1a63c45-3c40-4395-b97a-e1e43997c587";
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const sent: Array<
   Pick<
-    CliBackendExecuteContext,
+    CliBackendExecuteContextV2,
     | "args"
     | "sessionId"
     | "useResume"
@@ -70,12 +70,11 @@ function installBackend(args?: string[]) {
           command: process.execPath,
           ...(args ? { args, resumeArgs: [...args, "--resume", "{sessionId}"] } : {}),
         },
-        // Replace only final provider I/O; config, storage, preparation and
-        // session-reusing execution are exercised through their production paths.
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push({
               args: [...input.args],
               sessionId: input.sessionId,
@@ -107,7 +106,6 @@ beforeEach(() => {
     getActiveMcpLoopbackRuntime: () => ({
       port: 31783,
       ownerToken: "fixture-owner",
-      nonOwnerToken: "fixture-reader",
     }),
     mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
     bindMcpLoopbackClientGrantAdmission: () => true,
@@ -210,9 +208,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     },
   });
 
-  // This is a stored v2026.10.3-format binding, not a migration. Its digest is
-  // the stable loopback config hash: port-canonicalized, including Claude's
-  // managed timeout, with no MCP topology change between the two code versions.
   replaceSessionEntrySync(sessionTarget, {
     sessionId: sessionTarget.sessionId,
     updatedAt: 2,
@@ -332,8 +327,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     });
   };
 
-  // The stored binding predates the mediated catalog, so the first turn starts
-  // one fresh native session; Claude cannot refresh a resumed tool catalog.
   const upgraded = await prepareTurn(
     false,
     getCliSessionBinding(loadSessionEntry(sessionTarget), "claude-cli"),
@@ -349,7 +342,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
   } finally {
     await upgraded.preparedBackend.cleanup?.();
   }
-  // A verified completion then resumes that session with the same catalog.
   const completion = await prepareTurn(true, upgradedBinding);
   try {
     expect(completion.reusableCliSession).toEqual({ mode: "reuse", sessionId: nativeSessionId });
@@ -359,7 +351,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     await completion.preparedBackend.cleanup?.();
   }
 
-  // Discovery changes only loading hints; it must not override safe prompt drift.
   config.tools = { ...config.tools, toolSearch: true };
   const drifted = await prepareTurn(false, upgradedBinding, true);
   try {
@@ -398,9 +389,11 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     expect(turn.prompt).not.toContain("OpenClaw resumed this CLI session");
   }
   expect(nativeSkillsPlugin).not.toHaveBeenCalled();
-  // A fresh session learns the chat has history without taking another account's text.
-  expect(sent[0]?.promptContext?.prependContext).toContain("2 earlier messages in this chat");
-  expect(sent[0]?.prompt).toBe("What did I ask you to remember?");
+  expect(sent[0]?.prompt).toContain("<conversation_history>");
+  expect(sent[0]?.prompt).toContain("User: Remember UPGRADE-HISTORY-42.");
+  expect(sent[0]?.prompt).toContain(
+    "<next_user_message>\nWhat did I ask you to remember?\n</next_user_message>",
+  );
   expect(sent[2]?.promptContext?.prependContext).toContain(
     "OpenClaw resumed this CLI session after prompt content changed.",
   );
@@ -418,3 +411,143 @@ it.each([undefined, false])(
   "keeps a stored Claude conversation across the upgrade while excluding native customization (toolSearch=%s)",
   assertStoredConversationSurvivesUpgrade,
 );
+
+it("resumes a Claude CLI sessions_create parent across two consecutive subagent completions", async () => {
+  const { dir, sessionTarget } = fixture.session;
+  vi.stubEnv("HOME", dir);
+  const skills = createWeatherSkillFixture(dir, true);
+  const storePath = sessionTarget.storePath;
+  const parentSessionKey = "agent:main:dashboard:created-parent";
+  const parentSessionId = "created-parent-session";
+
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: {
+        workspace: dir,
+        model: { primary: "claude-cli/opus" },
+      },
+    },
+    session: { store: storePath },
+    plugins: { enabled: false },
+    tools: { allow: ["read", "write", "web_fetch"] },
+  };
+  setRuntimeConfigSnapshot(config);
+
+  replaceSessionEntrySync(
+    { storePath, sessionKey: parentSessionKey },
+    {
+      sessionId: parentSessionId,
+      updatedAt: 1,
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["read", "write"],
+    },
+  );
+  for (const childIndex of [1, 2] as const) {
+    replaceSessionEntrySync(
+      { storePath, sessionKey: `agent:main:subagent:created-child-${childIndex}` },
+      {
+        sessionId: `created-child-${childIndex}`,
+        updatedAt: childIndex + 1,
+        spawnedBy: parentSessionKey,
+        spawnDepth: 2,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: ["read"],
+      },
+    );
+  }
+
+  const prepareTurn = (
+    childIndex: 0 | 1 | 2,
+    cliSessionBinding: ReturnType<typeof getCliSessionBinding>,
+  ) =>
+    fixture.prepare({
+      config,
+      sessionEntry: loadSessionEntry({ storePath, sessionKey: parentSessionKey }),
+      sessionKey: parentSessionKey,
+      sessionId: parentSessionId,
+      cliSessionBinding,
+      provider: "claude-cli",
+      model: "opus",
+      modelHasVision: false,
+      prompt: childIndex === 0 ? "Spawn two subagents." : `Child ${childIndex} completed.`,
+      skillsSnapshot: skills.snapshot,
+      sourceReplyDeliveryMode: "automatic",
+      ...(childIndex > 0
+        ? {
+            trustedInternalHandoff: {
+              kind: "subagent-completion" as const,
+              sourceSessionKey: `agent:main:subagent:created-child-${childIndex}`,
+              sourceSessionId: `created-child-${childIndex}`,
+              targetSessionKey: parentSessionKey,
+              targetSessionId: parentSessionId,
+              provider: "claude-cli",
+              model: "opus",
+            },
+            inputProvenance: {
+              kind: "inter_session" as const,
+              sourceTool: "subagent_announce",
+              sourceSessionKey: `agent:main:subagent:created-child-${childIndex}`,
+            },
+          }
+        : {}),
+    });
+
+  const ordinary = await prepareTurn(0, undefined);
+  let binding: ReturnType<typeof getCliSessionBinding>;
+  try {
+    expect(ordinary.promptToolNamesHash).toBeDefined();
+    await executePreparedCliRun(ordinary);
+    const nativeProjectDir = resolveClaudeCliProjectDirForWorkspace({
+      workspaceDir: ordinary.workspaceDir,
+    });
+    fs.mkdirSync(nativeProjectDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nativeProjectDir, `${nativeSessionId}.jsonl`),
+      [
+        {
+          type: "user",
+          uuid: "u1",
+          sessionId: nativeSessionId,
+          message: { role: "user", content: "Spawn two subagents." },
+        },
+        {
+          type: "assistant",
+          uuid: "a1",
+          parentUuid: "u1",
+          sessionId: nativeSessionId,
+          message: { role: "assistant", content: [{ type: "text", text: "Spawned both." }] },
+        },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join("\n") + "\n",
+    );
+    binding = createTestCliSessionBinding(ordinary, nativeSessionId);
+  } finally {
+    await ordinary.preparedBackend.cleanup?.();
+  }
+
+  for (const childIndex of [1, 2] as const) {
+    const completion = await prepareTurn(childIndex, binding);
+    try {
+      expect(completion.promptToolNamesHash).toBe(ordinary.promptToolNamesHash);
+      expect(completion.reusableCliSession).toEqual({
+        mode: "reuse",
+        sessionId: nativeSessionId,
+      });
+      await executePreparedCliRun(completion, nativeSessionId);
+    } finally {
+      await completion.preparedBackend.cleanup?.();
+    }
+  }
+
+  expect(sent).toHaveLength(3);
+  expect(sent[0]?.useResume).toBe(false);
+  expect(sent[1]?.useResume).toBe(true);
+  expect(sent[1]?.sessionId).toBe(nativeSessionId);
+  expect(sent[1]?.args).toEqual(expect.arrayContaining(["--resume", nativeSessionId]));
+  expect(sent[2]?.useResume).toBe(true);
+  expect(sent[2]?.sessionId).toBe(nativeSessionId);
+  expect(sent[2]?.args).toEqual(expect.arrayContaining(["--resume", nativeSessionId]));
+});

@@ -1,15 +1,3 @@
-/**
- * Add a large synthetic Git checkout to an existing team-shape fixture (never live state).
- * Seed the state first with team-shape-fixture.ts --sessions 1000 --runs 0 --cron 0
- * --approvals 0 --projects 0 --transcript-mib 0, then run this script --root <fixture>.
- * Defaults: 62k tracked sparse files (1.1 GiB logical), 6k refs, 3k worktree registrations.
- * gateway-ui-rpc-measure.ts --picker-fixture <fixture> --picker-delay-ms 1000
- * delays each actual Git command equally in baseline/candidate without host-wide IO load.
- * Compare A/A controls then five alternating baseline/candidate runs; keep first/cold,
- * warm, and sampled-allocation passes separate. Acceptance: correct retained suggestions,
- * no request-bound Git wait, lower RPC p50/p95, and one refresh for concurrent callers.
- * The sparse contents and local filesystem do not reproduce btrfs page-read pressure.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";

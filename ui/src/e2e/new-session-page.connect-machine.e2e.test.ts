@@ -34,7 +34,8 @@ async function openConnection(scenario: ControlUiMockGatewayScenario) {
   await page.getByRole("button", { name: "Connect a device" }).click();
   const request = await gateway.waitForRequest("device.pair.setupCode");
   expect(request.params).toEqual({ includeQr: false, joinUrl: true });
-  const dialog = page.locator('openclaw-modal-dialog[label="Connect a device"]');
+  const dialog = page.getByRole("dialog", { name: "Connect a device", exact: true });
+  await dialog.waitFor();
   return { page, gateway, dialog };
 }
 
@@ -70,6 +71,29 @@ suite.define(() => {
     expect(await installed.textContent()).toBe(second.installedCommand);
     await dialog.getByText(second.versionNote!, { exact: true }).waitFor();
     expect(await dialog.getByText(first.command, { exact: true }).count()).toBe(0);
+  });
+
+  it("offers a new code when the setup reply has no connection link", async () => {
+    const retry = setupCode("fictional-retry");
+    const { dialog, gateway } = await openConnection({
+      methodResponses: {
+        "device.pair.setupCode": { sequence: [{ setupCode: "SYNTHETIC" }, retry] },
+      },
+    });
+    const alert = dialog.getByRole("alert");
+    await alert.waitFor();
+    expect(await alert.textContent()).toContain(
+      "The Gateway didn’t return a connection link. Select Create new code to try again.",
+    );
+    expect(await dialog.locator(".login-gate__command").count()).toBe(0);
+    await dialog.getByRole("button", { name: "Create new code" }).click();
+    await dialog.getByText(retry.command, { exact: true }).waitFor();
+    const requests = await gateway.getRequests("device.pair.setupCode");
+    expect(requests.map(({ params }) => params)).toEqual([
+      { includeQr: false, joinUrl: true },
+      { includeQr: false, joinUrl: true },
+    ]);
+    expect(await gateway.getRequests("device.pair.setupStatus")).toEqual([]);
   });
 
   it("redacts sensitive connection-link failures before rendering them", async () => {

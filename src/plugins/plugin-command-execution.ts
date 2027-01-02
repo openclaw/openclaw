@@ -1,8 +1,8 @@
-/** Exact-registry plugin command execution shared by focused and compatibility runtimes. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveBoundAgentIdForSession } from "../agents/session-agent-binding.js";
 import { resolveCommandConversationResolution } from "../channels/conversation-resolution.js";
+import { createCommandDevicePairing } from "../gateway/device-pairing-command.js";
 import { ADMIN_SCOPE, isOperatorScope } from "../gateway/operator-scopes.js";
 import { logVerbose } from "../globals.js";
 import { withPluginCommandExecution } from "./command-execution-lock.js";
@@ -20,7 +20,9 @@ import {
 import { pluginCommandSupportsChannel } from "./plugin-command-metadata.js";
 import type { PluginCommandDispatchContext } from "./plugin-command-runtime.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginRegistry } from "./registry-types.js";
+import { getGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
 
 const MAX_ARGS_LENGTH = 4096;
@@ -61,9 +63,9 @@ async function buildRuntimeContext(
     sessionKey,
   });
   const compactCurrent = params.runtimeContext?.compactCurrent;
-  if (!sessionKey && !agentId) {
-    return undefined;
-  }
+  const sessionId = params.sessionId?.trim();
+  const setPermissionModeV1 = params.runtimeContext?.setPermissionModeV1;
+  const registryRuntime = getPluginRegistryRuntime(registry);
   const pluginAuthority = capturePluginLifecycleAuthority(
     registry,
     registry.plugins.find((record) => record.id === command.pluginId),
@@ -76,6 +78,24 @@ async function buildRuntimeContext(
     }
     params.assertOwnerCurrent?.();
   };
+  const devicePairingV1 =
+    params.isAuthorizedSender && command.requiredScopes?.includes("operator.pairing")
+      ? params.runtimeContext?.createDevicePairing
+        ? params.runtimeContext.createDevicePairing(assertInvocationCurrent)
+        : createCommandDevicePairing({
+            channelOwner:
+              params.senderIsOwner === true &&
+              params.gatewayClientScopes === undefined &&
+              params.channel !== "webchat",
+            resolveGatewayContext: registryRuntime
+              ? getGatewayContextResolver(registryRuntime)
+              : undefined,
+            assertCurrent: assertInvocationCurrent,
+          })
+      : undefined;
+  if (!sessionKey && !agentId) {
+    return devicePairingV1 ? { devicePairingV1 } : undefined;
+  }
   const subagents =
     command.runtimeCapabilities?.includes("subagents") &&
     command.requireAuth === true &&
@@ -96,9 +116,9 @@ async function buildRuntimeContext(
     throw new Error("Scheduled command requires current native subagent eligibility.");
   }
   return {
+    ...(devicePairingV1 ? { devicePairingV1 } : {}),
     ...(subagents
       ? {
-          // Project the public helpers only: scheduling stays outside the subagents object.
           subagents: {
             spawn: (request) => subagents.spawn(request),
             collect: (request) => subagents.collect(request),
@@ -146,9 +166,81 @@ async function buildRuntimeContext(
         }).complete(request);
       },
     },
+    ...(setPermissionModeV1 &&
+    params.sessionTarget &&
+    command.requireAuth === true &&
+    params.isAuthorizedSender
+      ? {
+          setPermissionModeV1: async (request) => {
+            assertInvocationCurrent();
+            await setPermissionModeV1(request, invocationSignal);
+          },
+        }
+      : {}),
+    ...(!scheduled &&
+    agentId &&
+    sessionKey &&
+    sessionId &&
+    assertOwnerCurrent &&
+    command.requireAuth === true &&
+    command.requiredScopes?.includes(ADMIN_SCOPE) &&
+    params.isAuthorizedSender
+      ? {
+          withIdleSession: async <T>(run: (assertCurrent: () => void) => Promise<T>) => {
+            const signal = params.sessionMutationSignal
+              ? AbortSignal.any([invocationSignal, params.sessionMutationSignal])
+              : invocationSignal;
+            const assertCurrent = () => {
+              signal.throwIfAborted();
+              assertInvocationCurrent();
+              assertOwnerCurrent();
+            };
+            assertCurrent();
+            const [lifecycle, paths, store, reads, view] = await Promise.all([
+              import("../sessions/session-controller.lifecycle.js"),
+              import("../config/sessions/paths.js"),
+              import("../config/sessions/session-store-path.js"),
+              import("../plugin-sdk/session-store-runtime-internal.js"),
+              import("../config/sessions/session-entry-view.js"),
+            ]);
+            const storePath = store.resolveSessionStorePathForScope({
+              agentId,
+              sessionKey,
+              storePath:
+                params.sessionTarget?.storePath ??
+                paths.resolveSessionStorePathCore(params.config.session?.store, { agentId }),
+            });
+            const target = lifecycle.captureSessionTarget({
+              agentId,
+              sessionKey,
+              incarnation: sessionId,
+              storeScope: storePath,
+            });
+            return await lifecycle.runSessionMutation({
+              target,
+              requiredSessionId: sessionId,
+              policy: "wait",
+              signal,
+              assertCurrent,
+              run: async () => {
+                const current = await reads.getSessionEntryAsync({
+                  agentId,
+                  sessionKey,
+                  storePath,
+                  hydrateSkillPromptRefs: false,
+                });
+                assertCurrent();
+                if (!view.selectBySessionId(current, sessionId)) {
+                  throw new Error("The chat session changed. Retry in the current chat.");
+                }
+                return await run(assertCurrent);
+              },
+            });
+          },
+        }
+      : {}),
     ...(compactCurrent && params.sessionTarget
       ? {
-          // Command capabilities require this live invocation; retained references fail closed.
           compactCurrent: async () => {
             if (invocationSignal.aborted) {
               return blockedCompaction("command invocation closed");
@@ -160,10 +252,6 @@ async function buildRuntimeContext(
   };
 }
 
-/**
- * Requester authorization for one invocation: sender authorization and gateway scopes. A channel
- * continuation applied after the handler ran passes the reply turn's current facts here again.
- */
 export function resolvePluginCommandAuthorizationRefusal(
   params: Pick<
     PluginCommandExecutionParams,

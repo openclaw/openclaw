@@ -1,12 +1,13 @@
 import { For, Show } from "solid-js";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { QuestionMessage } from "./chat-question-message.tsx";
 import type { QuestionPanelQuestion } from "./chat-question-types.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
-export function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
+function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
   if (prompt.status === "cancelled") {
     return t("chat.questions.skipped");
   }
@@ -34,13 +35,16 @@ export function ChatQuestionSummary(props: { prompt: QuestionPrompt }) {
   return (
     <Show when={props.prompt.status !== "pending"}>
       <div class="chat-question-summary" aria-label={t("chat.questions.summaryLabel")}>
-        <For each={props.prompt.questions}>
+        <QuestionMessage message={props.prompt.message} />
+        <For each={props.prompt.questions} keyed={(question) => question.questionId}>
           {(question) => (
             <div class="chat-question-summary__item">
-              <div class="chat-question-summary__prompt">{question.question}</div>{" "}
+              {question().question !== props.prompt.message && (
+                <div class="chat-question-summary__prompt">{question().question}</div>
+              )}{" "}
               <div class="chat-question-summary__line">
-                <strong>{question.header}:</strong>{" "}
-                <span>{terminalAnswer(props.prompt, question)}</span>
+                <strong>{question().header}:</strong>{" "}
+                <span>{terminalAnswer(props.prompt, question())}</span>
               </div>
             </div>
           )}

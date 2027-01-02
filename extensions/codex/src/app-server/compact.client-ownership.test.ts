@@ -160,7 +160,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
       const harness = createOwnershipHarness((request, send) => {
         const threadId = request.params?.threadId;
         operations.push({ client: index, method: request.method, threadId });
-        // Codex's thread_resume cross-process contract retains the writer after turn completion.
         if (
           request.method === "thread/resume" &&
           threadId &&
@@ -181,7 +180,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
           });
           return;
         }
-        // Unsubscribe stops notifications, but Codex keeps the writer until idle eviction or exit.
         if (
           (request.method === "turn/start" || request.method === "thread/compact/start") &&
           threadId
@@ -330,7 +328,6 @@ it.each([
             result: {
               thread: {
                 ...result.thread,
-                // A live writer cannot also report that its thread has unloaded.
                 status: { type: index === 0 && !ownerExited ? "idle" : "notLoaded" },
               },
             },
@@ -525,6 +522,52 @@ it.each([
     releaseLeasedSharedCodexAppServerClient(nextOwner);
   },
 );
+
+it("ends an unanswered compaction but holds its thread until the Codex process exits", async () => {
+  const compactStarted = createDeferred<void>();
+  const harness = createOwnershipHarness((request, send) => {
+    if (request.method === "thread/compact/start") {
+      compactStarted.resolve();
+    }
+    send({
+      id: request.id,
+      result:
+        request.method === "thread/resume" ? threadStartResult("stuck-thread", directory) : {},
+    });
+  }, false);
+  transports.push(harness);
+  vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
+  vi.spyOn(harness.client, "closeAndWait").mockImplementation(async () => {
+    harness.client.close();
+    return { exited: false, cleanup: "uncertain" };
+  });
+  const sessionKey = "agent:main:stuck-owner";
+  registerCodexTestSessionIdentity(sessionFile, "stuck-session", sessionKey, "main");
+  await writeCodexAppServerBinding(sessionFile, { threadId: "stuck-thread", cwd: directory });
+
+  const compaction = compact("stuck-session", sessionKey);
+  let queueEntered = false;
+  let queued: Promise<void> | undefined;
+  try {
+    await compactStarted.promise;
+    await setImmediate();
+    harness.client.close();
+    expect(await Promise.race([compaction, delay(2_000, "still pending")])).toMatchObject({
+      ok: false,
+      compacted: false,
+      reason: "codex app-server closed before native compaction completed",
+    });
+    queued = withCodexAppServerThreadMutation("stuck-thread", async () => {
+      queueEntered = true;
+    });
+    await delay(20);
+    expect(queueEntered).toBe(false);
+  } finally {
+    harness.emitExit();
+    await queued;
+  }
+  expect(queueEntered).toBe(true);
+});
 
 it("cancels compaction waiting for a closing owner without releasing its thread queue", async () => {
   const harness = createOwnershipHarness(() => {}, false);

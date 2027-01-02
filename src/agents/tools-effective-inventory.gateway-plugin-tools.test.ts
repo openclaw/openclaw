@@ -15,7 +15,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeRegistryScope,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import {
@@ -84,13 +84,16 @@ it("assembles full Gateway plugin tools without widening the selected model gene
         providers: [providerId],
         configSchema: { type: "object", additionalProperties: false },
       });
+      const otherWorkspace = state.path("other-workspace");
+      await state.writeText("other-workspace/AGENTS.md", "");
       const toolFile = await state.writeText(
         "plugins/workboard/index.cjs",
         `module.exports = {
   id: ${JSON.stringify(toolPluginId)},
   register(api) {
-    api.registerTool(() => {
+    api.registerTool((ctx) => {
       globalThis[${JSON.stringify(probeKey)}]("tool-factory");
+      if (ctx.agentId === "other" && ctx.workspaceDir !== ${JSON.stringify(otherWorkspace)}) return null;
       return {
         name: ${JSON.stringify(toolName)}, label: "Workboard", description: "List workboard items",
         parameters: { type: "object", properties: {}, additionalProperties: false },
@@ -130,12 +133,16 @@ it("assembles full Gateway plugin tools without widening the selected model gene
       };
       const config: OpenClawConfig = {
         agents: {
+          entries: {
+            main: { workspace: state.workspaceDir },
+            other: { workspace: otherWorkspace },
+          },
           defaults: {
             model: { primary: `${providerId}/${modelId}` },
             workspace: state.workspaceDir,
           },
         },
-        tools: { profile: "coding", alsoAllow: [toolName] },
+        tools: { profile: "coding", alsoAllow: [toolName, "computer"] },
         plugins: {
           allow: [providerPluginId, toolPluginId],
           load: { paths: [providerFile, toolFile] },
@@ -160,15 +167,17 @@ it("assembles full Gateway plugin tools without widening the selected model gene
       const toolInstance = getPluginInstance(root.plugins.find(({ id }) => id === toolPluginId)!)!;
       const owner = createPluginRegistryOwner(root, state.workspaceDir);
       lifecycle.close = owner.close;
-      const inventoryParams = {
-        agentId: "main",
-        agentDir: state.agentDir(),
-        workspaceDir: state.workspaceDir,
-        modelProvider: providerId,
-        modelId,
-      };
-      const resolveInventory = async (inventoryConfig: OpenClawConfig, normalizeProvider = true) =>
+      const resolveInventory = async (
+        inventoryConfig: OpenClawConfig,
+        { agentId = "main", normalizeProvider = true } = {},
+      ) =>
         await withPluginRuntimeRegistryScope(owner.registry, async () => {
+          const inventoryParams = {
+            agentId,
+            agentDir: state.agentDir(agentId),
+            modelProvider: providerId,
+            modelId,
+          };
           await using acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
             cfg: inventoryConfig,
             ...inventoryParams,
@@ -187,10 +196,20 @@ it("assembles full Gateway plugin tools without widening the selected model gene
         });
       try {
         const inventory = await resolveInventory(config);
+        expect(inventory).not.toContainEqual(expect.objectContaining({ id: "computer" }));
         expect(toolInstance.retainedWorkCount).toBe(0);
         expect(inventory).toContainEqual(
           expect.objectContaining({ id: toolName, source: "plugin", pluginId: toolPluginId }),
         );
+        const otherInventory = await resolveInventory(config, { agentId: "other" });
+        expect(otherInventory).toContainEqual(
+          expect.objectContaining({ id: toolName, source: "plugin", pluginId: toolPluginId }),
+        );
+        expect(probes.findLast((probe) => probe.event === "normalize")).toMatchObject({
+          generation: [providerPluginId],
+          gateway: [providerPluginId],
+          tools: expect.arrayContaining([toolName]),
+        });
         const disabledConfig: OpenClawConfig = {
           ...config,
           plugins: {
@@ -202,12 +221,20 @@ it("assembles full Gateway plugin tools without widening the selected model gene
           },
         };
         const factoryCount = probes.filter((probe) => probe.event === "tool-factory").length;
+        const movedConfig: OpenClawConfig = {
+          ...config,
+          agents: {
+            ...config.agents,
+            entries: { ...config.agents?.entries, other: { workspace: state.path("moved") } },
+          },
+        };
+        await resolveInventory(movedConfig, { agentId: "other" });
         const disabledInventory = await resolveInventory(disabledConfig);
         expect(disabledInventory).not.toContainEqual(expect.objectContaining({ id: toolName }));
         expect(probes.filter((probe) => probe.event === "tool-factory")).toHaveLength(factoryCount);
 
         closeOnToolFactory = true;
-        const closingInventory = await resolveInventory(config, false);
+        const closingInventory = await resolveInventory(config, { normalizeProvider: false });
         expect(closingInventory).toContainEqual(
           expect.objectContaining({ id: toolName, source: "plugin", pluginId: toolPluginId }),
         );

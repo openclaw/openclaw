@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-gpt-5
+extends: openclaw/gpt-5
+appliesTo:
+  providers: [openai, clawrouter]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          tools:
+            parallelCalls: true
+          generation:
+            verbosity: low

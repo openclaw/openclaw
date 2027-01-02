@@ -2,8 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Audited npm artifacts: runtime exports use compiled JS. Mistral's optional
-// "source" condition is not enabled by the desktop runtime. Re-audit on upgrades.
 const developmentFiles = {
   openai: { versions: ["7.30.1"], sources: ["src"], trees: [] },
   zod: { versions: ["4.6.5"], sources: ["src"], trees: [] },
@@ -31,7 +29,6 @@ const developmentFiles = {
   retry: { versions: ["0.13.1"], sources: [], trees: ["example"] },
 };
 
-/** Trim only a private installed node_modules tree, before sealing or hashing. */
 export function pruneDesktopRuntime(modules) {
   let files = 0;
   let bytes = 0;
@@ -64,7 +61,6 @@ export function pruneDesktopRuntime(modules) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       const relative = path.relative(packageRoot, file).split(path.sep).join("/");
-      // Plugins own their assets, including sources and examples used as data.
       if (relative === "extensions" || relative === "dist/extensions") {
         continue;
       }
@@ -85,8 +81,6 @@ export function pruneDesktopRuntime(modules) {
         ) {
           continue;
         }
-        // Preserve executable maps for diagnostics/debuggers. Declaration maps
-        // have no runtime consumer; JS, native code and other assets stay intact.
         const declaration = /\.d\.(?:ts|mts|cts)(?:\.map)?$/.test(entry.name);
         const development =
           rules &&

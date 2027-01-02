@@ -14,7 +14,6 @@ export function replayConfigDraftEdits(
   if (!submitted || !current) {
     return null;
   }
-  // Keep unchanged acknowledgement branches shared for subsequent form edits.
   let draft = acknowledgedConfig;
   const replay = (
     before: Record<string, unknown>,
@@ -34,7 +33,6 @@ export function replayConfigDraftEdits(
         isRecord(after[key]) &&
         isRecord(canonical[key])
       ) {
-        // Separate fields can be added under the same previously absent object.
         replay(isRecord(before[key]) ? before[key] : {}, after[key], canonical[key], nextPath);
       } else if (!present || stableStringify(before[key]) !== stableStringify(after[key])) {
         const patched = copyWithPathPatch(
@@ -53,7 +51,25 @@ export function replayConfigDraftEdits(
   return draft;
 }
 
-// Redacted receipt values describe visibility, not a change to the stored secret.
+export function configIncludesDraftEdits(
+  original: Record<string, unknown> | null,
+  submitted: Record<string, unknown> | null,
+  canonical: Record<string, unknown>,
+): boolean {
+  const replayed = replayConfigDraftEdits(original, submitted, canonical);
+  return replayed !== null && stableStringify(replayed) === stableStringify(canonical);
+}
+
+export function configIncludesPatch(config: unknown, patch: unknown): boolean {
+  return isRecord(config) && isRecord(patch)
+    ? Object.entries(patch).every(
+        ([key, value]) =>
+          value === undefined ||
+          (value === null ? !Object.hasOwn(config, key) : configIncludesPatch(config[key], value)),
+      )
+    : stableStringify(config) === stableStringify(patch);
+}
+
 function projectConfigContent(
   config: Record<string, unknown>,
   canonical: Record<string, unknown>,

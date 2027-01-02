@@ -44,8 +44,6 @@ export function createDebugProxyCaptureStoreForContext(context: OpenClawStateWor
   };
   const unregisterResource = registerOpenClawStateDatabaseAsyncResource({
     admission: context.admission,
-    // Canonical maintenance invalidates admission; only orderly scope release
-    // may finalize capture through the still-admitted logical lease.
     close: retire,
   });
   const unregisterLifecycle = registerOpenClawStateDatabaseLifecycleListener((event) => {
@@ -58,7 +56,6 @@ export function createDebugProxyCaptureStoreForContext(context: OpenClawStateWor
       closed || closing
         ? Promise.reject(new SqliteWorkerError("Capture store is closed", "closed"))
         : worker.execute(command);
-    // Observe abandoned callback writes while returning their rejecting Promise.
     void result.catch(() => undefined);
     return result;
   };

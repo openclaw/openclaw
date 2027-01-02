@@ -70,8 +70,6 @@ suite.define(() => {
         await expect.poll(() => composer.inputValue()).toBe("");
         await pane.locator(".chat-queue").getByText(submittedMessage, { exact: true }).waitFor();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        // Updating the queue remounts the transcript placeholder, whose shared
-        // reveal animation briefly hides it; history must remain held throughout.
         await expect.poll(() => historyLoading.isVisible()).toBe(true);
         expect(await transcript.getByText("Ready.", { exact: true }).count()).toBe(0);
 

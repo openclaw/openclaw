@@ -9,10 +9,9 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Reconcile exact run receipts without reading pending input payloads on the Gateway. */
 export async function readSessionPendingInputReceiptsInWorker(
   scope: SessionAccessScope & { agentId: string; sessionId: string },
-  options: { runIds: readonly string[] },
+  options: { runIds: readonly string[]; signal?: AbortSignal; pointRead?: true },
 ): Promise<ReturnType<typeof listSessionPendingInputReceipts>> {
   if (options.runIds.length === 0) {
     return [];
@@ -53,19 +52,23 @@ export async function readSessionPendingInputReceiptsInWorker(
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
   };
-  const resolved = await prepareSqliteScope(captured);
+  const resolved = await prepareSqliteScope(captured, options.signal);
   assertStateCurrent();
   const databaseOptions = toDatabaseOptions(resolved);
   return await withSessionHistoryWorkerDatabase(
     { ...databaseOptions, path: resolveOpenClawAgentSqlitePath(databaseOptions) },
     async (owner) => {
-      const receipts = await owner.readPendingInputReceipts({
-        agentId: resolved.agentId,
-        sessionKey: resolved.sessionKey,
-        sessionId: captured.sessionId,
-        runIds,
-        env: captured.env,
-      });
+      const receipts = await owner.readPendingInputReceipts(
+        {
+          agentId: resolved.agentId,
+          sessionKey: resolved.sessionKey,
+          sessionId: captured.sessionId,
+          runIds,
+          env: captured.env,
+        },
+        options.signal,
+        options.pointRead,
+      );
       assertStateCurrent();
       return receipts;
     },

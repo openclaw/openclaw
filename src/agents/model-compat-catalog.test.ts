@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
   resolveUniqueCatalogModelRoute,
 } from "./model-compat-catalog.js";
+import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
 
 describe("catalog-owned model compat", () => {
   const catalogRoute = {
