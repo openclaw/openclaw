@@ -206,6 +206,14 @@ describe("signalRpcRequest", () => {
       "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 90s, or complete the requested verification proof)",
     ],
     [
+      "untimed limit alongside proof",
+      [
+        { type: "RATE_LIMIT_FAILURE" },
+        { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
+      ],
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 120s; verification proof also requested)",
+    ],
+    [
       "retry only",
       [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 45 }],
       "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 45s)",
