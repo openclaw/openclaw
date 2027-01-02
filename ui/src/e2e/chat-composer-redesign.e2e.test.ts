@@ -245,7 +245,6 @@ suite.define(() => {
       await polledAttribute(model, "aria-busy").toBe("false");
       await polledVisible(voice).toBe(true);
 
-      // The pending effort control holds its place, so neither side of it may open a hole.
       const effort = composer.locator(".chat-controls__effort-picker--reserved");
       await polledVisible(effort).toBe(true);
       for (const [before, after] of [
