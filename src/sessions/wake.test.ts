@@ -135,7 +135,9 @@ function owed(
     diagnosticTrace?: DiagnosticTraceContext;
     restartTraceparent?: string;
     request?: ExecRequestOwner;
+    sessionKey?: string;
     sourceRunId?: string;
+    model?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     onStartFailed?: () => void;
@@ -145,7 +147,7 @@ function owed(
   return wakeForOwed({
     owed: {
       id,
-      to: chatRef({ agentId: "main", sessionKey, storePath }),
+      to: chatRef({ agentId: "main", sessionKey: options.sessionKey ?? sessionKey, storePath }),
       kind: "exec",
       text: id,
       restartTraceparent: options.restartTraceparent,
@@ -156,6 +158,7 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
+    model: options.model ? { provider: "test", model: options.model } : undefined,
     diagnosticTrace: options.diagnosticTrace,
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
@@ -628,6 +631,15 @@ test("a chat that refuses the turn for good ends the result", async () => {
   expect(withheld).toEqual([["a", "failed"]]);
 });
 
+test("results of different models keep their own turns and their order when a wake fails", async () => {
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  const request = createExecRequestOwner({ runId: "asked" });
+  owed("a", { request, model: "primary" });
+  owed("b", { request, model: "fallback" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(turns()).toEqual(["a", "a", "b"]);
+});
+
 test("one requester's results keep their order when a wake fails", async () => {
   mocks.enqueue.mockImplementationOnce(() =>
     turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
@@ -669,6 +681,86 @@ test.each([
   expect(turns()).toEqual([]);
   expect(withheld).toEqual([["a", cause]]);
   await expect(result.settled).resolves.toBe(false);
+});
+
+test("waiting results from different runs of one request share a turn", async () => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  const other = createExecRequestOwner({ runId: "asked-later" });
+  owed("a", { request, sourceRunId: "first" });
+  owed("x", { request: other, sourceRunId: "elsewhere" });
+  owed("b", { request, sourceRunId: "second" });
+  owed("c", { request, sourceRunId: "third" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a\nb\nc", "x"]);
+});
+
+test("Stop withholds the results of its own request and leaves the others", async () => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  const other = createExecRequestOwner({ runId: "asked-later" });
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  owed("a", { request, sourceRunId: "first" });
+  owed("x", { request: other, sourceRunId: "elsewhere" });
+  owed("b", { request, sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  request.controller.abort();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(turns()).toEqual(["a\nb", "x"]);
+  expect([...rows.keys()]).toEqual([]);
+});
+
+test.each([
+  { name: "after a restart", request: undefined, sessionKey: undefined },
+  {
+    name: "in a subagent",
+    request: createExecRequestOwner({ runId: "asked" }),
+    sessionKey: "agent:main:subagent:helper",
+  },
+])("results of different runs keep their own turns $name", async ({ request, sessionKey: to }) => {
+  owed("a", { request, sessionKey: to, sourceRunId: "first" });
+  owed("b", { request, sessionKey: to, sourceRunId: "second" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["a", "b"]);
+});
+
+test.each(["refused", "stopped"])(
+  "a failed turn that was %s brings none of its results back and does not hold up others",
+  async (ending) => {
+    const request = createExecRequestOwner({ runId: "asked" });
+    mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+      const read = readsRow(text, options);
+      if (text === "c") {
+        return read;
+      }
+      if (ending === "refused") {
+        withheld.push([options.sourceTurnId!, "revoked"]);
+      } else {
+        request.controller.abort();
+      }
+      return turn({ status: "failed", delivered: false, error: "model unavailable" });
+    });
+    const shared = ["a", "b"].map((id) => owed(id, { request, sourceRunId: id }));
+    const other = owed("c", { request: createExecRequestOwner({ runId: "asked again" }) });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(turns()).toEqual(["a\nb", "c"]);
+    expect([...rows.keys()]).toEqual([]);
+    await expect(Promise.all([...shared, other].map(({ settled }) => settled))).resolves.toEqual([
+      false,
+      false,
+      true,
+    ]);
+  },
+);
+
+test.each([
+  { runs: ["first", "first"], shared: undefined },
+  { runs: ["first", "second"], shared: true },
+])("a turn with results of several runs is marked: $runs", async (testCase) => {
+  const request = createExecRequestOwner({ runId: "asked" });
+  testCase.runs.forEach((sourceRunId, index) => owed(`${index}`, { request, sourceRunId }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["0\n1"]);
+  const options = mocks.enqueue.mock.calls[0]?.[1] as SessionEventOptions;
+  expect([options.sourceRunId, options.sharedRuns]).toEqual(["first", testCase.shared]);
 });
 
 test("a result handed over twice is read once", async () => {
@@ -936,7 +1028,7 @@ test.each([
     ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
   if (delayed) {
     owed("other");
-    owed("later", { request, admit });
+    owed("later", { request, admit, mcpTask: true });
   }
   await vi.advanceTimersByTimeAsync(10_000);
   if (delayed) {

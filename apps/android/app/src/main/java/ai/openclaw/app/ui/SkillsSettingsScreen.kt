@@ -1,7 +1,8 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.CLAWHUB_SKILL_GATEWAY_UNAVAILABLE
-import ai.openclaw.app.GatewayClawHubInstallReview
+import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.GatewayClawHubRelease
+import ai.openclaw.app.GatewayClawHubReleaseStage
 import ai.openclaw.app.GatewayClawHubSkillSearchState
 import ai.openclaw.app.GatewayClawHubSkillSummary
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -11,45 +12,40 @@ import ai.openclaw.app.GatewaySkillSummary
 import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.clawHubInstall
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
-import ai.openclaw.app.isClawHubSkillInstalled
-import ai.openclaw.app.isClawHubSkillOperationActive
 import ai.openclaw.app.skillPlatformName
 import ai.openclaw.app.ui.design.ClawEmptyState
-import ai.openclaw.app.ui.design.ClawIconButton
-import ai.openclaw.app.ui.design.ClawListItem
-import ai.openclaw.app.ui.design.ClawListPanel
-import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawTextBadge
 import ai.openclaw.app.ui.design.ClawTextButton
-import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
-import ai.openclaw.app.ui.design.badgeInitials
+import ai.openclaw.app.ui.design.clawFocusRing
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,9 +62,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+private const val CLAWHUB_SEARCH_DELAY_MS = 300L
 
 private enum class SkillsTab {
   Installed,
@@ -103,7 +105,7 @@ internal fun SkillsSettingsScreen(
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val skillMutationKeys by viewModel.skillMutationKeys.collectAsState()
   val clawHubState by viewModel.clawHubSkillSearchState.collectAsState()
-  val clawHubMethodsAvailable by viewModel.clawHubSkillMethodsAvailable.collectAsState()
+  val clawHubMethods by viewModel.clawHubSkillMethods.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val operatorAdminScopeAvailable by viewModel.operatorAdminScopeAvailable.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -111,6 +113,7 @@ internal fun SkillsSettingsScreen(
   val agentId by viewModel.skillsAgentId.collectAsState()
   val agents by viewModel.gatewayAgents.collectAsState()
   val hostPlatform by viewModel.gatewayHostPlatform.collectAsState()
+  val openingChat by viewModel.chatSessionCreating.collectAsState()
   val gatewayName = settingsGatewayName(viewModel)
   val agentName = agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: agentId ?: nativeString("this agent")
   val isConnected = connection.isConnected
@@ -129,6 +132,15 @@ internal fun SkillsSettingsScreen(
     if (isConnected) viewModel.refreshSkills()
   }
 
+  val canSearchClawHub = isConnected && "skills.search" in clawHubMethods
+  LaunchedEffect(canSearchClawHub, selectedTab, clawHubQuery) {
+    if (!canSearchClawHub || selectedTab != SkillsTab.Browse) return@LaunchedEffect
+    val current = viewModel.clawHubSkillSearchState.value
+    if (current.results != null && current.query == clawHubQuery.trim()) return@LaunchedEffect
+    if (current.results != null) delay(CLAWHUB_SEARCH_DELAY_MS)
+    viewModel.searchClawHubSkills(clawHubQuery)
+  }
+
   selectedSkillKey?.let { skillKey ->
     SkillDetailScreen(
       skill = skills.firstOrNull { it.skillKey == skillKey },
@@ -137,7 +149,10 @@ internal fun SkillsSettingsScreen(
       connection = connection,
       gatewayName = gatewayName,
       agentName = agentName,
+      agent = agents.firstOrNull { it.id == agentId },
       hostPlatform = hostPlatform,
+      openingChat = openingChat,
+      onOpenChat = viewModel::startNewChatWithDraft,
       canManageSkills = canManageSkills,
       isMutating = skillKey in skillMutationKeys,
       onSkillEnabledChange = viewModel::setSkillEnabled,
@@ -149,18 +164,56 @@ internal fun SkillsSettingsScreen(
     return
   }
 
+  clawHubState.openRelease?.let { release ->
+    ClawHubReleaseScreen(
+      release = release,
+      connection = connection,
+      gatewayName = gatewayName,
+      methods = clawHubMethods,
+      canManageSkills = canManageSkills,
+      onInstall = { viewModel.installClawHubRelease(release.reference) },
+      onReload = viewModel::reloadClawHubRelease,
+      onReconnect = viewModel::refreshGatewayConnection,
+      onOpenConnection = { onOpenRoute(SettingsRoute.Gateway) },
+      onViewSkill = {
+        viewModel.closeClawHubRelease()
+        val installed = skills.clawHubInstall(release.installReference, release.version)
+        if (installed == null) {
+          viewModel.refreshSkills()
+          selectedTabName = SkillsTab.Installed.name
+        } else {
+          selectedSkillKey = installed.skillKey
+        }
+      },
+      onCheckInstalled = {
+        viewModel.refreshSkills()
+        viewModel.closeClawHubRelease()
+        selectedTabName = SkillsTab.Installed.name
+      },
+      onBack = viewModel::closeClawHubRelease,
+    )
+    return
+  }
+
   CatalogPage(
     title = nativeString("Skills"),
     navigation = navigation,
     onNavigate = onNavigate,
     scrollState = listScroll,
     actions = {
-      if (isConnected) {
+      if (isConnected && selectedTab == SkillsTab.Installed) {
         ClawPlainIconButton(
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
           contentDescription = nativeString("Refresh skills"),
           onClick = viewModel::refreshSkills,
           enabled = !skillsState.refreshing,
+        )
+      } else if (canSearchClawHub) {
+        ClawPlainIconButton(
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
+          contentDescription = nativeString("Refresh ClawHub"),
+          onClick = { viewModel.searchClawHubSkills(clawHubQuery) },
+          enabled = !clawHubState.searching,
         )
       }
     },
@@ -210,32 +263,38 @@ internal fun SkillsSettingsScreen(
       }
 
       SkillsTab.Browse -> {
-        tabs()
-        ClawHubSkillSearchPanel(
-          state = clawHubState,
-          installedSkills = skills,
-          query = clawHubQuery,
-          isConnected = isConnected,
-          methodsAvailable = clawHubMethodsAvailable,
-          canManageSkills = canManageSkills,
-          onQueryChange = { clawHubQuery = it },
-          onSearch = { viewModel.searchClawHubSkills(clawHubQuery) },
-          onReviewInstall = viewModel::reviewClawHubSkillInstall,
-          onClearMessage = viewModel::clearClawHubSkillMessage,
-        )
+        when {
+          !canSearchClawHub -> {
+            tabs()
+            CatalogFallback(
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_update),
+              title = nativeString("ClawHub unavailable"),
+              detail = nativeString("Update \$gateway to browse and install skills.", gatewayName),
+            ) {
+              ClawSecondaryButton(nativeString("Gateway update"), onClick = { onOpenRoute(SettingsRoute.About) })
+            }
+          }
+
+          clawHubState.searchFailed && clawHubState.results == null && !clawHubState.searching -> {
+            CatalogFallback(icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off), title = nativeString("Couldn’t reach ClawHub")) {
+              ClawSecondaryButton(nativeString("Retry"), onClick = { viewModel.searchClawHubSkills(clawHubQuery) })
+              ClawTextButton(nativeString("Installed skills"), onClick = { selectedTabName = SkillsTab.Installed.name })
+            }
+          }
+
+          else -> {
+            tabs()
+            BrowseClawHub(
+              state = clawHubState,
+              installedSkills = skills,
+              query = clawHubQuery,
+              onQueryChange = { clawHubQuery = it },
+              onOpen = viewModel::openClawHubRelease,
+            )
+          }
+        }
       }
     }
-  }
-  clawHubState.installReview?.let { review ->
-    ClawHubInstallReviewDialog(
-      review = review,
-      canInstall = canManageSkills && clawHubMethodsAvailable && review.slug !in clawHubState.installingSlugs,
-      onDismiss = viewModel::dismissClawHubSkillInstallReview,
-      onInstall = {
-        viewModel.dismissClawHubSkillInstallReview()
-        viewModel.installClawHubSkill(review.slug, version = review.version)
-      },
-    )
   }
 }
 
@@ -326,7 +385,10 @@ private fun SkillDetailScreen(
   connection: GatewayConnectionDisplay,
   gatewayName: String,
   agentName: String,
+  agent: GatewayAgentSummary?,
   hostPlatform: String?,
+  openingChat: Boolean,
+  onOpenChat: (String, () -> Unit) -> Unit,
   canManageSkills: Boolean,
   isMutating: Boolean,
   onSkillEnabledChange: (String, Boolean) -> Unit,
@@ -337,8 +399,20 @@ private fun SkillDetailScreen(
 ) {
   BackHandler(onBack = onBack)
   var expanded by rememberSaveable(skillKey) { mutableStateOf(false) }
+  var trying by rememberSaveable(skillKey) { mutableStateOf(false) }
+  val canTry = connection.isConnected && skill?.availability == GatewaySkillAvailability.Ready
+  if (trying && canTry) {
+    TrySkillScreen(skill.name, agentName, agent, openingChat, onOpenChat, onBack = { trying = false })
+    return
+  }
+  val footer: (@Composable () -> Unit)? =
+    if (canTry) {
+      { ClawPrimaryButton(nativeString("Try in chat"), { trying = true }, Modifier.catalogSoleAction(), icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat)) }
+    } else {
+      null
+    }
 
-  CatalogPage(title = skill?.name ?: skillKey, onNavigate = onBack) {
+  CatalogPage(title = skill?.name ?: skillKey, onNavigate = onBack, footer = footer) {
     when {
       !connection.isConnected -> {
         CatalogDisconnected(gatewayName, connection, onReconnect, { onOpenRoute(SettingsRoute.Gateway) })
@@ -429,211 +503,330 @@ private fun SkillDetailScreen(
 }
 
 @Composable
-private fun ClawHubSkillSearchPanel(
+private fun TrySkillScreen(
+  skillName: String,
+  agentName: String,
+  agent: GatewayAgentSummary?,
+  opening: Boolean,
+  onOpenChat: (String, () -> Unit) -> Unit,
+  onBack: () -> Unit,
+) {
+  BackHandler(onBack = onBack)
+  var failed by remember { mutableStateOf(false) }
+  val prompt = nativeString("Use the \$skill skill.", skillName)
+  CatalogPage(
+    title = nativeString("Try in chat"),
+    onNavigate = onBack,
+    footer = {
+      ClawTextButton(nativeString("Cancel"), onBack)
+      ClawPrimaryButton(
+        nativeString("Open chat"),
+        onClick = {
+          failed = false
+          onOpenChat(prompt) { failed = true }
+        },
+        enabled = !opening,
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat),
+        loading = opening,
+      )
+    },
+  ) {
+    CatalogIntro(
+      title = agentName,
+      detail = nativeString("New chat · Suggested message"),
+      leading = agent?.let { { AgentPickerAvatar(it, size = 38) } },
+    )
+    CatalogPanel {
+      Text(prompt, Modifier.padding(12.dp), style = ClawTheme.type.body.copy(lineHeight = 25.sp), color = ClawTheme.colors.text)
+    }
+    if (failed) {
+      CatalogStatus(
+        text = nativeString("Couldn’t open a new chat. Try again."),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        status = ClawStatus.Danger,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ColumnScope.BrowseClawHub(
   state: GatewayClawHubSkillSearchState,
   installedSkills: List<GatewaySkillSummary>,
   query: String,
-  isConnected: Boolean,
-  methodsAvailable: Boolean,
-  canManageSkills: Boolean,
   onQueryChange: (String) -> Unit,
-  onSearch: () -> Unit,
-  onReviewInstall: (GatewayClawHubSkillSummary) -> Unit,
-  onClearMessage: () -> Unit,
+  onOpen: (GatewayClawHubSkillSummary) -> Unit,
 ) {
-  ClawPanel(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Text(text = nativeString("Find on ClawHub"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+  CatalogSearchField(value = query, onValueChange = onQueryChange, placeholder = nativeString("Search ClawHub"))
+  val results = state.results
+  when {
+    results == null -> {
+      ClawLoadingState(nativeString("Loading ClawHub results"))
+    }
+
+    results.isEmpty() -> {
+      ClawEmptyState(
+        title = nativeString("No matching releases"),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off),
+        action =
+          if (query.isBlank()) {
+            null
+          } else {
+            { ClawSecondaryButton(nativeString("Clear search"), onClick = { onQueryChange("") }) }
+          },
+      )
+    }
+
+    else -> {
+      results.forEach { result ->
+        key(result.reference) {
+          val stage = state.releases[result.reference]?.takeIf { it.version == null || result.version == null || it.version == result.version }?.stage
+          ClawHubReleaseRow(
+            result = result,
+            installed = installedSkills.clawHubInstall(result.reference, result.version) != null,
+            stage = stage,
+            onClick = { onOpen(result) },
+          )
+        }
+      }
+    }
+  }
+}
+
+private data class ReleaseBadge(
+  val text: String,
+  val icon: Int?,
+  val muted: Boolean = false,
+)
+
+@Composable
+private fun ClawHubReleaseRow(
+  result: GatewayClawHubSkillSummary,
+  installed: Boolean,
+  stage: GatewayClawHubReleaseStage?,
+  onClick: () -> Unit,
+) {
+  val badge =
+    when {
+      installed -> ReleaseBadge(nativeString("Installed"), R.drawable.ic_symbol_check, muted = true)
+      stage is GatewayClawHubReleaseStage.Blocked -> ReleaseBadge(nativeString("Blocked"), R.drawable.ic_symbol_block)
+      stage == GatewayClawHubReleaseStage.Installing -> ReleaseBadge(nativeString("Installing"), icon = null, muted = true)
+      stage == GatewayClawHubReleaseStage.Unknown -> ReleaseBadge(nativeString("Installation not confirmed"), R.drawable.ic_symbol_info)
+      result.isUnscannedSource -> ReleaseBadge(nativeString("Not scanned by ClawHub"), R.drawable.ic_symbol_info)
+      else -> null
+    }
+  val reviewable = !installed && stage !is GatewayClawHubReleaseStage.Blocked && stage != GatewayClawHubReleaseStage.Installing && stage != GatewayClawHubReleaseStage.Unknown
+  val large = LocalDensity.current.fontScale >= 1.6f
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = RoundedCornerShape(ClawTheme.radii.card)
+  val review: @Composable (Modifier) -> Unit = { modifier ->
     Text(
-      text = nativeString("Search registry metadata. The Gateway verifies trust again before any download."),
-      style = ClawTheme.type.body,
-      color = ClawTheme.colors.textMuted,
-    )
-    if (isConnected && !methodsAvailable) {
-      Text(
-        text = nativeString(CLAWHUB_SKILL_GATEWAY_UNAVAILABLE),
-        style = ClawTheme.type.body,
-        color = ClawTheme.colors.warning,
-      )
-    }
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      ClawTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        placeholder = nativeString("Search ClawHub"),
-        modifier = Modifier.weight(1f),
-      )
-      ClawIconButton(
-        icon = Icons.Default.Search,
-        contentDescription = if (state.searching) nativeString("Searching") else nativeString("Search"),
-        onClick = onSearch,
-        enabled = isConnected && methodsAvailable && !state.searching,
-      )
-    }
-  }
-  if (state.errorText != null || state.messageText != null) {
-    ClawHubNoticeCard(
-      errorText = state.errorText,
-      messageText = state.messageText,
-      onDismiss = onClearMessage,
+      text = nativeString("Review"),
+      modifier = modifier.padding(vertical = 2.dp),
+      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold, lineHeight = 21.sp),
+      color = ClawTheme.colors.text,
     )
   }
-  if (state.results.isNotEmpty()) {
-    ClawListPanel(items = state.results) { skill ->
-      val installed = isClawHubSkillInstalled(installedSkills, skill)
-      val subtitleParts =
-        listOfNotNull(
-          skill.summary,
-          skill.reference,
-          skill.version?.let { nativeString("Version \$it", it) },
-          // An install-only row never opens a review dialog, so the warning has to show here.
-          nativeString("Not scanned by ClawHub").takeIf { skill.isUnscannedSource },
-        )
-      ClawListItem(
-        title = skill.displayName,
-        subtitle = subtitleParts.joinToString(" · "),
-        leading = { ClawTextBadge(text = badgeInitials(skill.displayName, fallback = "S")) },
-        trailing = {
-          val reviewing = state.reviewingSlug == skill.reference
-          val installing = isClawHubSkillOperationActive(state.installingSlugs, skill.reference)
-          val canActOnResult =
-            isConnected &&
-              methodsAvailable &&
-              !installed &&
-              !reviewing &&
-              !installing &&
-              (skill.canReadDetails || canManageSkills)
-          ClawSecondaryButton(
-            text =
-              when {
-                installed -> nativeString("Installed")
-
-                installing -> nativeString("Installing")
-
-                reviewing -> nativeString("Loading")
-
-                // The Gateway cannot answer detail for install-only sources, so no Review offer.
-                skill.canReadDetails -> nativeString("Review")
-
-                else -> nativeString("Install")
-              },
-            onClick = { onReviewInstall(skill) },
-            // Reviewing only needs read access, but an install-only row installs on the first tap,
-            // so it stays disabled without admin instead of erroring after the tap.
-            enabled = canActOnResult,
-          )
-        },
-      )
-    }
-  }
-}
-
-@Composable
-private fun ClawHubNoticeCard(
-  errorText: String?,
-  messageText: String?,
-  onDismiss: () -> Unit,
-) {
-  val isError = errorText != null
-  val rawText = errorText ?: messageText.orEmpty()
-  val summary = rawText.substringBefore("\n\n").trim()
-  val details = rawText.substringAfter("\n\n", missingDelimiterValue = "").trim().takeIf(String::isNotBlank)
-  var detailsExpanded by rememberSaveable(rawText) { mutableStateOf(false) }
-  val accent = if (isError) ClawTheme.colors.danger else ClawTheme.colors.success
-  val background = if (isError) ClawTheme.colors.dangerSoft else ClawTheme.colors.successSoft
-  val title = if (isError) nativeString("Blocked") else nativeString("Installed")
-
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(ClawTheme.radii.panel),
-    color = background,
-    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .clawFocusRing(interactionSource, shape)
+        .clickable(interactionSource, LocalIndication.current, role = Role.Button, onClick = onClick)
+        .heightIn(min = ClawTheme.spacing.row)
+        .padding(horizontal = catalogRowPadding(), vertical = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(catalogRowSpacing()),
   ) {
-    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
-        Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text, modifier = Modifier.weight(1f))
-      }
-      Text(text = summary, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-      if (detailsExpanded && details != null) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(ClawTheme.radii.control),
-          color = ClawTheme.colors.surface.copy(alpha = 0.72f),
-        ) {
-          Text(
-            text = details,
-            modifier = Modifier.padding(10.dp),
-            style = ClawTheme.type.mono,
-            color = ClawTheme.colors.textMuted,
-          )
+    val titleLineHeight = ClawTheme.type.body.lineHeight
+    val titleLine = with(LocalDensity.current) { titleLineHeight.toDp() }
+    ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt), modifier = Modifier.padding(top = ((titleLine - ClawTheme.spacing.rowIcon) / 2).coerceAtLeast(0.dp)))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(text = result.displayName, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
+      Text(
+        text = listOfNotNull(result.publisher, result.version).joinToString(" · "),
+        modifier = Modifier.padding(top = 2.dp),
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.textMuted,
+      )
+      badge?.let {
+        val color = if (it.muted) ClawTheme.colors.textMuted else ClawTheme.colors.warning
+        Row(modifier = Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (it.icon == null) {
+            ClawSpinner(contentDescription = null, modifier = Modifier.padding(top = 2.dp), size = 14.dp, strokeWidth = 2.dp)
+          } else {
+            Icon(ImageVector.vectorResource(it.icon), contentDescription = null, modifier = Modifier.padding(top = 1.dp).size(18.dp), tint = color)
+          }
+          Text(text = it.text, style = ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold), color = color)
         }
       }
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (details != null && !detailsExpanded) {
-          ClawSecondaryButton(
-            text = nativeString("Review"),
-            onClick = { detailsExpanded = true },
-            modifier = Modifier.weight(1f),
-          )
+      if (reviewable && large) review(Modifier.padding(top = 4.dp))
+    }
+    if (reviewable && !large) review(Modifier)
+  }
+}
+
+@Composable
+private fun ClawHubReleaseScreen(
+  release: GatewayClawHubRelease,
+  connection: GatewayConnectionDisplay,
+  gatewayName: String,
+  methods: Set<String>,
+  canManageSkills: Boolean,
+  onInstall: () -> Unit,
+  onReload: () -> Unit,
+  onReconnect: () -> Unit,
+  onOpenConnection: () -> Unit,
+  onViewSkill: () -> Unit,
+  onCheckInstalled: () -> Unit,
+  onBack: () -> Unit,
+) {
+  BackHandler(onBack = onBack)
+  val stage = release.stage
+  val identity = listOfNotNull(release.publisher, release.version).joinToString(" · ")
+  val installSupported = "skills.install" in methods && (release.installOnly || "skills.detail" in methods)
+  val canInstall = canManageSkills && installSupported
+  val installing = stage == GatewayClawHubReleaseStage.Installing
+  val icon = ImageVector.vectorResource(R.drawable.ic_symbol_bolt)
+  val title =
+    when (stage) {
+      is GatewayClawHubReleaseStage.Installed -> release.displayName
+      is GatewayClawHubReleaseStage.Blocked, is GatewayClawHubReleaseStage.Unverified -> nativeString("Install blocked")
+      GatewayClawHubReleaseStage.Unknown -> nativeString("Installation status")
+      else -> nativeString("Review release")
+    }
+  val footer: (@Composable () -> Unit)? =
+    when {
+      !connection.isConnected -> {
+        null
+      }
+
+      stage is GatewayClawHubReleaseStage.Installed -> {
+        {
+          ClawTextButton(nativeString("Dismiss"), onBack)
+          ClawPrimaryButton(nativeString("View skill"), onViewSkill)
         }
-        ClawSecondaryButton(
-          text = nativeString("Dismiss"),
-          onClick = onDismiss,
-          modifier = Modifier.weight(1f),
-        )
+      }
+
+      stage is GatewayClawHubReleaseStage.Blocked || stage is GatewayClawHubReleaseStage.Unverified -> {
+        { ClawSecondaryButton(nativeString("Dismiss"), onBack) }
+      }
+
+      stage == GatewayClawHubReleaseStage.Unknown -> {
+        { ClawPrimaryButton(nativeString("Check installed skills"), onCheckInstalled, modifier = Modifier.catalogSoleAction()) }
+      }
+
+      canInstall && (stage == GatewayClawHubReleaseStage.Ready || installing || stage is GatewayClawHubReleaseStage.Failed) -> {
+        {
+          if (!installing) ClawTextButton(nativeString("Cancel"), onBack)
+          ClawPrimaryButton(if (release.installOnly) nativeString("Install") else nativeString("Verify and install"), onInstall, enabled = !installing)
+        }
+      }
+
+      else -> {
+        null
+      }
+    }
+
+  CatalogPage(title = title, onNavigate = onBack, footer = footer) {
+    if (!connection.isConnected) {
+      val detail =
+        when (stage) {
+          GatewayClawHubReleaseStage.Unknown -> nativeString("Refresh Skills after \$gateway reconnects.", gatewayName)
+          GatewayClawHubReleaseStage.Installing -> nativeString("If an install was in progress, refresh Skills before retrying.")
+          else -> null
+        }
+      CatalogDisconnected(gatewayName, connection, onReconnect, onOpenConnection, detail = detail)
+      return@CatalogPage
+    }
+    when (stage) {
+      GatewayClawHubReleaseStage.Loading -> {
+        CatalogBlank(icon = null, title = nativeString("Loading release"))
+      }
+
+      GatewayClawHubReleaseStage.LoadFailed -> {
+        CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load release"), nativeString("Try again"), onAction = onReload)
+      }
+
+      GatewayClawHubReleaseStage.Unavailable -> {
+        CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("Release no longer available"), nativeString("Browse ClawHub"), onAction = onBack)
+      }
+
+      is GatewayClawHubReleaseStage.Installed -> {
+        CatalogIntro(nativeString("Installed on \$gateway", gatewayName), identity, icon)
+        stage.auditDetails?.let { CatalogWarning(it) }
+      }
+
+      is GatewayClawHubReleaseStage.Blocked -> {
+        CatalogIntro(release.displayName, identity, icon)
+        CatalogWarning(nativeString("ClawHub blocked this release."))
+        stage.auditDetails?.let { CatalogProse(it) }
+      }
+
+      is GatewayClawHubReleaseStage.Unverified -> {
+        ReleaseSummary(release, gatewayName, icon)
+        CatalogWarning(nativeString("Verification unavailable. \$gateway didn’t install this release.", gatewayName))
+        stage.auditDetails?.let { CatalogProse(it) }
+      }
+
+      GatewayClawHubReleaseStage.Unknown -> {
+        CatalogIntro(release.displayName, identity, icon)
+        CatalogWarning(nativeString("\$gateway disconnected before confirming installation.", gatewayName))
+      }
+
+      GatewayClawHubReleaseStage.Ready, GatewayClawHubReleaseStage.Installing, is GatewayClawHubReleaseStage.Failed -> {
+        ReleaseSummary(release, gatewayName, icon)
+        when {
+          !installSupported -> {
+            CatalogWarning(nativeString("Update \$gateway to review and install skills.", gatewayName))
+          }
+
+          !canManageSkills -> {
+            CatalogWarning(nativeString("Only admins can install skills on \$gateway.", gatewayName))
+          }
+
+          installing -> {
+            CatalogStatus(
+              text = if (release.installOnly) nativeString("Installing") else nativeString("Verifying release"),
+            )
+          }
+
+          stage is GatewayClawHubReleaseStage.Failed -> {
+            CatalogStatus(
+              text = nativeString("Installation failed"),
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+              status = ClawStatus.Danger,
+              actionLabel = nativeString("Retry"),
+              onAction = onInstall,
+            )
+            if (stage.message.isNotBlank()) CatalogProse(stage.message)
+          }
+
+          !release.installOnly -> {
+            CatalogProse(nativeString("If verification fails, nothing is installed."))
+          }
+        }
       }
     }
   }
 }
 
 @Composable
-private fun ClawHubInstallReviewDialog(
-  review: GatewayClawHubInstallReview,
-  canInstall: Boolean,
-  onDismiss: () -> Unit,
-  onInstall: () -> Unit,
+private fun ReleaseSummary(
+  release: GatewayClawHubRelease,
+  gatewayName: String,
+  icon: ImageVector,
 ) {
-  AppConfirmationDialog(
-    title = nativeString("Review ClawHub skill"),
-    confirmLabel = nativeString("Verify and install"),
-    onConfirm = onInstall,
-    onDismiss = onDismiss,
-    confirmEnabled = canInstall,
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = review.displayName, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        review.summary?.let {
-          Text(text = it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        }
-        ReviewLine(label = nativeString("Version"), value = review.version)
-        ReviewLine(label = nativeString("Publisher"), value = review.author)
-        Text(
-          text = nativeString("The Gateway verifies this exact release with ClawHub before download. Review findings appear in the install result. Blocked releases or unavailable security verification prevent installation."),
-          style = ClawTheme.type.body,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-    },
+  CatalogIntro(release.displayName, "ClawHub", icon)
+  release.summary?.let { CatalogProse(it) }
+  CatalogFacts(
+    listOfNotNull(
+      nativeString("Publisher") to release.publisher,
+      release.version?.let { nativeString("Version") to it },
+      nativeString("Gateway") to gatewayName,
+    ),
   )
-}
-
-@Composable
-private fun ReviewLine(
-  label: String,
-  value: String,
-) {
-  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    Text(text = label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-    Text(text = value, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-  }
+  if (release.unscanned) CatalogWarning(nativeString("Not scanned by ClawHub"))
 }
 
 private fun GatewaySkillSummary.matchesSearch(query: String): Boolean {

@@ -78,7 +78,14 @@ const cpuInfoSnapshot = (() => {
 })();
 
 function resolveCachedAdvertisedLanHost(): Promise<string | null> {
-  advertisedLanHostPromise ??= resolveAdvertisedLanHostCore().catch(() => null);
+  advertisedLanHostPromise ??= resolveAdvertisedLanHostCore()
+    .catch(() => null)
+    .then((host) => {
+      if (host === null) {
+        advertisedLanHostPromise = null;
+      }
+      return host;
+    });
   return advertisedLanHostPromise;
 }
 

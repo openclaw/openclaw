@@ -153,6 +153,9 @@ describe("scheduled session prompts", () => {
     ["parent vs child", {}, { threadId: "234567890123456789" }, false],
     ["changed recipient", sameThread, { to: "channel:222" }, false],
     ["changed account", sameThread, { accountId: "other" }, false],
+    ["default account left out", { accountId: "default" }, { accountId: undefined }, true],
+    ["default account spelled out", { accountId: undefined }, { accountId: "default" }, true],
+    ["named account left out", {}, { accountId: undefined }, false],
     ["changed channel", sameThread, { channel: "other" }, false],
     [
       "DM with matching id",
@@ -177,7 +180,11 @@ describe("scheduled session prompts", () => {
       function context({
         requested = true,
         ...route
-      }: Partial<typeof baseRoute> & { threadId?: string; requested?: boolean }) {
+      }: Partial<Omit<typeof baseRoute, "accountId">> & {
+        accountId?: string | undefined;
+        threadId?: string;
+        requested?: boolean;
+      }) {
         const deliveryPlan = { source: "delivery", mode: "announce", requested } as const;
         const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute, ...route } as const;
         return {
