@@ -31,6 +31,7 @@ import { readCommandSecretFailure } from "./command-secret-failure.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
+import { resolveGatewayCommandPath } from "./gateway-run-argv.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { exitAfterSignalExitBarriers } from "./signal-exit-barrier.js";
 
@@ -284,7 +285,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
   if (isGatewayTransportError(options.error) && !showUpdateDiagnostics && !isUpdateCommand) {
     const error = options.error;
-    const isGatewayHealth = commandPath[0] === "gateway" && commandPath[1] === "health";
+    const isGatewayHealth = resolveGatewayCommandPath(argv)?.[1] === "health";
     const showStartHint =
       error.requestDispatched === false &&
       error.socketCode === "ECONNREFUSED" &&

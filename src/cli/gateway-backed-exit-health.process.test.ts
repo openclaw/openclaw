@@ -199,6 +199,7 @@ it.each([
   { mode: "local", override: "none", hint: true },
   { mode: "local", override: "same", hint: true },
   { mode: "local", override: "different", hint: false },
+  { mode: "local", override: "inherited", hint: false },
   { mode: "remote", override: "same", hint: false },
   { mode: undefined, override: "none", hint: false },
 ])("startup advice: mode=$mode port=$override", async ({ mode, override, hint }) => {
@@ -207,15 +208,16 @@ it.each([
   const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
     mode,
     auth: { mode: "none" },
-    port: override === "different" ? port - 1 : port,
+    port: override === "different" || override === "inherited" ? port - 1 : port,
   });
   const result = await runIsolatedGatewayCli({
     args: [
       "gateway",
+      ...(override === "inherited" ? ["--port", String(port)] : []),
       "health",
       "--timeout",
       "250",
-      ...(override === "none" ? [] : ["--port", String(port)]),
+      ...(override === "same" || override === "different" ? ["--port", String(port)] : []),
     ],
     root,
     stateDir,
