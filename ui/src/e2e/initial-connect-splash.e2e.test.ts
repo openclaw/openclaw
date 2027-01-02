@@ -239,6 +239,38 @@ suite.define(() => {
     }
   });
 
+  it.each([viewport, { width: 390, height: 844 }])(
+    "keeps the New Session composer in place while the page loads at $width px",
+    async (size) => {
+      const page = await createPage({ viewport: size });
+      await installMockGateway(page, { awaitInitialRoster: false });
+      const entry = await holdModuleResponse(page, /\/src\/main\.ts(?:\?|$)/u);
+      const route = await holdModuleResponse(page, /\/new-session-page-entry\.ts(?:\?|$)/u);
+      try {
+        await page.goto(`${suite.server.baseUrl}new`, { waitUntil: "commit" });
+        const bounds = (selector: string) =>
+          page
+            .locator(selector)
+            .first()
+            .evaluate((element) => {
+              const { x, y, width, height } = element.getBoundingClientRect();
+              return [x, y, width, height].map(Math.round);
+            });
+        const initial = await bounds("#openclaw-boot-shell .loading-skeleton__composer");
+        entry.release();
+        expect(await bounds(".lazy-view-state--route .loading-skeleton__composer")).toEqual(
+          initial,
+        );
+        route.release();
+        await page.locator(".new-session-page__message").waitFor();
+        expect(await bounds(".new-session-page .agent-chat__input")).toEqual(initial);
+      } finally {
+        entry.release();
+        route.release();
+      }
+    },
+  );
+
   it("keeps the chat placeholder pixels stable through app and route loading", async () => {
     const page = await createPage({ locale: "en-US", viewport, colorScheme: "light" });
     let chatModuleRequested = false;

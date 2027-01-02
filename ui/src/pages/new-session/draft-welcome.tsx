@@ -99,13 +99,16 @@ export function DraftWelcome(props: {
       return [];
     }
     i18nRevision();
-    const list = personalList();
-    if (audience() === "resolving" || (list && !list.result && !list.error)) {
+    if (audience() === "resolving") {
+      return undefined;
+    }
+    const list = personalList() ?? roster()?.read();
+    if (list && !list.result && !list.error) {
       return undefined;
     }
     const selected = scope();
     return prepareWelcomeRecentSessions(
-      (list ?? roster()?.read())?.result,
+      list?.result,
       selected.sessionKey,
       selected.defaultAgentId,
       attention?.read(),
