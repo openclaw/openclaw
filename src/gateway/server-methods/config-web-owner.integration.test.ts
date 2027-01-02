@@ -13,7 +13,11 @@ it(
   { timeout: 120_000 },
   async () => {
     await using state = await createModelsTestState("web-owner", {
-      env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined, OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
+      env: {
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
+        UI_LOCALE: undefined,
+      },
     });
     const path = await state.writeJson("fixture.json", { key: "before-rotation" });
     await chmod(path, 0o600);
@@ -52,8 +56,12 @@ it(
       });
     await patch({ ui: { prefs: { chatShowToolCalls: true } } });
     expectKey("before-rotation");
-    await state.writeJson("fixture.json", { key: "after-rotation", other: "replacement" });
     using lookups = vi.spyOn(secrets, "resolveSecretRefValues");
+    await patch({ ui: { prefs: { locale: "${UI_LOCALE:-fr}" } } });
+    expect(getRuntimeConfig().ui?.prefs?.locale).toBe("fr");
+    expect(lookups.mock.calls.length).toBe(0);
+    expectKey("before-rotation");
+    await state.writeJson("fixture.json", { key: "after-rotation", other: "replacement" });
     for (const defaults of [
       { timeoutSeconds: 45 },
       { promptCacheKeepWarm: false },

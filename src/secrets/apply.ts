@@ -24,12 +24,15 @@ import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { CONFIG_BACKUP_COUNT } from "../config/backup-rotation.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { configWriteSecretMigration } from "../config/io.types.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
+import { prepareConfigWriteValues } from "../config/io.write-prepare.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
 } from "../config/resolution-facts.js";
+import { projectRuntimeChangesOntoSource } from "../config/source-value-projection.js";
 import {
   coerceSecretRef,
   resolveSecretInputRef,
@@ -118,6 +121,21 @@ function resolveTarget(
     throw new Error(`Invalid plan target path for ${target.type}: ${target.path}`);
   }
   return resolved;
+}
+
+function collectActiveEnvTemplateRefIds(value: unknown): Set<string> {
+  const ids = new Set<string>();
+  visitConfigValueTree(value, (candidate) => {
+    if (typeof candidate === "string") {
+      for (const token of scanEnvTemplateTokens(candidate)) {
+        if (token.kind === "substitution") {
+          ids.add(token.name);
+        }
+      }
+    }
+    return true;
+  });
+  return ids;
 }
 
 function scrubEnvRaw(
@@ -355,6 +373,20 @@ async function projectPlanState(params: {
   if (options.scrubEnv && scrubbedValues.size > 0) {
     copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
     const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
+    const preparedConfig = prepareConfigWriteValues({
+      snapshot,
+      nextConfig,
+      env: params.env,
+      writeOptions,
+    });
+    const persistedConfig = projectRuntimeChangesOntoSource(
+      preparedConfig.authoredSourceConfig,
+      preparedConfig.authoredRuntimeConfig,
+      preparedConfig.authoredConfig,
+    );
+    for (const key of collectActiveEnvTemplateRefIds(persistedConfig)) {
+      retainedEnvKeys.add(key);
+    }
     const effectiveAuthStoreTargets = [
       ...listAuthProfileStoreTargets(nextConfig, stateDir, params.env).filter(
         (target) => !authStores.has(target.path),

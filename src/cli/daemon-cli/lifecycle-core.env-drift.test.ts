@@ -92,3 +92,26 @@ it.each([
   }
   expect(service.restart).toHaveBeenCalledOnce();
 });
+
+it("warns for a removed managed value used only by an ordinary fallback template", async () => {
+  loadConfig.mockReturnValue({
+    messages: { responsePrefix: "${BOT_PREFIX:-new}" },
+  });
+  const home = tempDirs.make("managed-env-template-drift-");
+  const envFile = path.join(home, "fixture.env");
+  await fs.writeFile(
+    envFile,
+    "export OPENCLAW_SERVICE_MANAGED_ENV_KEYS='BOT_PREFIX'\nexport BOT_PREFIX='old-value'\n",
+  );
+  const command = await resolveLaunchAgentProgramArguments(
+    {
+      ProgramArguments: ["/bin/sh", path.join(home, "fixture-env-wrapper.sh"), envFile, "node"],
+    },
+    path.join(home, "fixture.plist"),
+  );
+  await runServiceRestart(createGatewayServiceRunArgs(() => ({ command, config: loadConfig() })));
+  const output = lifecycleRuntimeLogs.find((line) => line.trim().startsWith("{"));
+  const payload = JSON.parse(output ?? "{}") as { warnings?: string[] };
+  expect(payload.warnings).toContainEqual(expect.stringContaining("managed keys (BOT_PREFIX)"));
+  expect(JSON.stringify(payload)).not.toMatch(/old-value/);
+});

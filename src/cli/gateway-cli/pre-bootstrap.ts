@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   cloneEnvWithPlatformSemantics,
@@ -329,19 +330,30 @@ async function guardGatewayRunSelectedConfig(
       });
       continue;
     }
-    const snapshot = await readGuardedGatewayRunConfig(params);
+    let snapshot = await readGuardedGatewayRunConfig(params);
     if (!snapshot) {
       return null;
     }
     if (!snapshot.valid) {
       return snapshot;
     }
+    const envBeforeClear = { ...fsSafeEnvInput(process.env) };
     clearMissingManagedServiceEnvKeys({
       environment: process.env,
       managedKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
       presentKeys: trustedEnvLoad.dotenvPresentKeys,
       preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
     });
+    if (!isDeepStrictEqual(envBeforeClear, { ...fsSafeEnvInput(process.env) })) {
+      normalizeEnv();
+      snapshot = await readGuardedGatewayRunConfig(params);
+      if (!snapshot) {
+        return null;
+      }
+      if (!snapshot.valid) {
+        return snapshot;
+      }
+    }
     const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
     applySelectedConfigEnv(snapshot);
     if (resolveGatewayConfigSelectionSignature(process.env) !== selectionSignature) {
