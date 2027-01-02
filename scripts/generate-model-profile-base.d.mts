@@ -32,10 +32,7 @@ export type ProfileSource = readonly [
         fallback: "cacheRetention" | "defaultThinkingLevel";
       }
     | {
-        consumer:
-          | "anthropic-api-key-config"
-          | "anthropic-modern-catalog"
-          | "mantle-claude-transport";
+        consumer: "anthropic-claude-bootstrap" | "mantle-claude-transport";
       }
     | {
         provider: string;
