@@ -1,8 +1,10 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
-import { excludeSessionCatalogRows } from "./app-sidebar-session-catalog-state.ts";
-import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
+import {
+  excludeSessionCatalogRows,
+  projectSidebarSessionCatalogs,
+} from "./app-sidebar-session-catalogs.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
 import type {
   SidebarSavedPinTime,

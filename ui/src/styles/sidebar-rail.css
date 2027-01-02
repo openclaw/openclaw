@@ -602,6 +602,7 @@ html.openclaw-native-macos:not(.openclaw-native-web-chrome)
 
 .sidebar-session-owner-filter {
   flex: 0 1 auto;
+  margin-inline-end: auto;
   width: auto !important;
   min-width: 0 !important;
 }
@@ -699,20 +700,6 @@ html.openclaw-native-macos:not(.openclaw-native-web-chrome)
   width: 28px;
   height: 28px;
   border-radius: var(--radius-md);
-}
-
-.sidebar-session-running {
-  margin-inline-start: auto;
-}
-
-.sidebar-session-running + .sidebar-session-sort {
-  margin-left: 0;
-}
-
-.sidebar--rail .sidebar-session-running[aria-pressed="true"] {
-  background: var(--accent-subtle);
-  color: var(--accent);
-  opacity: 1;
 }
 
 .sidebar--rail .sidebar-session-toolbar__button.sidebar-new-session {

@@ -6,10 +6,10 @@ import type {
 import {
   mergeCatalogSessionRows,
   missingCatalogPageError,
-  preserveExpandedCatalogHost,
   repeatedCatalogCursorError,
   sessionCatalogPageFailed,
 } from "./app-sidebar-session-catalog-state.ts";
+import { preserveExpandedCatalogHost } from "./app-sidebar-session-catalogs.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
 
