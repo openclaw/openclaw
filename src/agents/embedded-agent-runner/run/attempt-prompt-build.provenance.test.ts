@@ -8,6 +8,8 @@ import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-be
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -45,7 +47,10 @@ async function assembleWithCapturedHookCtx({
   ...promptPolicy
 }: {
   attempt?: Partial<EmbeddedRunAttemptParams>;
-  hookResult?: PluginHookBeforePromptBuildResult;
+  watchdogAttempt?: PromptAssemblyInput["watchdogAttempt"];
+  hookResult?:
+    | PluginHookBeforePromptBuildResult
+    | (() => Promise<PluginHookBeforePromptBuildResult>);
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
   permissionNotice?: PromptAssemblyInput["permissionNotice"];
@@ -97,7 +102,7 @@ async function assembleWithCapturedHookCtx({
           captured.push(ctx);
           prompts.push(event.prompt);
           continuities.push(event.continuity);
-          return hookResult;
+          return typeof hookResult === "function" ? await hookResult() : hookResult;
         },
       },
     ],
@@ -108,6 +113,7 @@ async function assembleWithCapturedHookCtx({
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
+    watchdogAttempt: promptPolicy.watchdogAttempt,
     activeSession: session,
     sessionManager,
     hookRunner,
@@ -143,6 +149,63 @@ async function assembleWithCapturedHookCtx({
     replacesBase,
   };
 }
+
+it.each(["canceled", "replaced"] as const)(
+  "releases the prompt hook wait as soon as the embedded attempt is %s",
+  async (exit) => {
+    const controller = new AbortController();
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:prompt",
+      sessionId: "prompt-session",
+      resetTriggered: false,
+    });
+    const entered = createDeferredCore();
+    const finish = createDeferredCore();
+    const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+    const begin = vi.spyOn(watchdogAttempt, "beginWait");
+    const assembly = assembleWithCapturedHookCtx({
+      watchdogAttempt,
+      attempt: {
+        replyOperation: operation,
+        sessionId: operation.sessionId,
+        sessionKey: operation.key,
+        abortSignal: controller.signal,
+      },
+      hookResult: async () => {
+        entered.resolve();
+        await finish.promise;
+        return {};
+      },
+    });
+    try {
+      await entered.promise;
+      expect(operation.watchdog.snapshot().waits).toEqual([
+        { kind: "deferred_maintenance", deadlineAtMs: expect.any(Number) },
+      ]);
+      if (exit === "replaced") {
+        operation.watchdog.attachAttempt({ assertCurrent() {} });
+        expect(operation.watchdog.snapshot().waits).toEqual([]);
+      }
+      const close = vi.spyOn(begin.mock.results[0]!.value, "close");
+      if (exit === "canceled") {
+        controller.abort(new Error("canceled prompt"));
+        expect(close).toHaveBeenCalledOnce();
+      }
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
+      if (exit === "replaced") {
+        controller.abort(new Error("retired prompt"));
+      }
+      finish.resolve();
+      await expect(assembly).rejects.toThrow();
+      expect(close).toHaveBeenCalledOnce();
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
+    } finally {
+      finish.resolve();
+      await assembly.catch(() => {});
+      operation.complete();
+    }
+  },
+);
 
 describe("prompt-build hook context input provenance", () => {
   it.each(["Pinned legacy prefix", "Pinned prefix\n\nPrevious permission guidance"])(

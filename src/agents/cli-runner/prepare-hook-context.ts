@@ -77,6 +77,11 @@ async function resolveCliTurnMemoryAudience(
   };
 }
 
+export function cliPromptHookWaitOptions(run: RunCliAgentParams) {
+  const watchdog = run.diagnosticOwner?.watchdogAttempt;
+  return watchdog ? { promptHookWait: { watchdog, signal: run.abortSignal } } : {};
+}
+
 export async function runCliAuthorizedPromptBuild(params: {
   hookRunner: HookRunner | null | undefined;
   admitted: Awaited<ReturnType<typeof admitCliRunParams>>;
@@ -133,6 +138,7 @@ export async function runCliAuthorizedPromptBuild(params: {
         activeToolNames: params.activeToolNames,
         assertHostActive,
         projectMemoryBudget: params.projectMemoryBudget,
+        ...cliPromptHookWaitOptions(admitted),
       },
     );
   } catch (error) {

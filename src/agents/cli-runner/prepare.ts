@@ -157,7 +157,11 @@ import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { readNativeReplyPrompt, resolveCliModelSelection } from "./native-session-system-prompt.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
-import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
+import {
+  cliPromptHookWaitOptions,
+  prepareCliTurnHookContext,
+  runCliAuthorizedPromptBuild,
+} from "./prepare-hook-context.js";
 import * as mcp from "./prepare-mcp.js";
 import { runWithCliPreparationSource } from "./prepare-source.js";
 import {
@@ -673,6 +677,7 @@ async function prepareCliRunContextWithinReadFence(
             ? beforePromptHooks
             : undefined,
         projectMemoryBudget,
+        ...cliPromptHookWaitOptions(params),
       });
     } catch (error) {
       if (handingOff) {

@@ -12,6 +12,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -43,6 +44,10 @@ import type { resolveMcpLoopbackScopedTools as resolveLoopbackTools } from "../.
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import {
+  createDiagnosticEmbeddedRunOwner,
+  closeDiagnosticEmbeddedRunOwner,
+} from "../../logging/diagnostic-run-activity.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -1564,6 +1569,24 @@ describe("prepareCliRunContext", () => {
   });
 
   it("marks inter-session prompts after CLI prompt-build hook context is applied", async () => {
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:test",
+      sessionId: "cli-prompt",
+      resetTriggered: false,
+    });
+    const signal = operation.abortSignal;
+    const watchdogAttempt = operation.watchdog.attachAttempt({
+      assertCurrent: () => signal.throwIfAborted(),
+    });
+    const diagnosticOwner = createDiagnosticEmbeddedRunOwner({
+      sessionId: operation.sessionId,
+      runId: "run-test",
+      watchdogAttempt,
+    });
+    onTestFinished(() => {
+      closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
+      operation.complete();
+    });
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) => hookName === "before_prompt_build"),
       runBeforePromptBuild: vi.fn(async () => ({
@@ -1573,6 +1596,9 @@ describe("prepareCliRunContext", () => {
     mockGetGlobalHookRunner.mockReturnValue(hookRunner as never);
 
     const context = await fixture.prepare({
+      abortSignal: signal,
+      diagnosticOwner,
+      sessionId: operation.sessionId,
       sessionKey: "agent:main:test",
       agentId: "main",
       trigger: "user",
@@ -1603,6 +1629,7 @@ describe("prepareCliRunContext", () => {
         },
       }),
       expect.any(Object),
+      { watchdog: watchdogAttempt, signal },
     );
   });
 

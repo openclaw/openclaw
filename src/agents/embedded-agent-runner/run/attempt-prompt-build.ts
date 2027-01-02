@@ -12,6 +12,7 @@ import {
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import type { PromptHookWaitOwner } from "../../../plugins/hook-timeout.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import {
   buildInterSessionPromptContext,
@@ -102,6 +103,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   permissionNotice?: string;
   pinnedSystemPrompt?: string;
   runAbortSignal?: AbortSignal;
+  watchdogAttempt?: PromptHookWaitOwner["watchdog"];
   getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
   workspaceMemoryPath?: string;
   projectMemoryBudget?: ProjectMemoryBudget;
@@ -124,6 +126,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
       ? AbortSignal.any([attemptAbortSignal, runAbortSignal])
       : (attemptAbortSignal ?? runAbortSignal);
   activeAbortSignal?.throwIfAborted();
+  const promptHookWait = { watchdog: input.watchdogAttempt, signal: activeAbortSignal };
 
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   const preserveExactPrompt = input.isRawModelRun || isSettledTurnFinalization;
@@ -183,6 +186,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         hookCtx,
         hookRunner: input.hookRunner,
         projectMemoryBudget,
+        promptHookWait,
         refreshContinuation,
         beforePromptHooks,
       });
@@ -275,6 +279,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
               decisionPrefilter === "text-only" ? undefined : input.getPluginToolRoutes?.(),
             assertHostActive,
             projectMemoryBudget,
+            promptHookWait,
           },
         );
   const promptBeforeResolvedToolFinalization = effectivePrompt;
