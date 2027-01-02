@@ -22,6 +22,8 @@ let limit = 0;
 let summaryWorks = false;
 let toolSteps = 0;
 let signInFails = false;
+const rejectedKey = { code: "invalid_api_key", message: "Incorrect API key provided" };
+let signInError = rejectedKey;
 let fallback = false;
 let unavailableAfterAnswers = -1;
 let compactionEnabled = true;
@@ -90,7 +92,7 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
-          error: { code: "invalid_api_key", message: "Incorrect API key provided" },
+          error: signInError,
         }),
       );
       return undefined;
@@ -175,6 +177,7 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
     summaryWorks = false;
     toolSteps = 0;
     signInFails = false;
+    signInError = rejectedKey;
     unavailableAfterAnswers = -1;
     rejection = "Your input exceeds the context window of this model.";
     limit = fallback ? 1_000_000 : 400_000;
@@ -300,6 +303,21 @@ it("reports a failed sign-in instead of a chat that no longer fits", async () =>
   expect(error).toContain("Couldn't sign in to mock-openai.");
   expect(error).toContain("Open Models in the OpenClaw app to sign in again");
   expect(error).not.toMatch(/\/reset|no longer fits|context/iu);
+}, 240_000);
+
+it("says that the key has expired when it fails the summary", async () => {
+  const sessionKey = "agent:main:rejected-prompt-expired-key";
+  await buildLongChat(sessionKey);
+  signInFails = true;
+  signInError = { code: "api_key_expired", message: "API key expired" };
+  rejection =
+    "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
+
+  const error = await sendAndFail(sessionKey, "What changed since the first report?");
+
+  expect(log).toContain("summary sign-in failed");
+  expect(error).toContain("Your API key has expired. Create a new key");
+  expect(error).not.toMatch(/sign in again|context/iu);
 }, 240_000);
 
 it("names the login of the fallback provider whose summary failed", async () => {
