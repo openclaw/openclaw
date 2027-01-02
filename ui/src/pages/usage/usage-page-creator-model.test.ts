@@ -962,6 +962,74 @@ it.each(["solo", "empty"] as const)(
   },
 );
 
+it.each([false, true])(
+  "uses incoming partial totals and name filters when a ranking is available (expanded: %s)",
+  async (expanded) => {
+    const avery = (tokens: number) => session("Avery", [["primary", tokens, "Atlas"]]);
+    const riley = session("Riley", [["primary", 40, "Nova"]]);
+    const { page, actions, reads } = await fixture([avery(100), riley]);
+    if (expanded) {
+      page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+      actions.accepted();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    }
+    const before = reads.length;
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(before + 1));
+    const call = reads[before]!;
+    call.settled = true;
+    call.reply.resolve({
+      ...report(call.params, [avery(110), riley, session("Jordan", [["primary", 60, "Atlas"]])]),
+      partial,
+    });
+    await waitForSolid(() => expect(page.read().data.totals?.totalTokens).toBe(210));
+    expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+      "Avery",
+      "Jordan",
+      "Riley",
+    ]);
+    expect(texts(page.element, ".usage-creators-table tbody th + td")).toEqual(["110", "60", "40"]);
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(expanded ? 1 : 0);
+    expect(reads).toHaveLength(before + 1);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[1]!.click();
+    await waitForSolid(() => expect(reads).toHaveLength(before + 2));
+    expect(reads[before + 1]!.params.creatorKey).toBe("Jordan");
+  },
+);
+
+it("uses the incoming ranking after a suspended zero-token creator is dismissed", async () => {
+  const { page, actions, reads } = await fixture(entries.slice(0, 2));
+  const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  const name = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  const call = reads[2]!;
+  call.settled = true;
+  call.reply.resolve({
+    ...report(call.params, [
+      session("0", [["primary", 0, "Atlas"]]),
+      entries[1]!,
+      session("Jordan", [["primary", 60, "Atlas"]]),
+    ]),
+    partial,
+  });
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("suspended"));
+  trigger.click();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+  expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+    "1",
+    "Jordan",
+    "0",
+  ]);
+  expect(document.activeElement === name).toBe(true);
+  expect(reads).toHaveLength(3);
+});
+
 it("does not offer a breakdown on a partial report", async () => {
   const { page, actions } = await fixture();
   actions.refresh();
@@ -1286,12 +1354,19 @@ it("keeps a retained ninth creator visible after dismissing its suspended breakd
   expect(reads).toHaveLength(5);
 });
 
-it.each(["moved", "omitted", "closed", "closed and omitted", "closed and promoted"] as const)(
+it.each([
+  "moved",
+  "omitted",
+  "closed",
+  "closed and omitted",
+  "closed and promoted",
+  "open and promoted",
+] as const)(
   "preserves the ninth creator’s visibility after a partial ranking (%s)",
   async (scenario) => {
     const { page, actions, reads } = await fixture();
     const omitted = scenario.includes("omitted");
-    const promoted = scenario === "closed and promoted";
+    const promoted = scenario.includes("promoted");
     const closed = scenario.startsWith("closed");
     const inMore = scenario !== "moved";
     if (inMore) {

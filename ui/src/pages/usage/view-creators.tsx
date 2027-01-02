@@ -227,7 +227,14 @@ export function UsageCreators(props: UsageCreatorsProps) {
       ? props.modelScope.status === "ready"
       : suspended() || (props.analyticsVisible !== false && hasRanking());
   const retainedGroups = createMemo<readonly UsageCreatorGroup[]>((previous) => {
-    if (!rankingVisible() || suspended()) {
+    if (
+      !rankingVisible() ||
+      (suspended() &&
+        (!props.retainingRanking ||
+          !props.groups.some(
+            (group) => group.key === expandedKey() && group.totals.totalTokens > 0,
+          )))
+    ) {
       return previous ?? [];
     }
     const scope = props.modelScope;
@@ -248,14 +255,22 @@ export function UsageCreators(props: UsageCreatorsProps) {
     expandedKey();
     return 0;
   });
-  const leadingRows = createMemo<readonly UsageCreatorGroup[]>((previous) => {
+  const leading = createMemo<{
+    rows: readonly UsageCreatorGroup[];
+    completeKeys: readonly string[];
+  }>((previous) => {
     const rows = ranking();
     const active = expandedKey();
-    const retained = active && previous?.some((row) => row.key === active);
-    const boundary = props.retainingRanking && !props.modelScope ? previous?.length : undefined;
+    const retained = active && previous?.completeKeys.includes(active);
+    const holding = props.retainingRanking && !props.modelScope && previous;
     const count = retained ? rows.findIndex((row) => row.key === active) + 1 : 0;
-    return rows.slice(0, Math.max(8, boundary ?? 0, count));
+    const visible = rows.slice(0, Math.max(8, holding ? previous.rows.length : 0, count));
+    return {
+      rows: visible,
+      completeKeys: holding ? previous.completeKeys : visible.map((row) => row.key),
+    };
   });
+  const leadingRows = () => leading().rows;
   const moreCount = () => ranking().length - leadingRows().length;
   const total = createMemo(() => {
     const value = metric();
@@ -587,7 +602,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
           <Show when={ranking().length}>
             <CreatorTable rows={leadingRows()} />
           </Show>
-          {ranking().length > 8 ? (
+          {ranking().length > 8 || (props.retainingRanking && !props.modelScope) ? (
             <details class="usage-creators-more" hidden={moreCount() === 0}>
               <Show when={moreCount() > 0}>
                 {(_visible) => {

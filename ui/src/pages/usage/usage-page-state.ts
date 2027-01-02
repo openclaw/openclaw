@@ -48,7 +48,7 @@ export function createUsagePage(context: ApplicationContext) {
     connectionEpoch: object;
     query: SessionUsageQuery;
     result: SessionsUsageResult | null;
-    completeCreators: SessionsUsageResult["aggregates"]["byCreator"];
+    creatorRanking: SessionsUsageResult["aggregates"]["byCreator"];
   } | null = null;
   let usageError: string | null = null;
   let latestUsageRead: { query: SessionUsageQuery; querySubmission: boolean } | null = null;
@@ -165,19 +165,18 @@ export function createUsagePage(context: ApplicationContext) {
   function acceptReport(query: SessionUsageQuery, result: SessionsUsageResult | null) {
     const previous = usageSnapshot;
     const groups = result?.aggregates.byCreator;
-    const visible = groups?.length && (groups.length > 1 || query.creatorKey);
-    const sameRanking =
+    let creatorRanking =
+      groups?.length && (groups.length > 1 || query.creatorKey) ? groups : undefined;
+    if (
+      !creatorRanking &&
+      result &&
+      incompleteReport(result) &&
       previous?.connectionEpoch === connectionEpoch &&
-      isCurrentQuery(previous.query, "ranking", query);
-    const completeCreators =
-      result && incompleteReport(result)
-        ? sameRanking
-          ? previous.completeCreators
-          : undefined
-        : visible
-          ? groups
-          : undefined;
-    usageSnapshot = { connectionEpoch, query, result, completeCreators };
+      isCurrentQuery(previous.query, "ranking", query)
+    ) {
+      creatorRanking = previous.creatorRanking;
+    }
+    usageSnapshot = { connectionEpoch, query, result, creatorRanking };
   }
 
   function breakdownAvailability() {
@@ -212,7 +211,7 @@ export function createUsagePage(context: ApplicationContext) {
       if (availability === "incomplete") {
         return "incomplete";
       }
-      const total = usageSnapshot?.completeCreators?.find((creator) => creator.key === key)?.totals
+      const total = usageSnapshot?.creatorRanking?.find((creator) => creator.key === key)?.totals
         .totalTokens;
       if (!total || total <= 0) {
         return undefined;
@@ -697,8 +696,7 @@ export function createUsagePage(context: ApplicationContext) {
         creatorOptions: usageCreatorOptions(),
         creatorModelScope: creatorModels.read(),
         creatorBreakdown: breakdown,
-        retainedCreators:
-          availability === "incomplete" ? usageSnapshot?.completeCreators : undefined,
+        retainedCreators: availability === "incomplete" ? usageSnapshot?.creatorRanking : undefined,
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
