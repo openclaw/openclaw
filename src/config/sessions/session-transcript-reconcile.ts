@@ -183,7 +183,7 @@ async function reconcilePreparedTranscriptIndexes(
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<PreparedReconcileResult> {
   let reconciledSessions = 0;
-  let failedPreferred = false;
+  let backlog: "backlog" | "defer-rebuilt" | "retry-last" = "backlog";
   if (params.preferredSessionId) {
     try {
       const result = await reconcilePreparedTranscriptIndexesPass(
@@ -193,11 +193,14 @@ async function reconcilePreparedTranscriptIndexes(
         execution,
       );
       reconciledSessions += result.reconciledSessions;
+      if (result.reconciledSessions > 0) {
+        backlog = "defer-rebuilt";
+      }
     } catch {
       operation.signal.throwIfAborted();
       params.assertCurrent?.();
       execution?.assertCurrent();
-      failedPreferred = true;
+      backlog = "retry-last";
       log.warn("Opened session transcript rebuild failed; continuing with other sessions");
     }
   }
@@ -206,7 +209,7 @@ async function reconcilePreparedTranscriptIndexes(
     const result = await reconcilePreparedTranscriptIndexesPass(
       params,
       operation,
-      failedPreferred ? "retry-last" : "backlog",
+      backlog,
       execution,
     );
     reconciledSessions += result.reconciledSessions;
@@ -219,7 +222,7 @@ async function reconcilePreparedTranscriptIndexes(
 async function reconcilePreparedTranscriptIndexesPass(
   params: PreparedReconcileParams,
   operation: SessionTranscriptReconcileOperation,
-  phase: "opened" | "backlog" | "retry-last",
+  phase: "opened" | "backlog" | "defer-rebuilt" | "retry-last",
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<ReconcilePassResult> {
   operation.signal.throwIfAborted();
@@ -298,8 +301,14 @@ async function reconcilePreparedTranscriptIndexesPass(
       );
     }
     const preferred = params.preferredSessionId;
-    if (phase === "retry-last" && preferred && sessionIds.includes(preferred)) {
-      sessionIds = [...sessionIds.filter((id) => id !== preferred), preferred];
+    if (preferred && phase !== "opened" && sessionIds.includes(preferred)) {
+      const others = sessionIds.filter((id) => id !== preferred);
+      if (phase === "defer-rebuilt") {
+        sessionIds = others;
+        pending = true;
+      } else {
+        sessionIds = phase === "retry-last" ? [...others, preferred] : [preferred, ...others];
+      }
     }
     if (sessionIds.length === 0) {
       return { reconciledSessions: 0, pending, yielded: false };
