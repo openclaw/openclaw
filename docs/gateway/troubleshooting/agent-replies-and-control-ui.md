@@ -62,7 +62,7 @@ Look for:
 
 Common signatures:
 
-- `drop guild message (mention required` → group message ignored until mention.
+- `discord: skipping guild message` → group message ignored until mention.
 - `pairing request` → sender needs approval.
 - `blocked` / `allowlist` → sender/channel was filtered by policy.
 - `Session delivery: entry <id> was dead-lettered and moved to failed` → a saved message was not delivered and will not be retried. Check the conversation before you send it again, because it may have been partly processed.
