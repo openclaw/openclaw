@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
@@ -461,6 +462,8 @@ export function createConfigWriteCoordinator({
     }
     return completion.promise;
   };
+  const connectionEnded = () =>
+    ["offline", "stopped", "reload-required"].includes(gateway.snapshot.phase);
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connectionChanged = state.connected !== (snapshot.phase === "connected");
@@ -476,6 +479,10 @@ export function createConfigWriteCoordinator({
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
     state.applySessionKey = snapshot.sessionKey;
+    if (connectionEnded()) {
+      connectionWake.resolve();
+      connectionWake = createDeferredCore();
+    }
     if (clientChanged || connectionChanged || accessLost) {
       const unacknowledged = unacknowledgedDraftWrite();
       fieldDiscard.invalidate();
@@ -560,18 +567,27 @@ export function createConfigWriteCoordinator({
     state,
     reconcileDraft: reconcileAutoSaveDraftConnection,
     confirmLost: async (client, patch) => {
-      let read: ReturnType<typeof currentConfigRead>;
       let current = false;
-      do {
-        await (state.connected || connectionWake.promise);
-        if (isDisposed() || (state.connected && state.client !== client)) {
+      for (let failures = 0; !current;) {
+        await (state.connected || connectionEnded() || connectionWake.promise);
+        if (
+          isDisposed() ||
+          connectionEnded() ||
+          failures > 3 ||
+          (state.connected && state.client !== client)
+        ) {
           return false;
         }
-        read = currentConfigRead(state);
-        current = read ? (await read.settled).ok : await refreshSnapshot();
-      } while (!current && (!state.connected || currentConfigRead(state) !== read));
+        if (state.connected) {
+          const read = failures === 0 && currentConfigRead(state);
+          current = read ? (await read.settled).ok : await refreshSnapshot();
+          if (!current) {
+            await sleepWithAbort(++failures * 500);
+          }
+        }
+      }
       const config = resolveEditableSnapshotConfig(state.configSnapshot);
-      if (!current || state.client !== client || !configIncludesPatch(config, patch)) {
+      if (state.client !== client || !configIncludesPatch(config, patch)) {
         return false;
       }
       if (!state.configFormDirty && state.configAutoSaveStatus === "idle") {

@@ -205,9 +205,7 @@ export function SshMachineForm(props: {
       setError(err instanceof Error ? err.message : t("devices.ssh.failed"));
     } finally {
       setBusy(false);
-      if (form.isConnected) {
-        props.onBusyChange?.(false);
-      }
+      props.onBusyChange?.(false);
     }
   }
   return (
@@ -316,7 +314,7 @@ export function SshMachineForm(props: {
         </form>
       </div>
       <openclaw-modal-actions class="oc-dialog__footer" hidden={props.hidden}>
-        <button type="button" class="btn" disabled={busy()} onClick={() => props.close()}>
+        <button type="button" class="btn" onClick={() => props.close()}>
           {t("common.cancel")}
         </button>
         <button type="submit" form={id} class="btn primary" disabled={busy() || !props.config}>
