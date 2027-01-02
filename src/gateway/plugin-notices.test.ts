@@ -31,7 +31,6 @@ const plugin = (version: string, overrides: Partial<PluginNoticeSource> = {}) =>
   ...overrides,
 });
 
-// SAFETY: The service only reads the signed-in profile and its connection.
 const admin = {
   connId: "admin",
   connect: { scopes: ["operator.admin"] },
@@ -142,6 +141,14 @@ it("asks again after an uninstall, even if the plugin had cleared its setup note
       assertCurrent: () => undefined,
     });
     expect(await load(plugin("1.0.0"))).toEqual(["Choose a folder"]);
+  }));
+
+it("skips the setup note when a reinstalled plugin is already set up", () =>
+  withNotices(async ({ load, notifications }) => {
+    await load(plugin("1.0.0"));
+    await writeConfigMachineStateAsync(STATE_KEY, {});
+    await notifications.clear("notes", "setup");
+    expect(await load(plugin("1.0.0"))).toEqual([]);
   }));
 
 it("does not restore a plugin that was uninstalled while its note was being added", () =>

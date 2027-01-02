@@ -45,7 +45,6 @@ export type PluginAnnouncement = {
 
 const ANNOUNCED_VERSIONS_KEY = "plugins.announcedVersions";
 
-/** Undefined when nothing was recorded yet, null when the record is unreadable. */
 function readAnnouncedVersions(db: EngineConnection): Record<string, string> | null | undefined {
   const row = executeSqliteQueryTakeFirstSync(
     db,

@@ -526,7 +526,9 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
 
   async function clear(pluginId: string, key: string, assertCurrent?: () => void): Promise<void> {
     await enqueue(async () => {
-      rows ??= await load();
+      if (!rows || key === PLUGIN_SETUP_NOTICE_KEY) {
+        rows = await load();
+      }
       const stored = rows.storedKeys.some((row) => row.pluginId === pluginId && row.key === key);
       if (!stored) {
         if (key === PLUGIN_SETUP_NOTICE_KEY && !rows.announced?.[pluginId]) {
