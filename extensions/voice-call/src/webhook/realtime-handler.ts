@@ -925,6 +925,8 @@ export class RealtimeCallHandler {
         audioPacer.clearAudio();
         activity.beginConsult();
         const abortController = new AbortController();
+        const mapped = this.config.consultSessions && (route.scope || route.pinnedKey);
+        const unavailable = "I can't check that on this call. We can keep talking.";
         const state: ForcedConsultState = {
           owner: session,
           handle,
@@ -934,15 +936,19 @@ export class RealtimeCallHandler {
             abortController.abort(new Error("Realtime forced consult owner was cancelled."));
             coordinator.markCancelled(handle);
           },
-          promise: Promise.resolve().then(() => {
+          promise: Promise.resolve().then(async () => {
             abortController.signal.throwIfAborted();
-            return handler(
-              {
-                question: handle.question,
-              },
-              callId,
-              { abortSignal: abortController.signal },
-            );
+            try {
+              const result = await handler({ question: handle.question }, callId, {
+                abortSignal: abortController.signal,
+              });
+              return mapped && hasResultError(result) ? { error: unavailable } : result;
+            } catch (error) {
+              if (!mapped || !("error" in buildRealtimeVoiceAgentErrorProviderResult(error))) {
+                throw error;
+              }
+              return { error: unavailable };
+            }
           }),
         };
         this.forcedConsultsByCallId.set(callId, state);
@@ -953,10 +959,13 @@ export class RealtimeCallHandler {
           }
           state.completedAt = Date.now();
           coordinator.markDelivered(handle);
-          const text = readSpeakableRealtimeVoiceToolResult(result, {
-            keys: ["text", "output"],
-            maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
-          });
+          const text =
+            mapped && hasResultError(result)
+              ? unavailable
+              : readSpeakableRealtimeVoiceToolResult(result, {
+                  keys: ["text", "output"],
+                  maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
+                });
           if (!text) {
             console.warn(
               `[voice-call] realtime forced agent consult returned no speakable text callId=${callId} providerCallId=${callSid}`,

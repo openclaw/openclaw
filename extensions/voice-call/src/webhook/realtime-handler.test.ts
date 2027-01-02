@@ -1525,6 +1525,65 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
+  it.each(["missing", "runtime", "cancelled", "native"] as const)(
+    "handles a mapped forced refusal once without speaking internals (%s)",
+    async (mode) => {
+      const sendUserMessage = vi.fn();
+      const submitToolResult = vi.fn();
+      const { handler, start } = makeCallHarness(
+        { sendUserMessage, submitToolResult },
+        {
+          config: {
+            consultPolicy: "always",
+            consultSessions: { "*": { inbound: "agent:main:desk", outbound: "agent:main:desk" } },
+          },
+        },
+      );
+      const lookup = createDeferred<unknown>();
+      const consult = vi
+        .fn()
+        .mockImplementationOnce(() => lookup.promise)
+        .mockResolvedValue({ text: "Second answer." });
+      handler.registerToolHandler("openclaw_agent_consult", consult);
+      const { callbacks, ws } = await start();
+      vi.useFakeTimers();
+      const question = "Check the appointment.";
+      callbacks.onTranscript?.("user", question, true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(consult).toHaveBeenCalledOnce();
+      if (mode === "native") {
+        requestConsult(callbacks, "same", question);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (mode === "cancelled") {
+        lookup.reject(AbortSignal.abort().reason);
+      } else if (mode === "runtime") {
+        lookup.reject(new Error("private runtime detail"));
+      } else {
+        lookup.resolve({ error: "private chat detail" });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      const refusal = "I can't check that on this call. We can keep talking.";
+      if (mode === "native") {
+        expect(submitToolResult).toHaveBeenCalledWith("same", { error: refusal }, undefined);
+      }
+      if (mode === "missing" || mode === "runtime") {
+        expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(refusal));
+      } else {
+        expect(sendUserMessage).not.toHaveBeenCalled();
+      }
+      expect(
+        JSON.stringify([sendUserMessage.mock.calls, submitToolResult.mock.calls]),
+      ).not.toContain("private");
+      expect(consult).toHaveBeenCalledOnce();
+      callbacks.onTranscript?.("user", "Tell me something else.", true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sendUserMessage).toHaveBeenLastCalledWith(expect.stringContaining("Second answer."));
+      expect(ws.readyState).toBe(WebSocket.OPEN);
+      ws.terminate();
+    },
+  );
+
   it("keeps a different native request separate from a forced consult and preserves its retry", async () => {
     const submitToolResult = vi.fn();
     const sendUserMessage = vi.fn();
