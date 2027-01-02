@@ -935,7 +935,8 @@ async function summarizeIdleSession(params: {
         {
           itemId: generateSessionEntryId(),
           settings: compaction.settings,
-          pendingUserEntryId: params.pendingUserEntryId,
+          pendingUserEntryId:
+            compaction.settings.keepRecentTokens === 0 ? params.pendingUserEntryId : undefined,
           mode: "auto",
           requestBudget: createCompactionRequestBudget({
             contextWindow: compaction.contextWindow,

@@ -563,7 +563,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
-    if (admission && options.precomputed) {
+    if (admission && options.precomputed && options.settings.keepRecentTokens === 0) {
       const { source, result } = options.precomputed;
       const through = pathEntries.findIndex((entry) => entry.id === source.entryId);
       const consumed = parseCompactionDetails(result.details)?.consumedBeforeEntryId;

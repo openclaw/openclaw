@@ -335,7 +335,7 @@ function buildCheckpointInstruction(params: {
   budgetTokens: number;
 }): string {
   const parts = [
-    `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
+    `${CHECKPOINT_INSTRUCTION_MARKER} Record completed work and everything still needed to continue it. Retained conversation follows this checkpoint, including the current request and unfinished work when present. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       CHECKPOINT_HEADINGS,
@@ -517,13 +517,9 @@ function renderWithQuotes(
     opening !== undefined &&
     [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
   const openingQuote =
-    opening &&
-    renderQuote(
-      opening,
-      historyTools,
-      allowance,
-      openingCited ? citedQuoteLines(opening) : recentQuoteLines(opening),
-    );
+    opening && openingCited
+      ? renderQuote(opening, historyTools, allowance, citedQuoteLines(opening))
+      : undefined;
   let omitted = 0;
   const quoted = new Set<number>();
   const lines: string[] = [];
@@ -547,7 +543,10 @@ function renderWithQuotes(
     }
   }
   const rendered = new Set([...quoted].map((ref) => quoteKey(params.messages.get(ref)!)));
-  const recentOpening = openingCited ? undefined : openingQuote;
+  const recentOpening =
+    opening && !openingCited
+      ? renderQuote(opening, historyTools, allowance, recentQuoteLines(opening))
+      : undefined;
   if (opening && recentOpening !== undefined) {
     rendered.add(quoteKey(opening));
   }
