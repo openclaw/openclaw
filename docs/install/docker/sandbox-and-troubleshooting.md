@@ -83,4 +83,8 @@ For npm installs without a source checkout, see [Sandboxing § Images and setup]
     ```
 
   </Accordion>
+
+  <Accordion title="Agent exec isolation unavailable warning at startup">
+    Expected in stock Docker Compose containers when writable systemd cgroup v2 delegation is unavailable inside the container; the Gateway continues with shared sampled memory protection. See [Agent exec resource isolation](/platforms/linux#agent-exec-resource-isolation).
+  </Accordion>
 </AccordionGroup>
