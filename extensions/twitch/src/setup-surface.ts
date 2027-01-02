@@ -361,12 +361,14 @@ export const twitchSetupWizard: ChannelSetupWizard = {
 
         const username = await promptRequiredTwitchAccountValue(prompter, account, "username");
         const clientId = await promptRequiredTwitchAccountValue(prompter, account, "clientId");
+        const channelName = await promptRequiredTwitchAccountValue(prompter, account, "channel");
 
         const cfgWithAccount = setTwitchAccount(
           cfg,
           {
             username,
             clientId,
+            channel: channelName,
             accessToken: envToken,
             enabled: true,
           },
