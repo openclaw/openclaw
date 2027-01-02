@@ -51,6 +51,9 @@ export function normalizeWhatsAppTarget(value: string): string | null {
   if (!candidate) {
     return null;
   }
+  if (WHATSAPP_LID_RE.test(candidate)) {
+    return candidate.toLowerCase();
+  }
   const groupJid = normalizeWhatsAppGroupJid(candidate);
   if (groupJid) {
     return groupJid;
