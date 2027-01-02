@@ -6,10 +6,14 @@ const mocks = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../logger.js", () => ({ log: { warn: mocks.warn } }));
 const runIdentity = { runId: "run-1", sessionId: "session-1" };
 const yieldIdentity = { ...runIdentity, reason: "sessions_yield" as const };
-const loadCleanup = () => import("./attempt-subscription-cleanup.js");
+
+async function loadCleanupWithFakeTimers() {
+  const cleanup = await import("./attempt-subscription-cleanup.js");
+  vi.useFakeTimers();
+  return cleanup;
+}
 
 beforeEach(() => {
-  vi.useFakeTimers();
   vi.stubEnv("OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS", "1250");
   vi.stubEnv("OPENCLAW_TEST_FAST", undefined);
   vi.resetModules();
@@ -22,7 +26,7 @@ afterEach(() => {
 });
 
 it.each([false, true])("sessions_yield clears timers (reject=%s)", async (reject) => {
-  const { waitForEmbeddedAbortSettle } = await loadCleanup();
+  const { waitForEmbeddedAbortSettle } = await loadCleanupWithFakeTimers();
   await waitForEmbeddedAbortSettle({
     promise: reject ? Promise.reject(new Error("settle failed")) : null,
     ...yieldIdentity,
@@ -42,7 +46,7 @@ it.each<[string, string | undefined, number | undefined]>([
   vi.stubEnv("OPENCLAW_TEST_FAST", fast);
   const order: string[] = [];
   const settle = createDeferred();
-  const cleanupPromise = (await loadCleanup()).cleanupEmbeddedAttemptResources({
+  const cleanupPromise = (await loadCleanupWithFakeTimers()).cleanupEmbeddedAttemptResources({
     ...runIdentity,
     aborted: true,
     abortSettlePromise: settle.promise,
@@ -86,7 +90,7 @@ it("cancels an idle wait without detaching runtime disposal", async () => {
   const dispose = vi.fn();
   const disposeRuntime = vi.fn(async () => await runtime.promise);
   const settled = vi.fn();
-  const cleanupPromise = (await loadCleanup())
+  const cleanupPromise = (await loadCleanupWithFakeTimers())
     .cleanupEmbeddedAttemptResources({
       flushPendingToolResultsAfterIdle,
       session: { agent: { waitForIdle: () => idle.promise }, dispose },
