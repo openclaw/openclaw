@@ -253,7 +253,6 @@ defineDiscordVoiceTests((h) => {
   it.each<{ rules: string; channels: Record<string, object> }>([
     { rules: "no rules", channels: {} },
     { rules: "only a wildcard", channels: { "*": deny } },
-    { rules: "a rule by name without tools", channels: { lobby: { requireMention: true } } },
     { rules: "a rule by the parent's id", channels: { [PARENT]: deny, lobby: deny } },
     { rules: "a rule by the thread's id", channels: { [THREAD]: deny, lobby: deny } },
   ])("keeps going without the parent's name with $rules", async ({ channels }) => {
@@ -261,6 +260,14 @@ defineDiscordVoiceTests((h) => {
     voice.unavailable.add(PARENT);
     expect((await voice.connect()).ok).toBe(true);
     expect(await voice.speak()).toMatchObject({ inTarget: true, groupParentId: PARENT });
+    expect(sendMessageDiscord).not.toHaveBeenCalled();
+  });
+
+  it("stays out of the target without its parent's name when any rule is by name", async () => {
+    const voice = await join(`channel:${THREAD}`, { lobby: { requireMention: true } });
+    voice.unavailable.add(PARENT);
+    expect((await voice.connect()).ok).toBe(true);
+    expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 
