@@ -199,14 +199,32 @@ export class ConversationScribeWork {
         }
       }
     } else {
+      let indented: RegExpExecArray | null = null;
+      let ambiguous = false;
+      let columnScope = false;
       for (let i = 0; i < lines.length; i++) {
         if (fenced[i]) {
           continue;
         }
-        settings = scopeLine.exec(lines[i]!);
-        if (settings) {
+        const line = lines[i]!;
+        if (line.startsWith("- Conversations:")) {
+          columnScope = true;
+        }
+        const match = scopeLine.exec(line);
+        if (!match) {
+          continue;
+        }
+        if (!/^[ \t]/.test(line)) {
+          settings = match;
           break;
         }
+        if (indented && indented[0].trim() !== match[0].trim()) {
+          ambiguous = true;
+        }
+        indented ??= match;
+      }
+      if (!settings && !columnScope && indented && !ambiguous) {
+        settings = indented;
       }
     }
     if (!settings) {

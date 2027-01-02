@@ -577,6 +577,34 @@ it("keeps the saved Settings scope across blank lines, Windows line endings, and
   expect(declared(`Settings:\n\n${eachRun}\n\n${steps}`)).toBeUndefined();
 });
 
+it("keeps the column-zero legacy scope over an indented example and recovers only unambiguous indentation", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const anyTime = "- Conversations: active only, from any time.";
+  const example = `Example:\n  ${anyTime}`;
+  const legacy = `${example}\n${scope}\nUse knowledge_plan_conversations.`;
+  expect(declared(legacy)?.requiredAfter()).toBe(cutoff);
+  expect(ConversationScribeWork.fromPrompt(key, legacy, undefined, now)?.requiredAfter()).toBe(
+    cutoff,
+  );
+  expect(declared(legacy.replaceAll("\n", "\r\n"))?.requiredAfter()).toBe(cutoff);
+  const columnAnyTime = `  ${scope}\n${anyTime}\nUse knowledge_plan_conversations.`;
+  const wider = declared(columnAnyTime);
+  expect(wider).toBeDefined();
+  expect(wider?.requiredAfter()).toBeUndefined();
+  const indentedOnly = declared(`Example:\n  ${scope}\nUse knowledge_plan_conversations.`);
+  expect(indentedOnly?.requiredAfter()).toBe(cutoff);
+  const repeated = declared(`  ${scope}\n\t${scope}\nUse knowledge_plan_conversations.`);
+  expect(repeated?.requiredAfter()).toBe(cutoff);
+  expect(declared(`${example}\n  ${scope}\nUse knowledge_plan_conversations.`)).toBeUndefined();
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`${example}\n${unreadable}\nUse knowledge_plan_conversations.`)).toBeUndefined();
+});
+
 it("ignores fenced Settings examples and recovers scopes after explanatory text", () => {
   const key = "agent:main:scribe";
   const now = 1_800_000_000_000;
