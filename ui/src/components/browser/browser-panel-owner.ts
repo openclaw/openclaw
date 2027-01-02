@@ -375,7 +375,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
-        if (!passive || !panel.tabCheckFailed) {
+        if (!passive || (!panel.tabCheckFailed && (!panel.errorText || errorFromPassiveAction))) {
           panel.reportError(error);
           errorFromAction = !passive;
           errorFromPassiveAction = passive;

@@ -113,13 +113,15 @@ it.each([
   "bounds retries after a lost viewport resize (recovers=%s, newer error=%s)",
   async (recovers, newerError) => {
     let attempts = 0;
+    const recoverAt = newerError ? 3 : 2;
     const { controller, actions } = scenario(
       {
         "/screenshot": () => screenshot(targetId),
-        evaluate: () => (recovers && attempts >= 2 ? metrics(640, 800) : metrics(1280, 600)),
+        evaluate: () =>
+          recovers && attempts >= recoverAt ? metrics(640, 800) : metrics(1280, 600),
         resize: () => {
           attempts++;
-          if (!recovers || attempts === 1) {
+          if (!recovers || attempts < recoverAt) {
             throw new Error("Resize failed");
           }
           return { ok: true };
@@ -136,6 +138,9 @@ it.each([
       await controller.runAction(async () => {
         throw new Error("Navigation failed");
       });
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(actions("resize")).toHaveLength(2);
+      expect(controller.errorText).toContain("Navigation failed");
     }
     await vi.advanceTimersByTimeAsync(15000);
     if (newerError || !recovers) {
@@ -143,8 +148,40 @@ it.each([
     } else {
       expect(controller.errorText).toBeNull();
     }
-    expect(actions("resize")).toHaveLength(recovers ? 2 : 3);
+    expect(actions("resize")).toHaveLength(recovers ? recoverAt : 3);
     expect(controller.view?.metrics?.cssHeight).toBe(recovers ? 800 : 600);
     controller.suspendView();
   },
 );
+
+it("checks changed remote dimensions within 300 ms during resize backoff", async () => {
+  let width = 1280;
+  const { controller, actions } = scenario(
+    {
+      "/screenshot": () => screenshot(targetId),
+      evaluate: () => metrics(width, 600),
+      resize: () => {
+        if (width === 1280) {
+          throw new Error("Resize failed");
+        }
+        return { ok: true };
+      },
+    },
+    targetId,
+  );
+  await controller.refreshView(targetId);
+  controller.handleViewportResize(640, 800);
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(actions("resize")).toHaveLength(2);
+  width = 1024;
+  for (let frame = 0; frame < 3; frame++) {
+    await controller.refreshView(targetId);
+    expect(actions("resize")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(100);
+  }
+  expect(actions("resize")).toHaveLength(3);
+  expect(controller.errorText).toBeNull();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(actions("resize")).toHaveLength(3);
+  controller.suspendView();
+});

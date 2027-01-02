@@ -38,6 +38,7 @@ export class BrowserPanelViewportOwner {
   } | null = null;
   private resizing = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private timerDueAt = 0;
 
   constructor(private readonly controller: BrowserPanelViewportHost) {}
 
@@ -59,6 +60,15 @@ export class BrowserPanelViewportOwner {
     ) {
       request.acknowledged = true;
     }
+    if (
+      request?.failedAt &&
+      (view?.metrics?.cssWidth !== request.remoteWidth ||
+        view?.metrics?.cssHeight !== request.remoteHeight) &&
+      this.timerDueAt > Date.now() + VIEWPORT_RESIZE_DELAY_MS
+    ) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
     this.schedule();
   }
 
@@ -71,6 +81,7 @@ export class BrowserPanelViewportOwner {
 
   private schedule(delay = VIEWPORT_RESIZE_DELAY_MS): void {
     if (
+      this.timer !== undefined ||
       !this.controller.canAutoResizeViewport ||
       this.controller.native.activeTab ||
       !this.controller.host.browserPanelIsOpen() ||
@@ -78,7 +89,8 @@ export class BrowserPanelViewportOwner {
     ) {
       return;
     }
-    this.timer ??= setTimeout(() => {
+    this.timerDueAt = Date.now() + delay;
+    this.timer = setTimeout(() => {
       this.timer = undefined;
       const targetId = this.controller.activeTargetId;
       const observed = this.observedViewportSize;
