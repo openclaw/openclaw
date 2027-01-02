@@ -26,8 +26,8 @@ node .agents/skills/telegram-e2e-userbot/scripts/run-published-upgrade-user-e2e.
 Use the exact published version selected by the workflow. Before leasing, the
 command verifies the installed baseline, reads the candidate's build identity
 and nine reached runtime artifacts without executing package code, and prepares
-the pinned TDLib through the maintained loader. It uses existing Python 3 and
-the driver's standard-library implementation, without `uv` or a source build.
+the pinned TDLib through the skill's Node loader. The baseline and candidate
+use the same prepared driver and recorder.
 
 One maintained credential/run scope owns fixture setup, the proxy, recorder,
 mock provider, installed Gateway children, and updater. The published baseline
@@ -293,43 +293,45 @@ any working directory.
 node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
 ```
 
-The probe prints the selected library path and its runtime version. The trusted
-harness passes that path to the user driver and checks the reported version
-before running the proof.
+The probe checks the native library version against the locked package and
+prints its path and version. The driver uses the same loader. Prepare the
+matching package on each host before taking a lease. Keep the installed
+runtime readable during the run. The probe works offline and makes no claim
+about authorization or message delivery.
 
-The routine runner supplies all state through one Convex lease. Use low-level
-commands only inside runner-owned credential state:
+Use low-level commands only with the restored credential's `driverEnv` and
+within its lease. The runner supplies the SUT bot, tester identity, encrypted
+TDLib database and test chat. It keeps HOME, temporary files, Node's compile
+cache and XDG state under the run's private `runtime/` directory. Keep that
+confinement intact.
 
 ```bash
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" doctor --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" status --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" chats --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" send --text '/status@{sut}'
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" transcript --limit 20
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" probe \
-  --text '@{sut} Reply exactly: USER-E2E-{run}' --expect USER-E2E-
+driver="$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.mjs"
+node "$driver" doctor --json
+node "$driver" status --json
+node "$driver" chats --json
+node "$driver" transcript --limit 20
 ```
 
-The leased credential supplies the group id, SUT token and identity, tester id,
-TDLib configuration, and authorized session. Credential state lives in a
-private runner directory. The restored credential's `driverEnv` confines HOME,
-temporary files, UV/Python caches, and TDLib downloads to its `runtime/` subtree.
-Pass that environment to manual commands too. The maintained UV invocation runs
-the standard-library driver with an existing Python 3.12+ interpreter; it does
-not create an inline-script virtual environment or download Python. That avoids
-the virtual-environment launcher's `realpath` access to shared temporary
-ancestors under filesystem confinement. Keep the confinement policy intact.
-Prepare TDLib before leasing and select that read-only binary with
-`TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
+For an authorized test send, choose the action that matches the scenario.
+`probe` sends a message and waits for a matching reply. `wait` only observes.
+Set `marker` to the expected text. For photos, set `first` and `second` to
+fixture paths. Pass one `--photo` per image for a single photo or an album
+of up to ten.
 
-Without an explicit library path, the Python driver checks the host's pinned
-TDLib cache for its own platform. Downloads use the run's private cache. An
-offline cache check proves path selection. Verify authorization and delivery
-with a separate leased Test Server session.
+```bash
+node "$driver" send --text '/status@{sut}'
+node "$driver" probe --text '@{sut} Reply exactly USER-E2E-{run}' --expect USER-E2E-
+node "$driver" wait --expect "$marker" --timeout-ms 30000
+node "$driver" send --photo "$first" --photo "$second" --caption "$marker"
+```
 
-`TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
-`login --qr` is an owner-repair action for a session that cannot be restored; it
-is not a routine maintainer step.
+If the saved session is signed out, stop the proof and report the credential
+for repair. Only the credential owner should use `node "$driver" login --qr`
+outside a run, in a private interactive terminal with `qrencode` installed.
+Use the existing Test Server configuration and scan with the expected tester.
+The driver verifies that identity before updating the saved display name.
+It does not create accounts or publish credentials.
 
 ## Retained-run recovery
 

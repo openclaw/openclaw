@@ -556,7 +556,6 @@ test(
           PATH: process.env.PATH,
           HOME: root,
           TMPDIR: root,
-          PYTHONDONTWRITEBYTECODE: "1",
           TELEGRAM_TEST_CONFINED: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],

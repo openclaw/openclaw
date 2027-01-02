@@ -33,15 +33,19 @@ function fixture(t, active = ["fixture", "second"]) {
     returned: 0,
     auth: "authorizationStateReady",
     iterUpdates() {
-      const queue = ["authorizationStateWaitTdlibParameters", client.auth];
+      const queue = ["authorizationStateWaitTdlibParameters", client.auth].flat();
       return {
         async next() {
           if (!queue.length) {
             return { done: true };
           }
+          const state = queue.shift();
           return {
             done: false,
-            value: { _: "updateAuthorizationState", authorization_state: { _: queue.shift() } },
+            value: {
+              _: "updateAuthorizationState",
+              authorization_state: typeof state === "string" ? { _: state } : state,
+            },
           };
         },
         async return() {
@@ -56,6 +60,7 @@ function fixture(t, active = ["fixture", "second"]) {
         case "getOption":
           return { _: "optionValueString", value: "1.8.71" };
         case "setTdlibParameters":
+        case "requestQrCodeAuthentication":
           return { _: "ok" };
         case "getMe":
           return {
@@ -268,6 +273,95 @@ test("preserves negative group ids supplied as separate doctor arguments", async
     assert.equal(calls.find((call) => call._ === "getChat").chat_id, -10042);
   }
 });
+
+test("QR repair requires an explicit interactive owner action", async (t) => {
+  const { env, run, client, save, calls } = fixture(t);
+  await assert.rejects(run("login"), /login --qr/u);
+  const repair = () =>
+    runTelegramUserCommand(["login", "--qr"], {
+      env,
+      open: () => client,
+      diagnostics: { isTTY: false },
+    });
+  await assert.rejects(repair(), /interactive/u);
+  save({ testerUserId: undefined });
+  await assert.rejects(repair(), /existing Test Server tester/u);
+  save({ testDc: false });
+  await assert.rejects(repair(), /Test Server/u);
+  assert.deepEqual(calls, []);
+});
+
+test(
+  "only the owner sees refreshed QR codes and the tester must still match",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const { env, run, client, save, path, calls } = fixture(t);
+    const dir = env.TELEGRAM_USER_DRIVER_STATE_DIR;
+    env.PATH = dir;
+    env.TELEGRAM_USER_DRIVER_API_HASH = "synthetic";
+    let display = "";
+    const diagnostics = {
+      isTTY: true,
+      write: (text) => {
+        display += text;
+      },
+    };
+    const login = () =>
+      runTelegramUserCommand(["login", "--qr", "--json"], {
+        env,
+        open: () => client,
+        diagnostics,
+      });
+    await assert.rejects(login(), /qrencode/u);
+    writeFileSync(
+      join(dir, "qrencode"),
+      [
+        "#!/bin/sh",
+        'test "$*" = "-t UTF8" || exit 3',
+        'test -z "$TELEGRAM_USER_DRIVER_API_HASH" || exit 4',
+        "read -r link || :",
+        'case "$link" in tg://login?token=one|tg://login?token=two) echo rendered;; *) exit 5;; esac',
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const first = {
+      _: "authorizationStateWaitOtherDeviceConfirmation",
+      link: "tg://login?token=one",
+    };
+    client.auth = first;
+    assert.equal((await run("status")).authorized, false);
+    assert.equal(display, "");
+    client.auth = [
+      "authorizationStateWaitPhoneNumber",
+      first,
+      first,
+      { ...first, link: "tg://login?token=two" },
+      "authorizationStateReady",
+    ];
+    const result = await login();
+    assert.equal(result.ok, true);
+    assert.equal(result.user.id, 43);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).testerUsername, "fixture");
+    assert.equal(display.match(/rendered/gu)?.length, 2);
+    assert.doesNotMatch(display + JSON.stringify(result) + readFileSync(path, "utf8"), /tg:\/\//u);
+    assert.deepEqual(
+      calls.filter((c) => c._ === "requestQrCodeAuthentication"),
+      [{ _: "requestQrCodeAuthentication", other_user_ids: [] }],
+    );
+    save({ testerUserId: 79 });
+    const saved = readFileSync(path);
+    client.auth = "authorizationStateReady";
+    await assert.rejects(login(), /identity/u);
+    client.auth = "authorizationStateWaitPassword";
+    await assert.rejects(login(), /another sign-in step/u);
+    assert.deepEqual(readFileSync(path), saved);
+    assert.equal(client.closed, 4);
+    assert.equal(client.returned, 4);
+  },
+);
 
 test("a logged-out lease cannot prompt, declare readiness or send", async (t) => {
   const { client, run, calls } = fixture(t);

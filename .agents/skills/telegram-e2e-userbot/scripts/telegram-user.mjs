@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -79,20 +80,56 @@ export function restoredTelegramUser(env) {
   };
 }
 
-function hasQrEncoder(env) {
+function qrEncoder(env) {
   const name = process.platform === "win32" ? "qrencode.exe" : "qrencode";
-  return (env.PATH ?? "").split(delimiter).some((dir) => {
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
     if (!dir) {
-      return false;
+      continue;
     }
+    const file = join(dir, name);
     try {
-      const file = join(dir, name);
       accessSync(file, constants.X_OK);
-      return statSync(file).isFile();
+      if (statSync(file).isFile()) {
+        return file;
+      }
     } catch {
-      return false;
+      continue;
     }
-  });
+  }
+}
+
+export function ownerLogin(env, terminal = process.stderr) {
+  if (!terminal.isTTY || env.TELEGRAM_PROOF_AUTHORITY_FILE || env.TELEGRAM_PROOF_PARENT_PID) {
+    throw new Error("QR repair requires the tester owner's interactive terminal outside a proof");
+  }
+  const encoder = qrEncoder(env);
+  if (!encoder) {
+    throw new Error("Install qrencode before repairing the Telegram Test Server session");
+  }
+  let previous;
+  return (link) => {
+    if (typeof link !== "string" || !link.startsWith("tg://login?token=")) {
+      throw new Error("Invalid Telegram QR request");
+    }
+    if (link === previous) {
+      return;
+    }
+    // The link authorizes the device. Keep it out of argv, JSON, and redirected output.
+    const result = spawnSync(encoder, ["-t", "UTF8"], {
+      input: link,
+      env: { PATH: env.PATH, SystemRoot: env.SystemRoot },
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    if (result.status !== 0 || !result.stdout) {
+      throw new Error("Could not display the Telegram QR code");
+    }
+    terminal.write(
+      "Scan with the expected Telegram Test Server account under Settings > Devices.\n" +
+        result.stdout,
+    );
+    previous = link;
+  };
 }
 
 export function telegramDoctor(env, probe) {
@@ -132,7 +169,7 @@ export function telegramDoctor(env, probe) {
     hasTesterIdentity: Boolean(config.testerUserId),
     testDc,
     testerUsername: typeof config.testerUsername === "string" ? config.testerUsername : "",
-    hasQrencode: hasQrEncoder(env),
+    hasQrencode: Boolean(qrEncoder(env)),
     next: ok
       ? "run status --json"
       : tdjsonLoads
@@ -175,9 +212,10 @@ export async function telegramChats(request, configuredChat, limit) {
   return { ok: true, configuredChat, chats };
 }
 
-export async function authorizeTelegramUser(client, user, signal) {
+export async function authorizeTelegramUser(client, user, signal, showQr) {
   const updates = client.iterUpdates();
   let configured = false;
+  let requested = false;
   try {
     signal.throwIfAborted();
     const version = await untilAborted(client.invoke({ _: "getOption", name: "version" }), signal);
@@ -198,6 +236,27 @@ export async function authorizeTelegramUser(client, user, signal) {
           signal.throwIfAborted();
           await untilAborted(client.invoke(user.parameters), signal);
           break;
+        case "authorizationStateWaitPhoneNumber":
+          if (!showQr) {
+            return null;
+          }
+          if (requested) {
+            throw new Error("Telegram cancelled the QR request");
+          }
+          requested = true;
+          signal.throwIfAborted();
+          await untilAborted(
+            client.invoke({ _: "requestQrCodeAuthentication", other_user_ids: [] }),
+            signal,
+          );
+          break;
+        case "authorizationStateWaitOtherDeviceConfirmation":
+          if (!showQr) {
+            return null;
+          }
+          signal.throwIfAborted();
+          showQr(value.authorization_state.link);
+          break;
         case "authorizationStateReady":
           return version.value;
         case "authorizationStateClosing":
@@ -205,6 +264,11 @@ export async function authorizeTelegramUser(client, user, signal) {
         case "authorizationStateLoggingOut":
           throw new Error("TDLib closed during authorization");
         default:
+          if (showQr) {
+            throw new Error(
+              "The tester needs another sign-in step. Ask the account owner to finish it.",
+            );
+          }
           return null;
       }
     }

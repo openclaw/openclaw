@@ -16,6 +16,7 @@ import { forwardPublisher } from "./telegram-test-bot.mjs";
 import {
   authorizeTelegramUser,
   leasedTester,
+  ownerLogin,
   resolveTelegramChat,
   restoredTelegramUser,
   telegramChats,
@@ -44,6 +45,7 @@ function argumentsFor(command, args) {
   const watch = { expect: multiple, "from-bot": string };
   const options = {
     doctor: { json: flag, output: string },
+    login: { ...common, qr: flag },
     chats: { ...inspect, limit: string },
     transcript: { ...inspect, limit: string, chat: string },
     send: { ...delivery, "forum-topic-id": string },
@@ -79,7 +81,7 @@ function argumentsFor(command, args) {
   };
   if (!Object.hasOwn(options, command)) {
     throw new Error(
-      "Expected doctor, status, chats, transcript, resolve-chat, send, wait, probe, record, serve or a fixture command",
+      "Expected doctor, login, status, chats, transcript, resolve-chat, send, wait, probe, record, serve or a fixture command",
     );
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
@@ -227,6 +229,11 @@ export async function runTelegramUserCommand(
   if (!user.parameters.use_test_dc) {
     throw new Error("The leased QA user must use the Telegram Test Server");
   }
+  const login = command === "login";
+  if (login && (!values.qr || !user.config.testerUserId)) {
+    throw new Error("Use login --qr with the existing Test Server tester identity");
+  }
+  const showQr = login ? ownerLogin(env, diagnostics) : undefined;
   const expires = performance.now() + timeoutMs;
   const probe =
     command === "probe" || command === "wait"
@@ -263,7 +270,7 @@ export async function runTelegramUserCommand(
       });
     }
     const version = await duringWindow(
-      (s) => authorizeTelegramUser(client, user, s),
+      (s) => authorizeTelegramUser(client, user, s, showQr),
       expires - performance.now(),
       stop,
     );
@@ -272,13 +279,12 @@ export async function runTelegramUserCommand(
       stop,
       command === "record" || fixture || binding ? Infinity : expires,
     );
-    if (command === "status") {
-      return finish(
-        await telegramStatus(request, user, version, {
-          requireChat: values["require-chat"],
-          checkChat: values["check-chat"],
-        }),
-      );
+    if (command === "status" || login) {
+      const status = await telegramStatus(request, user, version, {
+        requireChat: values["require-chat"],
+        checkChat: values["check-chat"],
+      });
+      return finish(login && status.ok ? { ok: true, user: status.user } : status);
     }
     if (!version) {
       throw new Error("The leased QA user is not authorized");
