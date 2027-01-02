@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, onTestFinished } from "vitest";
+import { beforeAll, expect, it, onTestFinished } from "vitest";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { capability, loginOption } from "../../test-helpers/model-providers.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -19,6 +19,10 @@ import {
 import { ModelProvidersContent, ModelProvidersPage } from "./model-providers-page.tsx";
 
 useFirstRunFixtures("synthetic-models-recovery-fixture");
+
+beforeAll(async () => {
+  await import("./provider-catalog.tsx");
+});
 
 it.each([false, true])(
   "opens one unified catalog with the correct agent (first run: %s)",
