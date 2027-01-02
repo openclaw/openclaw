@@ -17,7 +17,10 @@ import {
 const log = createSubsystemLogger("agents/session-maintenance");
 
 /** Saves the notes a compaction left due after this turn, even when it was stopped or failed. */
-export function scheduleOwedNotes(agentId: string, attempt: EmbeddedRunAttemptParams): void {
+export function scheduleOwedNotes(
+  { agentId, agentDir }: { agentId: string; agentDir: string },
+  attempt: EmbeddedRunAttemptParams,
+): void {
   const { config: cfg, sessionKey, timeoutMs } = attempt;
   const fastMode = typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
   if (!cfg || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
@@ -43,7 +46,7 @@ export function scheduleOwedNotes(agentId: string, attempt: EmbeddedRunAttemptPa
     const request = await prepareSessionMaintenanceRequest({
       prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
       followupRun: createSessionMaintenanceFollowup({
-        run: { ...attempt, agentId, fastMode, fastModeOverride: fastMode !== undefined },
+        run: { ...attempt, agentId, agentDir, fastMode, fastModeOverride: fastMode !== undefined },
         sessionEntry,
         cfg,
         sessionKey,

@@ -818,7 +818,7 @@ export async function runEmbeddedAttemptPromptPhase(
   } finally {
     stopAcceptingSteerMessages();
     if (useRequestBoundary && !attempt.sessionForkRequest) {
-      scheduleOwedNotes(sessionAgentId, attempt);
+      scheduleOwedNotes({ agentId: sessionAgentId, agentDir: input.agentDir }, attempt);
     }
   }
 
