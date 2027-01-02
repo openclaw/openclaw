@@ -824,7 +824,16 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? {
+                    entry,
+                    marker,
+                    savedMarker: selected.resumeAfterRestart,
+                    parked,
+                    skip,
+                    childResume,
+                  }
+                : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -844,7 +853,7 @@ async function resumeRestartStore(
           }
           return undefined;
         }
-        const { entry, marker, parked, skip, childResume } = resumed;
+        const { entry, marker, savedMarker, parked, skip, childResume } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -1074,7 +1083,7 @@ async function resumeRestartStore(
               await recordRestartResumeFailure({
                 target: { ...target, agentId, sessionKey },
                 entry,
-                savedMarker: snapshotEntry.resumeAfterRestart,
+                savedMarker,
                 runId:
                   snapshotEntry.activeWriterRunId ??
                   snapshotEntry.lifecycleRunId ??

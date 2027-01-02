@@ -28,6 +28,11 @@ const chat = { channel: "discord", to: "user:999", accountId: "default" };
 const person = { channelId: "discord", accountId: "default", senderId: "999" };
 const owner: Source = { kind: "channel-owner", sender: person };
 const none: Source = { kind: "unavailable", reason: "no-source" };
+const slackDm = { channel: "slack", to: "channel:D1", accountId: "default" };
+const slackOwner: Source = {
+  kind: "channel-owner",
+  sender: { channelId: "slack", accountId: "default", senderId: "U1" },
+};
 
 async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source> {
   const { id: profileId } = ensureProfileForEmail("person@example.test");
@@ -69,7 +74,7 @@ async function withRefusedResume(
   run: (fixture: {
     restart: () => Promise<void>;
     interrupt: (patch?: Partial<InternalSessionEntry>) => Promise<void>;
-    notices: { text: string }[];
+    notices: Parameters<GatewayLifecycleRuntime["sendNotice"]>[0][];
     transcript: () => Promise<string>;
   }) => Promise<void>,
 ) {
@@ -79,7 +84,9 @@ async function withRefusedResume(
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
       commands: {
-        ownerAllowFrom: params.ownerRemoved ? ["discord:111"] : ["discord:111", "discord:999"],
+        ownerAllowFrom: params.ownerRemoved
+          ? ["discord:111"]
+          : ["discord:111", "discord:999", "slack:U1"],
       },
       channels: { discord: { defaultAccount: params.defaultAccount } },
     };
@@ -115,7 +122,7 @@ async function withRefusedResume(
       cancel: () => false,
     });
     const sentKeys = new Set<string>();
-    const notices: { text: string }[] = [];
+    const notices: Parameters<GatewayLifecycleRuntime["sendNotice"]>[0][] = [];
     const sendNotice = vi.fn<GatewayLifecycleRuntime["sendNotice"]>(async (notice) => {
       if (!sentKeys.has(notice.idempotencyKey)) {
         sentKeys.add(notice.idempotencyKey);
@@ -345,6 +352,38 @@ it.for([
     notices: [NOTE],
   },
   {
+    name: "a Slack direct message, whose chat id differs from the person's id",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1" },
+    saved: { route: slackDm },
+    sentTo: { channel: "slack", to: "user:U1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message whose session moved to another person",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U2" },
+    saved: { route: slackDm },
+    notices: [],
+  },
+  {
+    name: "repeated crashes of a turn with a large saved tool policy",
+    sessionKey: MAIN,
+    source: none,
+    saved: {
+      admittedSource: owner,
+      route: chat,
+      sourcePolicy: {
+        toolsAllow: Array.from({ length: 400 }, (_, i) => `synthetic_tool_${i}_name`),
+      },
+    },
+    entry: { lifecycleRunId: "interrupted" },
+    crashLoop: true,
+    notices: [NOTE],
+  },
+  {
     name: "a turn that came from web chat",
     sessionKey: MAIN,
     source: owner,
@@ -375,7 +414,7 @@ it.for([
   },
 ])(
   "sends the right restart notices for $name",
-  ({ notices: expected, saved, ...params }, { signal }) =>
+  ({ notices: expected, saved, sentTo, ...params }, { signal }) =>
     withRefusedResume(
       {
         ...params,
@@ -389,7 +428,12 @@ it.for([
         expect(history).toContain("Before retrying, check whether earlier actions");
         expect(history.includes("crashed several times in a row")).toBe(Boolean(params.crashLoop));
         expect(notices).toEqual(
-          expected.map((text) => expect.objectContaining({ text: expect.stringContaining(text) })),
+          expected.map((text) =>
+            expect.objectContaining({
+              ...(sentTo ?? saved?.route ?? { ...chat, ...params.route }),
+              text: expect.stringContaining(text),
+            }),
+          ),
         );
       },
     ),

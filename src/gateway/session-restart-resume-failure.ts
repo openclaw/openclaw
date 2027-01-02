@@ -129,33 +129,50 @@ export async function recordRestartResumeFailure(params: {
     notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
     assertCommitAllowed: () => signal.throwIfAborted(),
   });
-  const { channel, to, accountId, threadId } =
-    entry.resumeAfterRestart?.route ?? saved?.route ?? deliveryContextFromSession(entry) ?? {};
   const cfg = noteContext?.getRuntimeConfig();
   const noteRunId = runId ?? entry.lastRunId;
-  if (!cfg || !channel || !to || !accountId || !noteRunId) {
+  if (!cfg || !noteRunId) {
     return;
   }
   const source = selected.kind === "unavailable" ? (saved?.admittedSource ?? selected) : selected;
   const own = parseSessionDeliveryRoute(target.sessionKey);
-  const peerId = normalizeConversationPeerId(channel, to);
-  const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
   const requester =
-    source.kind === "unavailable"
-      ? isOwnChat && { channelId: own.channel, accountId: own.accountId ?? accountId }
-      : source.kind === "channel"
-        ? (
-            await prepareUserChannelIdentityAuthority({
-              authorizationId: source.snapshot.reference.id,
-              policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
-            }).catch(() => undefined)
-          )?.linked.identity
-        : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender) && source.sender;
+    source.kind === "channel"
+      ? (
+          await prepareUserChannelIdentityAuthority({
+            authorizationId: source.snapshot.reference.id,
+            policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
+          }).catch(() => undefined)
+        )?.linked.identity
+      : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender)
+        ? source.sender
+        : undefined;
+  const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
+  const sessionRoute = deliveryContextFromSession(entry);
+  const routes = turnRoute
+    ? [turnRoute, turnRoute.to && turnRoute.channel === sessionRoute?.channel && sessionRoute]
+    : [sessionRoute];
+  const destination = routes.find((route) => {
+    if (!route || !route.channel || !route.to || !route.accountId) {
+      return false;
+    }
+    const peerId = normalizeConversationPeerId(route.channel, route.to);
+    const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
+    const allowed =
+      source.kind === "unavailable"
+        ? isOwnChat && { channelId: own.channel, accountId: own.accountId ?? route.accountId }
+        : (isOwnChat || requester?.senderId === peerId) && requester;
+    return (
+      allowed &&
+      allowed.channelId === route.channel &&
+      normalizeAccountId(allowed.accountId) === normalizeAccountId(route.accountId)
+    );
+  });
+  const { channel, to, accountId, threadId } = destination || {};
   if (
-    requester &&
-    (isOwnChat || ("senderId" in requester && requester.senderId === peerId)) &&
-    requester.channelId === channel &&
-    normalizeAccountId(requester.accountId) === normalizeAccountId(accountId) &&
+    channel &&
+    to &&
+    accountId &&
     resolveSendPolicy({ cfg, entry, sessionKey: target.sessionKey, channel }) === "allow"
   ) {
     const text =
