@@ -13,7 +13,6 @@ import {
   mockedClassifyFailoverReason,
   mockedCompactDirect,
   mockedGlobalHookRunner,
-  mockedIsFailoverAssistantError,
   mockedIsRateLimitAssistantError,
   mockedRunEmbeddedAttempt,
   resetSharedRunIntegrationHarnessMocks,
@@ -662,7 +661,6 @@ describe("direct embedded retry lifecycle", () => {
       );
       const providerError = "429 rate limit exceeded. Please try again in 221ms.";
       mockedClassifyAssistantFailoverReason.mockReturnValue("rate_limit");
-      mockedIsFailoverAssistantError.mockReturnValue(true);
       mockedIsRateLimitAssistantError.mockReturnValue(true);
       mockedClassifyFailoverReason.mockReturnValue("rate_limit");
       const assistant = makeAssistantMessageFixture({

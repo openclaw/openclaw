@@ -107,9 +107,3 @@ export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined
 export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
 }
-export function isFailoverAssistantError(
-  msg: AssistantHistoryMessage | undefined,
-  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
-): boolean {
-  return classifyAssistantFailoverReason(msg, opts) !== null;
-}
