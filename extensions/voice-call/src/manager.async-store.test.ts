@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -616,18 +617,34 @@ it("requires the original Plivo request UUID, local call and verified outbound p
   });
   store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
   await store.initialize();
-  const plivo = new PlivoProvider({ authId: "fixture", authToken: "fixture" });
+  const url = "https://fixture.invalid/voice";
+  const plivo = new PlivoProvider({ authId: "fixture", authToken: "fixture" }, { publicUrl: url });
   const terminal = (id: string, request: string, local: string, verified: boolean) => {
-    const parsed = plivo.parseWebhookEvent(
-      {
-        method: "POST",
-        url: "https://fixture.invalid/",
-        headers: {},
-        query: { callId: local },
-        rawBody:
-          "CallUUID=call&RequestUUID=" + request + "&Direction=outbound&CallStatus=completed",
+    const canonical =
+      url +
+      "?callId=" +
+      local +
+      ".CallStatuscompletedCallUUIDcallDirectionoutboundRequestUUID" +
+      request +
+      "." +
+      id;
+    const ctx = {
+      method: "POST" as const,
+      url: url + "?callId=" + local,
+      headers: {
+        "x-plivo-signature-v3-nonce": id,
+        "x-plivo-signature-v3": createHmac("sha256", "fixture").update(canonical).digest("base64"),
       },
-      verified ? { verifiedRequestKey: id } : undefined,
+      query: { callId: local },
+      rawBody: "CallUUID=call&RequestUUID=" + request + "&Direction=outbound&CallStatus=completed",
+    };
+    const proof = plivo.verifyWebhook(ctx);
+    expect(proof.ok).toBe(true);
+    const parsed = plivo.parseWebhookEvent(
+      ctx,
+      verified
+        ? { verifiedRequestKey: expectDefined(proof.verifiedRequestKey, "verified Plivo key") }
+        : undefined,
     );
     return store.manager.processEvent(expectDefined(parsed.events[0], "Plivo terminal"));
   };

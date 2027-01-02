@@ -154,7 +154,12 @@ export class PlivoProvider implements VoiceCallProvider {
               )
             : PlivoProvider.xmlKeepAlive();
     } else {
-      event = this.normalizeEvent(parsed, callId, options?.verifiedRequestKey);
+      event = this.normalizeEvent(
+        parsed,
+        callId,
+        options?.verifiedRequestKey,
+        ctx.method === "POST",
+      );
       providerResponseBody =
         flow === "answer" || flow === "getinput"
           ? PlivoProvider.xmlKeepAlive()
@@ -173,6 +178,7 @@ export class PlivoProvider implements VoiceCallProvider {
     params: URLSearchParams,
     callIdOverride?: string,
     dedupeKey?: string,
+    isPost = false,
   ): NormalizedEvent | null {
     const callUuid = params.get("CallUUID") || "";
     const requestUuid = params.get("RequestUUID") || "";
@@ -233,7 +239,8 @@ export class PlivoProvider implements VoiceCallProvider {
         ...baseEvent,
         type: "call.ended",
         reason: callStatus,
-        ...(dedupeKey &&
+        ...(isPost &&
+        dedupeKey?.startsWith("plivo:v3:") &&
         !this.options.skipVerification &&
         callIdOverride &&
         requestUuid &&
