@@ -100,30 +100,51 @@ describe("device pairing dialog", () => {
     }
   });
 
-  it("lets an SSH edit be canceled while its save is still being checked", async () => {
+  it("drops an SSH edit canceled while an earlier change is still being saved", async () => {
+    const earlier = createDeferred<unknown>();
+    const saved = {
+      config: { gateway: { nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22 } } } } },
+      hash: "hash-1",
+      valid: true,
+      issues: [],
+    };
+    const notes: unknown[] = [];
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "config.patch") {
+        return saved;
+      }
+      notes.push((params as { note?: string }).note);
+      return notes.length === 1 ? earlier.promise : saved;
+    });
     const gateway = createApplicationGateway(
-      gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),
+      gatewaySnapshot(createTestGatewayClient(request), true, ["config.patch"], ["operator.admin"]),
     );
     const config = createRuntimeConfigCapability(gateway.gateway);
     onTestFinished(() => config.dispose());
-    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(new Promise(() => {}));
-    const close = vi.fn();
+    await config.ensureLoaded();
+    const change = (note: string) =>
+      config.patchFromSnapshot(() => ({ options: { note, raw: { note } } }));
+    const first = change("Earlier");
+    await vi.waitFor(() => expect(notes).toEqual(["Earlier"]));
     const view = mountSolid(() => (
       <SshMachineForm
         config={config}
         machine={{ name: "Lab", host: "lab", user: "dev", port: 22, credentials: [] }}
-        close={close}
+        close={() => view.unmount()}
       />
     ));
+    fireEvent.input(view.getByRole("textbox", { name: "SSH username" }), {
+      target: { value: "canceled" },
+    });
     view.container.querySelector("form")!.requestSubmit();
     flush();
-    const [cancel, save] = view.container.querySelectorAll<HTMLButtonElement>(
-      "openclaw-modal-actions button",
-    );
-    expect(save?.disabled).toBe(true);
-    expect(cancel?.disabled).toBe(false);
-    cancel?.click();
-    expect(close).toHaveBeenCalledOnce();
+    expect(view.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
+    view.getByRole("button", { name: "Cancel" }).click();
+    flush();
+    const last = change("Later");
+    earlier.resolve(saved);
+    await Promise.all([first, last]);
+    expect(notes).toEqual(["Earlier", "Later"]);
   });
 
   it("saves, keeps and removes SSH credentials", async () => {
