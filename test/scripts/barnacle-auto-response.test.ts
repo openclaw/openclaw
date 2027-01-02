@@ -454,8 +454,8 @@ describe("barnacle-auto-response", () => {
     const run = () =>
       runBarnacleAutoResponse({ github, context, expectedAppId: 2729701, core: { info() {} } });
     await run();
-    expect((await github.rest.pulls.get()).data.labels).not.toContainEqual({
-      name: "r: too-many-prs",
+    expect((await github.rest.pulls.get()).data).toMatchObject({
+      labels: expect.not.arrayContaining([{ name: "r: too-many-prs" }]),
     });
     expectNoActions(calls, ["createComment", "update"]);
     await run();
