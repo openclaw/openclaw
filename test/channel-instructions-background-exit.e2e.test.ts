@@ -185,20 +185,29 @@ async function startDiscordChannel(target: string) {
 
 const WA_GROUP = "120363000000000001@g.us";
 const WA_USER = "+15550000001";
+const WA_OTHER_USER = "+15550000002";
 const WA_ACCOUNT = "work";
 
 async function startWhatsAppChannel(target: string) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-whatsapp-rule-"));
   cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
   const posts: unknown[] = [];
+  const replies: string[] = [];
   const selfJid = "15550000000@s.whatsapp.net";
   const whatsapp = await startWhatsAppServer({
     selfJid,
     recorderPath: path.join(root, "wire.jsonl"),
     onEvent: (event) => {
-      const sent = event as { type?: string; body?: { key?: { fromMe?: boolean }; tag?: string } };
+      const sent = event as {
+        type?: string;
+        body?: { key?: { fromMe?: boolean; remoteJid?: string }; tag?: string };
+      };
       if (sent.type === "api" && (sent.body?.key?.fromMe || sent.body?.tag === "message")) {
         posts.push(sent.body);
+        const recipient = sent.body.key?.remoteJid?.split("@")[0];
+        if (recipient) {
+          replies.push(`+${recipient}`);
+        }
       }
     },
   });
@@ -206,8 +215,18 @@ async function startWhatsAppChannel(target: string) {
   const authDir = await createWhatsAppQaAuthState({ parentDir: root, selfJid, name: "fixture" });
   const { adminToken, endpoints } = whatsapp.manifest;
   const isGroup = target.endsWith("@g.us");
-  const senderJid = `${WA_USER.slice(1)}@s.whatsapp.net`;
+  const sendFrom = async (user: string, text: string) => {
+    const senderJid = `${user.slice(1)}@s.whatsapp.net`;
+    const response = await fetch(endpoints.adminInboundUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-crabline-admin-token": adminToken },
+      body: JSON.stringify({ chatJid: isGroup ? target : senderJid, senderJid, text }),
+    });
+    expect(response.ok, `WhatsApp message refused: ${response.status}`).toBe(true);
+  };
   return {
+    replies,
+    sendFrom,
     id: "whatsapp",
     owner: `whatsapp:${WA_USER}`,
     env: { OPENCLAW_WHATSAPP_WEB_SOCKET_URL: endpoints.baileysWebSocketUrl },
@@ -220,30 +239,24 @@ async function startWhatsAppChannel(target: string) {
       const chats = (rules: object) => (isGroup ? { groups: rules } : { direct: rules });
       return {
         enabled: true,
-        defaultAccount: WA_ACCOUNT,
+        defaultAccount: "home",
         ...chats({ "*": other }),
         accounts: {
+          home: { enabled: false },
           [WA_ACCOUNT]: {
             authDir,
             dmPolicy: "allowlist",
-            allowFrom: [WA_USER],
+            allowFrom: [WA_USER, WA_OTHER_USER],
             groupPolicy: "open",
             ...chats({
-              [isGroup ? "120363000000000002@g.us" : "+15550000002"]: other,
+              [isGroup ? "120363000000000002@g.us" : WA_OTHER_USER]: other,
               [key]: { ...(isGroup ? { requireMention: false } : {}), systemPrompt },
             }),
           },
         },
       };
     },
-    send: async (_gatewayUrl: string, text: string) => {
-      const response = await fetch(endpoints.adminInboundUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-crabline-admin-token": adminToken },
-        body: JSON.stringify({ chatJid: isGroup ? target : senderJid, senderJid, text }),
-      });
-      expect(response.ok, `WhatsApp message refused: ${response.status}`).toBe(true);
-    },
+    send: (_gatewayUrl: string, text: string) => sendFrom(WA_USER, text),
   };
 }
 
@@ -284,6 +297,13 @@ it.skipIf(process.platform === "win32").each([
   { name: "WhatsApp group across a restart", ...whatsappGroup, ...restarted, key: WA_GROUP },
   { name: "WhatsApp group wildcard", ...whatsappGroup, ...kept, key: "*" },
   { name: "WhatsApp direct chat", ...whatsappDirect, ...kept, key: WA_USER },
+  {
+    name: "WhatsApp direct chat after another sender wrote in the shared session",
+    ...whatsappDirect,
+    ...kept,
+    key: WA_USER,
+    update: "interrupted",
+  },
   {
     name: "WhatsApp direct chat wildcard across a restart",
     ...whatsappDirect,
@@ -373,11 +393,18 @@ it.skipIf(process.platform === "win32").each([
       });
     }
 
+    if (update === "interrupted" && "sendFrom" in chat) {
+      await chat.sendFrom(WA_OTHER_USER, "Any news?");
+      await vi.waitFor(() => expect(chat.replies.at(-1), evidence()).toBe(WA_OTHER_USER), {
+        timeout: 60_000,
+      });
+    }
+    const repliesBefore = "replies" in chat ? chat.replies.length : 0;
     if (restart) {
       await instance.stopGateway();
       await instance.startGateway();
     }
-    if (update !== "none") {
+    if (update === "edited" || update === "removed") {
       const savedConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       savedConfig.channels[chat.id] = chat.config(key, {
         enabled: true,
@@ -400,6 +427,20 @@ it.skipIf(process.platform === "win32").each([
       timeout: 90_000,
     });
 
+    if (update === "interrupted" && "replies" in chat) {
+      await vi.waitFor(
+        () => expect(chat.replies.length, evidence()).toBeGreaterThan(repliesBefore),
+        { timeout: 60_000 },
+      );
+      const latest = [INSTRUCTION, OTHER_CHAT, "(removed)"].toSorted(
+        (left, right) => wakes()[0]!.lastIndexOf(right) - wakes()[0]!.lastIndexOf(left),
+      )[0];
+      expect({ rule: latest, repliedTo: chat.replies.slice(repliesBefore) }).toEqual({
+        rule: INSTRUCTION,
+        repliedTo: [WA_USER],
+      });
+      return;
+    }
     for (const wake of wakes()) {
       expect({
         original: wake.split(INSTRUCTION).length - 1,
