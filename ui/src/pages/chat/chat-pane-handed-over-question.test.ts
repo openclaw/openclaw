@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { requestedPayload } from "../../app/question-prompt.test-support.ts";
-import type { QuestionPromptState } from "../../app/question-prompt.ts";
+import { setQuestionPromptClient, type QuestionPromptState } from "../../app/question-prompt.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
@@ -39,9 +39,11 @@ it("rereads an open question when its chat is handed over or taken back", async 
   const { questionPromptState } = getPaneTestRuntime(pane) as unknown as {
     questionPromptState: QuestionPromptState;
   };
+  setQuestionPromptClient(questionPromptState, pane.state.client);
+  emitGatewayEvent("question.requested", requestedPayload({ sessionKey: asker.key }));
   const requester = () =>
     [...questionPromptState.prompts.values()].map((prompt) => prompt.requesterSessionKey);
-  await vi.waitFor(() => expect(requester()).toEqual([undefined]));
+  expect(requester()).toEqual([undefined]);
   for (const next of [supervisor.key, undefined]) {
     requesterSessionKey = next;
     emitGatewayEvent("sessions.changed", {
