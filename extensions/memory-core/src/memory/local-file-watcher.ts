@@ -1,4 +1,5 @@
-import type { Worker } from "node:worker_threads";
+import { EventEmitter } from "node:events";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import {
   resolveWorkspaceWorkerExecArgv,
   resolveWorkspaceWorkerUrl,
@@ -10,6 +11,7 @@ import {
   resolveGlobalSingleton,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { createCpuTrackedWorker } from "openclaw/plugin-sdk/process-runtime";
+import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import type { MemoryFileWatcherOptions } from "./file-watcher.js";
 import type {
   LocalWatchCommand,
@@ -25,10 +27,13 @@ const owner = resolveGlobalSingleton(
 
 const RESTART_DELAYS_MS = [500, 2_000, 5_000];
 const FAILURE_WINDOW_MS = 60_000;
+type WatchHost = EventEmitter & Pick<Worker, "postMessage" | "terminate">;
 type WorkerRun = {
-  worker: Worker;
+  worker: WatchHost;
+  inThread: boolean;
   exited: ReturnType<typeof createDeferred<void>>;
   failure?: Error;
+  replaced?: boolean;
 };
 type Subscription = { watcher: LocalMemoryFileWatcher; closing: boolean };
 
@@ -45,14 +50,28 @@ class MemoryWatchTransport {
     return Boolean(this.retirement);
   }
 
+  private hasOpenSubscriptions(): boolean {
+    return [...this.subscriptions.values()].some((entry) => !entry.closing);
+  }
+
+  // Lean serves memory watches on the Gateway thread unless one covers extraPaths, whose large
+  // trees cost main-thread CPU and, when polled, Gateway heap.
   private startWorker(): void {
     let run: WorkerRun;
     try {
+      const inThread =
+        getResourceProfile() === "lean" &&
+        ![...this.subscriptions.values()].some(
+          ({ watcher, closing }) => !closing && watcher.watchesExtraPaths,
+        );
       run = {
-        worker: createCpuTrackedWorker(resolveWorkspaceWorkerUrl("memory"), {
-          execArgv: resolveWorkspaceWorkerExecArgv("memory"),
-          name: "memory-files",
-        }),
+        worker: inThread
+          ? startInThreadWatchHost()
+          : createCpuTrackedWorker(resolveWorkspaceWorkerUrl("memory"), {
+              execArgv: resolveWorkspaceWorkerExecArgv("memory"),
+              name: "memory-files",
+            }),
+        inThread,
         exited: createDeferred<void>(),
       };
     } catch (error) {
@@ -68,7 +87,7 @@ class MemoryWatchTransport {
           materializeErrorStack(run.failure);
           void run.worker.terminate().catch((error: unknown) => run.exited.reject(error));
         }
-      } else {
+      } else if (!run.replaced || event.type !== "closed") {
         this.subscriptions.get(event.id)?.watcher.receive(event);
       }
     });
@@ -78,6 +97,13 @@ class MemoryWatchTransport {
     });
     run.worker.on("exit", (code) => {
       this.run = undefined;
+      if (run.replaced && code === 0 && !run.failure) {
+        run.exited.resolve();
+        if (!this.retiring && this.hasOpenSubscriptions()) {
+          this.startWorker();
+        }
+        return;
+      }
       if (!this.retiring || code !== 0) {
         run.failure ??= new Error(`Memory file worker exited unexpectedly (${code})`);
         materializeErrorStack(run.failure);
@@ -95,7 +121,7 @@ class MemoryWatchTransport {
   }
 
   private recover(error: Error): void {
-    if (![...this.subscriptions.values()].some((entry) => !entry.closing)) {
+    if (!this.hasOpenSubscriptions()) {
       return;
     }
     const now = Date.now();
@@ -129,9 +155,14 @@ class MemoryWatchTransport {
     this.subscriptions.set(id, { watcher, closing: false });
     if (this.failure) {
       watcher.failed(this.failure.error, this.failure.exhausted);
-    } else if (this.run) {
+    } else if (this.run?.inThread && watcher.watchesExtraPaths) {
+      if (!this.run.replaced) {
+        this.run.replaced = true;
+        this.run.worker.postMessage({ type: "shutdown" } satisfies LocalWatchCommand, []);
+      }
+    } else if (this.run && !this.run.replaced) {
       this.run.worker.postMessage(watcher.openCommand(id), []);
-    } else if (!this.restartTimer) {
+    } else if (!this.run && !this.restartTimer) {
       this.startWorker();
     }
     return id;
@@ -180,6 +211,37 @@ class MemoryWatchTransport {
   }
 }
 
+function startInThreadWatchHost(): WatchHost {
+  const { port1, port2 } = new MessageChannel();
+  const closed = new Promise<void>((resolve) => {
+    port1.once("close", resolve);
+  });
+  const host = Object.assign(new EventEmitter(), {
+    postMessage: (command: LocalWatchCommand) => port1.postMessage(command),
+    terminate: async () => {
+      port1.close();
+      return await exited;
+    },
+  });
+  port1.on("message", (event: LocalWatchEvent) => host.emit("message", event));
+  const exited = import("../remote/memory-watch.worker.js")
+    .then(({ serveLocalMemoryWatches }) => serveLocalMemoryWatches(port2))
+    .then(
+      () => 0,
+      (error: unknown) => {
+        host.emit("error", error);
+        return 1;
+      },
+    )
+    .then(async (code) => {
+      port1.close();
+      await closed;
+      host.emit("exit", code);
+      return code;
+    });
+  return host;
+}
+
 export class LocalMemoryFileWatcher {
   private facts: MemoryWatchFacts = { health: [], capacityDegraded: false };
   private readonly ready = createDeferred<void>();
@@ -196,6 +258,10 @@ export class LocalMemoryFileWatcher {
   constructor(private readonly options: MemoryFileWatcherOptions) {
     void this.ready.promise.catch(() => undefined);
     void this.retired.promise.catch(() => undefined);
+  }
+
+  get watchesExtraPaths(): boolean {
+    return this.options.settings.extraPaths.length > 0;
   }
 
   get capacityDegraded(): boolean {
