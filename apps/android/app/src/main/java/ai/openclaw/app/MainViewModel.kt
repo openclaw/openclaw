@@ -1987,10 +1987,21 @@ class MainViewModel internal constructor(
     return true
   }
 
+  internal suspend fun resetChatHistory(
+    owner: ChatComposerOwner,
+    selectionGeneration: Long,
+    expectedSessionId: String,
+  ): Boolean {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return false
+    return ensureRuntime().chat.resetSessionHistory(owner.sessionKey, expectedSessionId)
+  }
+
   internal fun rewindChatAtEntry(
     entryId: String,
     owner: ChatComposerOwner,
+    selectionGeneration: Long,
   ) {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return
     val guard = chatComposerState.textDrafts.captureForRestore(owner)
     viewModelScope.launch {
       val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch

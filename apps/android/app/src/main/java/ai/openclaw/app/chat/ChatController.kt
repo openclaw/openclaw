@@ -1975,6 +1975,57 @@ class ChatController internal constructor(
     }
   }
 
+  /** Clears the history of the open chat after the Gateway accepts it. The session, workspace and other chats stay. */
+  suspend fun resetSessionHistory(
+    sessionKey: String,
+    expectedSessionId: String,
+  ): Boolean {
+    val snapshot = currentSessionActionSnapshot(sessionKey) ?: return false
+    if (!canPerformMessageSessionAction(snapshot)) return false
+    val mutationLease = beginOutboxSessionMutation(snapshot, expectedEventReason = null) ?: return false
+    if (!isCurrentSessionAction(snapshot)) {
+      cancelOutboxSessionMutation(snapshot, mutationLease)
+      return false
+    }
+    return runOutboxSessionMutation(snapshot, mutationLease) {
+      val params =
+        buildJsonObject {
+          put("key", JsonPrimitive(snapshot.sessionKey))
+          put("agentId", JsonPrimitive(snapshot.ownerAgentId))
+          put("reason", JsonPrimitive("reset"))
+          put("expectedSessionId", JsonPrimitive(expectedSessionId))
+        }
+      requestGatewayBound(snapshot.gatewayScope?.gatewayId, "sessions.reset", params.toString())
+      // The old history must not come back from the offline copy, even if the reload below fails.
+      snapshot.gatewayScope?.let { scope ->
+        cacheMutationMutex.withLock {
+          transcriptCache?.let { cache -> runCatchingCancellable { cache.deleteSession(scope.gatewayId, snapshot.ownerAgentId, snapshot.sessionKey) } }
+        }
+      }
+      synchronized(gatewayScopeApplyLock) {
+        if (isCurrentSessionAction(snapshot)) {
+          clearHistoryWindow()
+          clearSideAnswers()
+          clearSessionReactions()
+          _messages.value = emptyList()
+          _messagesFromCache.value = false
+        }
+      }
+      val historyApplied = refreshHistoryForSessionAction(snapshot, historyLoadGeneration.incrementAndGet(), branchChanged = true)
+      val branchApplied =
+        historyApplied != null &&
+          refreshSessionBranches(
+            snapshot,
+            previousState = null,
+            purpose = BranchRefreshPurpose.FinalizeMutation,
+            mutationLease = mutationLease,
+          )
+      if (!branchApplied) recoverOutboxAfterSessionMutationRefreshFailure(snapshot, mutationLease)
+      refreshSessionsForCurrentWindow()
+      true
+    } == true
+  }
+
   /** Forks the current transcript at one canonical history entry. */
   suspend fun forkSessionAtEntry(
     sessionKey: String,

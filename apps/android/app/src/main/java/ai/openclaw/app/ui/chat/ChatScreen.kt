@@ -515,6 +515,7 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var rewindTarget by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatRewindTarget?>(null) }
   var openBrowserTab by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatBrowserTab?>(null) }
   var sharingPage by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSharingPage?>(null) }
   var composerFocus by remember(composerOwner, selectionGeneration) { mutableStateOf<ComposerFocus?>(null) }
@@ -1027,7 +1028,7 @@ internal fun ChatScreen(
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status.isPending },
-    onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
+    onRewindMessage = { entryId -> rewindTarget = chatRewindTarget(messages, entryId) },
     onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
@@ -1478,6 +1479,18 @@ internal fun ChatScreen(
         },
       )
     }
+  }
+  rewindTarget?.let { target ->
+    ChatRewindSheet(
+      target = target,
+      replacesDraft = inputDrafts[composerOwner].isNotBlank() || attachments.isNotEmpty(),
+      loadImage = viewModel::loadChatImageArtifact,
+      onRewind = {
+        rewindTarget = null
+        viewModel.rewindChatAtEntry(target.entryId, composerOwner, selectionGeneration)
+      },
+      onDismiss = { rewindTarget = null },
+    )
   }
   sharingPage?.let { page -> ChatSharingSheet(viewModel, page, onDismiss = { sharingPage = null }) }
   openBrowserTab?.let { tab ->

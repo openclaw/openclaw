@@ -6,6 +6,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionDevice
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.design.ClawAgentAvatar
@@ -43,6 +44,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** What Chat info may show about the workspace; a chat without a repository shows nothing. */
@@ -81,6 +84,7 @@ internal data class ChatInfoState(
   val main: Boolean = false,
   val archived: Boolean = false,
   val canManage: Boolean = false,
+  val canReset: Boolean = false,
   val contextUsage: ChatContextUsage? = null,
   val device: ChatSessionDevice? = null,
   val deviceName: String? = null,
@@ -101,6 +105,7 @@ internal class ChatInfoActions(
   val onRetryChanges: () -> Unit,
   val onMove: () -> Unit,
   val onSetArchived: (Boolean) -> Unit,
+  val onReset: () -> Unit,
 )
 
 /** Details of the open chat. The chat stays composed below, so its draft and reading position survive. */
@@ -144,6 +149,14 @@ internal fun ChatInfoScreen(
 
   val people by viewModel.chatPeople.collectAsState()
   var peopleOpen by remember(owner) { mutableStateOf(false) }
+  var resetSessionId by remember(owner) { mutableStateOf<String?>(null) }
+  var resetting by remember(owner) { mutableStateOf(false) }
+  var resetFailed by remember(owner) { mutableStateOf(false) }
+  val scope = rememberCoroutineScope()
+  val canResetChat =
+    remember(owner, catalogRevision, scopes, connection.isConnected) {
+      operatorScopesAllowAdmin(scopes) && viewModel.chatRequestLease(owner)?.supportsMethod("sessions.reset") == true
+    }
   var deviceOpen by remember(owner) { mutableStateOf(false) }
   val deviceName = rememberChatDeviceName(viewModel, owner, session?.device, connection.isConnected)
   val pendingRuns by viewModel.pendingRunCount.collectAsState()
@@ -163,6 +176,7 @@ internal fun ChatInfoScreen(
         main = isMainChat(session, sessionKey, mainSessionKey),
         archived = session?.archived == true,
         canManage = session != null && canManageChat(session, scopes),
+        canReset = session?.sessionId != null && canManageChat(session, scopes) && canResetChat,
         contextUsage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions),
         device = session?.device,
         deviceName = deviceName,
@@ -181,11 +195,37 @@ internal fun ChatInfoScreen(
         onOpenChanges = { reviewDiff.open(owner, sessionKey) },
         onRetryChanges = { changesRefresh++ },
         onMove = { session?.let(sessionActions::move) },
+        onReset = {
+          resetFailed = false
+          resetSessionId = session?.sessionId
+        },
         onSetArchived = { archived -> session?.let { sessionActions.setArchived(it, archived) } },
       ),
   )
 
   if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  resetSessionId?.let { expectedSessionId ->
+    ChatResetSheet(
+      resetting = resetting,
+      failed = resetFailed,
+      onReset = {
+        if (!resetting) {
+          resetting = true
+          resetFailed = false
+          scope.launch {
+            val reset = viewModel.resetChatHistory(owner, selectionGeneration, expectedSessionId)
+            resetting = false
+            resetFailed = !reset
+            if (reset) {
+              resetSessionId = null
+              onBack()
+            }
+          }
+        }
+      },
+      onDismiss = { if (!resetting) resetSessionId = null },
+    )
+  }
   if (deviceOpen) {
     SessionDeviceSheet(
       viewModel = viewModel,
@@ -384,19 +424,28 @@ private fun ChatInfoManagement(
   state: ChatInfoState,
   actions: ChatInfoActions,
 ) {
-  if (!state.canManage || state.main) return
+  val files = state.canManage && !state.main
+  val resets = state.canReset && !state.archived
+  if (!files && !resets) return
   HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
-  if (state.archived) {
-    ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_unarchive), title = nativeString("Restore chat"), onClick = { actions.onSetArchived(false) })
-    return
+  if (files && !state.archived) {
+    ClawRow(
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_drive_file_move),
+      title = nativeString("Move to folder"),
+      value = state.folder ?: nativeString("No folder"),
+      onClick = actions.onMove,
+    )
   }
-  ClawRow(
-    icon = ImageVector.vectorResource(R.drawable.ic_symbol_drive_file_move),
-    title = nativeString("Move to folder"),
-    value = state.folder ?: nativeString("No folder"),
-    onClick = actions.onMove,
-  )
-  ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_archive), title = nativeString("Archive"), onClick = { actions.onSetArchived(true) })
+  if (files) {
+    ClawRow(
+      icon = ImageVector.vectorResource(if (state.archived) R.drawable.ic_symbol_unarchive else R.drawable.ic_symbol_archive),
+      title = if (state.archived) nativeString("Restore chat") else nativeString("Archive"),
+      onClick = { actions.onSetArchived(!state.archived) },
+    )
+  }
+  if (resets) {
+    ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_restart_alt), title = nativeString("Reset chat"), onClick = actions.onReset)
+  }
 }
 
 internal fun chatInfoContextDetail(usage: ChatContextUsage?): String? {
