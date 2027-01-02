@@ -7,6 +7,7 @@ import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LITERAL_TEXT_FEATURES
 import android.text.Selection
 import android.text.Spannable
 import android.util.TypedValue
@@ -93,6 +94,7 @@ internal fun ChatSelectableText(
       factory = { context ->
         TextView(context).apply {
           typeface = resources.getFont(R.font.manrope_500_medium)
+          fontFeatureSettings = LITERAL_TEXT_FEATURES
           includeFontPadding = false
           setTextIsSelectable(true)
           setText(text.substring(pages[page]), TextView.BufferType.SPANNABLE)

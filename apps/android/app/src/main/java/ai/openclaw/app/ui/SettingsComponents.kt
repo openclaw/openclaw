@@ -10,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import ai.openclaw.app.ui.design.clawFocusRing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
@@ -766,7 +767,7 @@ internal fun SettingsPrompt(
 @Composable
 internal fun SettingsMetrics(items: List<Pair<String, String>>) {
   val density = LocalSettingsDensity.current
-  val number = ClawTheme.type.section.copy(fontSize = 26.sp, lineHeight = 33.3.sp, fontFeatureSettings = "tnum")
+  val number = ClawTheme.type.section.copy(fontSize = 26.sp, lineHeight = 33.3.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES)
   if (density.hideIcons) {
     Column(SettingsMargin(top = 4.dp, bottom = 12.dp).then(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       items.forEach { (label, value) ->
@@ -908,7 +909,7 @@ internal fun SettingsClosingLine(text: String) {
   Text(
     text = text,
     modifier = SettingsMargin(top = 20.dp, bottom = 4.dp).then(Modifier.fillMaxWidth()),
-    style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp, fontFeatureSettings = "tnum"),
+    style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES),
     color = ClawTheme.colors.textMuted,
     textAlign = TextAlign.Center,
   )
