@@ -22,18 +22,21 @@ const diagnose = (indexIdentity: Record<string, unknown>) =>
   resolveMemoryIndexIdentityDiagnostic(withIdentity(indexIdentity));
 
 describe("memory search staleness", () => {
-  it("reports pending index work without discarding published results", () => {
-    const status: MemoryProviderStatus = {
-      backend: "builtin",
-      provider: "none",
-      dirty: true,
-    };
-    expect(staleness(status, "support")).toMatchObject({
-      stale: true,
-      warning: expect.stringContaining("pending updates"),
-      action: "Retry the search after background indexing completes.",
-    });
-  });
+  it.each([{ dirty: true }, { dirty: false, custom: { indexRebuilding: true } }])(
+    "reports pending index work without discarding published results: %j",
+    (pending) => {
+      const status: MemoryProviderStatus = {
+        backend: "builtin",
+        provider: "none",
+        ...pending,
+      };
+      expect(staleness(status, "support")).toMatchObject({
+        stale: true,
+        warning: expect.stringContaining("pending updates"),
+        action: "Retry the search after background indexing completes.",
+      });
+    },
+  );
 
   it("shows the restart trigger only when the index scope alone changed", () => {
     const scope = mismatch("index scope changed", "scope", "configuration");
