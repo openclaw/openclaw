@@ -164,7 +164,7 @@ test("preflight selects a local TDLib path without importing restored credential
   }
   assert.throws(() => resolve({ TELEGRAM_USER_DRIVER_TDLIB_PATH: home }), /regular TDLib/u);
   if (["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch)) {
-    const root = path.join(home, "cache");
+    const cacheRoot = path.join(home, "cache");
     const spec =
       process.platform === "linux" ? `linux-${process.arch}-glibc` : `darwin-${process.arch}`;
     const lock = JSON.parse(
@@ -173,7 +173,7 @@ test("preflight selects a local TDLib path without importing restored credential
     const digest = lock.packages[`node_modules/@prebuilt-tdlib/${spec}`].integrity;
     const key = Buffer.from(digest.split("-")[1], "base64").toString("hex").slice(0, 16);
     const cached = path.join(
-      root,
+      cacheRoot,
       key,
       "package",
       process.platform === "linux" ? "libtdjson.so" : "libtdjson.dylib",
@@ -184,9 +184,9 @@ test("preflight selects a local TDLib path without importing restored credential
     const readOnly = { TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR: "~/cache" };
     assert.equal(resolve(readOnly), cached);
     assert.equal(resolve({ ...choice, ...readOnly }), explicit);
-    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: root }), saved);
+    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: cacheRoot }), saved);
     fs.unlinkSync(saved);
-    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: root }), cached);
+    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: cacheRoot }), cached);
     assert.equal(fs.statSync(cached).mtimeMs, original.mtimeMs);
   }
 });

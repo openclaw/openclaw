@@ -664,9 +664,15 @@ test("implicit sends honor the restored lease group after all explicit chat sett
     const state = mkdtempSync(join(f.root, "state-"));
     f.env.TELEGRAM_E2E_STATE_DIR = state;
     writeFileSync(join(state, "credentials.local.json"), JSON.stringify({ groupId: "-71" }));
-    if (count >= 2) f.env.OPENCLAW_QA_TELEGRAM_GROUP_ID = "-73";
-    if (count >= 3) f.env.TELEGRAM_E2E_GROUP_ID = "-74";
-    if (count >= 4) f.env.TELEGRAM_USER_DRIVER_CHAT_ID = "-75";
+    if (count >= 2) {
+      f.env.OPENCLAW_QA_TELEGRAM_GROUP_ID = "-73";
+    }
+    if (count >= 3) {
+      f.env.TELEGRAM_E2E_GROUP_ID = "-74";
+    }
+    if (count >= 4) {
+      f.env.TELEGRAM_USER_DRIVER_CHAT_ID = "-75";
+    }
     await f.run("send", "--text", "seed", ...args);
     assert.deepEqual(
       f.calls.filter((q) => q._ === "getChat" || q._ === "sendMessage").map((q) => q.chat_id),

@@ -34,12 +34,12 @@ function driverPaths(env) {
 
 function readableLibrary(file, env) {
   if (!file) {
-    return;
+    return undefined;
   }
   const path = resolve(expandHome(file, env));
   const fileInfo = statSync(path, { throwIfNoEntry: false });
   if (!fileInfo) {
-    return;
+    return undefined;
   }
   accessSync(path, constants.R_OK);
   if (!fileInfo.isFile()) {
@@ -56,11 +56,11 @@ function cachedLibrary(root, env) {
     (!linux && process.platform !== "darwin") ||
     !["arm64", "x64"].includes(process.arch)
   ) {
-    return;
+    return undefined;
   }
   try {
     if (!statSync(expandHome(root, env), { throwIfNoEntry: false })?.isDirectory()) {
-      return;
+      return undefined;
     }
     const platform = `${process.platform}-${process.arch}${linux ? "-glibc" : ""}`;
     const lock = readSettings(new URL("../runtime/package-lock.json", import.meta.url));
@@ -77,6 +77,7 @@ function cachedLibrary(root, env) {
     if (error.code !== "EACCES" && error.code !== "EPERM") {
       throw error;
     }
+    return undefined;
   }
 }
 
@@ -86,7 +87,7 @@ export function localTelegramLibrary(env, config) {
     env.TELEGRAM_PROOF_PARENT_PID !== undefined ||
     env.TELEGRAM_PROOF_AUTHORITY_FILE !== undefined
   ) {
-    return;
+    return undefined;
   }
   if (env.TELEGRAM_USER_DRIVER_TDLIB_PATH) {
     return readableLibrary(env.TELEGRAM_USER_DRIVER_TDLIB_PATH, env);
@@ -103,6 +104,7 @@ export function localTelegramLibrary(env, config) {
     if (env.HOME || env.TELEGRAM_E2E_STATE_DIR || env.TELEGRAM_USER_DRIVER_STATE_DIR) {
       return readSettings(driverPaths(env).configPath, true).tdlibPath;
     }
+    return undefined;
   };
   return cachedLibrary(shared, env) ?? readableLibrary(saved(), env) ?? cachedLibrary(cache, env);
 }

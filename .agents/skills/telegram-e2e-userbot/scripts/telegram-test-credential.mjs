@@ -149,12 +149,7 @@ function verifyArchiveEntries(archivePath) {
   }
 }
 
-export function restoreTelegramTestCredential(
-  payloadValue,
-  stateRoot,
-  hostEnv = process.env,
-  prepared,
-) {
+export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv, prepared) {
   return restorePreparedTelegramTestCredential(payloadValue, stateRoot, (root) =>
     createTelegramRuntimeEnvironment(root, hostEnv, prepared),
   );
