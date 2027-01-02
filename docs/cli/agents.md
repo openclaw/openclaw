@@ -158,13 +158,22 @@ openclaw agents unbind --agent work --all
 
 ### `--bind` format
 
-| Format                       | Meaning                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| `--bind <channel>:*`         | All accounts on the channel. A binding for one account takes priority.    |
-| `--bind <channel>:<account>` | One account.                                                              |
-| `--bind <channel>`           | The default account, unless the channel's plugin selects another account. |
+| Format                       | Meaning                                                                |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `--bind <channel>:*`         | All accounts on the channel. A binding for one account takes priority. |
+| `--bind <channel>:<account>` | One account.                                                           |
+| `--bind <channel>`           | Let the channel select the account as described below.                 |
+
+For `bind`, a channel with one configured, named account uses that account. With multiple accounts, the shorthand binds all accounts (`*`). A channel plugin can override this selection.
 
 If an agent already has a channel-only binding and you bind it again with an account, the existing binding changes to that account. To keep the default account too, add `--bind telegram:default`.
+
+For `unbind`, check `openclaw agents bindings --agent support` first. For example, if Discord has one account named `work` and `defaultAccount: "work"`, the same agent can have both a legacy `discord` rule with no account ID and a `discord:work` rule.
+
+- `openclaw agents unbind --agent support --bind discord` removes the legacy rule first and leaves `discord:work` in place.
+- Use `--bind discord:work` to remove only the named rule.
+- Use `--bind discord:default` to select the literal `default` rule. If only the bare rule exists for that scope, it matches instead.
+- Use `--bind 'discord:*'` to remove only the all-accounts rule.
 
 To show different skills per agent, set `agents.defaults.skills` and `agents.entries.*.skills`. See [Skills config](/tools/skills-config).
 
