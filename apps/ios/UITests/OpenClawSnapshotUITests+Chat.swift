@@ -1914,10 +1914,12 @@ extension OpenClawSnapshotUITests {
         let picker = app.descendants(matching: .any)["chat-reaction-picker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 3))
         XCTAssertFalse(app.textFields["chat-reaction-emoji-input"].exists)
-        app.buttons["chat-reaction-choice-😂"].tap()
+        let grid = app.buttons["chat-reaction-grid"]
+        if grid.exists { grid.tap() }
+        app.buttons["chat-reaction-choice-🔥"].tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat-message-reactions-", "😂"))
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat-message-reactions-", "🔥"))
             .firstMatch.waitForExistence(timeout: 5))
     }
 

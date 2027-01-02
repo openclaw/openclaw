@@ -328,7 +328,7 @@ struct ChatMessageReactionPicker: View {
     let message: OpenClawChatMessage
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
-    private let emojiMode = UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" }
+    @State private var emojiMode = UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" }
     @State private var didChoose = false
     @Environment(\.dynamicTypeSize) private var typeSize
     #else
@@ -348,6 +348,22 @@ struct ChatMessageReactionPicker: View {
                             Text("Cancel").font(OpenClawChatTypography.body)
                         }
                     }
+                    #if os(iOS)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if self.emojiMode != nil {
+                            Button { self.emojiMode = nil } label: {
+                                Image(systemName: "square.grid.3x3")
+                            }
+                            .accessibilityLabel(Text("More…"))
+                            .accessibilityIdentifier("chat-reaction-grid")
+                        } else {
+                            PasteButton(payloadType: String.self) { values in
+                                if values.count == 1, let emoji = values.first { self.apply(emoji) }
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                    }
+                    #endif
                 }
                 .disabled(!self.viewModel.canReact(to: self.message))
         }
