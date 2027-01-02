@@ -13,6 +13,7 @@ import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { listUnsettledRequesterChildrenInRuns } from "./subagent-registry-requester-yield.js";
+import { canAnchorRequesterWaitTyping } from "./subagent-registry-typing-owner.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const log = createSubsystemLogger("agents/subagent-typing");
@@ -63,12 +64,7 @@ export async function startRequesterWaitTyping(params: {
     return;
   }
   const anchor = listWaitedChildren(requesterSessionKey, params.requesterAgentId).find(
-    (entry) =>
-      entry.requesterOrigin?.channel &&
-      entry.requesterOrigin.to &&
-      entry.requesterAgentId &&
-      entry.requesterStorePath &&
-      lifecycleRuntimeOf(entry)?.startTyping,
+    canAnchorRequesterWaitTyping,
   );
   const runtime = anchor && lifecycleRuntimeOf(anchor);
   if (!anchor?.requesterAgentId || !anchor.requesterStorePath || !runtime?.startTyping) {
