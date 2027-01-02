@@ -5,6 +5,7 @@ import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { defaultRuntime } from "../runtime.js";
 import { configurePrompts as prompts } from "./configure.prompts.js";
 import { gatewayInstallErrorHint } from "./daemon-install-helpers.js";
@@ -16,7 +17,10 @@ import { ensureSystemdUserLingerInteractive } from "./systemd-linger.js";
 
 export type DaemonSetupOutcome = "succeeded" | "failed" | "skipped";
 
-export async function maybeInstallDaemon(params: { port: number }): Promise<DaemonSetupOutcome> {
+export async function maybeInstallDaemon(params: {
+  port: number;
+  savePort?: () => Promise<void>;
+}): Promise<DaemonSetupOutcome> {
   const service = resolveGatewayService();
   let installed;
   try {
@@ -113,6 +117,17 @@ export async function maybeInstallDaemon(params: { port: number }): Promise<Daem
       note("Gateway service install failed: ".concat(installError), "Gateway");
       note(gatewayInstallErrorHint(), "Gateway");
       return "failed";
+    }
+    if (params.savePort) {
+      const command = await service
+        .readCommand(process.env, {
+          requireEffective: true,
+          requireLoaded: process.platform === "win32",
+        })
+        .catch(() => null);
+      if (parseTcpPortFromArgs(command?.programArguments) === params.port) {
+        await params.savePort();
+      }
     }
   }
 
