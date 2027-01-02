@@ -329,6 +329,7 @@ describe("configured Telegram prompt", () => {
       telegram: {
         groups: {
           "-1001": { systemPrompt: "Group rule", topics: { "77": { systemPrompt: "Topic rule" } } },
+          "-1002": { systemPrompt: "Unrelated parent rule" },
         },
         direct: { "42": { systemPrompt: "Direct rule" } },
       },
@@ -356,6 +357,7 @@ describe("configured Telegram prompt", () => {
         OriginatingTo: to,
         AccountId: "default",
         MessageThreadId: thread,
+        ThreadParentId: thread === undefined ? undefined : "-1002",
         ChatType,
       };
       const sessionEntry: SessionEntry = {
@@ -365,6 +367,7 @@ describe("configured Telegram prompt", () => {
         groupId: "-1001",
         delivery: normalizeSessionDeliveryState({
           context: { channel: "telegram", to, accountId: "default", threadId: thread },
+          origin: { provider: "telegram", threadId: thread, threadParentId: ctx.ThreadParentId },
         }),
       };
       const message = prepareReplyConversation({ ctx, sessionEntry });

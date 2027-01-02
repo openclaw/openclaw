@@ -291,6 +291,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   GatewayClientScopes?: string[];
   TurnGrant?: TurnGrant;
   GatewayClientCaps?: string[];
+  ReplayedUserInput?: boolean;
   GatewayUiCommandTarget?: GatewayUiCommandTarget;
   GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
   ApprovalReviewerDeviceId?: string;
@@ -322,6 +323,7 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
 
 export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
   TypedInChatWindow?: true;
+  MayJoinPeerRun?: true;
 };
 
 export type FinalizedRuntimeMsgContext = Omit<

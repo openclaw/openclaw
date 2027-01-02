@@ -73,12 +73,11 @@ export async function buildDiscordNativeInteractionContext(params: {
   const conversationLabel = isDirectMessage
     ? (context.user.globalName ?? context.user.username)
     : channelId;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
-    buildDiscordInboundAccessContext({
-      ...context,
-      channelTopic,
-      isGuild,
-    });
+  const { ownerAllowFrom, channelStructuredContext } = buildDiscordInboundAccessContext({
+    ...context,
+    channelTopic,
+    isGuild,
+  });
 
   const conversation = {
     kind: isDirectMessage
@@ -174,7 +173,6 @@ export async function buildDiscordNativeInteractionContext(params: {
       authorized: context.commandAuthorized,
       body: context.prompt,
     },
-    supplemental: { groupSystemPrompt },
     extra: {
       CommandArgs: context.commandArgs,
       CommandTargetSessionKey: targets.commandTargetSessionKey,
