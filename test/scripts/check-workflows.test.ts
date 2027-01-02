@@ -1511,6 +1511,27 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "reads a UTF-8 template and checks the resolved Python name before py",
+    () => {
+      const dir = realpathSync(tempDirs.make("équipe "));
+      const executable = path.join(dir, "python.exe");
+      writeCommand(dir, "pre-commit", [
+        'test "$PYTHONUTF8" = 1 || exit 1',
+        'command -p mkdir "$4/hooks" || exit 1',
+        'echo "INSTALL_PYTHON=$RUNNER" > "$4/hooks/pre-commit"',
+      ]);
+      writeCommand(dir, "py.exe", ["echo Python 3.14.4"]);
+      writeCommand(dir, "python3.14t.exe", ["echo Python 3.14.4"]);
+      symlinkSync("python3.14t.exe", executable);
+      const env = { PATH: dir, PATHEXT: ".EXE", PYTHONUTF8: "0", RUNNER: executable };
+      expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14t");
+      expect(env.PYTHONUTF8).toBe("0");
+      writeCommand(dir, "python3.14.exe", ["exit 1"]);
+      expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14");
+    },
+  );
+
   it("checks the lowercase executable suffixes Go searches on Windows", () => {
     expect(windowsGoCommandSuffixes()).toEqual(new Set(["", ".exe", ".com", ".bat", ".cmd"]));
     expect(windowsGoCommandSuffixes("CMD;.EXE;;.Cmd;.ExTra")).toEqual(

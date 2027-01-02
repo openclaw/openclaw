@@ -804,7 +804,7 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
       return undefined;
     }
     const template = spawnSync(command, ["init-templatedir", "-t", "pre-commit", stage], {
-      env: { ...env, PRE_COMMIT_HOME: stage },
+      env: { ...env, PRE_COMMIT_HOME: stage, PYTHONUTF8: "1" },
       stdio: "ignore",
     });
     const hook = join(stage, "hooks", "pre-commit");
@@ -816,7 +816,7 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
       line?.startsWith("'") && line.endsWith("'")
         ? line.slice(1, -1).replaceAll(`'"'"'`, "'")
         : line;
-    if (path && win32.isAbsolute(path) && /^python[\d.]*\.exe$/iu.test(win32.basename(path))) {
+    if (path && win32.isAbsolute(path) && /^python[\d.]*t?\.exe$/iu.test(win32.basename(path))) {
       return path;
     }
   } finally {
@@ -841,15 +841,23 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
   const path = env[resolvePathEnvKey(env)];
   const locate = (name: string) => findExecutableOnPath(name, path, "win32", env, process.cwd());
   const preferred = "python" + minor;
-  const named = win32
-    .basename(executable)
-    .toLowerCase()
-    .replace(/\.exe$/u, "");
-  const selected = [preferred, "python" + minor.split(".")[0], named].find(
-    (name) => name !== "python" && locate(name),
-  );
+  const selected = [preferred, "python" + minor.split(".")[0]].find(locate);
   if (selected) {
     return selected;
+  }
+  if (win32.isAbsolute(executable)) {
+    let resolved: string;
+    try {
+      resolved = realpathSync.native(executable);
+    } catch {
+      return undefined;
+    }
+    for (const file of [executable, resolved]) {
+      const name = win32.basename(file).toLowerCase().split(".exe", 1)[0]!;
+      if (name !== "python" && name !== "pythonw" && locate(name)) {
+        return name;
+      }
+    }
   }
   const launcher = locate("py");
   return launcher && version(launcher, ["-" + minor]) === minor ? preferred : undefined;
