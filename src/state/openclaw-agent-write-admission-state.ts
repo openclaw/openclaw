@@ -21,7 +21,7 @@ export const postgresWriterIndices = [0, 1, 2] as const;
 
 type PostgresWriterPool = {
   available: number[];
-  waiting: Array<{ required?: number; grant: (index: number) => void }>;
+  waiting: Array<{ required?: number; stop: boolean; grant: (index: number) => void }>;
 };
 
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
@@ -31,7 +31,11 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
       string,
       StoreWriterQueue & {
         postgresWriters?: PostgresWriterPool;
-        holders?: { timing: AgentDatabaseWriteTiming; keys?: readonly string[] }[];
+        holders?: {
+          timing: AgentDatabaseWriteTiming;
+          keys?: readonly string[];
+          sharedKeys?: readonly string[];
+        }[];
       }
     >;
     acquisition?: Promise<void>;

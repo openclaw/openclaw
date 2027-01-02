@@ -70,7 +70,7 @@ type ChatQueuedEditProps = {
 
 export type ChatQueueControls<Edit = ChatQueuedEditProps> = {
   onQueueCopy?: (id: string) => void;
-  onQueueResume?: () => void;
+  onQueueResume?: () => void | Promise<void>;
   onQueueClear?: () => void;
   queuedEdit?: Edit;
 };
@@ -161,6 +161,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runError?: ChatRunError | null;
   sending: boolean;
   canAbort?: boolean;
+  stopping?: boolean;
   runStatus?: ChatRunUiStatus | null;
   startupStatus?: ChatRunStartupStatus | null;
   waitingApproval?: boolean;

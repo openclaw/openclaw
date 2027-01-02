@@ -259,6 +259,22 @@ export function createSystems(context: ApplicationContext) {
     }
   }
 
+  function noteUnsupportedHistory(widen: boolean): boolean {
+    if (
+      canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
+        requireAdvertisement: true,
+      })
+    ) {
+      return false;
+    }
+    // Live samples still draw the charts; say why earlier readings are missing.
+    if (widen && state.historyError === null) {
+      state.historyError = t("systems.historyUnsupported");
+      notify();
+    }
+    return true;
+  }
+
   /** Widens the loaded window when the range needs it; otherwise, if `poll`, reads newer samples. */
   async function loadHistory(poll = true): Promise<void> {
     const windowMs = Math.max(
@@ -276,16 +292,7 @@ export function createSystems(context: ApplicationContext) {
     ) {
       return;
     }
-    if (
-      !canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
-        requireAdvertisement: true,
-      })
-    ) {
-      // Live samples still draw the charts; say why earlier readings are missing.
-      if (widen && state.historyError === null) {
-        state.historyError = t("systems.historyUnsupported");
-        notify();
-      }
+    if (noteUnsupportedHistory(widen)) {
       return;
     }
     historyRequest?.controller.abort();
@@ -446,6 +453,9 @@ export function createSystems(context: ApplicationContext) {
           ? ["systemInfo"]
           : ["nodes"];
     const inventoryReady = options.inventory ? inventoryRequest.read : null;
+    if (options.inventory) {
+      noteUnsupportedHistory(historyWindowMs === 0);
+    }
     const sample = async (source: TelemetrySource) => {
       if (telemetryRequests.has(source)) {
         return;

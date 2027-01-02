@@ -677,6 +677,7 @@ export function createSlackCommandHandler(params: {
         extra: {
           CommandArgs: commandArgs,
           GroupSubject: isRoomish ? roomLabel : undefined,
+          GroupPolicyChannel: isRoom && channelName ? roomLabel : undefined,
           GroupSystemPrompt: groupSystemPrompt,
           ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
           WasMentioned: true,

@@ -239,6 +239,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       };
     }
     Atomics.store(bridge.control, 1, 0);
+    const postedAt = postgres && request.operation === "query" ? performance.now() : undefined;
     bridge.port.postMessage(
       {
         ...request,
@@ -268,6 +269,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       Atomics.wait(bridge.control, 0, observed, Math.min(remaining, 50));
     }
     const reply: BridgeReply | undefined = receiveMessageOnPort(bridge.port)?.message;
+    if (postgres && postedAt !== undefined && reply?.id === id) {
+      const { batch } = postgres;
+      batch.bridgeMs = (batch.bridgeMs ?? 0) + (performance.now() - postedAt);
+      batch.roundTrips = (batch.roundTrips ?? 0) + 1;
+      batch.statementMs = (batch.statementMs ?? 0) + (reply.batch?.statementMs ?? 0);
+    }
     if (reply) {
       recordWorkerMessage("sqlite_reply", "from_worker");
     }

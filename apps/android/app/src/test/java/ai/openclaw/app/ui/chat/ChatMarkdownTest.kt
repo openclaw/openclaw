@@ -391,6 +391,19 @@ class ChatMarkdownTest {
   }
 
   @Test
+  fun linksToFilesNameAPathAndWebAddressesDoNot() {
+    mapOf(
+      "Launch%20notes.md" to "Launch notes.md",
+      "notes/launch.md:42" to "notes/launch.md",
+      "../build/report.pdf" to "../build/report.pdf",
+      "/home/molty/app/Main.kt" to "/home/molty/app/Main.kt",
+    ).forEach { (destination, path) -> assertEquals(path, chatFileLinkPath(destination)) }
+    listOf("example.com", "example.com/guide.html", "//example.com/guide.md", "file:///sdcard/x.md", "content://downloads/1.md", "#notes.md", "notes/").forEach { destination ->
+      assertNull(destination, chatFileLinkPath(destination))
+    }
+  }
+
+  @Test
   fun plainTextDoesNotAddLinkAnnotations() {
     val annotated = buildChatInlineMarkdown("No link here")
 

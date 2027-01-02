@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
 import {
   loginOrigin,
   loginProvider,
@@ -42,8 +43,9 @@ async function connect(page: Page): Promise<void> {
 }
 
 async function beginSignIn(page: Page, context: BrowserContext): Promise<Page> {
+  await openProviderCatalog(page);
   await page.locator("[data-models-catalog-search]").fill(loginProvider);
-  await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+  await installProviderFromCatalog(page, loginProvider);
   const method = page
     .locator("openclaw-modal-dialog")
     .getByRole("button", { name: loginLabel, exact: true });

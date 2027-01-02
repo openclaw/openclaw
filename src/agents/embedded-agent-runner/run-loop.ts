@@ -10,7 +10,6 @@ import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
-import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
@@ -611,7 +610,7 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
-          if (projectAgentRunAttemptTerminal(attempt.terminal).idleTimedOut) {
+          if (recovery.silentModel) {
             recordRunRetry(runRetryBudget, "progress_continuation");
           }
           continue;

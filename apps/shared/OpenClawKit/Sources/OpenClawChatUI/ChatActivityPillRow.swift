@@ -458,7 +458,7 @@ private struct ChatActivityPillNotice: View {
     }
 }
 
-private struct ChatActivityPillSurface: ViewModifier {
+struct ChatActivityPillSurface: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.glassEffect(.regular.interactive(), in: .capsule)

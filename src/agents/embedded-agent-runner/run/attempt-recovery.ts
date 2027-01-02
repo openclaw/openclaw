@@ -48,7 +48,7 @@ import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
-import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
+import { didModelStaySilent, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import { resolveCodexAppServerRecoveryRetry } from "./codex-app-server-recovery.js";
 import { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -142,6 +142,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       authRetryPending: boolean;
       codexAppServerRecoveryRetries: number;
       lastRetryFailoverReason: FailoverReason | null;
+      silentModel: boolean;
     }
   | {
       action: "proceed";
@@ -311,15 +312,18 @@ export async function recoverEmbeddedRunAttempt(input: {
     authRetryPending = false,
     codexAppServerRecoveryRetries = input.codexAppServerRecoveryRetries,
     lastRetryFailoverReason = input.lastRetryFailoverReason,
+    silentModel = false,
   }: {
     authRetryPending?: boolean;
     codexAppServerRecoveryRetries?: number;
     lastRetryFailoverReason?: FailoverReason | null;
+    silentModel?: boolean;
   } = {}) => ({
     action: "retry" as const,
     authRetryPending,
     codexAppServerRecoveryRetries,
     lastRetryFailoverReason,
+    silentModel,
   });
   const buildAttemptErrorMeta = () =>
     buildErrorAgentMeta({
@@ -354,6 +358,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     errorMessage: string,
     text = errorMessage,
     finalPromptText?: string,
+    providerFailure?: Parameters<typeof buildEmbeddedRunBlockedResult>[0]["providerFailure"],
   ) => {
     const replayInvalid = resolveReplayInvalidForAttempt();
     setTerminalLifecycleMeta({ replayInvalid, livenessState: "blocked" });
@@ -368,6 +373,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         attempt,
         replayInvalid,
         finalPromptText,
+        providerFailure,
       }),
     };
   };
@@ -730,11 +736,18 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
+  const silentModel = idleTimedOut || (recoveryReason === "timeout" && didModelStaySilent(attempt));
   const rejectedWithoutOutput =
     canResumeStep &&
     !outputLimitFailure &&
     attemptAssistant?.stopReason === "error" &&
     attemptAssistant.content.length === 0;
+  const unsettledTail = !(
+    rejectedWithoutOutput ||
+    (modelWentSilent &&
+      ((attemptAssistant?.stopReason === "toolUse" && settledEvidence.allToolsProvenSettled) ||
+        !attemptAssistant?.content.some((part) => part.type !== "text" || part.text.trim())))
+  );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
   const providerAnswered =
     inferSignalStatus(
@@ -767,7 +780,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      idleTimedOut,
+      idleTimedOut: idleTimedOut || (silentModel && attempt.providerRetryMaxWindowMs === undefined),
       providerAnswered,
       failoverEligible:
         !(modelWentSilent && commandStillRunning) &&
@@ -811,11 +824,13 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
-      unsettledTail: !rejectedWithoutOutput,
+      unsettledTail,
       transcript: attempt.messagesSnapshot,
     });
     recordRecoveryDecision("accepted", "transient_retry");
-    return outputLimitFailure ? retry() : retry({ lastRetryFailoverReason: failureReason });
+    return outputLimitFailure
+      ? retry()
+      : retry({ lastRetryFailoverReason: failureReason, silentModel });
   }
   const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
   if (
@@ -888,6 +903,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       overflowRecovery.errorText,
       overflowRecovery.userText,
       attempt.finalPromptText,
+      overflowRecovery.loginFailure,
     );
   }
   let keepPromptFailureOnModel = false;
@@ -919,7 +935,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       return { action: "proceed" };
     }
     const continuation = {
-      unsettledTail: !rejectedWithoutOutput,
+      unsettledTail,
       ...(sessionPromptState.activePrompt.includeToolFailureInstruction &&
       !turnHoldsToolFailureInstruction(
         attempt.messagesSnapshot,

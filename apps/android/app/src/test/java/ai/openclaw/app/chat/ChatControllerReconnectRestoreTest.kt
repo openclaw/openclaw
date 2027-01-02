@@ -501,6 +501,15 @@ class ChatControllerReconnectRestoreTest {
       assertEquals("partial reply", controller.streamingAssistant.value?.text)
       assertEquals(1, controller.messages.value.size)
 
+      // Losing the connection keeps what had arrived through every refused retry, and coming back never repeats the question.
+      controller.onDisconnected("Reconnecting…")
+      controller.onDisconnected("Offline")
+      assertEquals("partial reply", controller.disconnectedReply.value?.text)
+      connect(controller)
+      assertNull(controller.disconnectedReply.value)
+      assertEquals("partial reply", controller.streamingAssistant.value?.text)
+      assertTrue(gateway.calls.none { it.method == "chat.send" })
+
       // The adopted run keeps consuming live deltas and its terminal event.
       controller.handleGatewayEvent(
         "chat",
