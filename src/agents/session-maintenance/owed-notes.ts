@@ -3,9 +3,11 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { owesIdleSummaryNotes, readOwedNotesSource } from "../prompt-cache-idle-summary-store.js";
 import {
   createSessionMaintenanceFollowup,
@@ -80,7 +82,9 @@ export function scheduleOwedNotes(
       scheduleSessionMaintenance(request);
     }
   };
-  void runOutsideAsyncWorkScope(schedule).catch((error: unknown) => {
+  void runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+    runOutsidePluginRuntimeGenerationScope(() => runOutsideAsyncWorkScope(schedule)),
+  ).catch((error: unknown) => {
     log.warn(`Memory notes stay due: ${formatErrorMessage(error)}`);
   });
 }

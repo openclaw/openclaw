@@ -11,6 +11,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { scheduleSessionMaintenance, type SessionMaintenanceRequest } from "./run.js";
 
 export const memory = {
@@ -64,6 +65,24 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
     return { schedule, request };
   };
   return { scope, entry, ...(await prepare()), prepare };
+}
+
+export function createOwedNotesAttempt(
+  scope: Awaited<ReturnType<typeof setup>>["scope"],
+  { followupRun: { run }, prepared }: SessionMaintenanceRequest,
+) {
+  const attempt: Partial<EmbeddedRunAttemptParams> = {
+    sessionId: scope.sessionId,
+    sessionKey: scope.sessionKey,
+    sessionTarget: scope,
+    workspaceDir: run.workspaceDir,
+    config: prepared.cfg,
+    provider: run.provider,
+    modelId: run.model,
+    timeoutMs: prepared.timeoutMs,
+  };
+  // SAFETY: Scheduling owed notes reads only the turn facts set above.
+  return attempt as EmbeddedRunAttemptParams;
 }
 
 export function blockFlush(onStart = () => {}) {

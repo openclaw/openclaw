@@ -38,8 +38,15 @@ import {
   promptCacheKeepWarmState,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
+import { scheduleOwedNotes } from "./owed-notes.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
-import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
+import {
+  blockFlush,
+  createOwedNotesAttempt,
+  expectEffects,
+  memory,
+  setup,
+} from "./run.test-support.js";
 
 // mock-isolation: Real admission stores; only optional memory effects are inert.
 vi.mock("../command/runtime-loaders.js", () => ({
@@ -155,6 +162,29 @@ it.each(["during its turn", "after maintenance took the session"])(
     }),
 );
 
+async function oweNotes(scope: Awaited<ReturnType<typeof setup>>["scope"]) {
+  await upsertSessionEntryCore(scope, {
+    idleSummary: appliedIdleSummary({
+      source: {
+        ...scope,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      },
+      route: { provider: "test-provider", model: "test-model" },
+      expiresAt: 1,
+      endedAt: 1,
+      notesDue: true,
+      result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+    }),
+  });
+  promptCacheKeepWarmState.owedNotes.add(
+    promptCacheKeepWarmCandidateKey(scope.agentId, scope.sessionKey),
+  );
+}
+
 it.each([
   { outcome: "completed", idle: true, kept: false, retire: false },
   { outcome: "completed", idle: true, kept: false, retire: true },
@@ -167,26 +197,7 @@ it.each([
       const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
       request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
       request.owedNotes = true;
-      const source = {
-        ...scope,
-        generation: "1",
-        entryId: "reply",
-        rawSeq: 2,
-        effectiveParentId: null,
-        activeMessagePosition: 1,
-      };
-      await upsertSessionEntryCore(scope, {
-        idleSummary: appliedIdleSummary({
-          source,
-          route: { provider: "test-provider", model: "test-model" },
-          expiresAt: 1,
-          endedAt: 1,
-          notesDue: true,
-          result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
-        }),
-      });
-      const key = promptCacheKeepWarmCandidateKey(scope.agentId, scope.sessionKey);
-      promptCacheKeepWarmState.owedNotes.add(key);
+      await oweNotes(scope);
       const foreground = retire ? new AsyncWorkScope() : undefined;
       memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
         foreground?.beginClose();
@@ -251,6 +262,36 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
       finished.resolve(false);
       await waitForSessionMaintenance(scope.sessionKey);
       await owner.close();
+      restoreActivePluginRegistrySnapshot(snapshot);
+    }
+  });
+});
+
+it("runs owed notes on the Gateway's plugins, not on the ones of the turn", async () => {
+  await withOpenClawTestState({ label: "maintenance-owed-plugins" }, async ({ env }) => {
+    const { scope, request } = await setup(env, "maintenance-owed-plugins");
+    await oweNotes(scope);
+    const snapshot = captureActivePluginRegistrySnapshot();
+    const gateway = createEmptyPluginRegistry();
+    const selected: ReturnType<typeof getPluginRegistryForContext>[] = [];
+    memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
+      selected.push(getPluginRegistryForContext());
+      return { outcome: "completed" };
+    });
+    setActivePluginRegistry(gateway);
+    try {
+      withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+        () =>
+          scheduleOwedNotes(
+            { agentId: scope.agentId, agentDir: request.followupRun.run.agentDir },
+            createOwedNotesAttempt(scope, request),
+          ),
+      );
+      await vi.waitFor(() => expect(selected).toHaveLength(1), { timeout: 10_000 });
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(selected[0]).toBe(gateway);
+    } finally {
       restoreActivePluginRegistrySnapshot(snapshot);
     }
   });
