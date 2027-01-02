@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createStore } from "solid-js";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import * as foreground from "../../../app/foreground-activity.ts";
 import * as chunks from "../../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import * as toast from "../../../lib/toast.ts";
@@ -542,12 +543,14 @@ describe("chat attachment read failures", () => {
   it("starts the image processing deadline after the first resize import", async () => {
     fakeTimers();
     const held = createDeferred<typeof import("./chat-attachment-image-resize.ts")>();
-    vi.spyOn(chunks, "retryControlUiImport").mockReturnValueOnce(held.promise);
+    vi.spyOn(foreground, "trackForegroundActivity").mockReturnValueOnce(held.promise);
     const started = createDeferred<ResizeWorker>();
     mockResizeWorker((worker) => started.resolve(worker));
     const h = readFixture();
     h.paste([resizePngFixture()]);
     await vi.advanceTimersByTimeAsync(16_000);
+    expect(h.reads.pendingReads).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(h.reads.pendingReads).toBe(1);
     held.resolve(await import("./chat-attachment-image-resize.ts"));
     const worker = await started.promise;
@@ -556,12 +559,14 @@ describe("chat attachment read failures", () => {
     expect(h.attachments).toHaveLength(1);
   });
 
-  it.each(["timeout", "remove"] as const)(
-    "releases Send on resize import %s and ignores late module readiness",
+  it.each(["failure", "remove"] as const)(
+    "releases Send immediately on resize import %s without waiting for reconnection",
     async (outcome) => {
       fakeTimers();
       const held = createDeferred<typeof import("./chat-attachment-image-resize.ts")>();
-      vi.spyOn(chunks, "retryControlUiImport").mockReturnValueOnce(held.promise);
+      vi.spyOn(foreground, "trackForegroundActivity").mockReturnValueOnce(held.promise);
+      const optional = vi.spyOn(chunks, "ignoreOptionalImportFailure");
+      const failure = new TypeError("Failed to fetch dynamically imported module");
       const created = mockResizeWorker((worker) => worker.complete());
       const h = readFixture();
       const pending = vi.fn(h.props.onPendingReadsChange);
@@ -569,12 +574,17 @@ describe("chat attachment read failures", () => {
       expect(h.reads.pendingReads).toBe(1);
       if (outcome === "remove") {
         h.reads.remove(expectDefined(h.reads.project([])[0], "pending image"));
+      } else {
+        held.reject(failure);
       }
-      await vi.advanceTimersByTimeAsync(30_001);
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === "failure") {
+        expect(optional).toHaveBeenCalledWith(failure);
+      }
       expect(h.reads.pendingReads).toBe(0);
       expect(h.reads.project([])).toHaveLength(0);
       held.resolve(await import("./chat-attachment-image-resize.ts"));
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(30_001);
       expect(created).not.toHaveBeenCalled();
       expect(h.attachments).toHaveLength(0);
       expect(pending.mock.calls).toEqual([[1], [-1]]);
