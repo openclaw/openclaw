@@ -2425,6 +2425,37 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([
+    { name: "soft", text: "/reset soft Keep this note", confirms: false },
+    { name: "hard after input cleanup", text: "/reset soft\fReview this", confirms: true },
+  ])("preserves reset mode after queue reload ($name)", async ({ text, confirms }) => {
+    const first = makeChatHost({
+      chatQueue: [createQueuedLocalCommand("reset-after-reload", text)],
+      requestHandlers: {},
+    });
+    admitHostQueueItems(first);
+    reloadChatDocumentStorage([]);
+    const confirmConversationReset = vi.fn(async () => false);
+    const restored = makeChatHost({
+      confirmConversationReset,
+      requestHandlers: {
+        "chat.history": () => idleChatHistory(),
+        "chat.send": { status: "started" },
+      },
+    });
+
+    await resumeStoredChatOutboxes(restored);
+
+    expect(confirmConversationReset).toHaveBeenCalledTimes(confirms ? 1 : 0);
+    expect(requestCalls(restored.request, "chat.send")).toHaveLength(confirms ? 0 : 1);
+    if (!confirms) {
+      expect(findRequestPayload(restored.request, "chat.send", "restored reset")).toMatchObject({
+        message: text,
+      });
+    }
+    expect(listStoredChatOutboxes(restored)).toEqual([]);
+  });
+
   it("does not apply a queued reset acknowledgement from a replaced Gateway", async () => {
     const ack = createDeferred<{ runId: string; status: "ok" }>();
     const replacementRequest = makeRequestMock();
