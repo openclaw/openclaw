@@ -345,7 +345,7 @@ extension SettingsProTab {
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let errorText = self.appModel.pendingExecApprovalPromptErrorText {
+                if let errorText = self.appModel.pendingExecApprovalFailureText {
                     Text(errorText)
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.danger)
