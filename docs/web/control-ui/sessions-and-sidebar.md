@@ -190,7 +190,15 @@ sessions to Other. A Worktree needs a repository with at least one commit.
 
 **Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
 this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
+does not change.
+
+To let another chat of the same agent supervise a chat, open its menu and choose **Hand over
+to another chat…**. Its questions and approvals then also appear in the supervisor chat, and
+work the supervisor sends with `sessions_send` reports back there. Work you start in the
+handed-over chat yourself sends no result to the supervisor. Handing over removes the chat from its
+group. Choose **Take back** to make it independent again.
+
+Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**

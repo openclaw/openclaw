@@ -9,7 +9,9 @@ import {
 
 type GraphNode = {
   registry?: Partial<Record<"controllerSessionKey" | "requesterSessionKey", string | null>>;
-  stored?: Partial<Record<"parentSessionKey" | "spawnedBy", string>>;
+  stored?: Partial<Record<"parentSessionKey" | "spawnedBy" | "$sidebarParentKey", string>> & {
+    $reportsToParent?: true;
+  };
 };
 
 const scoped = (...keys: string[]) =>
@@ -130,6 +132,18 @@ it("canonicalizes and bounds the breadth-first audience using current lineage", 
       },
       ["child", "dashboard-parent", "root"],
     ],
+    ["child", { child: { stored: { $sidebarParentKey: "dragged-under" } } }, ["child"]],
+    [
+      "child",
+      {
+        child: registered("child", "former-supervisor", {
+          $sidebarParentKey: "supervisor",
+          $reportsToParent: true,
+        }),
+      },
+      ["child", "supervisor"],
+    ],
+    ["child", { child: registered("child", "former-supervisor") }, ["child"]],
     [
       "agent:work:child",
       { child: registered("main", "agent:ops:main") },
