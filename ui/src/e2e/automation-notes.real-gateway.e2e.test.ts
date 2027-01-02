@@ -118,7 +118,7 @@ suite.define(() => {
           server.onMessage((message) => {
             const observed = frames.received(message);
             if (saveId !== undefined && observed?.responseId === saveId) {
-              if (connectionsAtDrop === undefined) {
+              if (observed.complete && connectionsAtDrop === undefined) {
                 lostAnswer = JSON.parse(observed.text);
                 void drop();
               }

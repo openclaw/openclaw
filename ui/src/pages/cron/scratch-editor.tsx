@@ -126,8 +126,15 @@ function ScratchFields(props: {
   let pending = false;
   let unanswered: string | null | undefined;
   let disposed = false;
-  onSettled(() => () => {
-    disposed = true;
+  onSettled(() => {
+    props.onResume(() => {
+      if (unanswered !== undefined) {
+        void save(unanswered);
+      }
+    });
+    return () => {
+      disposed = true;
+    };
   });
   const sizeBytes = createMemo(() => new TextEncoder().encode(view.draft).length);
   const snapshotRead = createMemo(() => view.snapshot);
@@ -146,12 +153,6 @@ function ScratchFields(props: {
     yield Promise.race([result.catch(() => undefined), retired]);
     if (ownsPresentation()) {
       yield refresh(snapshotRead);
-    }
-  });
-
-  props.onResume(() => {
-    if (unanswered !== undefined) {
-      void save(unanswered);
     }
   });
 

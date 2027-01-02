@@ -359,7 +359,9 @@ describe("ordinary automation scratch editor", () => {
       current = snapshot(stored, revision);
       gateway.emitSnapshot({ phase: "reconnecting" });
       lost.reject(new Error("socket closed"));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
       await settle();
       expect(editor.querySelector("textarea")?.value).toBe("My draft");
       gateway.emitSnapshot({ phase: "connected" });
@@ -383,7 +385,9 @@ describe("ordinary automation scratch editor", () => {
     await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
     gateway.emitSnapshot({ phase: "reconnecting" });
     lost.reject(new Error("socket closed"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
     gateway.emitSnapshot({ phase: "connected", selfUser: { id: "second" } });
     await settle();
     expect(editor.querySelector("textarea")).toBeNull();
