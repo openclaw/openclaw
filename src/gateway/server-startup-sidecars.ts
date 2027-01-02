@@ -1,4 +1,5 @@
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { isPreparedModelRuntimePublicationOnlyRetiredByShutdownError } from "../agents/prepared-model-runtime-admission-errors.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type InternalHookSelection, resolveInternalHookSelection } from "../hooks/configured.js";
@@ -171,9 +172,17 @@ export async function startGatewaySidecars(params: {
       () => import("./server/ws-connection/message-handler.js"),
     ),
   ]);
-  const failed = prepared.find((outcome) => outcome.status === "rejected");
-  if (failed?.status === "rejected") {
+  const closing = params.shouldCreatePostReadySidecars?.() === false;
+  const rejected = prepared.filter((outcome) => outcome.status === "rejected");
+  const failed = rejected.find(
+    ({ reason }) =>
+      !closing || !isPreparedModelRuntimePublicationOnlyRetiredByShutdownError(reason),
+  );
+  if (failed) {
     throw failed.reason;
+  }
+  if (rejected.length > 0) {
+    return 0;
   }
   await measureStartup(params.startupTrace, "sidecars.chat-metadata", async () => {
     await params.refreshChatMetadata?.();
