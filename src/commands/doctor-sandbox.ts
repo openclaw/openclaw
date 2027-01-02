@@ -586,8 +586,8 @@ function formatLegacyRegistryInspectionLine(file: LegacySandboxRegistryInspectio
   return `- ${file.kind} ${file.source}: ${shortenHomePath(file.path)} (retired)`;
 }
 
-function legacySandboxRegistryUpgradeHint(): string {
-  return `Run ${formatCliCommand("openclaw doctor --fix")} to archive retired registry files. Sandbox containers are recreated on demand; consult the archive for old container names before removing unused containers.`;
+function legacySandboxRegistryUpgradeHint(env?: NodeJS.ProcessEnv): string {
+  return `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to archive retired registry files. Sandbox containers are recreated on demand; consult the archive for old container names before removing unused containers.`;
 }
 
 export async function detectLegacySandboxRegistryFileIssues(): Promise<
@@ -621,7 +621,7 @@ export function legacySandboxRegistryInspectionToHealthFinding(
     message: `Retired sandbox registry file detected.
 ${formatLegacyRegistryInspectionLine(file)}`,
     path: file.path,
-    fixHint: legacySandboxRegistryUpgradeHint(),
+    fixHint: legacySandboxRegistryUpgradeHint(process.env),
   };
 }
 
@@ -694,7 +694,7 @@ export async function maybeRepairSandboxRegistryFiles(
     [
       "Retired sandbox registry files detected.",
       ...legacyFiles.map(formatLegacyRegistryInspectionLine),
-      legacySandboxRegistryUpgradeHint(),
+      legacySandboxRegistryUpgradeHint(process.env),
     ].join("\n"),
     "Sandbox",
   );
