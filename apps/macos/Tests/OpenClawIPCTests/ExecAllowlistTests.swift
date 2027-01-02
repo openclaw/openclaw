@@ -383,10 +383,12 @@ struct ExecAllowlistTests {
                 command, cwd: cwd.path, env: [:], reviewed: files([], script: attached), requireReview: true) != nil)
         }
         let prefix = ["/usr/bin/time", "-p", "/usr/bin/env", "-S"]
-        for value in ["LABEL='two words'", "X=1 Y=2"] {
+        for value in ["LABEL='two words'", "X=1 Y=2", "REPORT_TAG='build #42'"] {
             #expect(await ExecHostExecutor.wrappedExecutables(
                 prefix + [value, "/bin/date", "-u"], cwd: cwd.path, env: [:], requireReview: true) != nil)
         }
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            prefix + ["REPORT_TAG=build #42", "/bin/date"], cwd: cwd.path, env: [:]) == nil)
         #expect(await ExecHostExecutor.wrappedExecutables(
             prefix + ["LABEL=ok /bin/echo OTHER", "/bin/date"], cwd: cwd.path, env: [:]) == nil)
         let inline = ["/bin/sh", "-c", "'\(link)' 'two words'"]

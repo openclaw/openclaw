@@ -41,7 +41,7 @@ enum ExecEnvInvocationUnwrapper {
                 guard !flags.isEmpty else { return false }
                 if flag == "S" {
                     let payload = String(flags)
-                    guard payload.range(of: #"[\\$#]|[^\S \t]"#, options: .regularExpression) == nil,
+                    guard payload.range(of: #"[\\$]|[^\S \t]"#, options: .regularExpression) == nil,
                           let commands = ExecCommandResolution.literalCommands(payload),
                           commands.count == 1, let assignments = commands.first, !assignments.isEmpty,
                           assignments.allSatisfy(self.isEnvAssignment)
