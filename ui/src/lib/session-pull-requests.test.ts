@@ -233,6 +233,26 @@ describe("session pull request snapshot store", () => {
     store.unwatch(sidebar);
   });
 
+  it("keeps badge updates for a returning sidebar row without exposing it while absent", async () => {
+    const pending = createDeferred<unknown>();
+    harness.request.mockReturnValueOnce(pending.promise);
+    const seen: Array<number | undefined> = [];
+    const unsubscribe = store.subscribe(() => seen.push(store.get(key)?.pullRequests[0]?.number));
+    await watch([key], { passive: true });
+    emitReadySnapshot(harness, key, [{ number: 7 }]);
+    await watch(["agent:main:other"], { passive: true });
+    expect(store.get(key)).toBeUndefined();
+    emitReadySnapshot(harness, key, [{ number: 8 }]);
+    await watch([key], { passive: true });
+    expect(seen).toEqual([7, undefined, 8]);
+    pending.resolve({ subscribed: true });
+    await flushSync();
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledOnce();
+    unsubscribe();
+    await unwatch();
+  });
+
   it("coalesces refresh bursts while a subscription request is unsettled and keeps one trailing refresh", async () => {
     await watch([key]);
     const pending = createDeferred<unknown>();
