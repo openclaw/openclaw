@@ -156,17 +156,7 @@ it.for(["sessions", "receipts"] as const)(
           data: { phase: "end", startedAt: 1, endedAt: 50 },
         },
       });
-      const unrelated = owner.observe({
-        ...other,
-        event: {
-          sessionId: "other",
-          runId: "other",
-          seq: 1,
-          stream: "lifecycle",
-          ts: 80,
-          data: { phase: "end", startedAt: 1, endedAt: 80, aborted: true, stopReason: "timeout" },
-        },
-      });
+      let unrelated: Promise<void> | undefined;
       try {
         expect(
           await withinTest(
@@ -174,6 +164,17 @@ it.for(["sessions", "receipts"] as const)(
             test.signal,
           ),
         ).toBe("blocked");
+        unrelated = owner.observe({
+          ...other,
+          event: {
+            sessionId: "other",
+            runId: "other",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 80,
+            data: { phase: "end", startedAt: 1, endedAt: 80, aborted: true, stopReason: "timeout" },
+          },
+        });
         const start = owner.persist({
           ...target,
           event: { sessionId, runId, ts: 100, data: { phase: "start", startedAt: 100 } },

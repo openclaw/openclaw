@@ -28,6 +28,7 @@ import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { fillSessionStoreQueue } from "../session-read-capacity.test-support.js";
+import * as sessionWorker from "../session-utils-store-worker.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import * as partial from "./chat-aborted-partial.js";
 import { createAbortTestRunState } from "./chat.abort.test-helpers.js";
@@ -316,6 +317,63 @@ it.each(["shared turn history", "normal runner"] as const)(
           [{ type: "text", text: "Tail." }],
         ]);
       } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);
+
+it.each(["discard", "reject"] as const)(
+  "settles the pending Stop lookup before %s returns",
+  (outcome) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const producer = createDeferred<unknown>();
+      const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+      const cancelled = createDeferred();
+      const release = createDeferred();
+      const settled: string[] = [];
+      using read = vi
+        .spyOn(sessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
+        .mockImplementationOnce(async ({ signal }) => {
+          signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+          await release.promise;
+          settled.push("lookup");
+          throw new Error("Snapshot withdrawn");
+        });
+      try {
+        run.stop();
+        const save = expectDefined(run.entry.adapter.abortedPartialSave, "partial save").then(
+          (result) => {
+            settled.push("save");
+            return result;
+          },
+        );
+        if (outcome === "reject") {
+          producer.reject(new Error("Producer settlement failed"));
+        } else {
+          producer.resolve(
+            new FailoverError("Producer validation failed", {
+              reason: "format",
+              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+            }),
+          );
+        }
+        expect(
+          await Promise.race([
+            cancelled.promise.then(() => "cancelled"),
+            save.then(() => "returned"),
+          ]),
+        ).toBe("cancelled");
+        expect(read.mock.calls[0]?.[0].pointRead).toBe(true);
+        release.resolve();
+        expect(await save).toBe(
+          outcome === "reject" ? partial.ABORTED_PARTIAL_PERSISTENCE_WARNING : undefined,
+        );
+        expect(settled).toEqual(["lookup", "save"]);
+        expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
+      } finally {
+        release.resolve();
         producer.resolve(undefined);
         await run.entry.adapter.abortedPartialSave;
         run.registration.cleanup();

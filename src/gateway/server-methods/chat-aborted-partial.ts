@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import {
@@ -204,18 +205,22 @@ export function armAbortedPartialFallback(params: {
           }
           savedItemIds.push(...readSavedAssistantItemIds(update));
         });
+        const lookup = new AbortController();
+        let pending: Promise<ChatAbortSessionSnapshot> | undefined;
         try {
-          const session = prepareChatAbortSessionSnapshot({
+          pending = prepareChatAbortSessionSnapshot({
             cfg: context.getRuntimeConfig(),
             key: sessionKey,
             agentId,
+            signal: lookup.signal,
             pointRead: isRequestedChatStop(readAgentRunAbortCause(reason)) ? true : undefined,
           });
           const producerError = await producer.completed;
           if (isCliPartialOutputRejected(producerError)) {
             return undefined;
           }
-          const selected = requireCapturedSessionStore(await session, target);
+          const selected = requireCapturedSessionStore(await pending, target);
+          pending = undefined;
           const snapshot = captureAbortedPartial({
             runId,
             sessionKey,
@@ -235,6 +240,10 @@ export function armAbortedPartialFallback(params: {
           warning = ABORTED_PARTIAL_PERSISTENCE_WARNING;
         } finally {
           stopListening();
+          if (pending) {
+            lookup.abort(new WorkerTaskQueueAbortError("Stopped reply was discarded"));
+            await pending;
+          }
         }
         if (warning) {
           try {
