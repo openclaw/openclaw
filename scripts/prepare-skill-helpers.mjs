@@ -13,13 +13,18 @@ import sys
 
 helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "model_usage.mjs")
 node = shutil.which("node")
+bun = shutil.which("bun")
+if node and bun:
+    probe = [node, "-e", "[].toSorted(); new RegExp('', 'v')"]
+    null = subprocess.DEVNULL
+    if subprocess.call(probe, stdin=null, stdout=null, stderr=null):
+        node = None
 if node:
     command = [node]
-else:
-    bun = shutil.which("bun")
-    if not bun:
-        sys.exit("Install Node.js or Bun to run the model-usage report.")
+elif bun:
     command = [bun, "--config=" + os.devnull, "--no-env-file", "--no-install"]
+else:
+    sys.exit("Install Node.js or Bun to run the model-usage report.")
 command.extend([helper, *sys.argv[1:]])
 if os.name == "nt":
     sys.exit(subprocess.call(command))
