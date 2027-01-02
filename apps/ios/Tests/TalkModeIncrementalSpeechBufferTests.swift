@@ -37,6 +37,21 @@ struct TalkModeIncrementalSpeechBufferTests {
             isFinal: true) == ["Final words"])
     }
 
+    @Test func `keeps a decimal number in one piece while it is still arriving`() {
+        var buffer = IncrementalSpeechBuffer()
+
+        #expect(buffer.ingest(text: "The price is 12.", isFinal: false).isEmpty)
+        #expect(buffer.ingest(text: "The price is 12.50", isFinal: false).isEmpty)
+        #expect(buffer.ingest(text: "The price is 12.50", isFinal: true) == ["The price is 12.50"])
+    }
+
+    @Test func `a number can end the reply`() {
+        var buffer = IncrementalSpeechBuffer()
+
+        #expect(buffer.ingest(text: "The answer is 12. It", isFinal: false) == ["The answer is 12."])
+        #expect(buffer.ingest(text: "The answer is 12. It was 11.", isFinal: true) == ["It was 11."])
+    }
+
     @Test(arguments: ["Checking", "Checking."])
     func `speaks a single-line JSON correction`(_ initial: String) {
         var buffer = IncrementalSpeechBuffer()

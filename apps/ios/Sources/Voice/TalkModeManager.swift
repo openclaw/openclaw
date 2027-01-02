@@ -2508,9 +2508,6 @@ final class TalkModeManager {
                 self.logger.warning(
                     "chat completion \(state, privacy: .public) runId=\(runId, privacy: .public)")
                 GatewayDiagnostics.log("talk: chat completion \(state) runId=\(runId)")
-                streamingOwner.task?.cancel()
-                await self.finishIncrementalSpeech()
-                guard self.isCurrentTranscriptProcessing(generation) else { return nil }
                 streamingOwner.terminalStatus = (
                     aborted ? String(localized: "Aborted") : String(localized: "Chat error"),
                     .idle,

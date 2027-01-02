@@ -21,8 +21,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.streamed)
     }
 
+    func testAnAbortedReplyIsNotSpokenToItsEnd() async throws {
+        try await self.checkTranscriptCompletion(.aborted)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
+        case aborted
         case streamed
         case stop
         case disconnect
@@ -96,22 +101,27 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             let sent = await XCTWaiter.fulfillment(of: [submitted], timeout: 5)
             XCTAssertEqual(sent, .completed)
 
+            let runID = try await requests.runID()
+            var sequence = 0
+            func stream(_ text: String, state: String = "delta", until reached: () -> Bool) async throws {
+                let deadline = ContinuousClock.now + .seconds(5)
+                while !reached(), ContinuousClock.now < deadline {
+                    sequence += 1
+                    try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                        runID: runID, state: state, text: text, sequence: sequence)))
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
             switch outcome {
             case .finalBeforeAcknowledgement:
                 break
-            case .streamed:
-                let runID = try await requests.runID()
+            case .aborted:
                 player.holdsPlayback = true
-                var sequence = 0
-                func stream(_ text: String, state: String = "delta", until reached: () -> Bool) async throws {
-                    let deadline = ContinuousClock.now + .seconds(5)
-                    while !reached(), ContinuousClock.now < deadline {
-                        sequence += 1
-                        try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                            runID: runID, state: state, text: text, sequence: sequence)))
-                        try await Task.sleep(for: .milliseconds(20))
-                    }
-                }
+                try await stream("The list is fixed. I also") { !player.payloads.isEmpty }
+                try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                    runID: runID, state: "aborted", text: "The list is fixed. I also", sequence: sequence + 1)))
+            case .streamed:
+                player.holdsPlayback = true
                 let first = "The list is fixed."
                 let second = "\(first) I also sorted it."
                 let third = "\(second) Nothing is missing."
@@ -148,6 +158,9 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             if outcome == .finalBeforeAcknowledgement {
                 XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
                 XCTAssertEqual(player.payloads, [Data([1, 2, 3])])
+            } else if outcome == .aborted {
+                XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
+                XCTAssertEqual(player.payloads.count, 1)
             } else if outcome == .streamed {
                 XCTAssertEqual(
                     synthesizer.texts,

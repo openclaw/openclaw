@@ -77,7 +77,9 @@ struct IncrementalSpeechBuffer {
             if !inCodeBlock {
                 let currentChar = chars[idx]
                 buffer.append(currentChar)
-                if Self.isBoundary(currentChar) || Self.isSoftBoundary(currentChar, bufferedChars: buffer.count) {
+                if Self.isBoundary(at: idx, in: chars, isFinal: isFinal) ||
+                    Self.isSoftBoundary(currentChar, bufferedChars: buffer.count)
+                {
                     lastBoundary = idx + 1
                     bufferAtBoundary = buffer
                 }
@@ -100,8 +102,10 @@ struct IncrementalSpeechBuffer {
         return trimmed.isEmpty ? [] : [trimmed]
     }
 
-    private static func isBoundary(_ ch: Character) -> Bool {
-        ch == "." || ch == "!" || ch == "?" || ch == "\n"
+    private static func isBoundary(at index: Int, in chars: [Character], isFinal: Bool) -> Bool {
+        guard chars[index] == "." else { return ["!", "?", "\n"].contains(chars[index]) }
+        guard index > 0, chars[index - 1].isNumber else { return true }
+        return index + 1 < chars.count ? !chars[index + 1].isNumber : isFinal
     }
 
     private static func isSoftBoundary(_ ch: Character, bufferedChars: Int) -> Bool {
