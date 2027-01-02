@@ -47,6 +47,10 @@ export function isSkillRuntimeDestination(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value);
 }
 
+export function isSkillRuntimeReceipt(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}(?:-[a-f0-9]{64})?$/u.test(value);
+}
+
 function validSelection(row: unknown): row is SyncedSkillSelection & Record<string, unknown> {
   return (
     isRecord(row) &&
@@ -83,8 +87,7 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
         !validSelection(generation) ||
         generation.destination === null ||
         (generation.guestReceipt !== undefined &&
-          (typeof generation.guestReceipt !== "string" ||
-            !/^[a-f0-9]{64}$/u.test(generation.guestReceipt))) ||
+          !isSkillRuntimeReceipt(generation.guestReceipt)) ||
         typeof generation.origin !== "string" ||
         !/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(generation.origin) ||
         typeof generation.revision !== "string" ||

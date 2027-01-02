@@ -1038,7 +1038,7 @@ describe("registered guests upgrading a released workspace", () => {
       const f = await createFixture();
       const scopeKey = "guest-upgrade";
       const runtimeId = "remote-helper";
-      const receipt = "c".repeat(64);
+      const receipt = "c".repeat(64) + "-" + "d".repeat(64);
       const publish = vi
         .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
         .mockResolvedValue("verified");

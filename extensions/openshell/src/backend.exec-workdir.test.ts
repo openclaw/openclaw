@@ -1025,43 +1025,107 @@ const remoteSkillFile = (relativePath: string, contents: string, executable = fa
   };
 };
 
+async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
+  const signal = new AbortController().signal;
+  const workspaceDir = await createWorkspace();
+  const guest = await connectProbeGuest();
+  await writeFiles(guest, { "skills/ordinary/keep": "operator" });
+  const open = async (scope = "agent:remote-retire-" + workspaceAccess) => {
+    const backend = await createBackend(scope, workspaceDir, {
+      mode: "remote",
+      workspaceAccess,
+      skillsWorkspaceDir: workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    await transport.runCommand({ script: "true" });
+    return { backend, transport };
+  };
+  const first = await open();
+  const second = await open();
+  const files = [
+    remoteSkillFile("SKILL.md", "approved"),
+    remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+  ];
+  const publish = async (destination: string) => {
+    const request = { destination, signal, files };
+    const result = await first.transport.publish!(request);
+    if (typeof result !== "object") {
+      throw new Error("Expected an owned helper");
+    }
+    expect(result.created).toMatch(/^[a-f0-9]{64}-[a-f0-9]{64}$/u);
+    expect(await second.transport.publish!(request)).toBe("verified");
+    return { ...request, receipt: result.created };
+  };
+  return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
+}
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "resumes an interrupted %s retirement without touching a new occupant",
+  async (workspaceAccess) => {
+    const { open, second, publish, root } = await remoteRetirementFixture(workspaceAccess);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    const interrupt = async (destination: string) => {
+      const request = await publish(destination);
+      const before = new Set(await fs.readdir(root));
+      sdkMocks.runSshSandboxCommand
+        .mockImplementationOnce(ssh)
+        .mockImplementationOnce((params) =>
+          ssh({
+            ...params,
+            stdin: 'mv() { command mv "$@" || exit 1; exit 42; }\n' + String(params.stdin),
+          }),
+        );
+      await expect(second.transport.retire!(request)).rejects.toThrow();
+      const held = (await fs.readdir(root)).filter((name) => !before.has(name));
+      expect(held).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9]+$/u)]);
+      await expect(fs.stat(path.join(root, destination))).rejects.toMatchObject({ code: "ENOENT" });
+      return { request, held: path.join(root, held[0]!) };
+    };
+    const { request, held } = await interrupt("prior");
+    const recreated = await publish(request.destination);
+    const retry = (await open()).transport.retire!;
+    await retry(request);
+    await expect(fs.stat(held)).rejects.toMatchObject({ code: "ENOENT" });
+    await retry(request);
+    const current = path.join(root, request.destination, "SKILL.md");
+    expect(await fs.readFile(current, "utf8")).toBe("approved");
+    expect(recreated.receipt).not.toBe(request.receipt);
+
+    for (const change of ["edit", "replace", "symlink", "partial"]) {
+      const pending = await interrupt(change);
+      const entry = path.join(pending.held, "SKILL.md");
+      if (change === "edit") {
+        await fs.writeFile(entry, "operator");
+      } else if (change === "partial") {
+        await fs.unlink(entry);
+      } else {
+        const original = pending.held + "-original";
+        await fs.rename(pending.held, original);
+        if (change === "symlink") {
+          await fs.symlink(original, pending.held);
+        } else {
+          await fs.cp(original, pending.held, { recursive: true });
+        }
+      }
+      await expect(retry(pending.request)).rejects.toThrow(
+        "/skills/" + path.basename(pending.held),
+      );
+      if (change !== "partial") {
+        expect(await fs.readFile(entry, "utf8")).toBe(change === "edit" ? "operator" : "approved");
+      }
+      await fs.access(path.join(pending.held, "scripts/demo's command"));
+    }
+  },
+);
+
 it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
   "retires only the unchanged helper created by this remote %s workspace",
   async (workspaceAccess) => {
-    const signal = new AbortController().signal;
-    const workspaceDir = await createWorkspace();
-    const guest = await connectProbeGuest();
-    await writeFiles(guest, { "skills/ordinary/keep": "operator" });
-    const open = async (scope = "agent:remote-retire-" + workspaceAccess) => {
-      const backend = await createBackend(scope, workspaceDir, {
-        mode: "remote",
-        workspaceAccess,
-        skillsWorkspaceDir: workspaceDir,
-      });
-      const transport = backend.skillRuntimeTransport!;
-      await transport.prepare();
-      await transport.runCommand({ script: "true" });
-      return { backend, transport };
-    };
-    const first = await open();
-    const second = await open();
-    const files = [
-      remoteSkillFile("SKILL.md", "approved"),
-      remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
-    ];
-    const publish = async (destination: string) => {
-      const request = { destination, signal, files };
-      const result = await first.transport.publish!(request);
-      if (typeof result !== "object") {
-        throw new Error("Expected an owned helper");
-      }
-      expect(result.created).toMatch(/^[a-f0-9]{64}$/u);
-      expect(await second.transport.publish!(request)).toBe("verified");
-      return { ...request, receipt: result.created };
-    };
+    const { open, first, second, files, guest, publish, root } =
+      await remoteRetirementFixture(workspaceAccess);
     const previous = await publish("old");
     const current = await publish("current");
-    const root = path.join(guest, "skills");
     const old = path.join(root, previous.destination);
     const entry = path.join(old, "SKILL.md");
     await withExec(first.backend, async () => {

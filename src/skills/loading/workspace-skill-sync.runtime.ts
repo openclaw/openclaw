@@ -67,6 +67,7 @@ import {
 import {
   generationSlot,
   isSkillRuntimeDestination,
+  isSkillRuntimeReceipt,
   obsoleteSkillDestinations,
   parseSyncedSkillRuntime,
   planSkillRetirement,
@@ -1615,12 +1616,7 @@ export async function syncWorkspaceSkills(params: {
               const result = await publishSelection({ destination, files: bundle.files, signal });
               assertCurrent?.();
               signal.throwIfAborted();
-              if (
-                typeof result === "object" &&
-                result &&
-                typeof result.created === "string" &&
-                /^[a-f0-9]{64}$/u.test(result.created)
-              ) {
+              if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
                 const selection = selectedRuntime.get(identity);
                 if (selection?.destination === destination) {
                   selectedRuntime.set(identity, { ...selection, guestReceipt: result.created });

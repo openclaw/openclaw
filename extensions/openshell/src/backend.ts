@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
@@ -1026,32 +1026,54 @@ class OpenShellSandboxBackendImpl {
           ]),
         )
         .digest("hex");
+    // Renaming changes the directory ctime. Keep the full creation proof for
+    // the public path and the remaining inode and file stamps for a resumed move.
+    const afterMove = (state: string) => state.slice(state.indexOf("\n") + 1);
+    const ownership = (state: string) => fingerprint(state) + "-" + fingerprint(afterMove(state));
     if (receipt !== undefined) {
-      const state = await run([
+      const held = `.retiring-${fingerprint(receipt)}`;
+      const retained = () =>
+        new Error(
+          `OpenShell skill changed during cleanup. Recover its files from ${path.posix.join(root, held)}.`,
+        );
+      // A disconnected guest may have finished the move. Settle its exact
+      // directory first, even if someone has already reused the public name.
+      const snapshot = await run([
         ...compare,
         ...stamp,
+        `held=${held}`,
+        'if test -e "$held" || test -L "$held"; then set -- "$held" "$2" "$3"; printf moved:; fi',
         'if ! verify "$@"; then printf occupied; exit 0; fi',
         'stamp "$@"',
       ]);
-      if (state === "occupied" || fingerprint(state) !== receipt) {
+      const moved = snapshot.startsWith("moved:");
+      const state = moved ? snapshot.slice("moved:".length) : snapshot;
+      const movedState = afterMove(state);
+      if (moved) {
+        if (state === "occupied" || fingerprint(movedState) !== receipt.split("-")[1]) {
+          throw retained();
+        }
+      } else if (state === "occupied" || ownership(state) !== receipt) {
         return "occupied";
       }
-      const held = `.retiring-${randomUUID()}`;
-      const movedState = state.trimEnd().split("\n").slice(1).join("\n");
+      const changed = moved ? "retained" : "occupied";
       const retired = await run([
         ...compare,
         ...stamp,
-        'if ! verify "$@"; then printf occupied; exit 0; fi',
+        `held=${held}`,
+        moved
+          ? 'set -- "$held" "$2" "$3"'
+          : 'if test -e "$held" || test -L "$held"; then printf retained; exit 0; fi',
+        `if ! verify "$@"; then printf ${changed}; exit 0; fi`,
         "command -v rm >/dev/null && command -v rmdir >/dev/null || exit 1",
         'check_root "$@" || exit 1',
         'test ! -L "$1" && cd "$1" || exit 1',
         'actual=$(stamp_here "$@") || exit 1',
-        `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf occupied; exit 0; fi`,
+        `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf ${changed}; exit 0; fi`,
         'at_target "$@" || exit 1',
-        `held=${held}`,
-        'if test -e "../$held" || test -L "../$held" || ! mv -nT "../$1" "../$held"; then printf occupied; exit 0; fi',
+        ...(moved ? [] : ['mv -nT "../$1" "../$held" || exit 1']),
         'if ! actual=$(stamp_here "$held" "$2" "$3" moved) ||',
-        `   [ "$actual" != ${shellEscape(movedState)} ] ||`,
+        `   [ "$actual" != ${shellEscape(movedState.trimEnd())} ] ||`,
         '   ! verify . "$2/$held" "$3"; then',
         "  printf retained; exit 0",
         "fi",
@@ -1065,9 +1087,7 @@ class OpenShellSandboxBackendImpl {
         "printf verified",
       ]);
       if (retired === "retained") {
-        throw new Error(
-          `OpenShell skill changed during cleanup. Recover its files from ${path.posix.join(root, held)}.`,
-        );
+        throw retained();
       }
       if (retired !== "verified" && retired !== "occupied") {
         throw new Error("OpenShell did not confirm remote skill retirement");
@@ -1100,7 +1120,7 @@ class OpenShellSandboxBackendImpl {
       'else printf %s "$status"; fi',
     ]);
     if (published.startsWith("created:") && published.length > "created:".length) {
-      return { created: fingerprint(published.slice("created:".length)) };
+      return { created: ownership(published.slice("created:".length)) };
     }
     if (published !== "verified" && published !== "occupied") {
       throw new Error("OpenShell did not confirm remote skill publication");
