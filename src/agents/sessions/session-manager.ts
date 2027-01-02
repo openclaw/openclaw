@@ -554,6 +554,7 @@ export class SessionManager extends SessionManagerBranching {
       prepared.appendParentId = prepared.leafId;
       prepared.boundedContextIncomplete = false;
     }
+    const replayedBoundaries = new Map<string, string>();
     const lastReplayedLabel = new Map<string, string>();
     const sourceEntry = (id: string) => this.byId.get(id) ?? suffix?.omitted.get(id);
     return {
@@ -562,22 +563,23 @@ export class SessionManager extends SessionManagerBranching {
         // A bounded branch exposes a clipped start. Replay the stored boundary and
         // translate its anchor only once the full ID map includes forward references.
         const source = sourceEntry(sourceId);
-        if (source?.type === "reset") {
-          return prepared.appendResetBoundaryAsync(source.reason, source.firstKeptEntryId);
-        }
-        if (source?.type !== "compaction") {
+        if (source?.type !== "compaction" && source?.type !== "reset") {
           throw new Error("Expected a transcript boundary to replay");
         }
-        const { __openclaw: identity } = source;
-        return prepared.appendCompactionAsync(
-          source.summary,
-          source.firstKeptEntryId,
-          source.tokensBefore,
-          source.details,
-          source.fromHook,
-          { runId: identity?.runId, ...identity },
-          source.tokensAfter,
-        );
+        const id =
+          source.type === "reset"
+            ? await prepared.appendResetBoundaryAsync(source.reason, source.firstKeptEntryId)
+            : await prepared.appendCompactionAsync(
+                source.summary,
+                source.firstKeptEntryId,
+                source.tokensBefore,
+                source.details,
+                source.fromHook,
+                { runId: source.__openclaw?.runId, ...source.__openclaw },
+                source.tokensAfter,
+              );
+        replayedBoundaries.set(id, source.id);
+        return id;
       },
       replayLabel: async (sourceId: string, targetId: string) => {
         const source = sourceEntry(sourceId);
@@ -642,13 +644,13 @@ export class SessionManager extends SessionManagerBranching {
               (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ??
               entry.timestamp;
           }
-          // SDK writers can move or clear a checkpoint. Inherit the old window only
-          // when the staged entry still names the original retention start.
+          // An SDK writer may keep the original message even after copying it.
+          // Only replayed boundaries follow the source through the ID map.
           if (
             (entry.type === "compaction" || entry.type === "reset") &&
             original?.type === entry.type &&
             original.firstKeptEntryId !== undefined &&
-            entry.firstKeptEntryId === original.firstKeptEntryId
+            replayedBoundaries.get(entry.id) === original.id
           ) {
             const kept = original.firstKeptEntryId;
             const range = this.boundedFirstKeptById.get(original.id);

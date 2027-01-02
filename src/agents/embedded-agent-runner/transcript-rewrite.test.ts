@@ -505,6 +505,42 @@ it.each(["full", "bounded"] as const)(
   },
 );
 
+it("preserves an original anchor still selected by the SDK after copying its message", async () => {
+  const owner = SessionManager.inMemory();
+  const first = expectDefined(
+    await owner.appendMessageAsync(makeUserMessage("retained", 1)),
+    "first",
+  );
+  const next = expectDefined(
+    await owner.appendMessageAsync(makeUserMessage("old tail", 2)),
+    "next",
+  );
+  const checkpoint = await owner.appendCompactionAsync("summary", first, 10);
+  const staged = await owner.prepareTranscriptRewriteAsync();
+  const writer = staged.sessionManager;
+  await writer.branchAsync(first);
+  const firstCopy = expectDefined(
+    await writer.appendMessageAsync(makeUserMessage("copy", 3)),
+    "first copy",
+  );
+  const nextCopy = expectDefined(
+    await writer.appendMessageAsync(makeUserMessage("tail", 4)),
+    "next copy",
+  );
+  const replacement = await writer.appendCompactionAsync("summary", first, 10);
+  await staged.commit(
+    new Map([
+      [first, firstCopy],
+      [next, nextCopy],
+      [checkpoint, replacement],
+    ]),
+  );
+  expect(owner.getBranch().at(-1)).toMatchObject({ id: replacement, firstKeptEntryId: first });
+  expect(
+    owner.buildSessionContext().messages.filter((entry) => entry.role === "user"),
+  ).toMatchObject([{ content: "retained" }, { content: "copy" }, { content: "tail" }]);
+});
+
 it("respects an SDK rewrite that clears the reset anchor", () => {
   const owner = SessionManager.inMemory();
   const message = owner.appendMessage(makeUserMessage("before", 1));
