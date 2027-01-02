@@ -976,7 +976,7 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
           id: "first-turn-limit",
           register(api) {
             api.on("before_prompt_build", (event) =>
-              event.prompt.includes("Run job limited.")
+              event.prompt.includes("Run job limited")
                 ? { toolsAllow: ["exec", "process"] }
                 : undefined,
             );
@@ -1024,8 +1024,8 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
       const { accounts, model, gateway, sessionKey, workspaceDir, release, replyAfter } =
         await startCommandChat(codeMode, true);
       for (const [job, server] of [
-        ["limited", SERVER],
-        ["limited", TEAM_SERVER],
+        ["limitedOwn", SERVER],
+        ["limitedTeam", TEAM_SERVER],
         ["open", TEAM_SERVER],
       ] as const) {
         model.afterCommand.server = server;

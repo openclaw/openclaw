@@ -349,7 +349,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
-    const bundledToolNames = new Set(normalizedBundledTools.map((tool) => tool.name));
+    const mcpToolNames = new Set(bundleMcpRuntime?.tools.map((tool) => tool.name));
     const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
     const signInTools = signIn
       ? applyBundlePolicy(
@@ -454,7 +454,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       const coreNames = sessionEventToolNamesRef.filter((name) => !settledNames.includes(name));
       settledNames = [
         ...callable.filter(
-          (tool) => bundledToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
+          (tool) => mcpToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
         ),
         ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
       ].flatMap(toolPolicyNames);
