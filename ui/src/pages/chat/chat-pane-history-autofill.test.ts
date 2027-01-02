@@ -8,14 +8,15 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
 import { pendingTailEntry, tailEntryRetries } from "./chat-history-pagination.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { chatHistoryRequests, retireChatHistoryRead } from "./chat-history-state.ts";
+import { loadChatHistory, resumePendingChatHistoryLoad } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
   createTestChatPane,
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { applyChatCacheSnapshot } from "./session-message-cache.ts";
 import { contact } from "./test-helpers/chat-transcript-native.tsx";
 
@@ -185,6 +186,96 @@ it.each([
       pending.resolve({ sessionId: "current", messages: [saved] });
     }
     await vi.waitFor(() => expect(state.chatMessages).toEqual([saved]));
+  },
+);
+
+it.each([
+  ["chat.history", false],
+  ["chat.message.get", false],
+  ["chat.history", true],
+  ["chat.message.get", true],
+] as const)(
+  "keeps a saved prompt retryable when a new turn starts during %s (resumed: %s)",
+  async (method, resumed) => {
+    const { saved, clipped } = savedMessageFixture();
+    const sessionId = "current";
+    const sessionInfo = {
+      key: "agent:main:current",
+      sessionId,
+      kind: "direct",
+      activeLeafEntryId: "entry-1",
+    };
+    const opening = { sessionId, sessionInfo, messages: [clipped] };
+    const prompt = { ...saved, content: "p".repeat(10_240) };
+    const stalled = Promise.withResolvers<unknown>();
+    const lookup = vi.fn<(method: string, params: unknown) => unknown>();
+    if (resumed) {
+      lookup.mockReturnValueOnce(stalled.promise);
+    }
+    if (method === "chat.message.get") {
+      lookup.mockReturnValueOnce(opening);
+    }
+    lookup
+      .mockReturnValueOnce(stalled.promise)
+      .mockReturnValueOnce({
+        ...opening,
+        sessionInfo: { ...sessionInfo, activeLeafEntryId: "entry-2" },
+      })
+      .mockReturnValueOnce({ ok: true, messages: [prompt] });
+    const client = createTestGatewayClient((name, params) =>
+      name === "chat.startup"
+        ? {
+            ...opening,
+            boundedTail: true,
+            deltaCursor: "opening",
+            pendingInputs: { items: [], total: 0, queuedCount: 0 },
+          }
+        : lookup(name, params),
+    );
+    const { state } = createTestChatPane({ client });
+    await loadChatHistory(state, { startup: true, deferBranches: true });
+    if (resumed) {
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+      retireChatHistoryRead(state, true);
+      expect(resumePendingChatHistoryLoad(state)).toBeDefined();
+    }
+    await vi.waitFor(() =>
+      expect(lookup.mock.calls.slice(resumed ? 1 : 0).at(-1)?.[0]).toBe(method),
+    );
+    const message = {
+      role: "user",
+      content: "Next turn",
+      __openclaw: { id: "entry-2", seq: 2, idempotencyKey: "next:user" },
+    };
+    state.chatRunId = "next";
+    handlePageGatewayEvent(state, {
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey: state.sessionKey,
+        sessionId,
+        hasActiveRun: true,
+        activeRunIds: ["next"],
+        messageId: "entry-2",
+        messageSeq: 2,
+        message,
+      },
+    });
+    stalled.resolve({ ...opening, ok: true, messages: [{ ...saved, content: "stale" }] });
+    expect(state.chatDisplayedLeafEntryId).toBe("entry-2");
+    await vi.waitFor(() => expect(chatHistoryRequests(state).historyRead).toBeUndefined());
+    expect(state.chatMessages).toMatchObject([clipped, message]);
+    const row = state.chatMessages[0];
+    assert(pendingTailEntry(row));
+    const retry = tailEntryRetries.get(row);
+    assert(retry);
+    expect(retry.retryLabel()).toBe("Retry #1");
+    retry.onRetryFullMessage();
+    await vi.waitFor(() => expect(state.chatMessages).toMatchObject([prompt, message]));
+    expect(lookup.mock.calls.slice(-2)).toMatchObject([
+      ["chat.history", { sessionId, messageId: "entry-1", limit: 1 }],
+      ["chat.message.get", { sessionId, messageId: "entry-1", asHistory: true }],
+    ]);
   },
 );
 

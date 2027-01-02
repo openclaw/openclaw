@@ -285,9 +285,9 @@ export function resumePendingChatHistoryLoad(
   const requests = chatHistoryRequests(state);
   const accepted = requests.acceptedHistory;
   if (accepted?.resumeTail) {
-    const { current, selected } = accepted.resumeTail;
+    const { current, selected, leaf } = accepted.resumeTail;
     delete accepted.resumeTail;
-    if (current() && !requests.historyRead) {
+    if (current() && !requests.historyRead && state.chatDisplayedLeafEntryId === leaf) {
       for (const retry of selected ?? []) {
         retry();
       }

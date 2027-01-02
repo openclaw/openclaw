@@ -10,7 +10,8 @@ import {
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatMessageGetResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
-import { isSavedChatAnswer } from "../../../../src/shared/chat-message-content.js";
+import { resolveSavedAssistantNotice } from "../../../../src/shared/chat-message-content.js";
+import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageIdentity,
@@ -25,7 +26,10 @@ import {
 } from "../../lib/chat/message-visibility.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
+import {
+  assistantMessageCanOwnTurnActions,
+  isCompletedAssistantReply,
+} from "./chat-assistant-reply.ts";
 import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   boundedHistoryRow,
@@ -528,18 +532,19 @@ export async function recoverTailEntries(
   rows = state.chatMessages.filter(pendingTailEntry),
   selected = false,
 ): Promise<void> {
-  const { currentSessionId: sessionId, chatDisplayedLeafEntryId: leaf } = state;
+  const { currentSessionId: sessionId } = state;
   const { client, sessionKey: key, agentId, ownsChat } = captureOlderHistoryWindow(state, null);
   if (!client || !sessionId) {
     return;
   }
-  const ownsLeaf = (expected = leaf) => ownsChat() && state.chatDisplayedLeafEntryId === expected;
-  const replace = (source: object, parts: unknown[], expected = leaf) => {
+  const ownsRow = (row: object) =>
+    ownsChat() && getChatSessionProjection(state).messages.includes(row);
+  const replace = (source: object, target: object) => {
     const index = state.chatMessages.indexOf(source);
-    if (index < 0 || !ownsLeaf(expected)) {
+    if (index < 0 || !ownsRow(source)) {
       return false;
     }
-    publishChatSessionProjectionMessages(state, state.chatMessages.toSpliced(index, 1, ...parts));
+    publishChatSessionProjectionMessages(state, state.chatMessages.with(index, target));
     return true;
   };
   if (tailQueues.has(current)) {
@@ -550,34 +555,61 @@ export async function recoverTailEntries(
   const queue = rows.slice();
   tailQueues.set(current, queue);
   while (queue.length) {
-    const answer = queue.length > 1 && state.chatMessages.findLast(isSavedChatAnswer);
+    const answer =
+      queue.length > 1 &&
+      state.chatMessages.findLast((row) => {
+        const message = asNullableRecord(row);
+        return (
+          message?.role === "assistant" &&
+          (pendingTailEntry(row)
+            ? message.phase !== "commentary"
+            : !message.openclawStreamFallback &&
+              !resolveSavedAssistantNotice(row) &&
+              !readModelFallbackNotice(row) &&
+              assistantMessageCanOwnTurnActions(row))
+        );
+      });
     const index = queue.findIndex((row) => row === answer);
     const [row] = queue.splice(index, 1);
     const entry = row && state.chatMessages.includes(row) && savedEntry(row);
-    if (!entry || !current() || !ownsLeaf()) {
+    if (!entry || !current() || !ownsRow(row)) {
       continue;
     }
+    const leaf = state.chatDisplayedLeafEntryId;
     const displayed = savedEntryParts(state.chatMessages, entry.key);
+    const sameEntry = (part: unknown) => savedEntry(part)?.key === entry.key;
     const query = { sessionId, messageId: entry.messageId, limit: 1, maxBytes: entryBudget };
-    let page: ChatHistoryResult;
+    let messages: unknown[] | undefined;
     let method = "chat.history";
     if (!selected) {
-      pendingTailEntries.set(signal, () => (current() && ownsLeaf() ? [row, ...queue] : undefined));
+      pendingTailEntries.set(signal, () =>
+        current() && ownsRow(row) ? [row, ...queue] : undefined,
+      );
     }
     try {
-      page = await requestOlderChatHistoryPage(client, key, agentId, query, () => false, signal);
-      if (page.messages?.some(needsFullText)) {
-        const nextLeaf = page.sessionInfo?.activeLeafEntryId;
-        if (
-          !current() ||
-          !ownsLeaf() ||
-          page.windowReset ||
-          historySessionId(page) !== sessionId ||
-          (nextLeaf !== undefined && leaf !== undefined && nextLeaf !== leaf) ||
-          !page.messages.every((part) => savedEntry(part)?.key === entry.key)
-        ) {
-          return;
-        }
+      const page = await requestOlderChatHistoryPage(
+        client,
+        key,
+        agentId,
+        query,
+        () => false,
+        signal,
+      );
+      if (
+        !current() ||
+        !ownsChat() ||
+        page.windowReset ||
+        historySessionId(page) !== sessionId ||
+        !page.messages?.length ||
+        !page.messages.every(sameEntry)
+      ) {
+        return;
+      }
+      const nextLeaf = page.sessionInfo?.activeLeafEntryId;
+      if (nextLeaf === undefined || leaf === undefined || nextLeaf === leaf) {
+        messages = page.messages;
+      }
+      if (state.chatDisplayedLeafEntryId === leaf && messages?.some(needsFullText)) {
         method = "chat.message.get";
         const full = await client.request<ChatMessageGetResult>(
           method,
@@ -599,36 +631,48 @@ export async function recoverTailEntries(
           )
         ) {
           const oversized = !full.ok && full.unavailableReason === "oversized";
-          if (oversized && current() && ownsLeaf() && state.chatMessages.includes(row)) {
+          if (oversized && current() && state.chatDisplayedLeafEntryId === leaf && ownsRow(row)) {
             commit();
           }
           continue;
         }
-        page = { ...page, messages: parts };
+        if (!parts.length || !parts.every(sameEntry)) {
+          return;
+        }
+        messages = parts;
       }
     } catch (error) {
       if (!isRetryableChatReadError(error, method)) {
         return;
       }
+      messages = undefined;
+    } finally {
+      if (!selected) {
+        pendingTailEntries.delete(signal);
+      }
+    }
+    if (!current() || !ownsRow(row)) {
+      continue;
+    }
+    const present = savedEntryParts(state.chatMessages, entry.key);
+    if (present.length !== displayed.length || present.some((part, i) => part !== displayed[i])) {
+      continue;
+    }
+    if (!messages || state.chatDisplayedLeafEntryId !== leaf) {
       const failed = { ...row };
       const retryLabel = () => `${t("common.retry")} #${entry.seq}`;
       const onRetryFullMessage = () => {
         const requests = chatHistoryRequests(state);
-        if (
-          !ownsChat() ||
-          requests.acceptedHistory?.sessionId !== sessionId ||
-          !getChatSessionProjection(state).messages.includes(failed)
-        ) {
+        if (requests.acceptedHistory?.sessionId !== sessionId) {
           return;
         }
-        const retryLeaf = state.chatDisplayedLeafEntryId;
         const pending = { ...failed };
-        if (replace(failed, [pending], retryLeaf)) {
+        if (replace(failed, pending)) {
           const { read, release } = acquireHistoryRead(requests);
           const live = () => !read.signal.aborted && ownsChat();
           const restoreRetry = () => {
             const resume = requests.acceptedHistory?.resumeTail;
-            if ((!resume || resume.selected) && replace(pending, [failed], retryLeaf)) {
+            if ((!resume || resume.selected) && replace(pending, failed)) {
               (resume?.selected ?? interruptedTailRetries.get(read.signal))?.push(
                 onRetryFullMessage,
               );
@@ -643,36 +687,14 @@ export async function recoverTailEntries(
         }
       };
       tailEntryRetries.set(failed, { expanded: false, retryLabel, onRetryFullMessage });
-      if (!current() || !replace(row, [failed])) {
-        return;
-      }
+      replace(row, failed);
       continue;
-    } finally {
-      if (!selected) {
-        pendingTailEntries.delete(signal);
-      }
-    }
-    const nextLeaf = page.sessionInfo?.activeLeafEntryId;
-    if (
-      !current() ||
-      (nextLeaf !== undefined && leaf !== undefined && nextLeaf !== leaf) ||
-      !page.messages?.length ||
-      page.windowReset ||
-      historySessionId(page) !== sessionId ||
-      !page.messages.every((part) => savedEntry(part)?.key === entry.key) ||
-      !ownsLeaf()
-    ) {
-      return;
-    }
-    const present = savedEntryParts(state.chatMessages, entry.key);
-    if (present.length !== displayed.length || present.some((part, i) => part !== displayed[i])) {
-      return;
     }
     publishChatSessionProjectionMessages(
       state,
-      replaceSavedParts(state.chatMessages, displayed, page.messages),
+      replaceSavedParts(state.chatMessages, displayed, messages),
     );
-    page.messages.forEach((part) => prunePersistedAssistantStreamSegments(state, part));
+    messages.forEach((part) => prunePersistedAssistantStreamSegments(state, part));
     commit();
   }
   tailQueues.delete(current);

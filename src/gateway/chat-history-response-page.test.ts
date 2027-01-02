@@ -43,6 +43,8 @@ const answerReference = { __openclaw: { id: "row-1", reason: "oversized", trunca
 const deliveryMirror = { provider: "openclaw", model: "delivery-mirror" };
 const idempotencyKey = "restart-sentinel-notice:example:1";
 const skillNoticeKey = "skill-workshop-notice:example";
+const proposalKey = "skill-workshop-proposal:example";
+const fallback = { kind: "model-fallback", runId: "example", fromModel: "a", toModel: "b" };
 const automationResult = { provider: "openclaw", model: "automation-result" };
 const failureKey = "cron-failure-alert:example:1";
 const completionKey = "cron-current-completion:example:1";
@@ -84,6 +86,27 @@ it.each([
     "projected Skill Workshop notice",
     9216,
     { ...deliveryMirror, __openclaw: { ...entry(3), idempotencyKey: skillNoticeKey } },
+  ],
+  ["Skill Workshop proposal", 32, { ...deliveryMirror, idempotencyKey: proposalKey }],
+  [
+    "projected Skill Workshop proposal",
+    9216,
+    { ...deliveryMirror, __openclaw: { ...entry(3), idempotencyKey: proposalKey } },
+  ],
+  ["model fallback", 32, { ...deliveryMirror, openclawDeliveryMirror: fallback }],
+  [
+    "model restoration",
+    9216,
+    { ...deliveryMirror, openclawDeliveryMirror: { ...fallback, phase: "restored" } },
+  ],
+  [
+    "model fallback retry",
+    32,
+    {
+      ...deliveryMirror,
+      idempotencyKey: "model-fallback:example",
+      openclawDeliveryMirror: { kind: "model-fallback", runId: "example", phase: "retry" },
+    },
   ],
   ["automation failure alert", 32, { ...automationResult, idempotencyKey: failureKey }],
   [

@@ -84,7 +84,11 @@ type ChatHistoryLoadState =
   | {
       phase: "committed";
       recoveryScope?: GatewayBrowserClient["recoveryScope"];
-      resumeTail?: { current: () => boolean; selected?: Array<() => void> };
+      resumeTail?: {
+        leaf: ChatState["chatDisplayedLeafEntryId"];
+        current: () => boolean;
+        selected?: Array<() => void>;
+      };
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;
@@ -298,8 +302,8 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   const version = ++requests.historyVersion;
   const selected = load.phase === "failed" && load.resumeEntries;
   if (resume && read && accepted && (load === accepted || selected)) {
-    const leaf = state.chatDisplayedLeafEntryId;
     accepted.resumeTail = {
+      leaf: state.chatDisplayedLeafEntryId,
       selected: selected && !pendingTailEntries.has(read.signal) ? [] : undefined,
       current: () =>
         requests.historyVersion === version &&
@@ -307,7 +311,6 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
         requests.acceptedHistory === accepted &&
         state.connected &&
         matchesChatSendTarget(state, accepted) &&
-        state.chatDisplayedLeafEntryId === leaf &&
         !accepted.client.offlineRecoveryRetired &&
         accepted.recoveryScope === accepted.client.recoveryScope,
     };

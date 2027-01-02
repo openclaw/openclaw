@@ -408,13 +408,32 @@ test("bounds only the opted-in browser subscription and pages back complete rows
       expect(ui.request.mock.calls.at(-1)?.[1]).toMatchObject({ messageId: order.at(-1) });
     }
     if (promptLast) {
-      const other = makeChatHost({ sessionKey: key, requestHandlers: {} });
-      other.request.mockImplementation(read);
-      const messages = [...clipped.messages, segment];
-      await hydrate({ ...clipped, messages, windowReset: true }, other);
-      const full = [...ordinary.messages.slice(-3), segment];
-      await vi.waitFor(() => expect(other.chatMessages.slice(-4)).toEqual(full));
-      expect(other.request.mock.calls[0]?.[1]).toMatchObject({ messageId: order[0] });
+      const reply = { role: "assistant", content: [text("Newer reply")] };
+      const mirror = { ...reply, provider: "openclaw", model: "delivery-mirror" };
+      const proposal = { ...mirror, idempotencyKey: "skill-workshop-proposal:review" };
+      const fallback = {
+        ...mirror,
+        openclawDeliveryMirror: {
+          kind: "model-fallback",
+          runId: "switch",
+          fromModel: "a",
+          toModel: "b",
+        },
+      };
+      for (const [last, first] of [
+        [segment, order[0]],
+        [proposal, order[0]],
+        [fallback, order[0]],
+        [reply, order[1]],
+      ] as const) {
+        const other = makeChatHost({ sessionKey: key, requestHandlers: {} });
+        other.request.mockImplementation(read);
+        const messages = [...clipped.messages, last];
+        await hydrate({ ...clipped, messages, windowReset: true }, other);
+        const full = [...ordinary.messages.slice(-3), last];
+        await vi.waitFor(() => expect(other.chatMessages.slice(-4)).toEqual(full));
+        expect(other.request.mock.calls[0]?.[1]).toMatchObject({ messageId: first });
+      }
     }
     ui.request.mockImplementationOnce(read);
     ui.request.mockRejectedValueOnce(new GatewayRequestError(error));

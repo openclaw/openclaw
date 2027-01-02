@@ -1287,7 +1287,6 @@
   "src/media/persisted-media-facts.ts",
   "src/plugin-sdk/message-tool-delivery-hints.ts",
   "src/sessions/classify-session-kind.ts",
-  "src/sessions/user-turn-media.ts",
   "src/shared/automation-creation.ts",
   "src/shared/automation-saved-definition.ts",
   "src/shared/bash-command-input.ts",

@@ -9,6 +9,7 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import { readModelFallbackNotice } from "./model-fallback-notice.js";
 import { readPluginNoticeData } from "./plugin-notice.js";
 import {
   AUTOMATION_RESULT_MODEL,
@@ -145,11 +146,15 @@ export function resolveSavedAssistantNotice(message: unknown) {
     if (key?.startsWith("restart-sentinel-notice:")) {
       return "restart";
     }
-    return readPluginNoticeData(row, "cron", "system-notice")
-      ? "automation"
-      : key?.startsWith("skill-workshop-notice:") && key.length > "skill-workshop-notice:".length
-        ? "skill"
-        : undefined;
+    if (readPluginNoticeData(row, "cron", "system-notice")) {
+      return "automation";
+    }
+    if (key && /^skill-workshop-notice:./su.test(key)) {
+      return "skill";
+    }
+    return key && /^(?:skill-workshop-proposal|model-fallback):./su.test(key)
+      ? "guidance"
+      : undefined;
   }
   if (row.model !== AUTOMATION_RESULT_MODEL || !key) {
     return undefined;
@@ -178,6 +183,7 @@ export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | u
     row?.stopReason === "error" ||
     row?.stopReason === "toolUse" ||
     isProviderVoiceTranscript(row) ||
+    readModelFallbackNotice(row) ||
     resolveSavedAssistantNotice(row) ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
