@@ -48,7 +48,7 @@ Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels
       botToken: "xoxb-...",
       appToken: "xapp-...",
       dmPolicy: "pairing",
-      allowFrom: ["U123", "U456", "*"],
+      allowFrom: ["U123", "U456"],
       dm: { enabled: true, groupEnabled: false, groupChannels: ["G123"] },
       channels: {
         C123: { enabled: true, requireMention: true },
@@ -98,7 +98,7 @@ Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels
       execApprovals: {
         enabled: "auto", // true | false | "auto"
         approvers: ["U123"],
-        agentFilter: ["default"],
+        agentFilter: ["main"],
         sessionFilter: ["slack:"],
         target: "dm", // dm | channel | both
       },
