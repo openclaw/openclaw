@@ -260,7 +260,10 @@ function yieldOptionalMaintenance({ claim, entries }: SessionControllerMailbox):
     input.sourceAdapter?.optionalMaintenance === true;
   if (
     claim?.inputs.every(isOptional) &&
-    entries.some((input) => input.phase === "waiting" && !isOptional(input))
+    entries.some(
+      (input) =>
+        input.phase === "waiting" && !isOptional(input) && holdsSessionControllerTurnOrder(input),
+    )
   ) {
     claim.abortController.abort(createAbortError("Session maintenance yielded to the next turn"));
   }
