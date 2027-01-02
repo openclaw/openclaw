@@ -392,11 +392,14 @@ suite.define(() => {
           label: name,
         })),
       });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
-      const composer = page.locator(
-        ".chat-pane-cache__pane--visible .agent-chat__composer-combobox textarea",
-      );
-      await composer.waitFor();
+      const sessionA = { agentId: "main", sessionKey: "agent:main:main" };
+      const sessionB = { agentId: "main", sessionKey: "agent:main:draft-b" };
+      const composer = ({ sessionKey }: typeof sessionA) =>
+        page.locator(
+          `.chat-pane-cache__pane--visible [data-chat-session-key="${sessionKey}"] .agent-chat__composer-combobox textarea:visible`,
+        );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionA.sessionKey));
+      await composer(sessionA).waitFor();
       expect((await messages(page))[0]?.capabilities).toEqual([
         "navigate",
         "presentation",
@@ -405,30 +408,24 @@ suite.define(() => {
       ]);
       const latestFacts = async () =>
         (await messages(page)).findLast((message) => message.type === "session-facts");
-      const sessionB = { agentId: "main", sessionKey: "agent:main:draft-b" };
       await command(page, "navigate", sessionB, "draft-b");
       const privateDraft = "Only the web composer may read this unsent draft.";
-      await composer.fill(privateDraft);
+      await composer(sessionB).fill(privateDraft);
       await expect.poll(latestFacts).toMatchObject({
         sessions: expect.arrayContaining([
           { ...sessionB, hasComposerDraft: true, outboxAttentionCount: 0 },
         ]),
       });
-      await command(
-        page,
-        "navigate",
-        { agentId: "main", sessionKey: "agent:main:main" },
-        "show-a-with-b-draft",
-      );
-      expect(await composer.inputValue()).toBe("");
+      await command(page, "navigate", sessionA, "show-a-with-b-draft");
+      expect(await composer(sessionA).inputValue()).toBe("");
       expect(await latestFacts()).toMatchObject({
         sessions: expect.arrayContaining([
           { ...sessionB, hasComposerDraft: true, outboxAttentionCount: 0 },
         ]),
       });
       await command(page, "navigate", sessionB, "clear-draft-b");
-      expect(await composer.inputValue()).toBe(privateDraft);
-      await composer.fill("");
+      expect(await composer(sessionB).inputValue()).toBe(privateDraft);
+      await composer(sessionB).fill("");
       await expect
         .poll(async () => {
           const snapshot = await latestFacts();

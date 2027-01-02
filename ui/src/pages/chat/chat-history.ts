@@ -179,11 +179,15 @@ export async function loadChatHistory(
     if (!opts.supersedeInFlight && !opts.fresh && inFlight.key === requestKey) {
       return inFlight.promise;
     }
-    if (opts.supersedeInFlight !== "append" || requests.acceptedHistory) {
+    const receipt = inFlight.snapshot?.receipt;
+    if (
+      (opts.supersedeInFlight || !receipt) &&
+      (opts.supersedeInFlight !== "append" || requests.acceptedHistory)
+    ) {
       requests.historyVersion++;
     }
     const refresh = {
-      snapshot: full ?? inFlight.snapshot,
+      snapshot: full ?? (receipt ? undefined : inFlight.snapshot),
       completedRun: opts.completedRun,
       startup: startup || inFlight.startup,
       reconcileBeforeSend: !requests.sendTarget,

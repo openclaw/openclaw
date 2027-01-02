@@ -1324,6 +1324,7 @@ const receipts = [
   "found",
   "missing",
   "row 51",
+  "row 51 refresh",
   "missing receipt before any session change",
   "quiet found",
   "quiet missing",
@@ -1518,10 +1519,48 @@ it.each(deliveries)("checks only the original Interrupt delivery: %s", async (mo
   const { host: restored, reads } = await live(sessionKey, { activeLeafEntryId: leaf });
   await resumeStoredChatOutboxes(restored);
   expect(restored).toMatchObject({ chatDisplayedLeafEntryId: leaf, chatQueue: [kept] });
-  if (mode === "row 51") {
+  if (mode.startsWith("row 51")) {
     const items = Array.from({ length: 50 }, (_, i) => ({ ...remote, id: `i${i}`, runId: `${i}` }));
     applyChatPendingInputs(restored, { items, total: 50, queuedCount: 50 });
-    expect(readChatInputRunIds(restored)).toEqual(items.map((item) => item.runId).toSorted());
+    const batch = items.map((item) => item.runId).toSorted();
+    expect(readChatInputRunIds(restored)).toEqual(batch);
+    if (mode === "row 51 refresh") {
+      const lookup = Promise.withResolvers<unknown>();
+      const receiptPage = {
+        ...currentBranch,
+        pendingInputs: { items: [], total: 50, nextBefore: 21 },
+      };
+      restored.request.mockReturnValueOnce(lookup.promise).mockImplementation(
+        makeRequestMock({
+          "chat.history": ({ inputRunIds }: { inputRunIds: string[] }) => ({
+            ...receiptPage,
+            inputReceipts: inputRunIds.map((key) =>
+              key === "0"
+                ? { ...receipt, runId: key }
+                : { runId: key, state: "pending", queued: true },
+            ),
+          }),
+        }),
+      );
+      const start = reads().length;
+      const retry = retryQueuedChatMessage(restored, id, { source: "user" });
+      await vi.dynamicImportSettled();
+      expect(
+        reads()
+          .slice(start)
+          .map(([, params]) => params),
+      ).toMatchObject([{ inputRunIds: [sendRunId] }]);
+      const refresh = loadChatHistory(restored, { deferBranches: true });
+      lookup.resolve({ ...receiptPage, inputReceipts: [receipt], deltaCursor: "after-retry" });
+      await Promise.all([retry, refresh]);
+      expect(reads()).toHaveLength(start + 2);
+      expect(reads().at(-1)?.[1]).toMatchObject({ inputRunIds: batch, cursor: "after-retry" });
+      expect(restored.chatPendingInputs?.queuedInputs.map((item) => item.runId)).toEqual(
+        items.slice(1).map((item) => item.runId),
+      );
+      expect(restored.chatQueue).toEqual([]);
+      return expect(requestCalls(restored.request, "chat.send")).toEqual([]);
+    }
   }
   restored.request.mockResolvedValue(history);
   const before = reads().length;
