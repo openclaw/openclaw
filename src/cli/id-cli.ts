@@ -1,8 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { password } from "@clack/prompts";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import {
+  isEd25519PublicKey,
+  isIrohEndpointKey,
   signRebind,
   type Ed25519PublicKey,
   type IrohEndpointKey,
@@ -81,19 +84,104 @@ type PeopleLink = {
   };
 };
 
+const INVALID_STATUS_REPLY =
+  "Gateway openclawId.status reply did not include a valid status and link. Try again, or contact the Gateway administrator if the problem persists.";
+const INVALID_PEOPLE_REPLY =
+  "Gateway openclawId.people reply did not include a valid link. Try again, or contact the Gateway administrator if the problem persists.";
+
+const isOptionalString = (value: unknown) => value === undefined || typeof value === "string";
+
+const isBindingKeys = (value: unknown): boolean =>
+  isRecord(value) &&
+  typeof value.bindingSeq === "number" &&
+  typeof value.publishedBindingSeq === "number" &&
+  isIrohEndpointKey(value.kSrv) &&
+  isEd25519PublicKey(value.kGw);
+
+function isPeopleLink(value: unknown): value is PeopleLink {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (value.binding !== undefined && !isBindingKeys(value.binding)) {
+    return false;
+  }
+  return (
+    value.publication === undefined ||
+    (isRecord(value.publication) &&
+      isOptionalString(value.publication.state) &&
+      isOptionalString(value.publication.code) &&
+      (value.publication.superseded === undefined || isBindingKeys(value.publication.superseded)))
+  );
+}
+
+const isTunnelStatus = (value: unknown): boolean =>
+  isRecord(value) &&
+  (value.relayOnline === undefined || typeof value.relayOnline === "boolean") &&
+  (value.relayError === undefined ||
+    value.relayError === null ||
+    typeof value.relayError === "string");
+
+const isKeysStatus = (value: unknown): value is KeysStatus => {
+  if (!isRecord(value) || !isRecord(value.status) || typeof value.status.state !== "string") {
+    return false;
+  }
+  const { status, link, protocol, upgrade } = value;
+  if (
+    !isOptionalString(status.key) ||
+    !isOptionalString(status.reason) ||
+    (status.missing !== undefined && !isStringArray(status.missing)) ||
+    (status.tunnel !== undefined && !isTunnelStatus(status.tunnel))
+  ) {
+    return false;
+  }
+  if (
+    !isRecord(link) ||
+    typeof link.linked !== "boolean" ||
+    !isOptionalString(link.hostname) ||
+    (link.pendingUnlinks !== undefined &&
+      (!Array.isArray(link.pendingUnlinks) ||
+        link.pendingUnlinks.some(
+          (entry) =>
+            !isRecord(entry) ||
+            typeof entry.hostname !== "string" ||
+            !isOptionalString(entry.refused),
+        )))
+  ) {
+    return false;
+  }
+  if (
+    protocol !== undefined &&
+    (!isRecord(protocol) ||
+      (protocol.active !== null && typeof protocol.active !== "string") ||
+      typeof protocol.offered !== "string")
+  ) {
+    return false;
+  }
+  return (
+    (upgrade === undefined ||
+      upgrade === null ||
+      (isRecord(upgrade) &&
+        typeof upgrade.state === "string" &&
+        typeof upgrade.hostname === "string" &&
+        isOptionalString(upgrade.reason))) &&
+    isOptionalString(value.setupProblem)
+  );
+};
+
 async function readPeopleLink(
   opts: IdCliOpts,
   signal?: AbortSignal,
 ): Promise<PeopleLink | undefined> {
-  const raw = await callGatewayFromCli(
+  const raw: unknown = await callGatewayFromCli(
     "openclawId.people",
     opts,
     {},
     { scopes: ["operator.admin"], signal },
   );
-  // SAFETY: openclawId.people answers { link } with the owner link view (owner-link-view.ts).
-  const result = raw as { link?: PeopleLink };
-  return result.link;
+  if (!isRecord(raw) || !isPeopleLink(raw.link)) {
+    throwExpectedCliError(INVALID_PEOPLE_REPLY);
+  }
+  return raw.link;
 }
 
 export function describeKeysState(status: KeysStatus["status"]): string {
@@ -196,14 +284,16 @@ function describeSetupState({ status, link, protocol }: KeysStatus): string | un
 }
 
 async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
-  const raw = await callGatewayFromCli(
+  const raw: unknown = await callGatewayFromCli(
     "openclawId.status",
     opts,
     {},
     { scopes: ["operator.read"], signal },
   );
-  // SAFETY: openclawId.status answers the status shape KeysStatus reads a subset of.
-  const status = raw as KeysStatus;
+  if (!isKeysStatus(raw)) {
+    throwExpectedCliError(INVALID_STATUS_REPLY);
+  }
+  const status = raw;
   const link = status.link?.linked ? await readPeopleLink(opts, signal) : undefined;
   const lines = [
     status.setupProblem

@@ -150,6 +150,8 @@ describe("registered id commands", () => {
           hostname: "studio.example.test",
           ...(state === "failed" ? { reason: "Different successor" } : {}),
         },
+        status: { state: "off" },
+        link: { linked: false },
       });
       await run("status", false);
       expect(output).toContain("Protocol: v1 active, v2 offered");
@@ -298,6 +300,116 @@ describe("registered id commands", () => {
         Reflect.deleteProperty(process.stdin, "isTTY");
       }
     }
+  });
+
+  it.each([
+    ["null reply", null],
+    ["undefined reply", undefined],
+    ["empty object", {}],
+    ["array reply", []],
+    ["missing status", { link: { linked: false } }],
+    ["missing link", { status: { state: "on" } }],
+    ["missing status state", { status: {}, link: { linked: false } }],
+    ["non-boolean linked", { status: { state: "on" }, link: { linked: "yes" } }],
+    [
+      "non-array missing",
+      { status: { state: "on", missing: "relayUrl" }, link: { linked: false } },
+    ],
+    [
+      "non-boolean relayOnline",
+      { status: { state: "on", tunnel: { relayOnline: "no" } }, link: { linked: false } },
+    ],
+    [
+      "pending unlink without hostname",
+      { status: { state: "on" }, link: { linked: false, pendingUnlinks: [{ refused: "x" }] } },
+    ],
+    [
+      "protocol without offered",
+      { status: { state: "on" }, link: { linked: false }, protocol: { active: "v1" } },
+    ],
+    [
+      "upgrade without hostname",
+      { status: { state: "on" }, link: { linked: false }, upgrade: { state: "available" } },
+    ],
+    [
+      "non-string setupProblem",
+      { status: { state: "on" }, link: { linked: false }, setupProblem: 42 },
+    ],
+  ])("rejects a malformed openclawId.status reply: %s", async (_name, reply) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce(reply);
+    await expect(run("status", false)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "Gateway openclawId.status reply did not include a valid status and link. Try again, or contact the Gateway administrator if the problem persists.",
+    });
+    expect(output).toBe("");
+  });
+
+  it.each([
+    ["null reply", null],
+    ["empty object", {}],
+    ["array reply", []],
+    ["non-object link", { link: "stale" }],
+    ["null link", { link: null }],
+    [
+      "binding with malformed key",
+      {
+        link: {
+          binding: { bindingSeq: 1, publishedBindingSeq: 1, kSrv: "iroh:bad", kGw: "ed25519:bad" },
+        },
+      },
+    ],
+    [
+      "binding with non-numeric sequence",
+      {
+        link: {
+          binding: {
+            bindingSeq: "1",
+            publishedBindingSeq: 1,
+            kSrv: preparation.k_srv,
+            kGw: preparation.k_gw,
+          },
+        },
+      },
+    ],
+    [
+      "superseded without keys",
+      { link: { publication: { code: "binding_superseded", superseded: { bindingSeq: 1 } } } },
+    ],
+  ])("rejects a malformed openclawId.people reply: %s", async (_name, reply) => {
+    vi.mocked(callGatewayFromCli)
+      .mockResolvedValueOnce({ status: { state: "on" }, link: { linked: true } })
+      .mockResolvedValueOnce(reply);
+    await expect(run("status", false)).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "Gateway openclawId.people reply did not include a valid link. Try again, or contact the Gateway administrator if the problem persists.",
+    });
+    expect(output).toBe("");
+  });
+
+  it("keeps valid openclawId.status and openclawId.people replies working", async () => {
+    vi.mocked(callGatewayFromCli)
+      .mockResolvedValueOnce({
+        status: { state: "on" },
+        link: { linked: true, hostname: "studio.example.test" },
+      })
+      .mockResolvedValueOnce({
+        link: {
+          binding: {
+            bindingSeq: 1,
+            publishedBindingSeq: 1,
+            kSrv: preparation.k_srv,
+            kGw: preparation.k_gw,
+          },
+          publication: { state: "published" },
+        },
+      });
+    await run("status");
+    expect(JSON.parse(output)).toMatchObject({
+      status: { state: "on" },
+      people: { binding: { bindingSeq: 1 }, publication: { state: "published" } },
+    });
   });
 
   it("treats a full command rerun as a new signed rotation, not a commit replay", async () => {
