@@ -3,19 +3,7 @@ import {
   createWebSearchProviderContractFields,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
-import { PARALLEL_FREE_SESSION_ID_MAX_LENGTH } from "./parallel-free-web-search-provider.shared.js";
 import { ParallelSearchSchema } from "./parallel-web-search-provider.js";
-
-const ParallelFreeSearchSchema = {
-  ...ParallelSearchSchema,
-  properties: {
-    ...ParallelSearchSchema.properties,
-    session_id: {
-      ...ParallelSearchSchema.properties.session_id,
-      maxLength: PARALLEL_FREE_SESSION_ID_MAX_LENGTH,
-    },
-  },
-} satisfies Record<string, unknown>;
 
 const loadParallelFreeWebSearchRuntime = createLazyRuntimeModule(
   () => import("./parallel-free-web-search-provider.runtime.js"),
@@ -42,7 +30,7 @@ export function createParallelFreeWebSearchProvider(): WebSearchProviderPlugin {
     createTool: (ctx) => ({
       description:
         "Search the web using Parallel's free Search MCP (no API key). Returns ranked, LLM-optimized dense excerpts from web sources. Pass an `objective` describing the underlying question along with 2-3 short keyword `search_queries` (Parallel's recommended pairing). For multi-step research, thread the prior result's `sessionId` back in as `session_id` to keep Parallel's context grouped.",
-      parameters: ParallelFreeSearchSchema,
+      parameters: ParallelSearchSchema,
       execute: async (args, context) => {
         const { executeParallelFreeWebSearchProviderTool } =
           await loadParallelFreeWebSearchRuntime();

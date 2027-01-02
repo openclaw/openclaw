@@ -13,7 +13,7 @@ providers. Both return ranked text excerpts:
 
 | Provider               | id              | Auth                                                                                       |
 | ---------------------- | --------------- | ------------------------------------------------------------------------------------------ |
-| Parallel Search (Free) | `parallel-free` | None -- Parallel's free [Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp) |
+| Parallel Search (Free) | `parallel-free` | None. Use the [Parallel MCP server](https://docs.parallel.ai/integrations/mcp/quickstart). |
 | Parallel Search        | `parallel`      | `PARALLEL_API_KEY` -- paid Search API, higher rate limits and objective tuning             |
 
 Paid Parallel can be auto-detected from its API key. To use the free provider, set
@@ -88,7 +88,7 @@ environment. For a gateway install, put it in `~/.openclaw/.env`.
 
 Set `plugins.entries.parallel.config.webSearch.baseUrl` to route paid requests through a
 proxy or another compatible endpoint. OpenClaw adds `/v1/search` unless the path already
-ends there. `parallel-free` always uses `https://search.parallel.ai/mcp`.
+ends there. `parallel-free` always uses `https://mcp.parallel.ai/mcp`.
 
 ## Tool parameters
 
@@ -109,8 +109,8 @@ Results to return (1-40). Defaults to `tools.web.search.maxResults`, or 5 if uns
 </ParamField>
 
 <ParamField path="session_id" type="string">
-Session id from a previous result's `sessionId`. Pass it on follow-up searches in the same
-task to improve results. Max 1000 chars on `parallel`, 100 on `parallel-free`.
+Leave this out on the first search. For follow-ups in the same task, pass the server's
+`sessionId` from the previous result. Both providers omit IDs over 1000 characters.
 </ParamField>
 
 <ParamField path="client_model" type="string">

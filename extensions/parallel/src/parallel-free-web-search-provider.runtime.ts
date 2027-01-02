@@ -16,7 +16,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { executeParallelSearchRequest } from "./parallel-search-normalize.js";
 
-const PARALLEL_MCP_SEARCH_URL = "https://search.parallel.ai/mcp";
+const PARALLEL_MCP_SEARCH_URL = "https://mcp.parallel.ai/mcp";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const PARALLEL_MCP_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 
@@ -158,15 +158,12 @@ export async function executeParallelFreeWebSearchProviderTool(
           },
         );
 
-      const sessionId = request.sessionId?.trim() || randomUUID();
-      const searchArgs: Record<string, unknown> = {
+      const searchArgs = {
         objective: request.objective ?? request.searchQueries.join(" "),
         search_queries: request.searchQueries,
-        session_id: sessionId,
+        ...(request.sessionId ? { session_id: request.sessionId } : {}),
+        ...(request.clientModel ? { client_model: request.clientModel } : {}),
       };
-      if (request.clientModel) {
-        searchArgs.model_name = request.clientModel;
-      }
 
       const initId = randomUUID();
       const init = await postMcp({
@@ -210,7 +207,7 @@ export async function executeParallelFreeWebSearchProviderTool(
 
       return {
         search_id: typeof payload.search_id === "string" ? payload.search_id : undefined,
-        session_id: sessionId,
+        session_id: payload.session_id,
         results,
         warnings: payload.warnings,
         usage: payload.usage,

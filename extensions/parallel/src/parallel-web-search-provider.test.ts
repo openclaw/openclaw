@@ -429,20 +429,28 @@ describe("parallel-free MCP transport", () => {
   });
   it("runs the handshake and skips invalid text blocks before mapping the public result", async () => {
     vi.stubEnv("PARALLEL_API_KEY", "par-should-be-ignored"); // pragma: allowlist secret
-    const callerSessionId = `sess-${"a".repeat(40)}`;
+    const callerSessionId = "a".repeat(1000);
     pushMcpHandshake(
       {
         search_id: "search_abc",
+        session_id: "search-session-next",
         results: [EXAMPLE_RESULT, { url: "https://second.com", title: "Second", excerpts: ["yo"] }],
       },
       "server-session-1",
       "2025-03-26",
     );
-    const response = await freeTool({ timeoutSeconds: 7 }).execute({
+    const tool = freeTool({
+      timeoutSeconds: 7,
+      parallel: { apiKey: "fixture-paid-key", baseUrl: "https://paid.example" },
+    });
+    expect(tool.parameters).toMatchObject({
+      properties: { session_id: { maxLength: 1000 } },
+    });
+    const response = await tool.execute({
       objective: "find examples",
       search_queries: ["example query"],
       count: 1,
-      client_model: "claude-opus-4-8",
+      client_model: "fixture-model-v1",
       session_id: callerSessionId,
     });
     expect(endpointMockState.calls.map((call) => readBody(call).method)).toEqual([
@@ -459,8 +467,6 @@ describe("parallel-free MCP transport", () => {
         "MCP-Protocol-Version": "2025-03-26",
       });
     }
-    expect(headerOf(endpointCall(0), "Authorization")).toBeUndefined();
-    expect(endpointCall(0).url).toBe("https://search.parallel.ai/mcp");
     expect(endpointCall(1).init.body).toBe(
       '{"jsonrpc":"2.0","method":"notifications/initialized"}',
     );
@@ -474,18 +480,22 @@ describe("parallel-free MCP transport", () => {
           objective: "find examples",
           search_queries: ["example query"],
           session_id: callerSessionId,
-          model_name: "claude-opus-4-8",
+          client_model: "fixture-model-v1",
         },
       },
     });
     for (const call of endpointMockState.calls) {
+      expect(call.url).toBe("https://mcp.parallel.ai/mcp");
+      const headers = new Headers(call.init.headers);
+      expect(headers.has("authorization")).toBe(false);
+      expect(headers.has("x-api-key")).toBe(false);
       expect(headerOf(call, "User-Agent")).toMatch(/^openclaw-parallel\//);
       expect(call.timeoutSeconds).toBe(7);
     }
     expect(response).toMatchObject({
       provider: "parallel-free",
       searchId: "search_abc",
-      sessionId: callerSessionId,
+      sessionId: "search-session-next",
       results: [
         {
           url: "https://example.com",
@@ -497,29 +507,33 @@ describe("parallel-free MCP transport", () => {
     expect(response.results).toHaveLength(1);
     vi.unstubAllEnvs();
   });
-  it("supplies objective, search session and protocol defaults for a stateless server", async () => {
-    pushMcpHandshake({ results: [] }, null, null);
-    const response = await freeTool().execute({ search_queries: ["alpha", "beta"] });
-    expect(callArguments().objective).toBe("alpha beta");
-    expect(response.sessionId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(callArguments().session_id).toBe(response.sessionId);
+  it("starts a search session on the server without sharing it through the cache", async () => {
+    pushMcpHandshake({ session_id: "new-search-session", results: [] }, null, null);
+    const tool = freeTool();
+    const args = { search_queries: ["alpha", "beta"] };
+    const response = await tool.execute(args);
+    expect(callArguments()).toEqual({ objective: "alpha beta", search_queries: ["alpha", "beta"] });
+    expect(response.sessionId).toBe("new-search-session");
     for (const call of endpointMockState.calls.slice(1)) {
       expect(headerOf(call, "Mcp-Session-Id")).toBeUndefined();
     }
     expect(headerOf(endpointCall(1), "MCP-Protocol-Version")).toBe("2025-06-18");
+    const cached = await tool.execute(args);
+    expect(cached.cached).toBe(true);
+    expect(cached).not.toHaveProperty("sessionId");
   });
-  it("preserves HTTP status when tools/call fails", async () => {
+  it.each([401, 429])("preserves HTTP %i when tools/call fails", async (status) => {
     endpointMockState.responses.push(
       Response.json({ jsonrpc: "2.0", id: "i", result: { protocolVersion: "2025-06-18" } }),
       new Response(null, { status: 202 }),
-      new Response("call rejected", { status: 401 }),
+      new Response("call rejected", { status }),
     );
     await expect(
-      freeTool().execute({ search_queries: ["parallel tools call rejected"] }),
+      freeTool().execute({ search_queries: [`parallel tools call rejected ${status}`] }),
     ).rejects.toMatchObject({
-      status: 401,
-      statusCode: 401,
-      message: expect.stringContaining("tools/call failed (401): call rejected"),
+      status,
+      statusCode: status,
+      message: expect.stringContaining(`tools/call failed (${status}): call rejected`),
     });
   });
 });
