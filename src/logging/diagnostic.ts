@@ -540,8 +540,9 @@ export function startGatewayDiagnosticHeartbeat(
     reconcileObservations();
   };
   reconcileObservations();
+  const isActive = () => !scheduler.signal.aborted && heartbeatJob === job;
   const { sampleMemory, checkPressure } = createDiagnosticMemorySampler(
-    () => !scheduler.signal.aborted && heartbeatJob === job && observing,
+    () => isActive() && observing,
   );
   const tick = () => {
     if (scheduler.signal.aborted || heartbeatJob !== job) {
@@ -813,11 +814,7 @@ export function startGatewayDiagnosticHeartbeat(
     id: "diagnostic-memory-pressure",
     atMs: scheduler.now() + MEMORY_PRESSURE_INTERVAL_MS,
     everyMs: MEMORY_PRESSURE_INTERVAL_MS,
-    run: () => {
-      if (!scheduler.signal.aborted && heartbeatJob === job) {
-        checkPressure();
-      }
-    },
+    run: () => (isActive() ? checkPressure(isActive) : undefined),
   });
   const stopOwnedHeartbeat = () => {
     if (heartbeatJob === job) {

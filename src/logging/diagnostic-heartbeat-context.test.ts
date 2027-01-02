@@ -136,7 +136,9 @@ it("keeps recovery and pressure checks running while a Linux footprint read is p
   const operation = beginRecoverySession("pending-footprint");
   const footprint = createDeferred<string>();
   const sampled = createDeferred();
-  const readFile = vi.spyOn(fs, "readFile").mockReturnValue(footprint.promise);
+  const readFile = vi
+    .spyOn(fs, "readFile")
+    .mockImplementation(async (file) => (file === "/proc/self/status" ? footprint.promise : ""));
   const memory = process.memoryUsage();
   vi.spyOn(process, "memoryUsage").mockReturnValue({ ...memory, rss: Number.MAX_SAFE_INTEGER });
   const critical = vi.fn();
@@ -153,18 +155,18 @@ it("keeps recovery and pressure checks running while a Linux footprint read is p
     {},
     { ...heartbeatOptions, recoverStuckSession: recover },
   );
-  const first = tick();
-  const second = tick();
   try {
+    await tick();
+    await tick();
     expect(recover).toHaveBeenCalledOnce();
     expect(recover).toHaveBeenCalledWith(
       expect.objectContaining({ operation, allowActiveAbort: true }),
     );
     expect(critical).toHaveBeenCalledTimes(4);
-    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile.mock.calls.filter(([file]) => file === "/proc/self/status")).toHaveLength(1);
   } finally {
     footprint.resolve("RssAnon:\t1234 kB\nVmSwap:\t0 kB\n");
-    await Promise.all([first, second, sampled.promise]);
+    await sampled.promise;
     stop();
     pressure.unsubscribe(critical);
   }

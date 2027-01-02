@@ -12,7 +12,11 @@ import {
 import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapshot.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
-import { readProcessMemory, type ProcessMemory } from "../infra/host-memory.js";
+import {
+  readProcessMemory,
+  readProcessMemoryAsync,
+  type ProcessMemory,
+} from "../infra/host-memory.js";
 import { sampleMainThreadSqliteCachedStatements } from "../infra/kysely-sync-cache-state.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
@@ -110,7 +114,15 @@ export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
   };
   return {
     sampleMemory,
-    checkPressure: () => emitDiagnosticMemorySample(undefined, false, readProcessMemory),
+    checkPressure: async (isActive: () => boolean) => {
+      const measured =
+        process.platform === "linux" && !DEFAULT_IS_BUN_RUNTIME
+          ? await readProcessMemoryAsync()
+          : undefined;
+      if (isActive()) {
+        emitDiagnosticMemorySample(undefined, false, measured ? () => measured : undefined);
+      }
+    },
   };
 }
 

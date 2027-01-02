@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path/posix";
@@ -131,8 +132,11 @@ function readProcessCgroupV2View() {
 
 export type ProcessMemory = { limitBytes: number; availableBytes: number | undefined };
 
-function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): ProcessMemory {
-  const leaf = view?.verified ? readLeafCgroupMemory(view) : undefined;
+function readProcessMemoryIn(
+  view: ReturnType<typeof readCgroupV2View>,
+  files?: MemorySnapshot,
+): ProcessMemory {
+  const leaf = view?.verified ? readLeafCgroupMemory(view, files) : undefined;
   const memory =
     leaf && (view?.delegated || leaf.availableBytes !== undefined)
       ? leaf
@@ -144,18 +148,21 @@ function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): Process
     if (directory === view?.leaf) {
       continue;
     }
-    const limit = readCgroupV2Limit(directory, view?.overmounts);
+    const limit = readCgroupV2Limit(directory, view?.overmounts, files);
     if (!Number.isFinite(limit)) {
       continue;
     }
     memory.limitBytes = Math.min(memory.limitBytes || Infinity, limit);
-    const current = readCgroupV2Number(directory, "memory.current", view?.overmounts);
+    const current = readCgroupV2Number(directory, "memory.current", view?.overmounts, files);
     memory.availableBytes =
       current === undefined || memory.availableBytes === undefined
         ? undefined
         : Math.min(
             memory.availableBytes,
-            Math.max(0, limit - cgroupV2WorkingSetBytes(directory, current, view?.overmounts)),
+            Math.max(
+              0,
+              limit - cgroupV2WorkingSetBytes(directory, current, view?.overmounts, files),
+            ),
           );
   }
   return memory;
@@ -163,6 +170,50 @@ function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): Process
 
 export function readProcessMemory(): ProcessMemory {
   return readProcessMemoryIn(readProcessCgroupV2View());
+}
+
+type MemorySnapshot = ReadonlyMap<string, string>;
+
+async function readKernelFile(pathname: string) {
+  try {
+    return await fs.readFile(pathname, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readProcessMemoryAsync(): Promise<ProcessMemory> {
+  if (process.platform !== "linux" || process.versions.bun) {
+    return readProcessMemoryIn(undefined);
+  }
+  const membership = parseCgroupV2Membership((await readKernelFile("/proc/self/cgroup")) ?? "");
+  if (!membership) {
+    return readProcessMemoryIn(undefined);
+  }
+  const view = parseCgroupV2View(membership, await readKernelFile("/proc/self/mountinfo"));
+  if (!view?.verified) {
+    return readProcessMemoryIn(undefined);
+  }
+  const files = new Map<string, string>();
+  const capture = async (pathname: string) => {
+    if (!view.overmounts.has(pathname)) {
+      const data = await readKernelFile(pathname);
+      if (data !== undefined) {
+        files.set(pathname, data);
+      }
+    }
+  };
+  await capture("/proc/self/limits");
+  for (const directory of view.directories) {
+    await Promise.all([capture(`${directory}/memory.high`), capture(`${directory}/memory.max`)]);
+    if (Number.isFinite(readCgroupV2Limit(directory, view.overmounts, files))) {
+      await Promise.all([
+        capture(`${directory}/memory.current`),
+        capture(`${directory}/memory.stat`),
+      ]);
+    }
+  }
+  return readProcessMemoryIn(view, files);
 }
 
 export function readProcessMemoryLimitBytes(): number {
@@ -226,11 +277,16 @@ function readCgroupV2View(
   if (!membership) {
     return undefined;
   }
-  const overmounts = new Set<string>();
-  let mountinfo: string;
+  let mountinfo: string | undefined;
   try {
     mountinfo = readFileSync("/proc/self/mountinfo", "utf8");
-  } catch {
+  } catch {}
+  return parseCgroupV2View(membership, mountinfo);
+}
+
+function parseCgroupV2View(membership: string, mountinfo: string | undefined) {
+  const overmounts = new Set<string>();
+  if (mountinfo === undefined) {
     if (membership.split("/").includes("..")) {
       return undefined;
     }
@@ -312,10 +368,14 @@ function readCgroupV2File(
   directory: string,
   file: string,
   overmounts?: ReadonlySet<string>,
+  files?: MemorySnapshot,
 ): string | undefined {
   const pathname = path.join(directory, file);
   if (overmounts?.has(pathname)) {
     return undefined;
+  }
+  if (files) {
+    return files.get(pathname);
   }
   try {
     return readFileSync(pathname, "utf8");
@@ -328,26 +388,33 @@ function readCgroupV2Number(
   directory: string,
   file: string,
   overmounts?: ReadonlySet<string>,
+  files?: MemorySnapshot,
 ): number | undefined {
-  const value = readCgroupV2File(directory, file, overmounts)?.trim();
+  const value = readCgroupV2File(directory, file, overmounts, files)?.trim();
   return value !== undefined && /^\d+$/u.test(value) ? Number(value) : undefined;
 }
 
-function readCgroupV2Limit(directory: string, overmounts?: ReadonlySet<string>): number {
+function readCgroupV2Limit(
+  directory: string,
+  overmounts?: ReadonlySet<string>,
+  files?: MemorySnapshot,
+): number {
   return Math.min(
-    readCgroupV2Number(directory, "memory.high", overmounts) ?? Infinity,
-    readCgroupV2Number(directory, "memory.max", overmounts) ?? Infinity,
+    readCgroupV2Number(directory, "memory.high", overmounts, files) ?? Infinity,
+    readCgroupV2Number(directory, "memory.max", overmounts, files) ?? Infinity,
   );
 }
 
-function readLibuvMemoryRlimit() {
+function readLibuvMemoryRlimit(files?: MemorySnapshot) {
   const [major = 0, minor = 0, patch = 0] = process.versions.uv.split(".").map(Number);
   let limit = Infinity;
   if (major < 1 || (major === 1 && (minor < 52 || (minor === 52 && patch < 1)))) {
     return limit;
   }
   try {
-    const limits = readFileSync("/proc/self/limits", "utf8");
+    const limits = files
+      ? (files.get("/proc/self/limits") ?? "")
+      : readFileSync("/proc/self/limits", "utf8");
     for (const match of limits.matchAll(/^Max (?:address space|data size)\s+(\d+)\s+/gmu)) {
       const soft = Number(match[1]);
       if (Number.isSafeInteger(soft) && soft > 0) {
@@ -358,10 +425,13 @@ function readLibuvMemoryRlimit() {
   return limit;
 }
 
-function readLeafCgroupMemory(view: NonNullable<ReturnType<typeof readCgroupV2View>>) {
+function readLeafCgroupMemory(
+  view: NonNullable<ReturnType<typeof readCgroupV2View>>,
+  files?: MemorySnapshot,
+) {
   const leaf = view.leaf && view.directories.includes(view.leaf) ? view.leaf : undefined;
-  const high = leaf && readCgroupV2File(leaf, "memory.high", view.overmounts)?.trim();
-  const max = leaf && readCgroupV2File(leaf, "memory.max", view.overmounts)?.trim();
+  const high = leaf && readCgroupV2File(leaf, "memory.high", view.overmounts, files)?.trim();
+  const max = leaf && readCgroupV2File(leaf, "memory.max", view.overmounts, files)?.trim();
   const limits = [high, max].map((value) =>
     value === "max" ? Infinity : value && /^\d+$/u.test(value) ? Number(value) : undefined,
   );
@@ -371,16 +441,19 @@ function readLeafCgroupMemory(view: NonNullable<ReturnType<typeof readCgroupV2Vi
     if (limitBytes > os.totalmem()) {
       availableBytes = os.freemem();
     } else {
-      const current = readCgroupV2Number(leaf, "memory.current", view.overmounts);
+      const current = readCgroupV2Number(leaf, "memory.current", view.overmounts, files);
       if (current !== undefined) {
         availableBytes = Math.max(
           0,
-          limitBytes - cgroupV2WorkingSetBytes(leaf, current, view.overmounts),
+          limitBytes - cgroupV2WorkingSetBytes(leaf, current, view.overmounts, files),
         );
       }
     }
   }
-  return { limitBytes: Math.min(limitBytes || Infinity, readLibuvMemoryRlimit()), availableBytes };
+  return {
+    limitBytes: Math.min(limitBytes || Infinity, readLibuvMemoryRlimit(files)),
+    availableBytes,
+  };
 }
 
 export function readCgroupV2MemoryLimits(files: readonly string[]): Record<string, number> {
@@ -447,8 +520,9 @@ function cgroupV2WorkingSetBytes(
   directory: string,
   current: number,
   overmounts?: ReadonlySet<string>,
+  files?: MemorySnapshot,
 ): number {
-  const stat = readCgroupV2File(directory, "memory.stat", overmounts);
+  const stat = readCgroupV2File(directory, "memory.stat", overmounts, files);
   const inactiveFile = Number(stat?.match(/^inactive_file (\d+)$/mu)?.[1] ?? 0);
   return Math.max(0, current - inactiveFile);
 }
