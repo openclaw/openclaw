@@ -332,6 +332,7 @@ export async function prepareAgentRunDispatch(
         clientRunId: params.runId,
       });
     }
+    activeRunAbort.entry.adapter.answerInChat = !params.delivery.deliver;
     if (params.resolvedSessionKey) {
       const delivery = readSessionSendDeliveryAdmission({
         runId: params.runId,

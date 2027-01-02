@@ -74,9 +74,7 @@ export type SessionIdentity = {
   inputRecorder?: UserTurnTranscriptRecorder;
   resultStillQueued?: boolean;
   independentRuns?: Map<string, IndependentExecution>;
-  operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
-  sourcePolicy?: unknown;
-};
+} & Partial<NonNullable<ReturnType<typeof captureSessionRestartSource>>>;
 
 export function resolveRestartSelectionForWrite(
   session: SessionIdentity,
@@ -247,6 +245,7 @@ export async function selectLiveRestartResumeSessions(
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.sourcePolicy = input.sourcePolicy;
+      selected.route = input.route;
       selected.interruptedOperation = input.interruptedOperation;
       selected.inputRecorder = input.inputRecorder;
       selected.resultStillQueued = input.resultStillQueued;
