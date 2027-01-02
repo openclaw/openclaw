@@ -366,3 +366,62 @@ it("waits for fresh requester custody and restart-resume markers before settling
     });
     expect(complete).toHaveBeenCalledOnce();
   }));
+
+it.each([
+  ["ok", "error"],
+  ["error", "ok"],
+] as const)(
+  "settles a restored wait from the follow-up that resumed it (%s), not a later one (%s)",
+  (resumed, later) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+      const child = {
+        childSessionKey: "agent:main:subagent:restored-wait",
+        childAgentId: "main",
+        childSessionIdentity: { sessionId: "restored-wait", lifecycleRevision: "rev-1" },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: child.childSessionKey },
+        { ...child.childSessionIdentity, updatedAt: NOW },
+      );
+      const entry = restoredRunningRow({ ...child, runId: "waiting", generation: 1 });
+      markSubagentRunPausedAfterYield({ entry, endedAt: PROCESS_STARTED_AT - 5_000 });
+      const outcomes = {
+        ok: { status: "ok" },
+        error: { status: "error", error: "Request refused" },
+      } as const;
+      for (const [generation, runId, taskRunId, outcome] of [
+        [2, "resumed", "followup", resumed],
+        [3, "later", "later", later],
+      ] as const) {
+        restoredRunningRow({
+          ...child,
+          runId,
+          taskRunId,
+          generation,
+          cleanupCompletedAt: PROCESS_STARTED_AT - 1_000,
+          execution: {
+            status: "terminal",
+            startedAt: PROCESS_STARTED_AT - 4_000,
+            endedAt: PROCESS_STARTED_AT - 2_000,
+            outcome: outcomes[outcome],
+          },
+          delivery: { status: "delivered" },
+        });
+      }
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async () => {},
+      );
+      expect(
+        await settleUnreachableYieldedSubagentRun({
+          runId: entry.runId,
+          entry,
+          complete,
+          detachRequester: vi.fn(async () => {}),
+          processStartedAt: PROCESS_STARTED_AT,
+        }),
+      ).toBe(true);
+      expect(complete.mock.calls[0]?.[0].outcome.status).toBe(resumed);
+    }),
+);

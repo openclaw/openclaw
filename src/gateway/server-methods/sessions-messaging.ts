@@ -14,6 +14,7 @@ import { invalidSessionRequest } from "../session-request-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { prepareDeletedAgentSessionCheck } from "../session-utils.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
+import { hasChatPhotoReference } from "./attachment-normalize.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
@@ -199,6 +200,10 @@ async function handleSessionSend(
     }
   }
   if (!entry?.sessionId && queueMode !== "interrupt" && isAgentMainSessionKey(cfg, canonicalKey)) {
+    if (p.attachments?.some(hasChatPhotoReference)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Send a new chat's first photo inline.");
+      return;
+    }
     const created = await createAgentMainSessionForSend(options, canonicalKey);
     if (!created.ok) {
       respond(false, undefined, created.error);

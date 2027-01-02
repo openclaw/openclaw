@@ -118,6 +118,7 @@ export async function runEmbeddedFallbackCandidate(
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
+    suppressErrorNotice: turn.followupRun.run.internalEventExecution?.suppressErrorNotice,
     getLifecycleGeneration: params.getLifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
@@ -200,6 +201,7 @@ export async function runEmbeddedFallbackCandidate(
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
         requestedThinkLevel: params.plan.requestedThinkLevel,
+        thinkingTurnExplicit: params.plan.thinkingTurnExplicit,
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,

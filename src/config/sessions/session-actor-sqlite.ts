@@ -26,6 +26,7 @@ import {
   captureSessionEntryMaintenanceAgeChange,
   publishSessionEntryMaintenanceAgeChanges,
 } from "./session-accessor.sqlite-maintenance-age.js";
+import { sessionActorCommandKeys } from "./session-actor-command.js";
 import type {
   SessionActorAuthority,
   SessionActorAuthorityFacts,
@@ -69,6 +70,8 @@ export type SessionActorTransport = {
     ) => void,
     concurrentBoardReads?: "transcript-only",
     source?: Pick<SessionActorAuthority, "readCustody" | "workspaceEvidence">,
+    postgresWriter?: number,
+    chatKeys?: readonly string[],
   ): Promise<T>;
   afterCommitted?<Value extends SessionActorPhaseResults[SessionActorPhase]>(
     outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
@@ -212,7 +215,10 @@ export function createSqliteSessionActorExecutor(
             let snapshot = params.replica.read();
             if (!snapshot) {
               const install = params.replica.beginRead();
-              snapshot = await scope.execute({ type: "session.actor.read", input: { target } });
+              snapshot = await scope.execute({
+                type: "session.actor.read",
+                input: { target, handoff: params.replica.postgresHandoff() },
+              });
               install(snapshot);
               snapshot = params.replica.read();
             }
@@ -318,6 +324,7 @@ export function createSqliteSessionActorExecutor(
               ...captured,
               target,
               entryReference: entryReference?.writeToken,
+              handoff: pending.handoff,
               accountingSeed: pending.accountingSeed,
               hotStateReference:
                 entryReference && "transcript" in entryReference ? (true as const) : undefined,
@@ -487,6 +494,7 @@ export function createSqliteSessionActorExecutor(
             if (result.kind === "stale-version") {
               try {
                 authority.assertCurrent();
+                result = { ...result, postimage: pending.stalePostimage(result.postimage) };
                 authority.authorize("commit", result.postimage);
                 authority.assertCurrent();
                 params.assertAccepted();
@@ -548,6 +556,8 @@ export function createSqliteSessionActorExecutor(
           ? "transcript-only"
           : undefined,
         authority,
+        captured.expected?.postgresWriter,
+        sessionActorCommandKeys(target.sessionKey, captured),
       );
     } catch (error) {
       if (running) {

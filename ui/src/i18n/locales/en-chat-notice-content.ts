@@ -43,6 +43,7 @@ const catalog = {
       snoozeAgain: "Ask OpenClaw to try again.",
       checkSnooze:
         "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
+      archive: "OpenClaw couldn’t archive this session",
       checkArchive:
         "OpenClaw couldn’t confirm the archive. Check whether this session is archived before trying again.",
       files: "Some files were too large to save",

@@ -6,6 +6,7 @@ import { resolveGlobalInstallTarget } from "../infra/update-global.js";
 import { finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import { readUpdateRunStatus } from "../infra/update-run-status.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import * as release from "../update/cli.js";
@@ -154,6 +155,25 @@ describe("update-cli", () => {
     expect(listUpdateRuns()).toEqual(runsBefore);
   });
 
+  it("reports one JSON refusal for --tag main before the state database exists", async () => {
+    mockPackageInstallStatus(createCaseDir("openclaw-update-fresh-main"));
+    const stateDir = tempDirs.make("openclaw-update-fresh-state-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      await expect(updateCommand({ dryRun: true, json: true, tag: "main" })).rejects.toEqual(
+        new ExitError(1),
+      );
+
+      expect(defaultRuntime.writeJson).toHaveBeenCalledTimes(1);
+      expect(lastWriteJsonCall()).toMatchObject({
+        status: "error",
+        reason: "unsupported-package-target",
+      });
+      await expect(fs.stat(resolveOpenClawStateSqlitePath())).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+  });
+
   it("refuses --tag main without replacing the last real update with a failed preview", async () => {
     mockPackageInstallStatus(createCaseDir("openclaw-update-main-refusal"));
     const previous = createUpdateRun({ trigger: "cli" });
@@ -163,6 +183,7 @@ describe("update-cli", () => {
       updateCommand({ dryRun: true, json: true, tag: "main", yes: true }),
     ).rejects.toEqual(new ExitError(1));
 
+    expect(defaultRuntime.writeJson).toHaveBeenCalledTimes(1);
     const result = lastWriteJsonCall() as UpdateRunResult | undefined;
     expect(result).toMatchObject({
       status: "error",

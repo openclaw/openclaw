@@ -50,7 +50,7 @@ import { createChatRunState } from "./server-chat-state.js";
 import { createChatSendWorkAdmission } from "./server-methods/chat-send-work-admission.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 async function withCancellationFixture(
@@ -252,7 +252,7 @@ describe("operator access cancellation", () => {
         try {
           expect(operation.personalToolParticipants).toBeUndefined();
           expect(claim.sources).toEqual([]);
-          expect(captureSessionRestartOperatorSource(operation)).toEqual({
+          expect(captureSessionRestartSource(operation)?.operatorSource).toEqual({
             kind: "unavailable",
             reason: "no-source",
           });
@@ -269,12 +269,12 @@ describe("operator access cancellation", () => {
           );
           expect(saved.kind).toBe("gateway");
           expect(source.entry.adapter.initiatingPersonalOperator).toBe(retained.authority);
-          expect(captureSessionRestartOperatorSource(operation)).toEqual(saved);
+          expect(captureSessionRestartSource(operation)?.operatorSource).toEqual(saved);
         } finally {
           releaseClaim();
           await claim.settlement.promise;
         }
-        expect(captureSessionRestartOperatorSource(operation)).toEqual({
+        expect(captureSessionRestartSource(operation)?.operatorSource).toEqual({
           kind: "unavailable",
           reason: "no-source",
         });

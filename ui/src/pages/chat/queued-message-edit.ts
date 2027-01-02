@@ -15,6 +15,7 @@ import {
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
   anyChatOutboxPaneMatches,
   readQueuedMessageById,
@@ -76,10 +77,12 @@ function currentQueuedMessageEditOwner(host: QueuedMessageEditHost) {
   };
 }
 
-type QueuedMessageEditResult = "started" | "unavailable";
+type QueuedMessageEditResult = "started" | "unavailable" | "conflict";
 
 export const QUEUED_MESSAGE_EDIT_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before editing it here.";
+export const QUEUED_MESSAGE_EDIT_COMMAND_ERROR =
+  "Queued-row edits cannot run commands. Cancel this edit and send the command from the composer.";
 export const QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before removing it.";
 export const QUEUED_MESSAGE_REORDER_CONFLICT_ERROR =
@@ -91,7 +94,7 @@ export const QUEUED_MESSAGE_STEER_CONFLICT_ERROR =
 
 export function activeQueuedMessageEdit(host: QueuedMessageEditHost): QueuedMessageEdit | null {
   const edit = host.chatQueuedEdit;
-  const owner = currentQueuedMessageEditOwner(host);
+  const owner = edit && currentQueuedMessageEditOwner(host);
   if (
     !edit ||
     !owner ||
@@ -122,24 +125,69 @@ export function isQueuedMessageBeingEdited(
   });
 }
 
+function isEditableQueuedItem(
+  host: QueuedMessageEditHost,
+  item: ChatQueueItem,
+  source?: "transcript" | ChatQueueItem,
+) {
+  return (
+    item.savedRecording !== "local" &&
+    (source !== "transcript" ||
+      (item.sendState === "failed" &&
+        item.sendAttempts === 0 &&
+        item.sendRequestStartedAtMs === undefined &&
+        item.retryLifecycleRevision === undefined &&
+        !item.workContextUnavailable &&
+        !item.widgetPrompt &&
+        item.text.trim().length > 0 &&
+        shouldRenderQueuedSendInThread(item) &&
+        !chatOutboxOwner(host).hasVolatile(host, item.id))) &&
+    (typeof source === "object" || isMovableChatQueueItem(item)) &&
+    !item.localCommandName &&
+    !item.attachmentStorageError &&
+    !item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))
+  );
+}
+
+export function editableFailedMessageIds(
+  host: QueuedMessageEditHost,
+): ReadonlySet<string> | undefined {
+  let ids: Set<string> | undefined;
+  if (host.chatQueue.length && currentQueuedMessageEditOwner(host)) {
+    for (const item of host.chatQueue) {
+      if (
+        isEditableQueuedItem(host, item, "transcript") &&
+        !isQueuedMessageBeingEdited(host, item.id)
+      ) {
+        (ids ??= new Set()).add(item.id);
+      }
+    }
+  }
+  return ids;
+}
+
 export function beginQueuedMessageEdit(
   host: QueuedMessageEditHost,
   id: string,
+  source?: "transcript" | ChatQueueItem,
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
-  const item = locateVisibleQueuedMessage(host, id)?.item;
+  const located =
+    typeof source === "object"
+      ? { item: source, durable: undefined }
+      : locateVisibleQueuedMessage(host, id);
   if (
     !owner ||
-    !item ||
-    !isMovableChatQueueItem(item) ||
-    Boolean(item.attachmentStorageError) ||
-    Boolean(item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))) ||
-    item.localCommandName ||
-    activeQueuedMessageEdit(host) ||
-    isQueuedMessageBeingEdited(host, id)
+    !located ||
+    !isEditableQueuedItem(host, located.item, source) ||
+    activeQueuedMessageEdit(host)
   ) {
     return "unavailable";
   }
+  if (isQueuedMessageBeingEdited(host, id)) {
+    return "conflict";
+  }
+  const { item, durable } = located;
   host.chatQueuedEdit = {
     ...owner,
     attachments: item.attachments ?? [],
@@ -150,7 +198,7 @@ export function beginQueuedMessageEdit(
     revision: 0,
     ...(item.replyToId ? { replyToId: item.replyToId } : {}),
     source: { ...item },
-    sourceWasDurable: chatOutboxOwner(host).durable(host, id) !== undefined,
+    sourceWasDurable: durable !== undefined,
   };
   publishQueuedMessageEdit(host);
   return "started";
@@ -170,6 +218,25 @@ export function updateQueuedMessageEdit(
   edit.revision += 1;
   publishQueuedMessageEdit(host);
   return true;
+}
+
+export function holdQueuedMessageEdit(
+  host: QueuedMessageEditHost,
+  previous: ChatQueueItem,
+  held: ChatQueueItem,
+): void {
+  anyChatOutboxPaneMatches(host, (pane) => {
+    const edit = activeQueuedMessageEdit(pane);
+    if (!edit || !sameQueuedDeliveryVersion(edit.source, previous)) {
+      return false;
+    }
+    pane.chatQueuedEdit = {
+      ...edit,
+      source: { ...edit.source, sendState: held.sendState, sendError: held.sendError },
+    };
+    publishQueuedMessageEdit(pane);
+    return true;
+  });
 }
 
 export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {

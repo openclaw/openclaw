@@ -106,7 +106,7 @@ async function loadAgentReplacementOperations() {
           result,
           current,
           {
-            captureFullFacts: true,
+            captureFullFacts: !input.fieldPatch,
             postimages,
           },
         );
@@ -149,6 +149,9 @@ async function loadAgentReplacementOperations() {
           context.admit("commit", publication);
           return candidate;
         },
+        undefined,
+        false,
+        input.postgresKeys,
       );
     },
   } satisfies Handlers;
@@ -318,6 +321,7 @@ async function loadAgentTrajectoryOperations() {
             },
             undefined,
             receipt !== undefined,
+            input.postgresSessionKey,
           ),
       ).receipt.windowFacts;
     },
@@ -460,8 +464,17 @@ async function loadAgentPendingInputOperations() {
     ) => pending.readPendingInput(open(), input),
     "session.pendingInputs.mutate": (
       input: Parameters<typeof pending.mutatePendingInput>[0],
-      context,
-    ) => void pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
+      { admit, writeTransaction },
+    ) =>
+      void pending.mutatePendingInput(
+        input,
+        {
+          admit,
+          writeTransaction: (label, owner, run, diagnostics, singleStatement) =>
+            writeTransaction(label, owner, run, diagnostics, singleStatement, input.sessionKey),
+        },
+        deferSqliteWorkerCommitReceipt,
+      ),
     "session.pendingInputs.withdraw": (
       input: Parameters<typeof kernel.discardSessionPendingInputInWorker>[2],
       { open, options, admit },
@@ -582,13 +595,20 @@ async function loadSessionRowBackfillOperations() {
       input: Parameters<typeof backfillSessionRowTranscriptFieldsInDatabase>[1],
       { writeTransaction, admit },
     ) =>
-      writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
-          backfillSessionRowTranscriptFieldsInDatabase(database, input),
-        );
-        admit("commit");
-        return fields;
-      }),
+      writeTransaction(
+        "session.rowTranscript.backfill",
+        "Session row backfill",
+        (database) => {
+          const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
+            backfillSessionRowTranscriptFieldsInDatabase(database, input),
+          );
+          admit("commit");
+          return fields;
+        },
+        undefined,
+        false,
+        input.sessionKey,
+      ),
   } satisfies Handlers;
 }
 

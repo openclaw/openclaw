@@ -96,6 +96,16 @@ export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputR
 const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
 
+export function bindPendingChatRecovery(
+  receipt: SessionPendingInputReceipt,
+  marker: SessionPendingInputOwner["deferredChatRecovery"],
+): void {
+  const owner = receiptOwners.get(receipt);
+  if (owner) {
+    owner.deferredChatRecovery = marker?.admittedSource ? marker : undefined;
+  }
+}
+
 export function bindSessionPendingInputMentionInvitation(
   receipt: SessionPendingInputReceipt,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
@@ -275,16 +285,22 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
+  recordingLeaf?: string | null;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
   scriptWakeOrigin?: ScriptWakeOrigin;
-  recoverQueuedInput?: Pick<SessionPendingInputRow, "input_id" | "request_hash" | "message_json">;
+  recoverQueuedInput?: Pick<
+    SessionPendingInputRow,
+    "input_id" | "request_hash" | "message_json"
+  > & { failedTask?: true };
   trackCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  replacesIdempotencyKey?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
@@ -347,7 +363,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          {
+            ...toDatabaseOptions(admission),
+            admissionScope: {
+              chatKeys: [resolveSqliteSessionKey(captured.sessionKey, captured.agentId)],
+            },
+          },
+          stage,
+        )
       : stage();
   });
 }
@@ -460,10 +484,12 @@ async function stagePreparedPendingInput(
       sessionId: scope.sessionId,
       idempotencyKey: preparedRequest.idempotencyKey,
     };
+    const failedTaskRetry =
+      options.retryCancelled && options.recoverQueuedInput?.failedTask === true;
     const snapshot = await store.read({
       ...identity,
       kind: "stage",
-      trackCompletion: options.trackCompletion === true,
+      trackCompletion: options.trackCompletion === true || failedTaskRetry === true,
     });
     if (snapshot.kind !== "stage") {
       throw new Error("Pending input read returned a different operation");
@@ -487,11 +513,15 @@ async function stagePreparedPendingInput(
       recovery &&
       (!existing ||
         (existing.state !== "queued" && !retriesCancelled) ||
+        (failedTaskRetry &&
+          (existing.state !== "cancelled" ||
+            existing.end_cause !== "failed" ||
+            identity.idempotencyKey !== existing.run_id + ":user")) ||
         existing.input_id !== recovery.input_id ||
         existing.request_hash !== recovery.request_hash ||
         existing.message_json !== recovery.message_json ||
         existing.consumed_event_id != null ||
-        previous ||
+        (previous && isFinalInputCompletion(previous.outcome)) ||
         committed)
     ) {
       return undefined;
@@ -788,6 +818,7 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
         },
         consumed: true,
+        ...(options.awaitsCommittedReply ? { awaitsCommittedReply: true as const } : {}),
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
@@ -797,10 +828,15 @@ async function stagePreparedPendingInput(
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
             await assertCurrent();
-            resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
+            if (
+              !resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message)
+            ) {
+              return undefined;
+            }
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }
@@ -853,9 +889,11 @@ async function stagePreparedPendingInput(
             ...settlementIdentity(),
             kind: "stage",
             expected: snapshot,
+            recordingLeaf: options.recordingLeaf,
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,
+            replacesIdempotencyKey: options.replacesIdempotencyKey,
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??

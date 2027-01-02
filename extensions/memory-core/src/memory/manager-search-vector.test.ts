@@ -333,6 +333,27 @@ describe("searchVector sqlite-vec KNN", () => {
     ).resolves.toEqual([]);
   });
 
+  it("checks only requested chunks when backfilling a single source", async () => {
+    using db = createFallbackDb();
+    for (let index = 0; index < 1024; index++) {
+      insertFallbackChunk(db, `chunk-${index}`, [1, 0]);
+    }
+    const candidateIds = Array.from({ length: 128 }, (_, index) => `chunk-${index * 8}`);
+    let visits = 0;
+    db.function("observe_source", () => ++visits);
+    const rows = await searchChunksByEmbedding({
+      db,
+      candidateIds: candidateIds.toReversed(),
+      providerModel: "target-model",
+      sourceFilter: { sql: " AND observe_source() AND source IN (?)", params: ["memory"] },
+      queryVec: [1, 0],
+      limit: candidateIds.length,
+      snippetMaxChars: 200,
+    });
+    expect(rows.map((row) => row.id)).toEqual(candidateIds);
+    expect(visits).toBe(candidateIds.length);
+  });
+
   function seededRandom(seed: number): () => number {
     let state = seed >>> 0;
     return () => {

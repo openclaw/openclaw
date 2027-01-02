@@ -14,6 +14,7 @@ import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
+import { chatQueueRetryAction } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -261,6 +262,7 @@ export function projectChatTranscript(
     messageRowKeysById,
     transcriptMessageKeys,
     loadedReplySources,
+    pendingSends,
     positionIndex,
     rows,
     liveItem,
@@ -289,7 +291,7 @@ export function projectChatTranscript(
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
-  transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
+  transcript.layout.configureRows(props);
   const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
   const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   transcript.layout.ready &&= isEmpty;
@@ -357,6 +359,12 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const retryPositions = new Map<string, number>();
+  for (const pendingSend of pendingSends) {
+    if (chatQueueRetryAction(pendingSend, props)) {
+      retryPositions.set(pendingSend.id, retryPositions.size + 1);
+    }
+  }
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -418,10 +426,14 @@ export function projectChatTranscript(
       contextVisibility,
       basePath: props.basePath,
       userId: props.userId ?? null,
+      ownerChannelSenders: props.ownerChannelSenders,
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
+      editingQueuedMessageId: props.editingQueuedMessageId,
+      failedMessageEdit: props.failedMessageEdit,
+      retryPositions,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
@@ -505,6 +517,7 @@ export function projectChatTranscript(
     props.mainKey,
     contextVisibility,
     props.userId,
+    props.ownerChannelSenders,
     props.userName,
     showOwnSenderName,
     props.userAvatar,
@@ -529,6 +542,10 @@ export function projectChatTranscript(
     props.onReact,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
+    props.editingQueuedMessageId,
+    props.failedMessageEdit?.onEdit,
+    ...(props.failedMessageEdit?.ids ?? []),
+    ...retryPositions.keys(),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,

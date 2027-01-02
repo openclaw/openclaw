@@ -20,6 +20,7 @@ you.
 - Results are routed to the chat the requester's turn came from.
 - If the chat was reset or compacted, results go to its current session. A deleted chat drops them. A full reset also cancels unfinished children. See [Reset a conversation](/tools/subagents/nesting#reset-a-conversation).
 - Runs spawned with `expectsCompletionMessage: false` report nothing.
+- If you write in a finished sub-agent's own chat, the answer stays there. The requester gets it only if it messages that sub-agent while the turn is still running.
 - Finished results survive a Gateway restart and are delivered afterwards.
 
 A child that ends without a visible answer reaches the requester as `(no output)`.

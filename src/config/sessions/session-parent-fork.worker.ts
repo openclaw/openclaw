@@ -248,7 +248,11 @@ function commitEntry(
     },
     params,
     { parentEntry, base, shared: input.shared },
-    forkCliSessionBindings(parentEntry, (provider) => providers.has(normalizeProviderId(provider))),
+    forkCliSessionBindings(
+      parentEntry,
+      (provider) => providers.has(normalizeProviderId(provider)),
+      parentEntry.sessionId,
+    ),
     forkedPatch,
     patch?.preserveVisibility,
   );
@@ -363,7 +367,11 @@ function forkSessionEntryInTransaction(
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,
-    cliSessionBindings,
+    cliSessionBindings: forkCliSessionBindings(
+      freshParent,
+      (provider) => Boolean(cliSessionBindings?.[normalizeProviderId(provider)]),
+      fork.transcript.sessionId,
+    ),
     cliHistoryBoundary: forkCliHistoryBoundary(freshParent, fork.transcript.sessionId),
     cliSessionIds: undefined,
     claudeCliSessionId: undefined,

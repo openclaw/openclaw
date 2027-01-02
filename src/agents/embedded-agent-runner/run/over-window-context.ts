@@ -35,7 +35,16 @@ export function fitOverWindowContext(params: {
     (message) => message.role === "assistant" && message.stopReason === "stop",
   );
   const accepted = inputsAfter(lastReply);
-  for (const keepWhole of [inputsAfter(answered), accepted, []]) {
+  const unanswered = inputsAfter(answered);
+  const resultsAfter = (index: number) =>
+    context.messages.slice(index + 1).filter(({ role }) => role === "toolResult");
+  for (const keepWhole of [
+    [...unanswered, ...resultsAfter(answered)],
+    [...unanswered, ...resultsAfter(lastReply)],
+    unanswered,
+    accepted,
+    [],
+  ]) {
     const whole = new Set<AgentMessage>([...keepWhole, latest]);
     const messages = fitColdHistory(history, budget, whole).messages.filter(isRequestMessage);
     const sent = new Set<AgentMessage>(messages);
