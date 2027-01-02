@@ -13,6 +13,7 @@ import ai.openclaw.app.gatewayConnectionDisplay
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
 import android.app.UiModeManager
+import android.content.res.Configuration
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,6 +63,14 @@ class ShellScreenLogicTest {
     assertEquals(UiModeManager.MODE_NIGHT_AUTO, applicationNightModeFor(AppearanceThemeMode.System))
     assertEquals(UiModeManager.MODE_NIGHT_YES, applicationNightModeFor(AppearanceThemeMode.Dark))
     assertEquals(UiModeManager.MODE_NIGHT_NO, applicationNightModeFor(AppearanceThemeMode.Light))
+  }
+
+  @Test
+  fun deviceSystemDarkUsesDeviceUiModeWhenAppOverridesThemeMode() {
+    assertTrue(deviceSystemDark(AppearanceThemeMode.System, appConfigDark = true, systemUiMode = Configuration.UI_MODE_NIGHT_NO))
+    assertFalse(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, systemUiMode = Configuration.UI_MODE_NIGHT_NO))
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Light, appConfigDark = false, systemUiMode = Configuration.UI_MODE_NIGHT_YES))
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, systemUiMode = Configuration.UI_MODE_NIGHT_UNDEFINED))
   }
 
   @Test

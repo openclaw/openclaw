@@ -15,6 +15,8 @@ import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawColorsForTheme
 import ai.openclaw.app.ui.design.clawFocusRing
+import android.content.res.Configuration
+import android.content.res.Resources
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -173,6 +175,7 @@ internal fun ThemeSyncSettingsScreen(
   val accent by viewModel.appearanceAccentArgb.collectAsState()
   val gatewayAccent by viewModel.gatewayAccentArgb.collectAsState()
   val sync by viewModel.appearanceSync.collectAsState()
+  val deviceDark = deviceSystemDark(mode, isSystemInDarkTheme(), Resources.getSystem().configuration.uiMode)
 
   @Composable
   fun Theme(
@@ -189,7 +192,7 @@ internal fun ThemeSyncSettingsScreen(
         appearanceThemeSummary(shownMode),
         if (shownAccent == null && gatewayAccent != null) nativeString("Gateway accent") else appearanceAccentName(shownAccent),
       ).joinToString(" · "),
-    leading = { ThemeSamples(shownFamily, shownAccent ?: gatewayAccent, dark = shownMode.isDark(isSystemInDarkTheme())) },
+    leading = { ThemeSamples(shownFamily, shownAccent ?: gatewayAccent, dark = shownMode.isDark(deviceDark)) },
     onClick = onClick,
     trailing = onClick?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_chevron_right), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) } },
   )
@@ -209,6 +212,21 @@ internal fun ThemeSyncSettingsScreen(
     SettingsNote(themeSyncStatus(viewModel, sync), live = true)
   }
 }
+
+internal fun deviceSystemDark(
+  appThemeMode: AppearanceThemeMode,
+  appConfigDark: Boolean,
+  systemUiMode: Int,
+): Boolean =
+  if (appThemeMode == AppearanceThemeMode.System) {
+    appConfigDark
+  } else {
+    when (systemUiMode and Configuration.UI_MODE_NIGHT_MASK) {
+      Configuration.UI_MODE_NIGHT_YES -> true
+      Configuration.UI_MODE_NIGHT_NO -> false
+      else -> appConfigDark
+    }
+  }
 
 @Composable
 private fun ThemeSyncRow(
