@@ -11,6 +11,7 @@ import { formatCliCommand, VERSION } from "openclaw/plugin-sdk/cli-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
 import { danger, success, getChildLogger, toPinoLikeLogger } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ensureDir, resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   readCredsJsonRaw,
@@ -133,19 +134,292 @@ export async function createWaSocket(
   return await createWaSocketInternal(printQr, verbose, opts, "normal");
 }
 
+const BAILEYS_REDACTED_LOG_KEYS = new Set([
+  "node",
+  "child",
+  "stanza",
+  "content",
+  "data",
+  "message",
+  "messages",
+  "attrs",
+  "binary",
+  "payload",
+  "raw",
+  "body",
+  "text",
+  "frame",
+  "buffer",
+  "bytes",
+  "trace",
+  "stack",
+  "result",
+  "uploadresult",
+  "response",
+  "res",
+  "errors",
+  "key",
+  "jid",
+  "jids",
+  "remotejid",
+  "remotejidalt",
+  "participant",
+  "participantalt",
+  "participants",
+  "sender",
+  "senderalt",
+  "senderpn",
+  "senderlid",
+  "author",
+  "chat",
+  "chatid",
+  "from",
+  "to",
+  "pn",
+  "pns",
+  "lid",
+  "lids",
+  "pnuser",
+  "liduser",
+  "user",
+  "phone",
+  "phonenumber",
+  "recipient",
+  "target",
+  "address",
+  "addresses",
+  "contacts",
+  "pairmap",
+]);
+
+const BAILEYS_ERROR_VALUE_KEYS = new Set(["err", "error", "e"]);
+
+const BAILEYS_JID_PATTERN =
+  /(?<![A-Za-z0-9])\+?\d+(?:_\d+)?(?::\d+)?(?:-\d+)?@(?:s\.whatsapp\.net|hosted\.lid|hosted|lid|g\.us|c\.us|newsletter|broadcast)(?![A-Za-z0-9-]|\.[A-Za-z0-9])/gi;
+const BAILEYS_FORMATTED_PHONE_PATTERN =
+  /(?<![A-Za-z0-9.-])(?:(?:(?:\+\d{1,3}|\d)[ .-]?)?\(\d{2,4}\)[ .-]?\d{2,4}[ .-]?\d{3,5}|\+\d{1,3}[ .-]\d{6,14}|\+\d{1,3}(?:[ .-]\d{2,5}){2,4}|\d{1,3}(?:-\d{2,5}){2,4}|\d{1,3}(?:\.\d{2,5}){2,4}|\d{1,3}(?: \d{2,5}){2,4})(?![A-Za-z0-9]|:\d|\.\d)/g;
+const BAILEYS_NUMERIC_ID_PATTERN = /(?<![A-Za-z0-9.-])\+?\d{7,15}(?![A-Za-z0-9]|\.\d)/g;
+const BAILEYS_IPV4_PATTERN = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const BAILEYS_DOTTED_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+const BAILEYS_ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const BAILEYS_REDACTED_KEY_SEPARATOR_SUFFIX_PATTERN =
+  /(?:^|[_-])(?:jids?|lids?|pns?|phone|participant|sender|author)$/i;
+const BAILEYS_REDACTED_KEY_CAMEL_SUFFIX_PATTERN =
+  /[a-z0-9](?:Jids?|Lids?|Pns?|JIDs?|LIDs?|PNs?|Phone|Participant|Sender|Author)$/;
+
+const BAILEYS_LOG_MAX_DEPTH = 4;
+
+type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
+
+function isIpv4Address(value: string): boolean {
+  return (
+    BAILEYS_IPV4_PATTERN.test(value) && value.split(".").every((octet) => Number(octet) <= 255)
+  );
+}
+
+function redactFormattedPhoneMatch(match: string): string {
+  if (
+    isIpv4Address(match) ||
+    BAILEYS_DOTTED_VERSION_PATTERN.test(match) ||
+    BAILEYS_ISO_DATE_PATTERN.test(match)
+  ) {
+    return match;
+  }
+  const digitCount = match.replace(/\D/g, "").length;
+  return digitCount >= 7 && digitCount <= 15 ? "[redacted-id]" : match;
+}
+
+function sanitizeBaileysLogString(value: string): string {
+  return value
+    .replace(BAILEYS_JID_PATTERN, "[redacted-jid]")
+    .replace(BAILEYS_FORMATTED_PHONE_PATTERN, redactFormattedPhoneMatch)
+    .replace(BAILEYS_NUMERIC_ID_PATTERN, "[redacted-id]");
+}
+
+function sanitizeBaileysErrorCodeNumber(value: number): number | string {
+  return Math.abs(value) >= 1_000_000 ? "[redacted-id]" : value;
+}
+
+function sanitizeBaileysErrorRecord(
+  value: object,
+  fallbackName?: string,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  const rawName = "name" in value ? value.name : undefined;
+  const name = typeof rawName === "string" ? rawName : fallbackName;
+  if (name) {
+    out.name = sanitizeBaileysLogString(name);
+  }
+  const code = "code" in value ? value.code : undefined;
+  if (typeof code === "string") {
+    out.code = sanitizeBaileysLogString(code);
+  } else if (typeof code === "number") {
+    out.code = sanitizeBaileysErrorCodeNumber(code);
+  }
+  const errno = "errno" in value ? value.errno : undefined;
+  if (typeof errno === "string") {
+    out.errno = sanitizeBaileysLogString(errno);
+  } else if (typeof errno === "number") {
+    out.errno = sanitizeBaileysErrorCodeNumber(errno);
+  }
+  const syscall = "syscall" in value ? value.syscall : undefined;
+  if (typeof syscall === "string") {
+    out.syscall = sanitizeBaileysLogString(syscall);
+  }
+  const directStatusCode = "statusCode" in value ? value.statusCode : undefined;
+  if (typeof directStatusCode === "number") {
+    out.statusCode = directStatusCode;
+  } else {
+    const output = "output" in value ? value.output : undefined;
+    if (
+      output !== null &&
+      (typeof output === "object" || typeof output === "function") &&
+      "statusCode" in output
+    ) {
+      const statusCode = output.statusCode;
+      if (typeof statusCode === "number") {
+        out.statusCode = statusCode;
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
+  return (
+    sanitizeBaileysErrorRecord(value, value.name) ?? {
+      name: sanitizeBaileysLogString(value.name),
+    }
+  );
+}
+
+function shouldStripBaileysLogKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    BAILEYS_REDACTED_LOG_KEYS.has(normalized) ||
+    normalized.endsWith("node") ||
+    normalized.endsWith("trace") ||
+    normalized.endsWith("stack") ||
+    normalized.endsWith("result") ||
+    normalized.endsWith("response") ||
+    BAILEYS_REDACTED_KEY_SEPARATOR_SUFFIX_PATTERN.test(key) ||
+    BAILEYS_REDACTED_KEY_CAMEL_SUFFIX_PATTERN.test(key)
+  );
+}
+
+function isBaileysErrorValueKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  if (normalized.startsWith("is")) {
+    return false;
+  }
+  return (
+    BAILEYS_ERROR_VALUE_KEYS.has(normalized) ||
+    normalized.endsWith("err") ||
+    normalized.endsWith("error")
+  );
+}
+
+function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (typeof value === "string") {
+    return sanitizeBaileysLogString(value);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Error) {
+    return sanitizeBaileysErrorValue(value);
+  }
+  if (value instanceof Uint8Array || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return undefined;
+  }
+  if (seen.has(value) || depth >= BAILEYS_LOG_MAX_DEPTH) {
+    return undefined;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const sanitizedItems = value
+      .map((item) => sanitizeBaileysLogValue(item, depth + 1, seen))
+      .filter((item) => item !== undefined);
+    return sanitizedItems.length > 0 ? sanitizedItems : undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (shouldStripBaileysLogKey(key)) {
+      continue;
+    }
+    const sanitizedKey = sanitizeBaileysLogString(key);
+    if (isBaileysErrorValueKey(key)) {
+      if (entryValue instanceof Error) {
+        sanitized[sanitizedKey] = sanitizeBaileysErrorValue(entryValue);
+      } else if (
+        entryValue !== null &&
+        typeof entryValue === "object" &&
+        !Array.isArray(entryValue) &&
+        !(entryValue instanceof Uint8Array) &&
+        !ArrayBuffer.isView(entryValue) &&
+        !(entryValue instanceof ArrayBuffer)
+      ) {
+        const sanitizedErr = sanitizeBaileysErrorRecord(entryValue);
+        if (sanitizedErr) {
+          sanitized[sanitizedKey] = sanitizedErr;
+        }
+      }
+      continue;
+    }
+    const nextValue = sanitizeBaileysLogValue(entryValue, depth + 1, seen);
+    if (nextValue !== undefined) {
+      sanitized[sanitizedKey] = nextValue;
+    }
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function sanitizeBaileysLogArgs(args: unknown[]): unknown[] {
+  const sanitized: unknown[] = [];
+  for (const arg of args) {
+    const nextArg = sanitizeBaileysLogValue(arg, 0, new WeakSet());
+    if (nextArg !== undefined) {
+      sanitized.push(nextArg);
+    }
+  }
+  return sanitized.length > 0 ? sanitized : [{}];
+}
+
+function sanitizeBaileysLogBindings(
+  bindings?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!bindings) {
+    return bindings;
+  }
+  const sanitized = sanitizeBaileysLogValue(bindings, 0, new WeakSet());
+  return isRecord(sanitized) ? sanitized : undefined;
+}
+
+function wrapSanitizedBaileysLogger(inner: BaileysPinoLogger): BaileysPinoLogger {
+  return {
+    level: inner.level,
+    child: (bindings) =>
+      wrapSanitizedBaileysLogger(inner.child(sanitizeBaileysLogBindings(bindings))),
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: (...args: unknown[]) => inner.warn(...sanitizeBaileysLogArgs(args)),
+    error: (...args: unknown[]) => inner.error(...sanitizeBaileysLogArgs(args)),
+    fatal: (...args: unknown[]) => inner.fatal(...sanitizeBaileysLogArgs(args)),
+  };
+}
+
 async function createWaSocketInternal(
   printQr: boolean,
   verbose: boolean,
   opts: NonNullable<Parameters<typeof createWaSocket>[2]>,
   receiveMode: "normal" | "directory",
 ): Promise<ReturnType<typeof makeWASocket>> {
-  const baseLogger = getChildLogger(
-    { module: "baileys" },
-    {
-      level: verbose ? "info" : "silent",
-    },
-  );
-  const logger = toPinoLikeLogger(baseLogger, verbose ? "info" : "silent");
+  const baseLogger = verbose
+    ? getChildLogger({ module: "baileys" }, { level: "info" })
+    : getChildLogger({ module: "baileys" });
+  const rawLogger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
+  const logger = verbose ? rawLogger : wrapSanitizedBaileysLogger(rawLogger);
   const authDir = resolveUserPath(opts.authDir ?? resolveDefaultWebAuthDir());
   await rejectUnsafeWebCredsPath(authDir);
   await opts.beforeCredentialPersistence?.();

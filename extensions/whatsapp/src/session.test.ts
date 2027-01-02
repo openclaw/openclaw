@@ -207,11 +207,383 @@ describe("web session", () => {
     expect(passed.connectTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs);
     expect(passed.defaultQueryTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
     const passedLogger = (passed as { logger?: { level?: string; trace?: unknown } }).logger;
-    expect(passedLogger?.level).toBe("silent");
+    expect(passedLogger?.level).toBe("warn");
     if (typeof passedLogger?.trace !== "function") {
       throw new Error("expected WhatsApp socket logger trace no-op");
     }
     passedLogger.trace("ignored");
+  });
+
+  it("sets Baileys logger level to info when verbose is enabled", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-verbose-log-file"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
+    await createWaSocket(false, true, { authDir: createTempAuthDir("openclaw-wa-verbose-log") });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as { logger?: { level?: string; info?: (...args: unknown[]) => void } }
+    ).logger;
+    expect(passedLogger?.level).toBe("info");
+    passedLogger?.info?.("verbose-info-visible");
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("verbose-info-visible"),
+    );
+  });
+
+  it("strips protocol and message payload fields from non-verbose Baileys warn/error logs while suppressing info/debug", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-sanitized-log"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-sanitized-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          level?: string;
+          debug?: (...args: unknown[]) => void;
+          info?: (...args: unknown[]) => void;
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            info?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+    expect(passedLogger?.level).toBe("warn");
+
+    passedLogger?.debug?.({ detail: "suppressed-debug-data" }, "suppressed-debug-msg");
+    passedLogger?.info?.({ detail: "suppressed-info-data" }, "suppressed-info-msg");
+
+    const decryptErr = Object.assign(new Error("decrypt failed"), {
+      code: "ERR_DECRYPT",
+      output: { statusCode: 422 },
+      data: { tag: "message", content: "secret-boom-data" },
+    });
+    passedLogger?.warn?.(
+      {
+        node: { tag: "message", content: "secret" },
+        child: { tag: "plaintext" },
+        stanza: "<message>secret-stanza</message>",
+        attrs: { from: "secret-sender" },
+        content: "secret-content",
+        data: "secret-data",
+        message: { conversation: "secret-message" },
+        messages: [{ body: "secret-messages" }],
+        payload: "secret-payload",
+        raw: "secret-raw",
+        body: "secret-body",
+        text: "secret-text",
+        binary: new Uint8Array([1, 2, 3]),
+        err: decryptErr,
+        tag: "message",
+      },
+      "baileys warning summary",
+    );
+
+    const childLogger = passedLogger?.child?.({
+      class: "baileys",
+      node: { content: "secret-binding" },
+    });
+    childLogger?.info?.("suppressed-child-info");
+    let mexParseError: unknown;
+    try {
+      JSON.parse("secret-note");
+    } catch (err) {
+      mexParseError = err;
+    }
+    childLogger?.error?.(
+      {
+        payloadNode: { tag: "plaintext", content: "secret-child-node" },
+        err: mexParseError,
+        opName: "NotificationUserReachoutTimelockUpdate",
+        isSessionRecordError: true,
+      },
+      "baileys child error summary",
+    );
+
+    const uploadResult = { message: "secret-note", detail: "secret-upload-detail" };
+    const uploadFailure = new Error(`upload failed, reason: ${JSON.stringify(uploadResult)}`);
+    childLogger?.warn?.(
+      {
+        trace: uploadFailure.stack ?? uploadFailure.message,
+        uploadResult,
+        response: { body: "secret-response" },
+        errors: [{ message: "secret-gql", reason: "secret-gql-reason" }],
+        error: `Error: secret-sync-stack\n    at sync`,
+        err: "secret-tctoken-message",
+        uploadError: "Error: secret-prekey-upload",
+        errorType: "Error",
+        count: 3,
+      },
+      "Error in uploading to media.example , retrying...",
+    );
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("baileys warning summary");
+      expect(content).toContain("baileys child error summary");
+      expect(content).toContain("Error in uploading to media.example , retrying...");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    expect(logContent).toContain("ERR_DECRYPT");
+    expect(logContent).toContain("422");
+    expect(logContent).toContain("SyntaxError");
+    expect(logContent).toContain("NotificationUserReachoutTimelockUpdate");
+    expect(logContent).toContain("isSessionRecordError");
+    expect(logContent).not.toContain("decrypt failed");
+    expect(logContent).not.toContain("suppressed-debug");
+    expect(logContent).not.toContain("suppressed-info");
+    expect(logContent).not.toContain("suppressed-child-info");
+    expect(logContent).not.toContain("secret");
+    expect(logContent).not.toContain("plaintext");
+    expect(logContent).not.toContain("upload failed, reason");
+  });
+
+  it("preserves direct numeric statusCode without reading output and supports callable output", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-statuscode-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-statuscode-auth"),
+    });
+    const passedLogger = readLastSocketOptions().logger;
+
+    class DirectStatusError extends Error {
+      statusCode = 429;
+      get output(): never {
+        throw new Error("output getter must not be read when statusCode is numeric");
+      }
+    }
+
+    const callableOutput = Object.assign(() => "ignored", { statusCode: 503 });
+    const callableOutputError = Object.assign(new Error("callable output"), {
+      output: callableOutput,
+    });
+
+    expect(() =>
+      passedLogger?.warn?.({ err: new DirectStatusError("direct status") }, "direct-status-log"),
+    ).not.toThrow();
+    passedLogger?.warn?.({ err: callableOutputError }, "callable-output-log");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("direct-status-log");
+      expect(content).toContain("callable-output-log");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    expect(logContent).toContain("429");
+    expect(logContent).toContain("503");
+    expect(logContent).not.toContain("direct status");
+    expect(logContent).not.toContain("callable output");
+    expect(logContent).not.toContain("output getter must not be read");
+  });
+
+  it("strips contact identifiers and redacts JIDs and phone/LID strings from non-verbose Baileys logs", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-privacy-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-privacy-auth"),
+    });
+    const passedLogger = readLastSocketOptions().logger;
+
+    passedLogger?.error?.(
+      {
+        key: {
+          remoteJid: "15550001234@s.whatsapp.net",
+          participant: "987654321012345@lid",
+          id: "MSG-1",
+        },
+        sender: "15550001234@s.whatsapp.net",
+        author: "987654321012345@lid",
+        messageType: "pkmsg",
+        isSessionRecordError: true,
+        err: Object.assign(new Error("Bad MAC"), { statusCode: 400 }),
+      },
+      "failed to decrypt message",
+    );
+    passedLogger?.warn?.(
+      {
+        sender: "15550001234@s.whatsapp.net",
+        senderAlt: "987654321012345@lid",
+        peerJid: "15550001234@s.whatsapp.net",
+        contactPhone: "+15550001234",
+        nestedNote: "retry for 15550001234@s.whatsapp.net via 987654321012345",
+        httpStatus: 500,
+        code: "ECONNRESET",
+      },
+      "Failed to store LID mapping",
+    );
+    passedLogger?.warn?.("Invalid LID-PN mapping: 987654321012345@lid, 15550001234@s.whatsapp.net");
+    passedLogger?.warn?.('Invalid or empty LID user for PN 15550001234: lidUser = ""');
+    passedLogger?.warn?.("Invalid entry for +15550001234 (pair not resolved)");
+    passedLogger?.warn?.(
+      "Formatted phone numbers: +1 (555) 000-1234, 1-555-000-1234, +1 555 000 1234, (555) 000-1234",
+    );
+    passedLogger?.warn?.("+1 (555) 000-1234: retry");
+    passedLogger?.warn?.("(555) 000-1234: retry");
+    passedLogger?.warn?.("1-555-000-1234: retry");
+    passedLogger?.warn?.("+1 555 000 1234: retry");
+    passedLogger?.warn?.("Dotted phone numbers: +1.555.000.1234, 1.555.000.1234, 192.168.100.100");
+    passedLogger?.warn?.("Agent device JID: 15550001234_1:12@s.whatsapp.net");
+    passedLogger?.warn?.("Try +15550001234.");
+    passedLogger?.warn?.("Version 7.0.0-rc14 and 10.100.100 at 12:34:56 returned 400");
+    passedLogger?.warn?.(
+      {
+        map: {
+          "15550001234@s.whatsapp.net": true,
+          "+15550001234": true,
+        },
+        valid: false,
+        invalid: true,
+        isValid: false,
+        status: 503,
+        senderLid: "987654321012345@lid",
+        target_lid: "111222333444555@lid",
+        err: Object.assign(new Error("boom"), {
+          name: "ERR_15550001234@s.whatsapp.net",
+          code: "ERR_15550001234",
+          errno: 15550001234,
+        }),
+        numericCodeErr: Object.assign(new Error("numeric"), {
+          code: 15550001234,
+        }),
+        smallCodeErr: Object.assign(new Error("small"), {
+          code: 401,
+          errno: -110,
+        }),
+      },
+      "privacy edge cases",
+    );
+    const childLogger = passedLogger?.child?.({
+      map: {
+        "15550001234@s.whatsapp.net": true,
+        "+15550001234": true,
+      },
+      valid: false,
+    });
+    childLogger?.warn?.("child map log");
+    passedLogger?.error?.("failed to parse mex notification JSON");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("failed to decrypt message");
+      expect(content).toContain("Failed to store LID mapping");
+      expect(content).toContain("Invalid LID-PN mapping");
+      expect(content).toContain("Invalid or empty LID user");
+      expect(content).toContain("Invalid entry");
+      expect(content).toContain("Formatted phone numbers");
+      expect(content).toContain("Agent device JID");
+      expect(content).toContain("Try [redacted-id].");
+      expect(content).toContain("privacy edge cases");
+      expect(content).toContain("child map log");
+      expect(content).toContain("failed to parse mex notification JSON");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    const childLogLine = logContent.split("\n").find((line) => line.includes("child map log"));
+    expect(childLogLine).toContain('\\"[redacted-jid]\\":true');
+    expect(childLogLine).toContain('\\"[redacted-id]\\":true');
+    expect(childLogLine).toContain('\\"valid\\":false');
+    expect(childLogLine).not.toContain("15550001234");
+    expect(logContent).toContain("statusCode");
+    expect(logContent).toContain("400");
+    expect(logContent).toContain("401");
+    expect(logContent).toContain("-110");
+    expect(logContent).toContain("500");
+    expect(logContent).toContain("503");
+    expect(logContent).toContain("7.0.0-rc14");
+    expect(logContent).toContain("10.100.100");
+    expect(logContent).toContain("12:34:56");
+    expect(logContent).toContain("ECONNRESET");
+    expect(logContent).toContain("Error");
+    expect(logContent).toContain("pkmsg");
+    expect(logContent).toContain("[redacted-jid]");
+    expect(logContent).toContain("[redacted-id]");
+    expect(logContent).toContain(
+      "Formatted phone numbers: [redacted-id], [redacted-id], [redacted-id], [redacted-id]",
+    );
+    expect(logContent).toContain(
+      "Dotted phone numbers: [redacted-id], [redacted-id], 192.168.100.100",
+    );
+    const retryLines = logContent
+      .split("\n")
+      .filter((line) => line.includes("[redacted-id]: retry"));
+    expect(retryLines).toHaveLength(4);
+    expect(logContent).toContain("Agent device JID: [redacted-jid]");
+    expect(logContent).toContain("ERR_[redacted-jid]");
+    expect(logContent).toContain("ERR_[redacted-id]");
+    expect(logContent).toContain('"numericCodeErr":{"name":"Error","code":"[redacted-id]"}');
+    expect(logContent).toContain('"map":{"[redacted-jid]":true,"[redacted-id]":true}');
+    expect(logContent).toContain('"valid":false');
+    expect(logContent).toContain('"invalid":true');
+    expect(logContent).toContain('"isValid":false');
+    expect(logContent).not.toContain("15550001234");
+    expect(logContent).not.toContain("987654321012345");
+    expect(logContent).not.toContain("111222333444555");
+    expect(logContent).not.toContain("555) 000-1234");
+    expect(logContent).not.toContain("1-555-000-1234");
+    expect(logContent).not.toContain("555 000 1234");
+    expect(logContent).not.toContain("555.000.1234");
+    expect(logContent).not.toContain("senderLid");
+    expect(logContent).not.toContain("target_lid");
+    expect(logContent).not.toContain("s.whatsapp.net");
+    expect(logContent).not.toContain("@lid");
+    expect(logContent).not.toContain("Bad MAC");
+  });
+
+  it("inherits restrictive logging.level thresholds (error/fatal) and config reloads on non-verbose Baileys sockets", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-threshold-log"), "session.log");
+    setLoggerOverride({ level: "error", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-threshold-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          fatal?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            fatal?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+
+    const childLogger = passedLogger?.child?.({ class: "baileys" });
+    passedLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-root-warn");
+    childLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-child-warn");
+    childLogger?.error?.({ opName: "MexErr" }, "allowed-at-error-level-child-error");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-at-error-level-child-error");
+    });
+
+    const atErrorLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-root-warn");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-child-warn");
+
+    setLoggerOverride({ level: "fatal", file: logPath });
+    passedLogger?.warn?.("suppressed-after-reload-fatal-warn");
+    childLogger?.error?.("suppressed-after-reload-fatal-error");
+    childLogger?.fatal?.("allowed-after-reload-fatal");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-after-reload-fatal");
+    });
+
+    const atFatalLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-warn");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-error");
   });
 
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
