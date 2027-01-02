@@ -22,6 +22,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import {
+  decodeChatHistoryPageCursor,
+  resolveChatHistoryPageCursors,
+} from "./chat-history-page-cursor.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
@@ -81,7 +85,7 @@ function withPagingHistory<T>(
   );
 }
 
-function native(uuid: string, content = uuid, timestamp = 0, role = "assistant") {
+function native(uuid: string, content: unknown = uuid, timestamp = 0, role = "assistant") {
   return JSON.stringify({
     type: role,
     uuid,
@@ -528,6 +532,61 @@ it("captures the local prefix after prompt recording and observes later appends 
       "local-appended",
     ]);
     expect(next.activeLeafEntryId).toBe("local-appended");
+  });
+});
+
+it("keeps an older page cursor valid until the history a client holds changes", async () => {
+  await withPagingHistory("cli-cursor", async (fixture) => {
+    const { filePath, readers } = fixture;
+    const events = Array.from({ length: 7 }, (_, i) =>
+      local(`l${i}`, i ? `l${i - 1}` : null, `local ${i}`, (i + 1) * 10),
+    );
+    await fixture.setEvents(events.slice(0, 6));
+    const read = (pageCursor?: ChatHistoryPageParams["pageCursor"]) => {
+      const params = {
+        ...historyParams(fixture, fixture.homeDir, 2),
+        messageId: pageCursor?.messageId,
+        pageCursor,
+      };
+      return withCliReader(params, readers, async (cli) => {
+        const page = await readPreparedPage(params, cli);
+        cli.applyPagination(page);
+        const cursors = resolveChatHistoryPageCursors(page.anchor, page.messages, page.messages);
+        return {
+          ids: page.messages.map(readChatHistoryMessageId),
+          reset: page.windowReset,
+          cursor: decodeChatHistoryPageCursor(cursors.olderCursor) ?? undefined,
+          newer: decodeChatHistoryPageCursor(cursors.newerCursor) ?? undefined,
+        };
+      });
+    };
+    const row = (id: string, time: number) => `${native(id, id, time)}\n`;
+    const call = native("two", [{ type: "tool_use", id: "t", name: "Read", input: {} }], 65);
+    const result = [{ type: "tool_result", tool_use_id: "t", content: "done" }];
+    await fs.writeFile(filePath, `${row("one", 25)}${call}\n`);
+    await fixture.owner.run(fixture.target.database, async () => {
+      const latest = await read();
+      expect(latest.ids).toEqual(["l5", "two"]);
+      await fixture.setEvents(events);
+      await fs.appendFile(
+        filePath,
+        `${native("done", result, 66, "user")}\n{"type":"system","subtype":"compact_boundary"}\n${row("three", 75)}`,
+      );
+      const older = await read(latest.cursor);
+      expect(older.ids).toEqual(["l3", "l4"]);
+      expect((await read(older.newer)).ids).toEqual(["l5", "two"]);
+      const text = await fs.readFile(filePath, "utf8");
+      for (const changed of [
+        text + row("inserted", 26),
+        text + row("late", 62),
+        text.replace(row("one", 25), ""),
+      ]) {
+        await fs.writeFile(filePath, changed);
+        expect(await read(older.cursor)).toMatchObject({ ids: [], reset: true });
+      }
+      await fs.writeFile(filePath, text);
+      expect((await read(older.cursor)).ids).toEqual(["one", "l2"]);
+    });
   });
 });
 
