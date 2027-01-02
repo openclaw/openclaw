@@ -73,6 +73,20 @@ if the parent is hidden or its ID is unknown. Both strings must be nonempty afte
 trimming. The limits are 80 UTF-16 code units for the channel label and 256 for
 the message ID. OpenClaw saves this attribution in the transcript for display only.
 
+The shared reply delivery pipeline binds delivery, dispatcher, and reply-option
+callbacks to the managed channel instance that admits the turn. Provider or
+harness execution can invoke them without changing which channel runtime they
+use. Callback arguments and results keep their original identities, and plugin
+retirement still stops new callback calls.
+
+Results from `resolveCommandAuthorization(...)` and the preferred
+`await resolveCommandAuthorizationAsync(...)` also expose
+`assertAuthorizedCurrent?: () => void`. This rechecks the original command
+admission against current command policy; `isAuthorizedSender` remains an
+admission snapshot. Retain this callback across awaited preparation and recheck
+it before a command effect, including for non-owner senders. It does not grant
+ownership or replace channel, pairing, or `assertOwnerCurrent` checks.
+
 ### Command authorization
 
 Call `await resolveCommandAuthorizationAsync(...)` from
