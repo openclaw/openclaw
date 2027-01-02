@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
 import { prepareChatMessageRender } from "../lib/chat/message-display.ts";
-import { messageMarkdownRenderOptions } from "../pages/chat/components/chat-message-bubble-presentation.ts";
+import { prepareGroupedMessage } from "../pages/chat/components/chat-message-bubble-presentation.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 import {
   markdownSessionLinkFromEvent,
@@ -650,9 +650,10 @@ describe("session navigation", () => {
             ? { excludeFromContext: true, __openclaw: { contextFreeCommand: true } }
             : {}),
         });
-        const options = messageMarkdownRenderOptions("assistant", prepared, content, {
+        const options = prepareGroupedMessage(prepared, key, {
           isStreaming: renderMessage === renderStreaming,
-        });
+          showReasoning: false,
+        }).markdownRenderOptions;
         const host = renderMessage(content, options);
         for (const anchor of host.querySelectorAll<HTMLAnchorElement>("a[data-session-key]")) {
           titler.register(anchor, document.createElement("span"));

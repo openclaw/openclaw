@@ -21,7 +21,7 @@ import { loadRealChatDispatch } from "./chat-send-authority.test-support.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
-import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
+import * as transcriptInject from "./chat-transcript-inject.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { RespondFn } from "./types.js";
 
@@ -137,7 +137,7 @@ async function checkCommandReplay(tagged: boolean) {
     idempotencyKey: "replayed-command",
     contextFreeCommand: true as const,
   };
-  const append = appendInjectedAssistantMessageToTranscript;
+  const append = transcriptInject.appendInjectedAssistantMessageToTranscript;
   const retry = { ...original, commandRunId: original.idempotencyKey };
   const first = await append(tagged ? retry : original);
   expect(first).toMatchObject({ ok: true, messageId: expect.any(String) });
@@ -241,12 +241,13 @@ it("does not broadcast a conflicting command answer as a successful replacement"
 });
 
 it.for([
-  { command: "/status", commitBeforeReply: false },
-  { command: "/new", commitBeforeReply: false },
-  { command: "/status", commitBeforeReply: true },
+  { command: "/status", commitBeforeReply: false, failAppend: false },
+  { command: "/new", commitBeforeReply: false, failAppend: false },
+  { command: "/status", commitBeforeReply: true, failAppend: false },
+  { command: "/status", commitBeforeReply: false, failAppend: true },
 ])(
-  "does not make completed $command recoverable (early commit: $commitBeforeReply)",
-  async ({ command, commitBeforeReply }) => {
+  "does not make completed $command recoverable (early commit: $commitBeforeReply, append failure: $failAppend)",
+  async ({ command, commitBeforeReply, failAppend }) => {
     const fixture = await createFixture({ active: false });
     await patchSessionEntryCore(fixture.scope, () => ({
       status: "done",
@@ -272,7 +273,12 @@ it.for([
       return dispatchActual({ ...input, cfg: config });
     });
     fixture.params.message = command;
-    fixture.params.idempotencyKey = `command-${command.slice(1)}-${commitBeforeReply}`;
+    fixture.params.idempotencyKey = `command-${command.slice(1)}-${commitBeforeReply}-${failAppend}`;
+    using append = failAppend
+      ? vi
+          .spyOn(transcriptInject, "appendInjectedAssistantMessageToTranscript")
+          .mockResolvedValueOnce({ ok: false, error: "transcript unavailable" })
+      : undefined;
     try {
       const response = await fixture.send(
         undefined,
@@ -301,7 +307,24 @@ it.for([
         expect(entry?.lastRunId).toBeUndefined();
         expect(entry?.runtimeMs).toBeUndefined();
       }
-      expect(fixture.context.logGateway.warn).not.toHaveBeenCalled();
+      if (append) {
+        expect(append).toHaveBeenCalledOnce();
+        const final = vi
+          .mocked(fixture.context.broadcast)
+          .mock.calls.find(
+            ([event, payload]) => event === "chat" && asRecord(payload).state === "final",
+          );
+        expect(final?.[1]).toMatchObject({
+          runId: fixture.params.idempotencyKey,
+          message: {
+            role: "assistant",
+            excludeFromContext: true,
+            __openclaw: { contextFreeCommand: true },
+          },
+        });
+      } else {
+        expect(fixture.context.logGateway.warn).not.toHaveBeenCalled();
+      }
     } finally {
       await fixture.cleanup();
     }
