@@ -10,6 +10,7 @@ import {
   loadChannelSetupPluginRegistrySnapshotForChannel,
 } from "../commands/channel-setup/plugin-install.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { UnresolvedSecretInputError } from "../config/types.secrets.js";
 import { makeCatalogEntry, makeMeta } from "../flows/channel-setup.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -545,6 +546,9 @@ describe("setupChannels", () => {
     };
 
     function registerStrictDiscord() {
+      const resolveAllowFrom = vi.fn(() => {
+        throw new UnresolvedSecretInputError({ path: "channels.discord.token", ref: storeRef });
+      });
       const configure = async ({ cfg }: { cfg: OpenClawConfig }) => ({ cfg, accountId: "default" });
       registerDiscord(
         {
@@ -554,6 +558,7 @@ describe("setupChannels", () => {
           configureInteractive: configure,
         },
         {
+          resolveAllowFrom,
           resolveAccount: () => {
             throw new Error(
               `channels.discord.token: unresolved SecretRef "store:default:DISCORD_BOT_TOKEN"`,
@@ -567,6 +572,7 @@ describe("setupChannels", () => {
           }),
         },
       );
+      return resolveAllowFrom;
     }
 
     it("lists the channel on the selection screen", async () => {
@@ -585,8 +591,8 @@ describe("setupChannels", () => {
       expect(next.channels).toEqual(channels);
     });
 
-    it("offers the channel for owner setup", async () => {
-      registerStrictDiscord();
+    it("accepts a manual owner ID when the allowlist lookup cannot resolve the token", async () => {
+      const resolveAllowFrom = registerStrictDiscord();
       const prompter = createPrompter({
         select: vi.fn(async ({ message, options }: Parameters<WizardPrompter["select"]>[0]) => {
           if (message === "Set up administration from your own chat account?") {
@@ -608,6 +614,13 @@ describe("setupChannels", () => {
         expect.stringContaining("Status unavailable"),
         expect.anything(),
       );
+      expect(resolveAllowFrom).toHaveBeenCalledOnce();
+      expect(prompter.text).toHaveBeenCalledOnce();
+      expect(vi.mocked(prompter.text).mock.calls[0]?.[0].initialValue).toBeUndefined();
+      expect(prompter.confirm).toHaveBeenCalledWith({
+        message: expect.stringContaining("account:discord:default:123456789012345678"),
+        initialValue: false,
+      });
       expect(next.commands?.ownerAllowFrom).toEqual(["account:discord:default:123456789012345678"]);
       expect(next.channels?.discord?.token).toEqual(storeRef);
     });
