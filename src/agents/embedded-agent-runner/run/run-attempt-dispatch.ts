@@ -841,8 +841,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       nativePlacement?.assertCurrent();
       return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
     });
-    toolEffects.finish("continuation", rawAttempt.runtimeContinuationStarted);
-    toolEffects.finish("attempt", rawAttempt.replayMetadata?.hadPotentialSideEffects ?? true);
+    toolEffects.recordAttempt(
+      rawAttempt.runtimeContinuationStarted === true ||
+        (rawAttempt.replayMetadata?.hadPotentialSideEffects ?? true),
+    );
   } finally {
     attemptControls.close();
     if (toolEffects.mayHaveChanged()) {

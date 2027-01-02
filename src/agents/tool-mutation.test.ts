@@ -152,6 +152,12 @@ it.each([
   ["message", { action: "channel-list", output: "file" }, false],
   ["browser", { action: "snapshot" }, true],
   ["browser", { action: "snapshot", labels: true }, false],
+  ["browser", { action: "status", labels: true }, true],
+  ["browser", { action: "tabs", labels: true }, true],
+  ["browser", { action: "profiles", labels: true }, true],
+  ["browser", { action: "console", labels: true }, true],
+  ["nodes", { action: "status", output: "file" }, true],
+  ["theme", { action: "list", output: "file" }, true],
 ])("classifies %s %o by what it writes", (name, args, safe) => {
   expect(isReplaySafeToolCall(name, args)).toBe(safe);
 });

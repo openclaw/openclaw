@@ -10,6 +10,7 @@ import {
 } from "./run.shared-integration-harness.test-support.js";
 
 type Call = {
+  id?: string;
   tool: string;
   args?: Record<string, unknown>;
   native?: true;
@@ -30,6 +31,11 @@ const calls: Array<{ state: string; call?: Call; reports: number }> = [
     reports: 1,
   },
   { state: "an open send", call: { tool: "message", args: { action: "send" } }, reports: 1 },
+  ...["attempt", "continuation"].map((id) => ({
+    state: `an open send with the ID "${id}"`,
+    call: { id, tool: "message", args: { action: "send" } },
+    reports: 1,
+  })),
   { state: "an open call without arguments", call: { tool: "read" }, reports: 1 },
   { state: "an open native search", call: { tool: "web_search", native: true }, reports: 0 },
   { state: "an open native command", call: { tool: "bash", native: true }, reports: 1 },
@@ -90,7 +96,7 @@ describe("possible effects when an attempt ends", () => {
   });
 
   function play(attempt: AgentHarnessAttemptParams, call: Call) {
-    const id = "call-1";
+    const id = call.id ?? "call-1";
     attempt.onExecutionPhase?.({
       phase: "tool_execution_started",
       tool: call.tool,

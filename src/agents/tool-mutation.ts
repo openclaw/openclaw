@@ -295,7 +295,11 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
   const action = normalizeActionName(record?.action);
   const readOnlyActions = READ_ONLY_TOOL_ACTIONS.get(normalized);
   if (readOnlyActions) {
-    const replaySafe = action != null && readOnlyActions.has(action) && record?.output !== "file";
+    const writesFile =
+      normalized === "message" &&
+      (action === "read" || action === "channel_list") &&
+      record?.output === "file";
+    const replaySafe = action != null && readOnlyActions.has(action) && !writesFile;
     return { mutatingAction: !replaySafe, replaySafe };
   }
   const safety = resolveCoreToolFacts(normalized)?.replay;
@@ -339,7 +343,9 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
       break;
     case "browser":
       replaySafe =
-        action != null && BROWSER_READ_ONLY_ACTIONS.has(action) && record?.labels !== true;
+        action != null &&
+        BROWSER_READ_ONLY_ACTIONS.has(action) &&
+        !(action === "snapshot" && record?.labels === true);
       break;
     case "skill_workshop":
     case "skill_library":

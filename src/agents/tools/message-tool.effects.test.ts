@@ -46,14 +46,13 @@ vi.mock("../../infra/outbound/deliver-queue-admission.js", async (importOriginal
   };
   return { ...actual, stageAndEnqueueOutboundDelivery: enqueue };
 });
-vi.mock("../../media/store.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../media/store.js")>();
-  const save: typeof actual.saveMediaBuffer = async (...args) => {
-    const saved = await actual.saveMediaBuffer(...args);
+vi.mock("../../media/store.read-scope.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../media/store.read-scope.js")>();
+  const write: typeof actual.writeReadScopeMediaBuffer = async (params) => {
     happened("staged file");
-    return saved;
+    await actual.writeReadScopeMediaBuffer(params);
   };
-  return { ...actual, saveMediaBuffer: save };
+  return { ...actual, writeReadScopeMediaBuffer: write };
 });
 vi.mock("../../gateway/internal-source-reply-persistence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/internal-source-reply-persistence.js")>()),

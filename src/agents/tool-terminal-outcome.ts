@@ -62,25 +62,37 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
 export function trackToolEffects(runId: string) {
   const openCalls = new Map<string, EmbeddedAgentExecutionPhaseInfo>();
   let changed = false;
+  const openCallMayChange = (
+    id: string,
+    { tool = "", toolCallId }: EmbeddedAgentExecutionPhaseInfo,
+  ) => {
+    if (isToolCallDispatcherName(tool) || peekPreExecutionBlockedToolCall(id, runId)) {
+      return false;
+    }
+    const args = peekAdjustedParamsForToolCall(id, runId) ?? (toolCallId ? undefined : {});
+    return args === undefined || !isReplaySafeToolCall(tool, args);
+  };
   return {
     start(info: EmbeddedAgentExecutionPhaseInfo) {
-      if (info.phase === "tool_execution_started") {
-        openCalls.set(info.toolCallId ?? info.itemId ?? "unidentified", info);
+      if (info.phase !== "tool_execution_started") {
+        return;
+      }
+      const id = info.toolCallId || info.itemId;
+      const resultUnmatchable = id ? openCalls.has(id) : openCallMayChange("", info);
+      changed ||= resultUnmatchable;
+      if (id) {
+        openCalls.set(id, info);
       }
     },
-    finish: (toolCallId: string, sideEffectEvidence?: boolean) => {
+    finish: (toolCallId: string, sideEffectEvidence: boolean) => {
       openCalls.delete(toolCallId);
-      changed ||= sideEffectEvidence === true;
+      changed ||= sideEffectEvidence;
+    },
+    recordAttempt: (sideEffectEvidence: boolean) => {
+      changed ||= sideEffectEvidence;
     },
     mayHaveChanged: () =>
-      changed ||
-      [...openCalls].some(([id, { tool = "", toolCallId }]) => {
-        if (isToolCallDispatcherName(tool) || peekPreExecutionBlockedToolCall(id, runId)) {
-          return false;
-        }
-        const args = peekAdjustedParamsForToolCall(id, runId) ?? (toolCallId ? undefined : {});
-        return args === undefined || !isReplaySafeToolCall(tool, args);
-      }),
+      changed || [...openCalls].some(([id, info]) => openCallMayChange(id, info)),
   };
 }
 
