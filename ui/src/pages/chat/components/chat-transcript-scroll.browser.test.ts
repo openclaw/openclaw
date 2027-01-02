@@ -806,6 +806,83 @@ it("shows the messages wherever the scrollbar is dragged", async () => {
   expect([...host.rows.values()].filter((row) => row.isConnected).length).toBeLessThan(150);
 });
 
+it.each([60, 300])(
+  "reaches the first of %i messages when rows grow during a jump to the top",
+  async (count) => {
+    const { host, thread, top, visible } = await mount(undefined, count);
+    thread.scrollTop = 0;
+    for (let index = count - 12; index < count; index++) {
+      height(host, `row-${index}`, 200);
+    }
+    await frames(30);
+    expect(thread.scrollTop).toBe(0);
+    expect(visible()).toBe("row-0");
+    expect(Math.abs(top("row-0"))).toBeLessThanOrEqual(1);
+  },
+);
+
+it.each([
+  [60, false],
+  [300, false],
+  [300, true],
+])(
+  "keeps a jump to the top of %i messages made while rows are being mounted (wheel: %s)",
+  async (count, withWheel) => {
+    const { host, thread, top, visible, wheel } = await mount(undefined, count);
+    for (let index = count - 12; index < count; index++) {
+      height(host, `row-${index}`, 200);
+    }
+    for (let step = 0; step < 3; step++) {
+      await frame();
+      thread.scrollTop = 0;
+      if (withWheel) {
+        await wheel(-240);
+      }
+      await frames(30);
+      expect(thread.scrollTop).toBe(0);
+      expect(visible()).toBe("row-0");
+      expect(Math.abs(top("row-0"))).toBeLessThanOrEqual(1);
+      host.transcript.scrollToEnd({ behavior: "auto" });
+      await frames(5);
+    }
+  },
+);
+
+it.each([
+  ["after scrolling stopped", 30, "row-55"],
+  ["while still scrolling", 0, "row-51"],
+])(
+  "moves only as far as asked when a message grew %s and a later scroll ends where the top used to be",
+  async (_, rest, key) => {
+    const { host, thread, wheel } = await mount();
+    const range = thread.scrollHeight - thread.clientHeight;
+    await wheel(-300);
+    await frames(rest);
+    height(host, key, 500);
+    await expect.poll(() => thread.scrollHeight - thread.clientHeight).toBe(range + 400);
+    await frames(30);
+    await wheel(400 - thread.scrollTop);
+    await frames(30);
+    expect(thread.scrollTop).toBe(400);
+  },
+);
+
+it("reaches the first message left when the old one is gone after a jump to the top", async () => {
+  const { host, thread, top, visible } = await mount();
+  thread.scrollTop = 0;
+  for (const key of keys(10)) {
+    host.rows.delete(key);
+  }
+  for (let index = 48; index < 60; index++) {
+    height(host, `row-${index}`, 200);
+  }
+  host.requestRender();
+  await frames(30);
+  expect(thread.scrollTop).toBe(0);
+  expect(visible()).toBe("row-10");
+  expect(Math.abs(top("row-10"))).toBeLessThanOrEqual(1);
+});
+
 it("stops at the old first message when older messages arrive during a wheel step", async () => {
   const { host, thread, visible, wheel } = await mount();
   await wheel(-4800);

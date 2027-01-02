@@ -11,7 +11,6 @@ sidebarTitle: "Sessions and sidebar"
 ---
 
 The sidebar separates navigation into **Pages**, **Sessions**, and **Users**.
-The New session page starts new conversations.
 
 In a mobile browser, swipe right from the left half of the screen or tap **Expand
 sidebar** to open the sidebar. Tap outside it to close it.
@@ -28,8 +27,7 @@ sidebar** to open the sidebar. Tap outside it to close it.
 | Personal shortcuts  | Pages, dashboards, sessions, or people that you drag onto the rail.                             |
 | Home, Notifications | Fixed at the bottom with your account controls.                                                 |
 
-Hover an icon for its name. Press **⌘B** on Mac or **Ctrl+B** on Windows/Linux to
-hide or show the list.
+Hover an icon for its name.
 
 **Users.** Right-click a person to pin them, view their activity, or copy their
 activity link. Their card shows their device and how they connect: **Web**, **App**,
@@ -93,7 +91,8 @@ does the same for an active cloud or device session, including moving back to th
   replay it.
 - Continuing from an offline device requires confirmation because unsynced files
   and in-flight work may be lost.
-- Device moves require write access; cloud profiles require administrator access.
+- **Move session…** to the Gateway or a paired device requires `operator.write`;
+  to a cloud profile, `operator.admin`.
 - A [deployment-required worker profile](/gateway/cloud-workers/placement-and-machine-selection#a-deployment-required-openclaw-destination)
   is selectable only without operating-system or machine-class overrides.
 
@@ -224,7 +223,7 @@ browser.
 
 **Archive** hides the row and offers **Undo** while the notification is open. If the
 session has nested sessions, choose **Archive all (N)** or **Archive only this
-session**.
+session**. Its [side chats](/web/control-ui/chat#side-chat) are always archived with it.
 
 **Snooze** hides a session from **Active** until its wake time, a new message, or a
 completed run. It does not stop runs or automations. Presets are **In 1 hour**, **In
@@ -286,9 +285,8 @@ See
 A session on a worker shows **Runs on Cloud** in the chat header. Hover a cloud session
 to see its machine details.
 
-- **Move session…** (requires `operator.write`) moves the session to the Gateway,
-  a paired device, or (with `operator.admin`) a cloud profile. Choosing a different
-  machine class on the same profile resizes the session.
+- In [**Move session…**](#move-an-existing-session), choosing a different machine
+  class on the same profile resizes the session.
 - **Stop cloud device…**, **Stop device worker…**, or **Stop worker…** releases the
   worker.
 - Messages sent while a worker is provisioning show **Received · setting up
@@ -312,8 +310,7 @@ color.
 
 | Shortcut                                                                | Action                                            |
 | ----------------------------------------------------------------------- | ------------------------------------------------- |
-| **⌘N** / **Ctrl+N** (desktop apps)                                      | Open **New Session** with the composer focused.   |
-| **⌘⇧O** / **Ctrl+Shift+O** (web browsers)                               | Open **New Session** with the composer focused.   |
+| Desktop apps: **⌘N** / **Ctrl+N**. Web: **⌘⇧O** / **Ctrl+Shift+O**      | Open **New Session** with the composer focused.   |
 | **⌘⇧A** / **Ctrl+Shift+A**                                              | **Archive** the current chat pane, with **Undo**. |
 | **⌘B** / **Ctrl+B**                                                     | Toggle the sidebar.                               |
 | **⌘K**, **⌘P**, **⌘Shift+P** / **Ctrl+K**, **Ctrl+P**, **Ctrl+Shift+P** | Open the command palette.                         |
@@ -422,7 +419,7 @@ new Worktree.
 
 <a id="projects-tab" />
 
-**Projects tab.** The Sessions page **Projects** tab lists the projects you can see.
+**Projects tab.** On the Sessions page, it lists the projects you can see.
 Admins use **Register project** to **Browse folders on this computer** or **Clone from
 GitHub**, and can rename or remove projects. You cannot delete a clone while a session
 or worktree uses it. **Shared with roles** sets each role's

@@ -387,6 +387,24 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
+  it("keeps only the Gateway stop reason in the compact outcome after a restart", () => {
+    const failed = (runId: string, error: string) => {
+      const run = createRun({ runId, childSessionKey: `agent:main:subagent:${runId}` });
+      return createRun({
+        ...run,
+        execution: { ...run.execution, outcome: { status: "error", error } },
+      });
+    };
+    saveRuns(failed("stopped", "Gateway stopped"), failed("broken", "Model unavailable"));
+    reopen();
+    const compact = readCompact();
+    expect(compact.get("stopped")?.execution.outcome).toEqual({
+      status: "error",
+      error: "Gateway stopped",
+    });
+    expect(compact.get("broken")?.execution.outcome).toEqual({ status: "error" });
+  });
+
   it("trims compact identities without changing stored identities", () => {
     const run = createRun({
       delivery: {
