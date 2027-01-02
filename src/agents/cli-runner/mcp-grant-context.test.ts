@@ -102,6 +102,12 @@ describe("buildCliMcpGrantContext", () => {
     },
   );
 
+  it("carries a run's exec completion notice settings into the loopback grant", () => {
+    const execOverrides = { notifyOnExit: false, notifyOnExitEmptySuccess: false };
+    expect(buildGrant({ execOverrides }).execOverrides).toEqual(execOverrides);
+    expect(buildGrant().execOverrides).toBeUndefined();
+  });
+
   it.each([
     { label: "the provider", overrides: { messageProvider: undefined } },
     { label: "the destination", overrides: { currentChannelId: undefined } },
