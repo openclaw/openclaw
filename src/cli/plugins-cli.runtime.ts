@@ -118,7 +118,7 @@ async function runPluginPolicyCommand(
         }
         if (result.status === "blocked") {
           defaultRuntime.error(
-            terminalText`Plugin "${result.pluginId}" could not be enabled (${result.reason ?? "unknown reason"}).`,
+            terminalText`Plugin "${result.pluginId}" could not be ${enabled ? "enabled" : "disabled"} (${result.reason ?? "unknown reason"}).`,
           );
           return defaultRuntime.exit(1);
         }

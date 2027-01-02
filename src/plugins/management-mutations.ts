@@ -9,6 +9,7 @@ import {
   replaceConfigFile,
 } from "../config/config.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
+import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { reportClawHubPluginInstallTelemetry } from "../infra/clawhub-packages.js";
@@ -419,6 +420,14 @@ export async function mutateManagedPluginEnabled(
         : undefined;
     if (!write) {
       await assertRecordsOnlyUpdateConfigFresh(snapshot);
+      const policyRefusal = findSkillWorkshopPolicyWriteRefusal({
+        previousConfig: snapshot.config,
+        nextConfig: next,
+        writesPlugins: true,
+      });
+      if (policyRefusal) {
+        return { status: "blocked" as const, pluginId, reason: policyRefusal };
+      }
       beforePersistentApply();
     }
     const registryWarnings: string[] = [];
@@ -458,7 +467,7 @@ export async function setManagedPluginEnabled(params: ManagedPluginEnableRequest
       throw new ManagedPluginLifecycleError(
         result.status === "missing"
           ? `plugin not installed: ${params.pluginId}`
-          : `plugin "${result.pluginId}" could not be enabled (${result.reason ?? "unknown reason"})`,
+          : `plugin "${result.pluginId}" could not be ${params.enabled ? "enabled" : "disabled"} (${result.reason ?? "unknown reason"})`,
       );
     }
     const metadata = await refreshManagedPluginMetadata({

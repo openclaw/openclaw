@@ -329,6 +329,29 @@ it("applies enable in order using the previously committed config", async () => 
   expectRefreshes("beta", "alpha");
 });
 
+it.each([false, true])(
+  "checks migration before a no-op Workshop disable (migrated=%s)",
+  async (migrated) => {
+    mockCurrentConfig({
+      ...pluginConfig(disabled("skill-workshop")),
+      ...(migrated ? { meta: { migrations: { skillWorkshopPlugin: true as const } } } : {}),
+    });
+    mockPluginRegistry(["skill-workshop"]);
+
+    const disable = runPluginCli("disable", "skill-workshop");
+    if (migrated) {
+      await disable;
+      expectRefreshes("skill-workshop");
+    } else {
+      await expect(disable).rejects.toThrow("__exit__:1");
+      expect(runtimeErrors.at(-1)).toContain("openclaw doctor --fix");
+      expectNoCalls(refreshRegistry);
+      expect(logs).toEqual([]);
+    }
+    expectNoCalls(configWriteMock);
+  },
+);
+
 it("toggles mixed-case manifest ids using their canonical policy key", async () => {
   const entry = { config: { label: "keep" } };
   mockCurrentConfig(pluginConfig({ "MiXeD-demo": { ...entry, enabled: true } }));
