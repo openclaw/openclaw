@@ -74,14 +74,6 @@ export class MarkdownBlocks {
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target.parentElement;
       const block = target?.closest<HTMLElement>(blockSelector);
-      if (
-        target?.localName === "code" &&
-        target.hasAttribute("data-code-highlight") &&
-        target.parentElement?.localName === "pre" &&
-        block
-      ) {
-        continue;
-      }
       if (block) {
         this.#pendingBlocks.add(block);
       }

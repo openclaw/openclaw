@@ -67,6 +67,7 @@ it("highlights the remaining source after native expansion of a settled long fen
   await expect
     .poll(() => code.querySelectorAll(".hljs-keyword").length, { timeout: 5_000 })
     .toBe(7);
+  expect(code.textContent).toBe(source);
   await page.getByRole("button", { name: /Show \d+ hidden lines/ }).click();
   await expect.poll(() => code.querySelectorAll(".hljs-keyword").length).toBe(400);
   expect(code.textContent).toBe(source);

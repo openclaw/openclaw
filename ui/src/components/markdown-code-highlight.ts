@@ -372,7 +372,7 @@ export class MarkdownCodeHighlights {
       !this.#current(block) ||
       block.frame !== undefined ||
       !reply ||
-      !reply.chunks?.[block.next]
+      (!reply.chunks?.[block.next] && !block.pendingFragment)
     ) {
       return;
     }
@@ -396,9 +396,10 @@ export class MarkdownCodeHighlights {
       }
       const deadline = performance.now() + 8;
       const fragment = (block.pendingFragment ??= document.createDocumentFragment());
-      let done = false;
+      let builtInFrame = false;
+      let done = block.next === reply.chunks!.length;
       let pausedForPreview = false;
-      do {
+      while (!done) {
         const chunk = reply.chunks![block.next]!;
         if (!block.wrapper.classList.contains("is-expanded") && chunk.to > reply.previewEnd) {
           pausedForPreview = true;
@@ -407,13 +408,26 @@ export class MarkdownCodeHighlights {
         appendHighlightChunk(fragment, chunk, reply.classes);
         block.pendingApplied = chunk.to;
         block.next += 1;
+        builtInFrame = true;
         if (block.next === reply.chunks!.length) {
           done = true;
           break;
         }
-      } while (performance.now() < deadline);
+        if (performance.now() >= deadline) {
+          break;
+        }
+      }
       if (pausedForPreview && block.pendingApplied > reply.previewEnd) {
         this.#resetPending(block);
+        return;
+      }
+      if (
+        done &&
+        builtInFrame &&
+        block.pendingApplied > block.applied &&
+        performance.now() >= deadline
+      ) {
+        this.#schedule(block);
         return;
       }
       if (done || pausedForPreview) {

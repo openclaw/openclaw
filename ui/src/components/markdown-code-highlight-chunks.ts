@@ -1,6 +1,6 @@
 export const CODE_PREVIEW_LINE_COUNT = 7;
 
-export type CodeHighlightOp = number | string;
+type CodeHighlightOp = number | string;
 export type CodeHighlightChunk = { ops: CodeHighlightOp[]; to: number };
 export type CodeHighlightRequest = { id: number; source: string; language: string };
 export type CodeHighlightReply = {
