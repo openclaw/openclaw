@@ -1068,17 +1068,15 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     const interrupt = async (destination: string) => {
       const request = await publish(destination);
       const before = new Set(await fs.readdir(root));
-      sdkMocks.runSshSandboxCommand
-        .mockImplementationOnce(ssh)
-        .mockImplementationOnce((params) =>
-          ssh({
-            ...params,
-            stdin: 'mv() { command mv "$@" || exit 1; exit 42; }\n' + String(params.stdin),
-          }),
-        );
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin: 'mv() { command mv "$@" || exit 1; exit 42; }\n' + String(params.stdin),
+        }),
+      );
       await expect(second.transport.retire!(request)).rejects.toThrow();
       const held = (await fs.readdir(root)).filter((name) => !before.has(name));
-      expect(held).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9]+$/u)]);
+      expect(held).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9-]+$/u)]);
       await expect(fs.stat(path.join(root, destination))).rejects.toMatchObject({ code: "ENOENT" });
       return { request, held: path.join(root, held[0]!) };
     };
