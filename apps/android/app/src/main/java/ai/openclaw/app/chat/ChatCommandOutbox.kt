@@ -1110,13 +1110,15 @@ class RoomChatCommandOutbox internal constructor(
   override fun localChatKeys(candidates: Set<String>): Flow<Set<String>> = chatOriginsRevision.map { candidates.filter { chatOrigin(it) != null }.toSet() }.distinctUntilChanged()
 
   override suspend fun forgetChatOrigin(sessionKey: String) {
-    openDatabase().withOutboxTransaction {
-      usePrepared("DELETE FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
-        statement.bindText(1, sessionKey)
-        statement.step()
+    val removed =
+      openDatabase().withOutboxTransaction {
+        usePrepared("DELETE FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
+          statement.bindText(1, sessionKey)
+          statement.step()
+        }
+        changedRowsLocked() > 0
       }
-    }
-    chatOriginsRevision.update { it + 1 }
+    if (removed) chatOriginsRevision.update { it + 1 }
   }
 
   override suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int {

@@ -10,6 +10,7 @@ import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.RoomChatCommandOutbox
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
@@ -47,6 +48,8 @@ import androidx.compose.ui.test.printToString
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -71,6 +74,7 @@ class SidebarNavigationAccessibilityTest {
   @get:Rule val composeRule = createComposeRule()
   private val models = ViewModelStore()
   private val mounted = mutableStateOf(true)
+  private val sidebarVisible = mutableStateOf(true)
   private val selections = mutableListOf<SidebarDestination>()
   private val selectedSessions = mutableListOf<String>()
   private val displayedSessions = mutableStateOf(emptyList<ChatSessionEntry>())
@@ -182,6 +186,7 @@ class SidebarNavigationAccessibilityTest {
       val outbox = ReflectionHelpers.getField<ChatCommandOutbox>(runtime, "chatCommandOutbox")
       outbox.rememberChatOrigin(owner.sessionKey, "agent:main:main")
       outbox.rememberChatOrigin(fileOwner.sessionKey, "")
+      outbox.rememberChatOrigin(queued.key, "agent:main:main")
     }
     showSidebar(sessions = listOf(queued, saved), activeSessionKey = saved.key)
     composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
@@ -245,6 +250,40 @@ class SidebarNavigationAccessibilityTest {
     composeRule.onNodeWithText("Saved conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
     composeRule.onNodeWithText("Queued conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
     composeRule.runOnIdle { assertEquals(listOf(owner.sessionKey), selectedSessions) }
+  }
+
+  @Test
+  fun unavailableOriginStoreKeepsRosterUsableAndDraftRecoverable() {
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = "gateway-a", kind = GatewayRegistryEntryKind.MANUAL, name = "Gateway"))
+    prefs.gatewayRegistry.setActive("gateway-a")
+    val owner = ChatComposerOwner("gateway-a", "main", "agent:main:android-restored")
+    val outbox = ReflectionHelpers.getField<ChatCommandOutbox>(runtime, "chatCommandOutbox")
+    runBlocking { outbox.rememberChatOrigin(owner.sessionKey, "agent:main:main") }
+    model.chatComposerState.textDrafts[owner] = "Recovered draft"
+    val attempted = CompletableDeferred<Unit>()
+    var unavailable = true
+    val failingStore = RoomChatCommandOutbox { error("Origin database unavailable") }
+    ReflectionHelpers.setField(
+      runtime.chat,
+      "commandOutbox",
+      object : ChatCommandOutbox by outbox {
+        override fun localChatKeys(candidates: Set<String>) = (if (unavailable) failingStore else outbox).localChatKeys(candidates).onCompletion { attempted.complete(Unit) }
+      },
+    )
+    val saved = ChatSessionEntry(key = "agent:main:saved", sessionId = "saved-session", updatedAtMs = 10, displayName = "Saved conversation")
+    showSidebar(sessions = listOf(saved))
+    composeRule.waitUntil(timeoutMillis = 5_000) { attempted.isCompleted }
+    composeRule.onNodeWithText("Saved conversation").assertIsDisplayed().performClick()
+    composeRule.runOnIdle {
+      assertEquals(listOf(saved.key), selectedSessions)
+      assertEquals("Recovered draft", model.chatComposerState.textDrafts[owner])
+      unavailable = false
+      sidebarVisible.value = false
+    }
+    composeRule.runOnIdle { sidebarVisible.value = true }
+    awaitDraft("Recovered draft")
+    composeRule.onNodeWithText("Recovered draft").assertIsDisplayed().performClick()
+    composeRule.runOnIdle { assertEquals(listOf(saved.key, owner.sessionKey), selectedSessions) }
   }
 
   @Test
@@ -338,7 +377,7 @@ class SidebarNavigationAccessibilityTest {
             activeSessionKey = activeSessionKey,
             activeDestination = SidebarDestination.Home,
             connection = GatewayConnectionDisplay(false, "Offline", null),
-            visible = true,
+            visible = sidebarVisible.value,
             onClose = {},
             onOpenSessionActions = {},
             onNewSession = {},

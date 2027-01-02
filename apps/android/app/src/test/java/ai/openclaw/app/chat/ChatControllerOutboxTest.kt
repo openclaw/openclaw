@@ -237,6 +237,7 @@ class ChatControllerOutboxTest {
     var settingsPatchStarted: CompletableDeferred<Unit>? = null
     var settingsPatchGate: CompletableDeferred<Unit>? = null
     val settingsPatchFailures = mutableListOf<Throwable?>()
+    var settingsPatchFailureAfterCommit: Throwable? = null
     var sendResponse: (idempotencyKey: String) -> String = { key -> """{"runId":"$key","status":"started"}""" }
     val sentIdempotencyKeys = mutableListOf<String>()
     val sentLeaves = mutableListOf<String?>()
@@ -409,6 +410,11 @@ class ChatControllerOutboxTest {
           }
           params["thinkingLevel"]?.let { settings["thinkingLevel"] = it }
           sessionSettings[owner] = JsonObject(settings)
+          settingsPatchFailureAfterCommit?.let { failure ->
+            settingsPatchFailureAfterCommit = null
+            sessionSettings[owner] = JsonObject(settings + ("sessionId" to JsonPrimitive(sessionId)))
+            throw failure
+          }
           "{}"
         }
 
@@ -587,6 +593,33 @@ class ChatControllerOutboxTest {
       val created = gateway.createdChats.single()
       assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
       assertNull(outbox.chatOrigin(key))
+    }
+
+  @Test
+  fun savedIdentityAfterLostSettingsReplyRetiresOnlyThatLocalDraft() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      val parked = chat.sessionKey.value
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      val saved = chat.sessionKey.value
+      val candidates = setOf(parked, saved)
+      assertEquals(candidates, chat.localChatKeys(candidates).first())
+
+      gateway.settingsPatchFailureAfterCommit = GatewayRequestOutcomeUnknown("settings acknowledgement lost")
+      chat.setThinkingLevel("high")
+      advanceUntilIdle()
+
+      assertEquals(JsonPrimitive("session-1"), gateway.sessionSettings["scout" to saved]?.get("sessionId"))
+      assertTrue(chat.pendingSessionSettingsKeys.value.isEmpty())
+      assertEquals("A confirmed saved chat must not be offered as a local draft", setOf(parked), chat.localChatKeys(candidates).first())
+      assertTrue(gateway.createdChats.isEmpty())
     }
 
   @Test

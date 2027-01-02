@@ -59,6 +59,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
@@ -2934,7 +2935,15 @@ class ChatController internal constructor(
   private var newChatOrigin: NewChatOrigin? = null
   private var newChatOriginWrite: Job? = null
 
-  internal fun localChatKeys(candidates: Set<String>) = commandOutbox.localChatKeys(candidates)
+  internal fun localChatKeys(candidates: Set<String>) = commandOutbox.localChatKeys(candidates).catch { emit(emptySet()) }
+
+  private fun retireSavedChatOrigin(sessionKey: String) {
+    if (!isLocalChatKey(sessionKey)) return
+    scope.launch {
+      newChatOriginWrite?.join()
+      runCatchingCancellable { commandOutbox.forgetChatOrigin(sessionKey) }
+    }
+  }
 
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
@@ -3655,6 +3664,7 @@ class ChatController internal constructor(
         val entryOwner = resolveAgentIdFromMainSessionKey(entry.key) ?: entry.ownerAgentId ?: ownerAgentId
         if (entry.key != settingsKey.sessionKey || entryOwner != ownerAgentId) error("session settings owner changed")
         publishGatewayState(lease) {
+          retireSavedChatOrigin(settingsKey.sessionKey)
           if (!ownsReconciliation() || !ownerIsCurrent()) return@publishGatewayState
           if (
             settingsRevision != settingsMutationRevision(settingsKey.gatewayScope) ||
@@ -10590,6 +10600,7 @@ class ChatController internal constructor(
     entry: ChatSessionEntry,
     snapshot: SessionSettingsSnapshot? = null,
   ) {
+    if (!entry.sessionId.isNullOrBlank()) retireSavedChatOrigin(entry.key)
     val key =
       sessionSettingsKey(
         normalizeRequestedSessionKey(entry.key),
