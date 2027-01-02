@@ -248,10 +248,12 @@ it("identifies the exact directory before revoking a standing grant", async () =
   await p.waitText(grantsTable, "Daily report");
   const action = (directory: string) =>
     p.view.getByRole("button", {
-      name: `Revoke: Daily report — id -un — Directory: "${directory}"`,
+      name: `Revoke: Daily report — Directory: "${directory}" — id -un`,
     });
   for (const directory of ["/reports", "/reports␠", "/reports\\u0020", "/reports\\\\u0020"]) {
-    expect(action(directory).closest("li")?.textContent).toContain(`Directory: "${directory}"`);
+    const row = action(directory).closest("li");
+    expect(row?.querySelector("code")?.textContent).toBe("id -un");
+    expect(row?.textContent).toContain(`Directory: "${directory}"`);
   }
   action("/reports\\u0020").click();
   await p.waitText(grantsTable, "Revoked");
