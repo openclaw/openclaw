@@ -1,11 +1,14 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { capturePlacementStartupConnection } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -19,6 +22,7 @@ import {
 } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import type { PaneSessionHandoff } from "./chat-pane-handoff-lifecycle.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -28,6 +32,7 @@ import {
 import { captureChatSendContext } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
+import { admitCreatedComposerQueue } from "./creation-composer-handoff.ts";
 import {
   outboxPayloadError,
   prepareOutboxPayload,
@@ -74,6 +79,66 @@ export async function createHarnessUpdateSession(
     return false;
   }
   return target.open(result.key) !== false;
+}
+
+function captureChatSessionSubmission(
+  gateway: ApplicationContext["gateway"],
+  targetSessionKey: string,
+  text: string,
+  attachments: readonly ChatAttachment[],
+): NonNullable<PaneSessionHandoff["sendCaptured"]> {
+  const ownsConnection = capturePlacementStartupConnection(gateway, {
+    gatewayUrl: gateway.connection.gatewayUrl,
+    recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
+  });
+  return async (state) => {
+    const isCurrent = () => ownsConnection() && state.sessionKey === targetSessionKey;
+    try {
+      await Promise.resolve();
+      if (isCurrent() && !readOfflineStorageScope(state)) {
+        await new Promise<void>((resolve) => {
+          const stop = gateway.subscribe(() => {
+            if (!isCurrent() || readOfflineStorageScope(state)) {
+              stop();
+              resolve();
+            }
+          });
+        });
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      await admitCreatedComposerQueue(state, {
+        sessionKey: targetSessionKey,
+        inputs: [
+          {
+            id: generateUUID(),
+            text,
+            attachments: attachments.filter((attachment) => !attachment.workContext),
+            ...captureChatSendContext(state, text, attachments, {
+              sessionKey: targetSessionKey,
+              agentId: resolveUiConversationIdentity(state, targetSessionKey).agentId,
+            }),
+            createdAt: Date.now(),
+            sendState: "submitting",
+          },
+        ],
+        initialRejected: false,
+        isCurrent,
+        complete: () => {},
+        onInvalidate: (listener) =>
+          gateway.subscribe(() => {
+            if (!isCurrent()) {
+              listener();
+            }
+          }),
+      });
+    } catch (error: unknown) {
+      if (isCurrent()) {
+        setChatError(state, formatUiError(error));
+      }
+    }
+  };
 }
 
 export async function createCapturedChatSession({
@@ -141,11 +206,10 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent() || state.sessionKey !== previousSessionKey) {
     return false;
   }
+  const capturedSend =
+    newCommandText && !parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText);
   const capturedContext =
-    preservesBoard &&
-    newCommandText &&
-    !parseSlashCommand(newCommandText) &&
-    !isChatStopCommand(newCommandText)
+    preservesBoard && newCommandText && capturedSend
       ? captureChatSendContext(state, newCommandText, newCommandAttachments, {
           sessionKey: previousSessionKey,
           agentId: resolveUiConversationIdentity(state, previousSessionKey).agentId,
@@ -316,18 +380,35 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
+  const sendCaptured =
+    newCommandText && capturedSend
+      ? captureChatSessionSubmission(
+          context.gateway,
+          nextSessionKey,
+          newCommandText,
+          cloneChatAttachmentsForIndependentOwner([
+            ...newCommandAttachments.filter((attachment) => !attachment.workContext),
+            ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
+          ]),
+        )
+      : undefined;
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
-      ...state.chatAttachments,
-      ...newCommandAttachments.filter((attachment) => !attachment.workContext),
+      ...state.chatAttachments.filter(
+        (attachment) => !capturedSend || !referenceIds.has(attachment.id),
+      ),
+      ...(!capturedSend
+        ? newCommandAttachments.filter((attachment) => !attachment.workContext)
+        : []),
     ]),
-    draft: newCommandText ?? state.chatMessage,
-    ...(!newCommandText && state.chatMentions?.length
+    draft: capturedSend ? state.chatMessage : (newCommandText ?? state.chatMessage),
+    ...((!newCommandText || capturedSend) && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
     ...(newCommandText ? { send: true } : {}),
+    ...(sendCaptured ? { sendCaptured } : {}),
   });
   return true;
 }

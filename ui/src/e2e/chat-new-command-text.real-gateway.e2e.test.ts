@@ -1,5 +1,7 @@
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
@@ -15,6 +17,7 @@ import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
@@ -23,7 +26,7 @@ import {
 } from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
-import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
+import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -39,6 +42,9 @@ import {
 const PROVIDER = "new-command-fixture";
 const firstMessage = "Write a checklist for moving house";
 const imagePrompt = "Describe this image";
+const creationFirst = "/tmp/report.log needs investigation";
+const creationFollowup = "Here are more details";
+const agentTurns: { text: string; hasImage: boolean }[][] = [];
 const boardSessionKey = "agent:main:board-new-command";
 const boardWidget = "moving-board";
 let instance: OpenClawTestInstance;
@@ -49,7 +55,7 @@ const checklistPrompts = () => userInputs.filter((input) => input.includes(first
 
 function screenshot(page: Page, name: string) {
   return process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
-    ? page.screenshot({ path: path.join(suite.artifactDir, `${name}.png`) })
+    ? page.screenshot({ path: path.join(suite.artifactDir, `${name}.png`), animations: "disabled" })
     : undefined;
 }
 
@@ -61,17 +67,180 @@ async function submitNewChat(page: Page, send: Locator) {
   ]);
 }
 
-function lastUserInput(body: string) {
+async function holdSessionResponse(
+  page: Page,
+  method: "sessions.create" | "sessions.reset",
+  initialHold: boolean,
+) {
+  let holdHistory = initialHold;
+  const response = Promise.withResolvers<() => void>();
+  const history = Promise.withResolvers<void>();
+  const sends: Record<string, unknown>[] = [];
+  const heldHistory: (() => void)[] = [];
+  let armed = false;
+  let target = "";
+  await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
+    const server = socket.connectToServer();
+    const frames = new ControlUiWebSocketFrames();
+    const historyIds = new Set<string>();
+    const createParts: (string | Buffer)[] = [];
+    let createId: string | undefined;
+    socket.onMessage((message) => {
+      frames.sent(message);
+      const frame = JSON.parse(message.toString()) as {
+        id?: string;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      if (frame.method === "chat.send" && frame.params) {
+        sends.push(frame.params);
+      }
+      if (armed && frame.method === method) {
+        createId = frame.id;
+        armed = false;
+      }
+      const key = frame.params?.sessionKey ?? frame.params?.key;
+      if (
+        target &&
+        key === target &&
+        frame.id &&
+        holdHistory &&
+        (frame.method === "chat.startup" ||
+          frame.method === "chat.history" ||
+          (frame.method === "sessions.messages.subscribe" && frame.params?.initialHistory))
+      ) {
+        historyIds.add(frame.id);
+      }
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      const frame = frames.received(message);
+      if (createId && frame?.responseId === createId) {
+        createParts.push(message);
+        if (frame.complete) {
+          const result = JSON.parse(frame.text) as { payload?: { key?: string } };
+          target = result.payload?.key ?? "";
+          response.resolve(() => {
+            createId = undefined;
+            for (const part of createParts.splice(0)) {
+              socket.send(part);
+            }
+          });
+        }
+        return;
+      }
+      if (holdHistory && frame?.responseId && historyIds.has(frame.responseId)) {
+        heldHistory.push(() => socket.send(message));
+        if (frame.complete) {
+          history.resolve();
+        }
+        return;
+      }
+      socket.send(message);
+    });
+  });
+  return {
+    response: response.promise,
+    history: history.promise,
+    sends,
+    target: () => target,
+    arm: () => {
+      armed = true;
+    },
+    release() {
+      holdHistory = false;
+      for (const deliver of heldHistory.splice(0)) {
+        deliver();
+      }
+    },
+  };
+}
+
+async function rejectOutboxWrites(page: Page) {
+  return page.evaluateHandle(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "add");
+    const add: unknown = descriptor?.value;
+    if (!descriptor || typeof add !== "function") {
+      throw new Error("IndexedDB add is unavailable");
+    }
+    let failing = true;
+    let rejected = 0;
+    const failed = Promise.withResolvers<void>();
+    IDBObjectStore.prototype.add = function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (failing && this.name === "outboxPayloads") {
+        rejected++;
+        this.transaction.addEventListener("complete", () => failed.resolve(), { once: true });
+        throw new DOMException("Synthetic IndexedDB quota", "QuotaExceededError");
+      }
+      const result: unknown = Reflect.apply(add, this, key === undefined ? [value] : [value, key]);
+      if (!(result instanceof IDBRequest)) {
+        throw new Error("IndexedDB did not return a request");
+      }
+      return result;
+    };
+    return {
+      count: () => rejected,
+      failed: failed.promise,
+      allow: () => {
+        failing = false;
+      },
+      restore: () => {
+        Object.defineProperty(IDBObjectStore.prototype, "add", descriptor);
+      },
+    };
+  });
+}
+
+async function holdOutboxPayloads(page: Page) {
+  return page.evaluateHandle(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("openclaw-control-ui");
+      request.onsuccess = () => resolve(request.result);
+      request.addEventListener("error", () =>
+        reject(request.error ?? new Error("IndexedDB open failed")),
+      );
+    });
+    let held = true;
+    const transaction = database.transaction("outboxPayloads", "readwrite");
+    const complete = new Promise<void>((resolve) => {
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+    });
+    const keepAlive = () => {
+      transaction.objectStore("outboxPayloads").get("synthetic-payload-barrier").onsuccess = () => {
+        if (held) {
+          keepAlive();
+        }
+      };
+    };
+    keepAlive();
+    return () => {
+      held = false;
+      return complete;
+    };
+  });
+}
+
+function userMessageInputs(body: string) {
   const { input } = JSON.parse(body) as {
     input?: { role?: string; content?: string | { type?: string; text?: string }[] }[];
   };
-  const content = input?.findLast((item) => item.role === "user")?.content;
-  return typeof content === "string"
-    ? { text: content, hasImage: false }
-    : {
-        text: (content ?? []).map((part) => part.text ?? "").join(""),
-        hasImage: (content ?? []).some((part) => part.type === "input_image"),
-      };
+  return (input ?? [])
+    .filter((item) => item.role === "user")
+    .map(({ content }) =>
+      typeof content === "string"
+        ? { text: content, hasImage: false }
+        : {
+            text: (content ?? []).map((part) => part.text ?? "").join(""),
+            hasImage: (content ?? []).some((part) => part.type === "input_image"),
+          },
+    );
 }
 
 const suite = createControlUiE2eSuite({
@@ -85,19 +254,31 @@ const suite = createControlUiE2eSuite({
           response.writeHead(404).end();
           return;
         }
-        const { text: userInput, hasImage } = lastUserInput(body);
+        const userMessages = userMessageInputs(body);
+        const { text: userInput, hasImage } = userMessages.at(-1) ?? { text: "", hasImage: false };
+        const isTitle = typeof safeParseJsonRecord(userInput)?.conversationLabelSource === "string";
+        if (!isTitle) {
+          agentTurns.push(userMessages);
+        }
         userInputs.push(userInput);
         if (hasImage) {
           imageInputs.push(userInput);
         }
         writeOpenAiResponsesText(response, {
-          text: userInput.includes(imagePrompt)
-            ? hasImage
-              ? "I can see the image."
-              : "No image arrived."
-            : userInput.includes(firstMessage)
-              ? "Checklist ready."
-              : "Hello back.",
+          text:
+            userInput.includes(creationFirst) || userInput.includes(creationFollowup)
+              ? isTitle
+                ? "Creation reliability"
+                : userInput.includes(creationFollowup)
+                  ? "Follow-up received."
+                  : "First message received."
+              : userInput.includes(imagePrompt)
+                ? hasImage
+                  ? "I can see the image."
+                  : "No image arrived."
+                : userInput.includes(firstMessage)
+                  ? "Checklist ready."
+                  : "Hello back.",
           messageId: `new-command-message-${userInputs.length}`,
           responseId: `new-command-response-${userInputs.length}`,
         });
@@ -131,6 +312,9 @@ suite.define(() => {
         retainedState: () => instance.stateDir,
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            const gate = await holdSessionResponse(page, "sessions.create", false);
+            const { sends } = gate;
             await pairFixture(page, instance);
             await page.goto(new URL("chat/main", suite.server.baseUrl).href);
             await waitForControlUiGatewayReady(page);
@@ -140,43 +324,220 @@ suite.define(() => {
             await composer.fill("Hello");
             await send.click();
             await bubble("Hello back.").waitFor({ timeout: 60_000 });
-
-            await composer.fill(`/new ${firstMessage}`);
-            await screenshot(page, "chat-1-typed-new-with-text");
-            await submitNewChat(page, send);
-            await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
-            await bubble(firstMessage).waitFor();
-            expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
-            await screenshot(page, "chat-2-text-is-first-message");
-            expect(checklistPrompts().length).toBeGreaterThan(0);
-            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
-
+            const original = encodePngRgba(Buffer.from([200, 120, 40, 255]), 1, 1);
+            const later = encodePngRgba(Buffer.from([20, 83, 45, 255]), 1, 1);
             await pane.locator(".agent-chat__file-input").setInputFiles({
               name: "moving-box.png",
               mimeType: "image/png",
-              buffer: encodePngRgba(Buffer.from([200, 120, 40, 255]), 1, 1),
+              buffer: original,
             });
-            await composer.fill(`/new ${imagePrompt}`);
-            await screenshot(page, "chat-3-typed-new-with-file");
-            const sourcePath = new URL(page.url()).pathname;
-            await submitNewChat(page, send);
-            await pane
-              .locator(".chat-bubble")
-              .getByText(/I can see the image\.|No image arrived\./)
-              .waitFor({ timeout: 30_000 });
-            await screenshot(page, "chat-4-file-sent-with-first-message");
-            expect(await bubble("I can see the image.").count()).toBe(1);
-
+            const source = new URL(page.url()).pathname;
+            const sendCount = sends.length;
+            const imageCount = imageInputs.length;
+            gate.arm();
+            await composer.fill(`/new ${firstMessage}`);
+            await send.click();
+            const releaseCreate = await gate.response;
+            const pasted = await page.evaluate(
+              async (png) => {
+                const image = new Blob([new Uint8Array(png)], { type: "image/png" });
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+                const [item] = await navigator.clipboard.read();
+                if (!item) {
+                  throw new Error("Clipboard did not retain the screenshot");
+                }
+                const clipboardBlob = await item.getType("image/png");
+                return [...new Uint8Array(await clipboardBlob.arrayBuffer())];
+              },
+              [...later],
+            );
+            await composer.focus();
+            await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+            const thumbnails = pane.locator(".chat-attachments-preview .chat-attachment-thumb");
+            await expect.poll(() => thumbnails.count()).toBe(1);
+            await screenshot(page, "chat-race-1-create-pending-later-screenshot");
+            releaseCreate();
+            await page.waitForURL((url) => url.pathname !== source);
+            await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(sendCount + 1);
+            await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
+            await bubble(firstMessage).waitFor();
+            expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
+            expect(sends.at(-1)?.message).toBe(firstMessage);
+            expect(sends.at(-1)?.attachments).toEqual([
+              expect.objectContaining({
+                fileName: "moving-box.png",
+                content: original.toString("base64"),
+              }),
+            ]);
+            expect(imageInputs.slice(imageCount)).toEqual([expect.stringContaining(firstMessage)]);
+            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
+            expect(await thumbnails.count()).toBe(1);
+            await screenshot(page, "chat-race-2-create-finished-later-screenshot");
+            await composer.fill(imagePrompt);
+            await send.click();
+            await bubble("I can see the image.").waitFor({ timeout: 30_000 });
+            expect(sends.slice(sendCount)).toHaveLength(2);
+            expect(sends.at(-1)?.attachments).toEqual([
+              expect.objectContaining({ content: Buffer.from(pasted).toString("base64") }),
+            ]);
+            expect(imageInputs.slice(imageCount)).toHaveLength(2);
+            expect(await thumbnails.count()).toBe(0);
+            await assertServedUi(page, suite.server.baseUrl);
+            await screenshot(page, "chat-race-3-explicit-send-delivered-screenshot");
             await page.goBack();
-            await page.waitForURL((url) => url.pathname === sourcePath);
-            await bubble("Checklist ready.").waitFor();
+            await page.waitForURL((url) => url.pathname === source);
+            await bubble("Hello back.").waitFor();
             await expect.poll(() => composer.inputValue()).toBe("");
-            expect(await pane.locator(".chat-attachment-thumb").count()).toBe(0);
-            await screenshot(page, "chat-5-source-composer-empty");
+            expect(
+              await pane
+                .locator(".chat-attachments-preview")
+                .getByRole("button", { name: /moving-box[.]png/ })
+                .count(),
+            ).toBe(0);
           }),
       }),
     180_000,
   );
+
+  for (const [mode, recovery] of [
+    ["follow-up", undefined],
+    ["steer", undefined],
+    ["interrupt", undefined],
+    ["steer", "retry"],
+    ["interrupt", "discard"],
+  ] as const) {
+    const scenario = recovery ? `${mode}-failed-${recovery}` : mode;
+    it(
+      `keeps the submitted first message recoverable and ordered: ${scenario}`,
+      (test) =>
+        suite.runScenario(test, {
+          retainedState: () => instance.stateDir,
+          run: () =>
+            suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+              const gate = await holdSessionResponse(page, "sessions.create", true);
+              const sourceKey = `agent:main:new-first-${scenario}`;
+              await callGateway(instance, "sessions.create", {
+                key: sourceKey,
+                agentId: "main",
+                label: `Creation reliability ${scenario}`,
+              });
+              if (mode === "interrupt") {
+                const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
+                const messages = asOptionalRecord(asOptionalRecord(current?.config)?.messages);
+                const previousMode = asOptionalRecord(messages?.queue)?.mode ?? null;
+                test.onTestFinished(async () => {
+                  const latest = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
+                  await callGateway(instance, "config.patch", {
+                    baseHash: latest?.hash,
+                    raw: JSON.stringify({ messages: { queue: { mode: previousMode } } }),
+                  });
+                });
+                await callGateway(instance, "config.patch", {
+                  baseHash: current?.hash,
+                  raw: JSON.stringify({ messages: { queue: { mode: "interrupt" } } }),
+                });
+              }
+              await pairFixture(page, instance);
+              if (mode !== "follow-up") {
+                await page.goto(new URL("settings/appearance", suite.server.baseUrl).href);
+                await page
+                  .locator("[data-settings-follow-up-mode]")
+                  .selectOption(mode === "steer" ? "steer" : "server");
+              }
+              await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
+              await waitForControlUiGatewayReady(page);
+              await assertServedUi(page, suite.server.baseUrl);
+              const source = new URL(page.url()).pathname;
+              const { pane, composer, send, stop } = chatControls(page);
+              const turnsStart = agentTurns.length;
+              const order = () =>
+                (agentTurns.slice(turnsStart).at(-1) ?? []).flatMap((turn) =>
+                  [creationFirst, creationFollowup]
+                    .filter((message) => turn.text.includes(message))
+                    .toSorted((a, b) => turn.text.indexOf(a) - turn.text.indexOf(b)),
+                );
+              const payloads = await holdOutboxPayloads(page);
+              const fault = recovery ? await rejectOutboxWrites(page) : undefined;
+              try {
+                await pane.locator(".agent-chat__file-input").setInputFiles({
+                  name: "first-message.png",
+                  mimeType: "image/png",
+                  buffer: encodePngRgba(Buffer.from([40, 140, 210, 255]), 1, 1),
+                });
+                gate.arm();
+                await composer.fill(`/new ${creationFirst}`);
+                await send.click();
+                (await gate.response)();
+                await page.waitForURL((url) => url.pathname !== source);
+                await gate.history;
+                if (fault) {
+                  await payloads.evaluate((release) => release());
+                  await fault.evaluate((control) => control.failed);
+                  expect(await fault.evaluate((control) => control.count())).toBeGreaterThan(0);
+                }
+                await composer.fill(creationFollowup);
+                await send.click();
+                await expect.poll(() => composer.inputValue()).toBe("");
+                await payloads.evaluate((release) => release());
+                gate.release();
+                if (fault) {
+                  await expect
+                    .poll(() =>
+                      pane.evaluate((element: ChatPaneElement) => element.transcriptReady),
+                    )
+                    .toBe(true);
+                  const action = pane
+                    .locator(
+                      '.chat-send-status[data-send-state="failed"], .chat-queue__item--failed',
+                    )
+                    .getByRole("button", {
+                      name:
+                        recovery === "retry"
+                          ? /^Retry queued message/
+                          : /^(Discard|Remove queued message)$/,
+                    });
+                  await action.waitFor();
+                  await screenshot(page, `new-first-${scenario}-awaiting-recovery`);
+                  expect(gate.sends).toHaveLength(0);
+                  await fault.evaluate((control) => control.allow());
+                  await action.click();
+                }
+                await pane
+                  .locator(".chat-bubble")
+                  .getByText("Follow-up received.", { exact: true })
+                  .last()
+                  .waitFor({ timeout: 30_000 });
+                await expect
+                  .poll(order, { timeout: 30_000 })
+                  .toEqual(
+                    recovery === "discard" ? [creationFollowup] : [creationFirst, creationFollowup],
+                  );
+                expect(
+                  (agentTurns.slice(turnsStart).at(-1) ?? []).some(
+                    (turn) => turn.text.includes(creationFirst) && turn.hasImage,
+                  ),
+                ).toBe(recovery !== "discard");
+                expect(
+                  gate.sends.filter(
+                    (item) =>
+                      item.sessionKey === gate.target() &&
+                      String(item.message).includes(creationFirst),
+                  ),
+                ).toHaveLength(recovery === "discard" ? 0 : 1);
+                await stop.waitFor({ state: "hidden" });
+                await screenshot(page, `new-first-${scenario}-delivered`);
+              } finally {
+                await fault?.evaluate((control) => control.restore());
+                await fault?.dispose();
+                await payloads.evaluate((release) => release());
+                await payloads.dispose();
+                gate.release();
+              }
+            }),
+        }),
+      180_000,
+    );
+  }
 
   it(
     "resets a chat with a board in place for /new with and without text",
@@ -186,52 +547,8 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-            const sends: Record<string, unknown>[] = [];
-            let holdReset = false;
-            const resetResponse = Promise.withResolvers<() => void>();
-            await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
-              const server = socket.connectToServer();
-              const observed = new ControlUiWebSocketFrames();
-              let resetId: string | undefined;
-              const held: (string | Buffer)[] = [];
-              socket.onMessage((message) => {
-                observed.sent(message);
-                const frame = JSON.parse(message.toString()) as {
-                  type?: string;
-                  id?: string;
-                  method?: string;
-                  params?: Record<string, unknown>;
-                };
-                if (
-                  frame.type === "req" &&
-                  frame.params?.sessionKey === boardSessionKey &&
-                  frame.method === "chat.send"
-                ) {
-                  sends.push(frame.params);
-                }
-                if (holdReset && frame.method === "sessions.reset") {
-                  resetId = frame.id;
-                  holdReset = false;
-                }
-                server.send(message);
-              });
-              server.onMessage((message) => {
-                const frame = observed.received(message);
-                if (resetId && frame?.responseId === resetId) {
-                  held.push(message);
-                  if (frame.complete) {
-                    resetResponse.resolve(() => {
-                      resetId = undefined;
-                      for (const part of held.splice(0)) {
-                        socket.send(part);
-                      }
-                    });
-                  }
-                  return;
-                }
-                socket.send(message);
-              });
-            });
+            const gate = await holdSessionResponse(page, "sessions.reset", false);
+            const { sends } = gate;
             const boardWidgets = async () =>
               JSON.stringify(
                 JSON.parse(
@@ -314,9 +631,9 @@ suite.define(() => {
             const sendCount = sends.length;
             const inputCount = userInputs.length;
             const imageInputCount = imageInputs.length;
-            holdReset = true;
+            gate.arm();
             await confirmReset(`/new ${firstMessage}`);
-            const releaseReset = await resetResponse.promise;
+            const releaseReset = await gate.response;
             await composer.fill(newerDraft);
             await page.evaluate((text) => navigator.clipboard.writeText(text), newerPaste);
             await composer.focus();

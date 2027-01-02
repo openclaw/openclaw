@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -17,6 +17,7 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import {
   displayedChatSessionBranches,
   getChatBranchesQueryState,
@@ -24,12 +25,14 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
 } from "./chat-pane-attachment-handoff.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
+import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import {
   consumePaneSessionHandoff,
   focusChatComposerFromKeydown,
@@ -45,15 +48,16 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
-import "./components/chat-session-workspace-content.runtime.ts";
 import {
   openSessionWorkspaceFile,
   prepareSessionWorkspace,
 } from "./components/chat-session-workspace.ts";
+import "./components/chat-session-workspace-content.runtime.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import {
   isSidebarSlotVisible,
   openSlot,
@@ -809,6 +813,94 @@ describe("chat pane retained presentation lifecycle", () => {
     expect(state.handleChatDraftChange).toHaveBeenCalledWith("continue from the catalog", []);
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
+
+  it.each(["disconnected", "storage readiness", "account change"] as const)(
+    "retains the submitted text and file through %s",
+    async (scenario) => {
+      installOutboxBrowserStorage();
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      afterTest(() => {
+        vi.restoreAllMocks();
+      });
+      const target = "agent:main:new-chat";
+      const history = { ...idleChatHistory(target), sessionId: "created-session" };
+      history.sessionInfo.sessionId = history.sessionId;
+      const fallback = versionsClient();
+      const client = createGatewayBrowserClientFixture({
+        request: (method, ...args) =>
+          method === "chat.history" || method === "chat.startup"
+            ? history
+            : method === "chat.send"
+              ? { status: "ok" }
+              : fallback.request(method, ...args),
+      });
+      const request = vi.spyOn(client, "request");
+      const sends = () => request.mock.calls.filter(([method]) => method === "chat.send");
+      const { pane, state } = createTestChatPane({ client });
+      const sessions = pane.context.sessions;
+      vi.spyOn(sessions, "create").mockResolvedValue(target);
+      pane.paneId = "new-chat";
+      pane.sessionKey = state.sessionKey;
+      state.chatMessage = "Keep my later draft";
+      expect(
+        await createCapturedChatSession({
+          state,
+          context: pane.context,
+          sessions,
+          paneId: pane.paneId,
+          isCurrent: () => true,
+          onSessionChange: () => true,
+          previousSessionKey: state.sessionKey,
+          expiredIncognito: false,
+          preservesBoard: false,
+          createParams: { agentId: "main" },
+          newCommandText: "Submitted before reconnect",
+          newCommandAttachments: [createStagedAttachment("submitted-file")],
+          readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+          confirmReset: async () => true,
+          signal: new AbortController().signal,
+        }),
+      ).toBe(true);
+      const connected = pane.context.gateway.snapshot;
+      const ready = vi.spyOn(client, "recoveryScopeReady", "get");
+      ready.mockReturnValue(scenario === "disconnected");
+      pane.presented = false;
+      pane.applyGatewaySnapshot({
+        ...connected,
+        phase: scenario === "disconnected" ? "reconnecting" : "connected",
+      });
+      pane.sessionKey = target;
+      state.sessionKey = target;
+      pane.presented = true;
+      Object.defineProperty(pane, "active", { configurable: true, value: true });
+      await vi.dynamicImportSettled();
+      expect(sends()).toEqual([]);
+      if (scenario === "disconnected") {
+        await vi.waitFor(() =>
+          expect(state.chatQueue).toMatchObject([{ text: "Submitted before reconnect" }]),
+        );
+      } else {
+        expect(state.chatQueue).toEqual([]);
+      }
+      if (scenario === "account change") {
+        vi.spyOn(client, "recoveryScope", "get").mockReturnValue("another-account");
+      }
+      ready.mockReturnValue(true);
+      pane.applyGatewaySnapshot(connected);
+      await vi.dynamicImportSettled();
+      if (scenario === "account change") {
+        expect(sends()).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(sends()).toHaveLength(1));
+      expect(sends()[0]?.[1]).toMatchObject({
+        sessionKey: target,
+        message: "Submitted before reconnect",
+        attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      });
+      expect(state.chatMessage).toBe("Keep my later draft");
+    },
+  );
 
   it.each([
     "ready",

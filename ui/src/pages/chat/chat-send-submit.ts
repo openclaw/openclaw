@@ -770,7 +770,10 @@ async function submitChat(
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
         : undefined;
-    const requestedFollowUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
+    const initialTurnPending =
+      host.hasPendingInitialTurn?.(submittedSessionKey) ||
+      chatOutboxOwner(host).admissions.has(submittedStoredScope);
+    const requestedFollowUpMode = initialTurnPending
       ? "queue"
       : inlineEdit
         ? (!inlineEdit.source.offlineTarget && inlineEdit.source.queueMode) || "queue"
@@ -781,7 +784,7 @@ async function submitChat(
       requestedFollowUpMode === "queue" &&
       host.connected &&
       inlineEdit?.source.offlineTarget !== "captured" &&
-      !host.hasPendingInitialTurn?.(submittedSessionKey)
+      !initialTurnPending
         ? "followup"
         : requestedFollowUpMode;
     const allowFollowUpDuringRun =

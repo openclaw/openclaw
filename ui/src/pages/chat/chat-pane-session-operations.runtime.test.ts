@@ -1,12 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { findRequestPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
@@ -247,12 +250,68 @@ describe("createCapturedChatSession on a chat with a board", () => {
   });
 });
 
+function deliverHandoff(context: ApplicationContext) {
+  const sessionKey = "agent:main:new-chat";
+  const handoff = expectDefined(
+    consumePaneSessionHandoff(context, "pane", sessionKey),
+    "captured handoff",
+  );
+  const destination = makeChatHost({
+    sessionKey,
+    currentSessionId: "new-session",
+    chatMessage: handoff.draft,
+    chatAttachments: handoff.attachments,
+    requestHandlers: {
+      "chat.history": () => idleChatHistory(sessionKey),
+      "chat.send": { status: "ok" },
+    },
+  });
+  onTestFinished(chatOutboxOwner(destination).subscribe(destination));
+  const delivery = expectDefined(handoff.sendCaptured, "captured sender")(destination);
+  return { destination, delivery };
+}
+
 describe("createCapturedChatSession on a chat without a board", () => {
-  it("does not send a work reference removed while an ordinary chat is being created", async () => {
+  it("delivers the first text from memory when its storage writes are rejected", async () => {
+    const { run, context } = startNewChat({
+      preservesBoard: false,
+      newCommandText: "First message",
+      prepare: (state) => {
+        state.chatMessage = "Keep this later draft";
+      },
+    });
+    await run;
+    let rejected = 0;
+    for (const storage of [localStorage, sessionStorage]) {
+      const write = storage.setItem.bind(storage);
+      vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+        if (key.startsWith("openclaw.control.chatComposer.v4:")) {
+          rejected++;
+          throw new DOMException("Synthetic quota", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    }
+    const { destination, delivery } = deliverHandoff(context);
+    await delivery;
+    expect(rejected).toBeGreaterThan(0);
+    expect(requestCalls(destination.request, "chat.send").map(([, input]) => input)).toMatchObject([
+      { message: "First message" },
+    ]);
+    expect(destination.chatMessage).toBe("Keep this later draft");
+  });
+
+  it("keeps submitted files through reconnect without newer input or removed references", async () => {
     const text = "Write a checklist for moving house";
     const nextSessionKey = "agent:main:new-chat";
     const started = Promise.withResolvers<void>();
     const created = Promise.withResolvers<string>();
+    const file = (name: string): ChatAttachment => ({
+      id: name,
+      fileName: `${name}.pdf`,
+      mimeType: "application/pdf",
+      dataUrl: `data:application/pdf;base64,${btoa("%PDF-1.4\n" + name)}`,
+    });
     const reference = createChatWorkContextAttachment({
       page: "workboard",
       title: "Removed work reference",
@@ -262,7 +321,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
       preservesBoard: false,
       submitFromComposer: true,
       newCommandText: text,
-      newCommandAttachments: [createStagedAttachment("original-file"), reference],
+      newCommandAttachments: [file("original"), reference],
       createSession: () => {
         started.resolve();
         return created.promise;
@@ -270,32 +329,61 @@ describe("createCapturedChatSession on a chat without a board", () => {
     });
     await started.promise;
     expect(state.chatAttachments).toEqual([reference]);
-    state.chatAttachments = [];
+    const newerFile = file("later");
+    state.chatAttachments = [newerFile];
+    state.handleChatDraftChange("Keep this newer draft", []);
     state.composerDraftChanged();
     created.resolve(nextSessionKey);
     await run;
-    const handoff = expectDefined(
-      consumePaneSessionHandoff(context, "pane", nextSessionKey),
-      "ordinary new-chat handoff",
-    );
-    expect(handoff.send).toBe(true);
-    const destination = makeChatHost({
-      sessionKey: nextSessionKey,
-      currentSessionId: "new-session",
-      chatMessage: handoff.draft ?? "",
-      chatAttachments: handoff.attachments ?? [],
-      requestHandlers: {
-        "chat.history": () => idleChatHistory(nextSessionKey),
-        "chat.send": { status: "ok" },
-      },
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const write = outboxPayloadStore.writeOutboxPayload;
+    vi.spyOn(outboxPayloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
+      saving.resolve();
+      await saved.promise;
+      return write(...args);
     });
-    await handleSendChat(destination);
+    const { destination, delivery } = deliverHandoff(context);
+    const originalScope = destination.client!.recoveryScope;
+    const scope = vi.spyOn(destination.client!, "recoveryScope", "get");
+    let pendingId = "";
+    try {
+      await saving.promise;
+      pendingId = expectDefined(destination.chatQueue[0], "pending first message").id;
+      const ready = vi.spyOn(destination.client!, "recoveryScopeReady", "get");
+      ready.mockReturnValue(false);
+      chatOutboxOwner(destination).syncHost(destination);
+      expect(destination.chatQueue).toEqual([]);
+      ready.mockReturnValue(true);
+      chatOutboxOwner(destination).syncHost(destination);
+      expect(destination.chatQueue).toMatchObject([{ id: pendingId, sendState: "submitting" }]);
+      await retryQueuedChatMessage(destination, pendingId, { source: "user" });
+      expect(listStoredChatOutboxes(destination)).toEqual([]);
+      scope.mockReturnValue("another-owner");
+      chatOutboxOwner(destination).syncHost(destination);
+      expect(destination.chatQueue).toEqual([]);
+    } finally {
+      saved.resolve();
+      await delivery;
+    }
+    expect(requestCalls(destination.request, "chat.send")).toHaveLength(0);
+    scope.mockReturnValue(originalScope);
+    chatOutboxOwner(destination).syncHost(destination);
+    expect(destination.chatQueue).toMatchObject([{ id: pendingId, sendState: "held" }]);
+    await retryQueuedChatMessage(destination, pendingId, { source: "user" });
+    expect(destination.chatMessage).toBe("Keep this newer draft");
+    expect(destination.chatAttachments).toEqual([
+      expect.objectContaining({
+        fileName: "later.pdf",
+        dataUrl: `data:application/pdf;base64,${btoa("%PDF-1.4\nlater")}`,
+      }),
+    ]);
     const sends = requestCalls(destination.request, "chat.send");
     expect(sends).toHaveLength(1);
     const payload = findRequestPayload(destination.request, "chat.send", "ordinary first send");
     expect(payload).toMatchObject({
       message: text,
-      attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      attachments: [{ fileName: "original.pdf", content: btoa("%PDF-1.4\noriginal") }],
     });
     expect(payload.workContext).toBeUndefined();
   });

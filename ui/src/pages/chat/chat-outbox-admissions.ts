@@ -75,8 +75,9 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  has(scope: StoredChatOutboxScope): boolean {
-    return Boolean(this.pending.get(storedChatOutboxScopeKey(scope))?.size);
+  has(scope: StoredChatOutboxScope, id?: string): boolean {
+    const pending = this.pending.get(storedChatOutboxScopeKey(scope));
+    return Boolean(id === undefined ? pending?.size : pending?.has(id));
   }
 
   release(id: string): void {

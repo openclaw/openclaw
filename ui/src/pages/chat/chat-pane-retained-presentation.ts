@@ -746,7 +746,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         }
       });
     }
-    if (handoff.send) {
+    if (handoff.sendCaptured) {
+      void handoff.sendCaptured(state);
+    } else if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
       queueMicrotask(() => {
