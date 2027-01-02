@@ -89,6 +89,17 @@ export type OpenAiCompatibleImageProviderOptions = {
   };
 };
 
+
+function omitAuthorizationHeader(
+  headers: ModelProviderConfig["headers"],
+): ModelProviderConfig["headers"] {
+  if (!headers) {
+    return undefined;
+  }
+  const kept = Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization");
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export function createOpenAiCompatibleImageGenerationProvider(
   options: OpenAiCompatibleImageProviderOptions,
 ): ImageGenerationProvider {
@@ -157,11 +168,16 @@ export function createOpenAiCompatibleImageGenerationProvider(
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
         headers,
         dispatcherPolicy,
+        resolveProviderHeaderNames,
       } = resolveProviderHttpRequestConfig({
         baseUrl: resolvedBaseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
         request: configuredRequest,
+        // Provider headers are merged after the selected API key. Drop a
+        // provider-level Authorization so it cannot replace that key; an
+        // explicit request.auth or request.headers override still can.
+        providerHeaders: omitAuthorizationHeader(providerConfig?.headers),
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,
         },
@@ -193,15 +209,17 @@ export function createOpenAiCompatibleImageGenerationProvider(
           deadline,
           defaultTimeoutMs: timeoutMs ?? DEFAULT_IMAGE_OPERATION_TIMEOUT_MS,
         });
+      const requestHeaders = new Headers(headers);
       const requestOptions = {
         url: `${baseUrl.replace(/\/+$/u, "")}/images/${mode === "edit" ? "edits" : "generations"}`,
-        headers: new Headers(headers),
+        headers: requestHeaders,
         timeoutMs,
         signal: req.signal,
         fetchFn: fetch,
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
         ssrfPolicy: req.ssrfPolicy,
         dispatcherPolicy,
+        ...(resolveProviderHeaderNames ? { resolveProviderHeaderNames } : {}),
       };
       if (requestBody.kind === "multipart") {
         requestOptions.headers.delete("Content-Type");
@@ -218,13 +236,14 @@ export function createOpenAiCompatibleImageGenerationProvider(
         await assertOkOrThrowHttpError(
           response,
           options.failureLabels?.[mode] ?? `${operation} failed`,
-          { bodyTimeoutMs: remainingTimeoutMs },
+          { bodyTimeoutMs: remainingTimeoutMs, requestHeaders },
         );
         const maxImages = options.capabilities[mode].maxCount ?? count;
         const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
         const payload = await readProviderJsonResponse(response, `${options.id}.image-generation`, {
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
+          requestHeaders,
         });
         const inlinePayload = await inlineOpenAiCompatibleImageUrls(payload, {
           providerId: options.id,
