@@ -355,6 +355,7 @@ export async function createGatewayHttpTransport(params: {
       handleHooksRequest,
       handleMcpOAuthCallbackRequest,
       handlePluginRequest,
+      getPluginRouteRegistry: resolvePluginRouteRegistry,
       shouldEnforcePluginGatewayAuth,
       isPluginAuthenticatedRoute,
       resolvePluginNodeCapabilityRoute,

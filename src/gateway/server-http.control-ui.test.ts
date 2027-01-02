@@ -23,6 +23,7 @@ import {
   sendRequest,
   withGatewayServer,
 } from "./server-http.test-harness.js";
+import type { GatewayHttpServerOptions } from "./server-http.types.js";
 import {
   createGatewayPluginRequestHandler,
   shouldEnforceGatewayAuthForPluginPath,
@@ -403,8 +404,8 @@ it.each([false, true])(
 async function withStartedA2aGateway(params: {
   controlUiBasePath?: string;
   resolvedAuth?: ServerOptions["resolvedAuth"];
-  getStartup?: ServerOptions["getStartup"];
-  isStartupPluginRuntimeReady?: ServerOptions["isStartupPluginRuntimeReady"];
+  getStartup?: GatewayHttpServerOptions["getStartup"];
+  isStartupPluginRuntimeReady?: GatewayHttpServerOptions["isStartupPluginRuntimeReady"];
   beforeStart?: (registry: ReturnType<typeof createEmptyPluginRegistry>) => () => void;
   run: (ctx: {
     check: Check;
@@ -453,7 +454,7 @@ async function withStartedA2aGateway(params: {
 
   let loadedPluginHandler: ReturnType<typeof createGatewayPluginRequestHandler> | undefined;
   let dispatcherLoads = 0;
-  const handlePluginRequest: ServerOptions["handlePluginRequest"] = async (
+  const handlePluginRequest: GatewayHttpServerOptions["handlePluginRequest"] = async (
     req,
     res,
     pathContext,
@@ -516,6 +517,7 @@ async function withStartedA2aGateway(params: {
         controlUiBasePath: params.controlUiBasePath ?? "",
         getRuntimeConfig: () => cfg,
         handlePluginRequest,
+        getPluginRouteRegistry: () => registry,
         shouldEnforcePluginGatewayAuth: (pathContext) =>
           shouldEnforceGatewayAuthForPluginPath(registry, pathContext),
         getStartup: params.getStartup,
@@ -525,6 +527,21 @@ async function withStartedA2aGateway(params: {
     );
   });
 }
+
+it("uses the Gateway's live A2A routes even when the process registry is empty", async () => {
+  await withStartedA2aGateway({
+    run: async ({ check, registry, getDispatcherLoads }) => {
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      try {
+        const missing = await check("/a2a/v1/agent-card", 404);
+        expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
+        expect(getDispatcherLoads()).toBe(0);
+      } finally {
+        setActivePluginRegistry(registry);
+      }
+    },
+  });
+});
 
 it("returns A2A JSON 404 for unknown /a2a/v1 subpaths before and after lazy plugin dispatch while preserving root UI assets", async () => {
   await withStartedA2aGateway({

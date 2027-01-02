@@ -11,7 +11,6 @@ import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
 import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
 import { getPluginHttpRouteCanonicalPath } from "../plugins/http-path.js";
-import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { NODE_WORKER_BUNDLE_TRANSFER_PATH } from "../worker/node-bundle-install-protocol.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
 import { parseBrowserPairRequestPath } from "./browser-pair-route.js";
@@ -115,16 +114,6 @@ import { handleArtifactTransferHttpRequest } from "./worker-environments/artifac
 import { handleNodeWorkspaceTransferHttpRequest } from "./worker-environments/node-workspace-transfer-http.js";
 
 type GatewayHttpRequestStage = () => Promise<boolean> | boolean;
-
-function isActiveA2aDescendantPath(canonicalPath: string): boolean {
-  if (!canonicalPath.startsWith("/a2a/v1/")) {
-    return false;
-  }
-  const routes = getActivePluginRegistry()?.httpRoutes ?? [];
-  return routes.some(
-    (route) => route.pluginId === "a2a" && getPluginHttpRouteCanonicalPath(route) === "/a2a/v1",
-  );
-}
 
 export function createGatewayHttpRequestHandler(
   opts: Omit<GatewayHttpServerOptions, "testListener" | "tlsOptions">,
@@ -265,7 +254,14 @@ export function createGatewayHttpRequestHandler(
       }
 
       const isUnclaimedA2aDescendantPath = (canonicalPath: string) =>
-        !remoteIngress && isActiveA2aDescendantPath(canonicalPath);
+        !remoteIngress &&
+        canonicalPath.startsWith("/a2a/v1/") &&
+        opts
+          .getPluginRouteRegistry?.()
+          .httpRoutes.some(
+            (route) =>
+              route.pluginId === "a2a" && getPluginHttpRouteCanonicalPath(route) === "/a2a/v1",
+          );
       const shouldDeclineA2aControlUiFallback = (canonicalPath: string) =>
         !controlUiRouteBasePath && isUnclaimedA2aDescendantPath(canonicalPath);
       const startup = probeKind === "outside" ? getStartup?.() : undefined;
