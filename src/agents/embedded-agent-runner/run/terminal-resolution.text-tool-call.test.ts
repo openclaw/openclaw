@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vitest";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { resolveDeferredLifecycleTerminal } from "../../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
-import { TEXT_TOOL_CALL_FAILURE_TEXT } from "../../reply-completion.js";
 import { createUsageAccumulator, mergeUsageIntoAccumulator } from "../usage-accumulator.js";
+import { UNVERIFIED_TEXT_TOOL_CALL_NOTICE_TEXT } from "./terminal-notices.js";
 import {
   resolveEmbeddedRunTerminal,
   runDeliveredTextToolCallIntentCheck,
@@ -178,9 +179,14 @@ it.each([
   { name: "indeterminate intent verdict", intent: "indeterminate" as const },
   { name: "unavailable intent resolver", intent: null },
 ])(
-  "skips tool retry but warns that no tool ran on delivered webchat text call with $name",
+  "keeps delivered webchat reply successful with an informational no-tool-ran notice on $name",
   async ({ intent }) => {
-    const first = makeTextCallInput({}, toolCallText, { messageChannel: "webchat" }, intent);
+    const first = makeTextCallInput(
+      {},
+      toolCallText,
+      { messageChannel: "webchat", sessionKey: "agent:main:main" },
+      intent,
+    );
     first.prepared.replyDeliveryState = "delivered";
 
     const resolved = await resolveEmbeddedRunTerminal(first);
@@ -194,22 +200,18 @@ it.each([
     expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     expect(first.retryState.textToolCallAttempts).toBe(0);
     expect(first.retryState.pendingTextToolCallName).toBeUndefined();
-    const expectedNotice = `${TEXT_TOOL_CALL_FAILURE_TEXT} Please try again or use a model with native tool calling.`;
-    expect(resolved.result.meta.error).toMatchObject({
-      kind: "incomplete_turn",
-      message: expectedNotice,
-      notice: expectedNotice,
-    });
-    expect(resolved.result.payloads).toEqual([{ text: expectedNotice, isError: true }]);
-    const deferred = resolveDeferredLifecycleTerminal(
-      resolved.result,
-      undefined,
-      resolved.result.payloads?.[0]?.text,
-    );
-    expect(deferred.error).toBe(expectedNotice);
-    expect(deferred.metadata).toMatchObject({
-      errorNotice: expectedNotice,
-      summaryAsTitle: true,
+    expect(resolved.result.meta.error).toBeUndefined();
+    expect(resolved.result.payloads).toEqual([
+      { text: toolCallText },
+      { text: UNVERIFIED_TEXT_TOOL_CALL_NOTICE_TEXT },
+    ]);
+    const notice = resolved.result.payloads?.[1];
+    expect(notice && getReplyPayloadMetadata(notice)).toMatchObject({
+      hostNotice: true,
+      sourceReplyTranscriptMirror: {
+        sessionKey: "agent:main:main",
+        text: UNVERIFIED_TEXT_TOOL_CALL_NOTICE_TEXT,
+      },
     });
   },
 );
@@ -217,6 +219,7 @@ it.each([
 it.each([
   { label: "EXECUTE", replyText: "EXECUTE", expected: "execute" as const },
   { label: "LITERAL", replyText: "LITERAL", expected: "literal" as const },
+  { label: "UNCERTAIN", replyText: "UNCERTAIN", expected: "indeterminate" as const },
   { label: "repeated JSON", replyText: toolCallText, expected: "indeterminate" as const },
   {
     label: "extra prose",
@@ -387,6 +390,67 @@ it("clears stale costUsd when intent usage lacks provider cost so reply accounti
   expect(intent).toBe("literal");
   expect(agentMeta.usage).toMatchObject({ input: 150, output: 25, total: 175 });
   expect(agentMeta.costUsd).toBeUndefined();
+});
+
+it("includes recent conversation context and asks for EXECUTE, LITERAL, or UNCERTAIN without defaulting to EXECUTE", async () => {
+  const usageAccumulator = createUsageAccumulator();
+  const agentMeta: Parameters<typeof runDeliveredTextToolCallIntentCheck>[0]["agentMeta"] = {
+    sessionId: "sess-1",
+    provider: "openai",
+    model: "gpt-5.6",
+  };
+  const runIsolatedCompletionV2 = vi.fn(async () => ({
+    assistant: textAssistant("LITERAL", { stopReason: "stop" }),
+  }));
+  const intent = await runDeliveredTextToolCallIntentCheck({
+    harness: { runIsolatedCompletionV2 },
+    pluginHarnessOwnsTransport: false,
+    auth: { apiKey: "test-key", mode: "api-key" } as Parameters<
+      typeof runDeliveredTextToolCallIntentCheck
+    >[0]["auth"],
+    model: {} as Parameters<typeof runDeliveredTextToolCallIntentCheck>[0]["model"],
+    provider: "openai",
+    modelId: "gpt-5.6",
+    config: {},
+    agentId: "main",
+    agentDir: "/tmp/agent",
+    workspaceDir: "/tmp/workspace",
+    conversationMessages: [
+      { role: "user", content: "Give me an example of a read tool call for USER.md." },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "A read call takes a path such as USER.md." }],
+      },
+      {
+        role: "user",
+        content: "hidden internal nudge",
+        display: false,
+        provenance: { kind: "internal_system" },
+      },
+      { role: "user", content: "Show it as JSON only." },
+      { role: "assistant", content: [{ type: "text", text: toolCallText }] },
+    ] as unknown as Parameters<
+      typeof runDeliveredTextToolCallIntentCheck
+    >[0]["conversationMessages"],
+    userPrompt: "Show it as JSON only.",
+    toolName: "read",
+    assistantText: toolCallText,
+    timeoutMs: 10_000,
+    usageAccumulator,
+    agentMeta,
+  });
+  expect(intent).toBe("literal");
+  expect(runIsolatedCompletionV2).toHaveBeenCalledTimes(1);
+  const callArgs = runIsolatedCompletionV2.mock.calls[0]?.[0] as
+    | { systemPrompt?: string; prompt?: string }
+    | undefined;
+  expect(callArgs?.systemPrompt).toContain("EXECUTE, LITERAL, or UNCERTAIN");
+  expect(callArgs?.systemPrompt).toContain("Otherwise reply UNCERTAIN");
+  expect(callArgs?.prompt).toContain("Recent conversation:");
+  expect(callArgs?.prompt).toContain("User: Give me an example of a read tool call for USER.md.");
+  expect(callArgs?.prompt).toContain("Assistant: A read call takes a path such as USER.md.");
+  expect(callArgs?.prompt).not.toContain("hidden internal nudge");
+  expect(callArgs?.prompt).toContain("Latest user request:\nShow it as JSON only.");
 });
 
 it.each([

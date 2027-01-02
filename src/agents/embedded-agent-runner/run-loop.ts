@@ -778,6 +778,7 @@ export async function runPreparedEmbeddedLoop(
               agentId: sessionAgentId,
               agentDir: dispatchedAttempt.preparedAttempt.agentDir,
               workspaceDir: dispatchedAttempt.preparedAttempt.workspaceDir,
+              conversationMessages: terminalAttempt.messagesSnapshot,
               userPrompt: params.prompt,
               toolName,
               assistantText,
