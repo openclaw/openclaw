@@ -150,7 +150,14 @@ export async function recordRestartResumeFailure(params: {
   const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
   const sessionRoute = deliveryContextFromSession(entry);
   const routes = turnRoute
-    ? [turnRoute, turnRoute.to && turnRoute.channel === sessionRoute?.channel && sessionRoute]
+    ? [
+        turnRoute,
+        turnRoute.to &&
+          turnRoute.channel === sessionRoute?.channel && {
+            ...sessionRoute,
+            threadId: turnRoute.threadId,
+          },
+      ]
     : [sessionRoute];
   const destination = routes.find((route) => {
     if (!route || !route.channel || !route.to || !route.accountId) {
