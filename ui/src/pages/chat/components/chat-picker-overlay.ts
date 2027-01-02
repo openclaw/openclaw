@@ -7,6 +7,7 @@ import { consumeTooltipEscape } from "../../../components/tooltip.ts";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { acquireNativeOverlaySurface } from "../../../lib/native-overlay-occlusion.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 
 const MOBILE_COMPOSER_OVERLAY_QUERY =
   "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
@@ -21,6 +22,29 @@ const invocationMenus = new WeakMap<Document, Set<InvocationMenu>>();
 let nextPickerId = 0;
 
 type PickerChange = (details: HTMLDetailsElement, trigger: HTMLElement) => void;
+
+function placeLinuxNewChatModelPicker(trigger: HTMLElement, surface: HTMLElement, win: Window) {
+  const box = trigger.getBoundingClientRect();
+  const gap = 8;
+  const width = Math.min(416, win.innerWidth - 2 * gap);
+  const left = Math.max(
+    gap,
+    Math.min(win.innerWidth - width - gap, (box.left + box.right - width) / 2),
+  );
+  const above = box.top - 2 * gap;
+  const below = win.innerHeight - box.bottom - 2 * gap;
+  const opensAbove = above >= 350 || above >= below;
+  const style = surface.style;
+  surface.dataset.newChatPickerSide = opensAbove ? "top" : "bottom";
+  style.setProperty("--new-chat-picker-left", `${left}px`);
+  style.setProperty("--new-chat-picker-width", `${width}px`);
+  style.setProperty("--new-chat-picker-max-height", `${Math.max(0, opensAbove ? above : below)}px`);
+  style.setProperty("--new-chat-picker-top", opensAbove ? "auto" : `${box.bottom + gap}px`);
+  style.setProperty(
+    "--new-chat-picker-bottom",
+    opensAbove ? `${win.innerHeight - box.top + gap}px` : "auto",
+  );
+}
 
 function bindChatPickerOverlay(
   details: HTMLDetailsElement,
@@ -50,24 +74,64 @@ function bindChatPickerOverlay(
   overlay.bindSurface(surface);
   overlay.bindTrigger(trigger);
   const anchor = createOverlayAnchor(surface, { sameRoot: true });
+  const doc = details.ownerDocument;
+  const win = doc.defaultView;
+  const mobileViewport = win?.matchMedia?.(MOBILE_COMPOSER_OVERLAY_QUERY);
+  const composer = details.closest<HTMLElement>(".agent-chat__input");
+  const isLinuxNewChatModelPicker = () =>
+    trigger.getAttribute("data-chat-model-select") === "true" &&
+    Boolean(details.closest(".new-session-page")) &&
+    doc.documentElement.matches('html.openclaw-native-desktop[data-native-platform="linux"]');
+  const position = () => {
+    const mobile = mobileViewport?.matches;
+    if (win && !mobile && isLinuxNewChatModelPicker()) {
+      if (details.open) {
+        placeLinuxNewChatModelPicker(trigger, surface, win);
+      }
+      return;
+    }
+    if (mobile) {
+      delete surface.dataset.newChatPickerSide;
+    }
+    anchor.update(mobile ? (composer ?? trigger) : trigger, mobile ? "top-end" : desktopPlacement);
+  };
   const sync = (returnFocus = false) => {
-    const mobile = details.ownerDocument.defaultView?.matchMedia?.(
-      MOBILE_COMPOSER_OVERLAY_QUERY,
-    ).matches;
-    anchor.update(
-      mobile ? (details.closest<HTMLElement>(".agent-chat__input") ?? trigger) : trigger,
-      mobile ? "top-end" : desktopPlacement,
-    );
+    position();
     if (!overlay.request(details.open, returnFocus ? "return" : "none")) {
       details.open = overlay.open;
     }
   };
   details.setAttribute("data-chat-native-picker", "");
   let lastOpen = overlay.open;
+  let stopPositioning: (() => void) | undefined;
+  const stopTrackingPosition = () => {
+    stopPositioning?.();
+    stopPositioning = undefined;
+  };
   const stop = overlay.subscribe((open) => {
     details.open = open;
     if (open !== lastOpen) {
       lastOpen = open;
+      stopTrackingPosition();
+      if (open && win && isLinuxNewChatModelPicker()) {
+        const onResize = listen(win, "resize", position);
+        const onScroll = listen(
+          doc,
+          "scroll",
+          (event) => {
+            if (!event.composedPath().includes(surface)) {
+              position();
+            }
+          },
+          true,
+        );
+        const onSizeChange = observeResize(composer ? [trigger, composer] : [trigger], position);
+        stopPositioning = () => {
+          onResize();
+          onScroll();
+          onSizeChange();
+        };
+      }
       onOpenChange?.(details, trigger);
     }
   });
@@ -94,6 +158,7 @@ function bindChatPickerOverlay(
     onClick: activate,
     onToggle: toggle,
     dispose() {
+      stopTrackingPosition();
       stop();
       details.removeAttribute("data-chat-native-picker");
       overlay.dispose();

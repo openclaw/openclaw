@@ -7,6 +7,7 @@ import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/age
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
+import { createResizeObserver } from "../../lib/reactive/observers.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.ts";
@@ -64,6 +65,18 @@ function AgentArc(props: AgentArcProps) {
     ].join("\n"),
   );
   let previousLayout: string | undefined;
+  // Reading offsetWidth during a commit can stall WebKitGTK while a popover is open.
+  let width = 0;
+  createResizeObserver(
+    () => (root ? [root] : []),
+    ([entry]) => {
+      if (entry) {
+        width = Math.round(entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
+        motion?.setWidth(width);
+      }
+    },
+    { box: "border-box" },
+  );
   createLayoutMeasurement(
     () => ({
       layout: layout(),
@@ -79,7 +92,6 @@ function AgentArc(props: AgentArcProps) {
       if (!arc || !tooltip || !next) {
         return undefined;
       }
-      const width = arc.offsetWidth;
       return () => {
         if (previousLayout !== next.layout) {
           previousLayout = next.layout;
@@ -112,14 +124,13 @@ function AgentArc(props: AgentArcProps) {
             next.index,
           );
         } else {
-          motion?.setWidth(width);
           motion?.setCurrent(next.index);
           motion?.relabel();
         }
         motion?.setMenuOpen(next.menuOpen);
       };
     },
-    { targets: () => (root ? [root] : []), changeTiming: "sync" },
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
   );
   return (
     <div

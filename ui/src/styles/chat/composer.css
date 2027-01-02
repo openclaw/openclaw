@@ -3518,6 +3518,25 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     margin-bottom: 8px;
   }
 
+  /* Keep the native Linux New Chat picker by its button without using CSS anchors. */
+  .chat-controls__model-picker > .chat-picker-overlay[data-new-chat-picker-side] {
+    position-anchor: auto !important;
+    position-area: none;
+    position-try-fallbacks: none;
+    inset: var(--new-chat-picker-top, auto) auto var(--new-chat-picker-bottom, auto)
+      var(--new-chat-picker-left);
+    width: var(--new-chat-picker-width);
+    max-height: var(--new-chat-picker-max-height);
+    margin: 0;
+  }
+
+  .chat-controls__model-picker
+    > .chat-picker-overlay[data-new-chat-picker-side]
+    > .chat-controls__model-menu {
+    width: 100%;
+    max-height: inherit;
+  }
+
   .chat-controls__model-browser {
     gap: 10px;
   }
@@ -3656,6 +3675,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     .chat-controls__model-picker[open] > .chat-picker-overlay:not([data-phase="closing"]) {
       animation: chat-model-picker-in 200ms cubic-bezier(0.22, 0.8, 0.24, 1);
       transform-origin: right bottom;
+
+      &[data-new-chat-picker-side="bottom"] {
+        transform-origin: right top;
+      }
     }
   }
 
