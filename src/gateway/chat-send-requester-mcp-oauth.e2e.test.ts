@@ -5,7 +5,7 @@ import https from "node:https";
 import path from "node:path";
 import { text as readProviderBody } from "node:stream/consumers";
 import type { TLSSocket } from "node:tls";
-import { afterEach, describe, expect, it, onTestFailed, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
@@ -25,6 +25,7 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { getFreePort } from "../test-utils/ports.js";
@@ -325,7 +326,6 @@ async function startModel(execution?: AccountExecution) {
           const timer = setInterval(() => {
             if (fs.existsSync("release-${step?.[1]}")) {
               clearInterval(timer);
-              fs.writeFileSync("done-${step?.[1]}", "");
               console.log(["job", "${step?.[1]}", "finished"].join(" "));
             }
           }, 50);`),
@@ -976,25 +976,19 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
   );
 
   it("gives each person only their own account when results arrive together", async () => {
-    const { accounts, model, gateway, bob, sessionKey, workspaceDir, release, replyAfter } =
+    const { accounts, model, gateway, bob, sessionKey, release, replyAfter } =
       await startCommandChat();
+    const arrived = vi.spyOn(wakeOwner, "wakeForOwed");
+    onTestFinished(() => arrived.mockRestore());
     await ask(gateway.client, sessionKey, "Run job alice.");
     await ask(bob, sessionKey, "Run job bob.");
     await disconnectGatewayClient(bob);
     const held = model.holdNextTurn();
     const busy = ask(gateway.client, sessionKey, "Run job busy.");
     await held.entered;
-    for (const job of ["alice", "bob"]) {
-      await release(job);
-      await expect
-        .poll(() =>
-          fs.access(path.join(workspaceDir, `done-${job}`)).then(
-            () => true,
-            () => false,
-          ),
-        )
-        .toBe(true);
-    }
+    await Promise.all([release("alice"), release("bob")]);
+    await expect.poll(() => arrived.mock.calls.length, { timeout: 15_000 }).toBe(2);
+    expect(model.repliesAfterCommand).toEqual([]);
     held.release();
     await busy;
     expect.soft(await replyAfter("alice")).toContain("signed in as alice-account");
@@ -1024,7 +1018,11 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
       await startCommandChat();
     await ask(bob, sessionKey, "Run job bob.");
     setUserProfileRole(ensureProfileForEmail("bob@example.test").id, "denied");
+    const arrived = vi.spyOn(wakeOwner, "wakeForOwed");
+    onTestFinished(() => arrived.mockRestore());
     await release("bob");
+    await expect.poll(() => arrived.mock.results.length, { timeout: 15_000 }).toBe(1);
+    await arrived.mock.results[0]!.value.settled;
     await ask(gateway.client, sessionKey, "Run job alice.");
     await release("alice");
     expect(await replyAfter("alice")).toContain("signed in as alice-account");

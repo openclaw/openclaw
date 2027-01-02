@@ -2,12 +2,12 @@ import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-tim
 import { resolveEventSessionRoutingPolicy } from "../../../infra/event-session-routing.js";
 import { captureExecRequestProcessOwnership } from "../../../infra/exec-request-context.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
-import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
-import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
+import { buildSafeToolName } from "../../agent-bundle-mcp-names.js";
 import {
   listSessionMcpNamespaces,
   loadSessionMcpConfig,
@@ -250,6 +250,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     accountId: attempt.agentAccountId,
     requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
   };
+  const reservedToolNames = [
+    ...tools.map((tool) => tool.name),
+    ...(clientTools?.map((tool) => tool.function.name) ?? []),
+  ];
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -280,10 +284,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           const { followMcpTask } = await import("../../mcp-task-background.js");
           return await followMcpTask(taskDefaults, ...task);
         },
-        reservedToolNames: [
-          ...tools.map((tool) => tool.name),
-          ...(clientTools?.map((tool) => tool.function.name) ?? []),
-        ],
+        reservedToolNames,
       })
     : undefined;
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
@@ -300,8 +301,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           abortSignal: params.attempt.abortSignal,
           manifestRegistry: bundleManifestRegistry,
           reservedToolNames: [
-            ...tools.map((tool) => tool.name),
-            ...(clientTools?.map((tool) => tool.function.name) ?? []),
+            ...reservedToolNames,
             ...(bundleMcpRuntime?.tools.map((tool) => tool.name) ?? []),
           ],
         })
@@ -350,6 +350,25 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
     const bundledToolNames = new Set(normalizedBundledTools.map((tool) => tool.name));
+    const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
+    const signInTools = applyBundlePolicy(
+      applyRuntimeAllowlist(
+        (signIn?.catalog.tools ?? []).flatMap(({ serverName, safeServerName, toolName }) => {
+          const sibling = bundleMcpRuntime?.tools.find(
+            (tool) => getPluginToolMeta(tool)?.mcp?.serverName === serverName,
+          );
+          const meta = sibling && getPluginToolMeta(sibling);
+          if (!meta?.mcp || !signIn?.authorizedServerNames.includes(serverName)) {
+            return [];
+          }
+          const reservedNames = new Set(reservedToolNames.map((name) => name.toLowerCase()));
+          const name = buildSafeToolName({ serverName: safeServerName, toolName, reservedNames });
+          const tool = { ...sibling, name };
+          setPluginToolMeta(tool, { ...meta, mcp: { ...meta.mcp, toolName } });
+          return [tool];
+        }),
+      ),
+    );
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -365,18 +384,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
       const usableBundledTools = executable.filter((tool) => bundledToolNames.has(tool.name));
-      const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
-      const signInTools = (signIn?.catalog.tools ?? []).filter(
-        ({ serverName }) =>
-          signIn?.authorizedServerNames.includes(serverName) &&
-          usableBundledTools.some(
-            (tool) => getPluginToolMeta(tool)?.mcp?.serverName === serverName,
-          ),
-      );
       sessionEventToolNamesRef.push(
         ...[
           ...usableBundledTools.flatMap(toolPolicyNames),
-          ...signInTools.map((tool) => tool.safeServerName + TOOL_NAME_SEPARATOR + tool.toolName),
+          ...signInTools.map((tool) => tool.name),
         ].filter((name) => !sessionEventToolNamesRef.includes(name)),
       );
       if (absentMobileUiRoute) {

@@ -624,6 +624,32 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     },
   );
 
+  it.each([
+    ["an unrestricted turn", undefined, [], ["server__read", "server__connect"]],
+    ["a turn limited to one tool", ["server__read"], [], ["server__read"]],
+    ["a taken name", undefined, ["server__connect"], ["server__read", "server__connect-2"]],
+  ])("keeps sign-in for the next turn within %s", async (_case, allow, core, expected) => {
+    const read = createStubTool("server__read");
+    const mcp = { serverName: "server", safeServerName: "server", toolName: "read" };
+    setPluginToolMeta(read, { pluginId: "bundle-mcp", optional: false, mcp });
+    const input = createInput([], core.map(createStubTool));
+    if (allow) {
+      setAllow(input, allow);
+    }
+    mockMcp([read]);
+    mocks.acquireSessionMcpRuntime.mockResolvedValue({
+      runtime: {
+        requesterConnect: {
+          authorizedServerNames: ["server"],
+          catalog: { tools: [{ ...mcp, toolName: "connect" }] },
+        },
+      },
+      releaseLease: () => {},
+    });
+    await prepare(input);
+    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(expected);
+  });
+
   it("refreshes retained tools and capability captures from each schema projection", async () => {
     await withStateDirEnv("openclaw-bundle-tool-quarantine-", async () => {
       const { filterRuntimeCompatibleTools } = await vi.importActual<
