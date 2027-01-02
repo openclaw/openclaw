@@ -8,6 +8,7 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
+import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -24,6 +25,7 @@ import {
   type GatewayRequestHandler,
 } from "../test-helpers/gateway-client.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
+import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
 import {
@@ -33,7 +35,8 @@ import {
   rowElement,
 } from "./app-sidebar-freshness.test-support.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
-import "./app-sidebar.tsx";
+import { getAppSidebarOwner } from "./app-sidebar.tsx";
+import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
 const parentKey = "agent:main:parent";
 const childKey = "agent:worker:child";
@@ -135,6 +138,56 @@ it("switches an expanded parent between shared and placement-specific child read
     true,
     undefined,
   ]);
+});
+
+it("reads placement children for an expanded parent restored from the sidebar snapshot", async () => {
+  const moved = {
+    key: "agent:main:moved",
+    kind: "direct" as const,
+    sidebarParentKey: parentKey,
+    label: "Moved child",
+    updatedAt: 2,
+  };
+  const bareParent = { key: parentKey, kind: "direct" as const };
+  const { harness, sidebar, data } = await mountParent();
+  harness.publishList({ result: result([bareParent]) });
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  harness.list.mockImplementation(async (options) =>
+    result(options?.spawnedBy === parentKey && options.sidebarChildren ? [moved] : []),
+  );
+  vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+  const navigation = sidebar.getSessionNavigationState();
+  owner.restoreSidebarSnapshot({
+    ...sidebarBootSnapshot(captureBootRoster(harness.sessions.state)),
+    mode: "chip",
+    sections: [
+      {
+        id: "ungrouped",
+        rows: snapshotSessions(
+          [
+            {
+              ...navigation.toSidebarSession(bareParent),
+              children: [navigation.toSidebarSession(moved)],
+              childLoadParentKeys: [parentKey],
+            },
+          ],
+          (row) => ({
+            childrenDisplayMode: row.key === parentKey ? "expanded-by-user" : undefined,
+          }),
+        ),
+        totalRowCount: 1,
+        visibleRowCount: 1,
+        visibleLimit: 10,
+        collapsedVisibleRowCount: 1,
+        renderHeader: false,
+      },
+    ],
+  });
+  owner.invalidate();
+  await settleLitElement(sidebar);
+  await waitForFast(() => expect(data.childSessionRowsByParent[parentKey]).toEqual([moved]));
+  expect(harness.list.mock.calls.map(([options]) => options?.sidebarChildren)).toEqual([true]);
+  expect(rowElement(sidebar, moved.key)?.textContent).toContain(moved.label);
 });
 
 it("hydrates a connection replacement while an old child page is pending", async () => {
