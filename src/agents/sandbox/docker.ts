@@ -229,8 +229,8 @@ export async function checkDockerBindReceipts(
     );
     if (!started && previous?.[entry] !== receipt) {
       if (
-        !previous?.[entry] &&
-        (bind.ordinaryDirectory || (browser && !bind.directory && bind.identity))
+        (bind.ordinaryDirectory && (browser || !previous?.[entry])) ||
+        (browser && !bind.directory && bind.identity)
       ) {
         if (browser && state.running) {
           legacyBrowsers.set(name, {
@@ -240,7 +240,7 @@ export async function checkDockerBindReceipts(
           });
         }
         throw new Error(
-          `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination} after upgrade. ` +
+          `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination}. ` +
             `Let work finish and wait for idle stop, or stop ${name} normally. ` +
             "After prior exposure, confine writers and verify or restore the shell before reuse. " +
             "Retry to let OpenClaw start the sandbox and verify the mapping. " +

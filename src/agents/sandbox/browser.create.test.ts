@@ -226,6 +226,7 @@ function reuseCreatedBrowser() {
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(entry.configHash);
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+  return entry;
 }
 
 const browserName = "openclaw-sbx-browser-session-test-0661d10a";
@@ -756,6 +757,28 @@ describe("sandbox browser lifecycle", () => {
     }
   });
 
+  it("tracks the latest refused browser start without refreshing its verified workspace", async () => {
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    await ensureTestSandboxBrowser({ cfg });
+    const entry = reuseCreatedBrowser();
+    expect(Object.keys(entry.dockerBindReceipts)).toHaveLength(1);
+    updateBrowserRegistry.mockClear();
+    const { pendingBrowserIdleStop, clearBrowserIdleStop } = await import("./docker.js");
+    try {
+      for (const startedAt of ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]) {
+        const state = { ...browserState(), startedAt };
+        dockerContainerState.mockResolvedValue(state);
+        await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/workspace.*idle stop/);
+        expect(pendingBrowserIdleStop(entry)).toMatchObject({ id: state.id, startedAt });
+      }
+      expect(updateBrowserRegistry).not.toHaveBeenCalled();
+      expect(dockerCalls("stop")).toHaveLength(0);
+    } finally {
+      clearBrowserIdleStop(entry);
+    }
+  });
+
   it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
     const outside = tempDirs.make("openclaw-browser-outside-");
     const source = path.join(testWorkspaceDir, "cache");
@@ -790,7 +813,9 @@ describe("sandbox browser lifecycle", () => {
     dockerContainerState.mockResolvedValue({ ...observed, running: true });
     renameSync(source, source + ".held");
     mkdirSync(source);
-    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/cache.*recreate/i);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
+      /cache.*idle stop.*verify or restore/i,
+    );
 
     running = false;
     dockerContainerState.mockResolvedValue({ ...observed, running });
