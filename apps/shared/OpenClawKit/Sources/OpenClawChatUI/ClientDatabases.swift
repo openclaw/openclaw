@@ -76,14 +76,39 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
     }
 
-    var existingHistoryPageQueue: DatabaseQueue? {
-        let alreadyOpen = self.historyPageQueueState.withLock { state -> DatabaseQueue? in
-            if case let .open(queue) = state { return queue }
-            return nil
+    private enum HistoryPageLookup {
+        case absent
+        case open(DatabaseQueue)
+        case unavailable
+    }
+
+    private func lookupExistingHistoryPageQueue() -> HistoryPageLookup {
+        self.historyPageQueueState.withLock { state in
+            switch state {
+            case let .open(queue):
+                return .open(queue)
+            case .unavailable, .closed:
+                return .unavailable
+            case .unopened:
+                guard FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) else {
+                    return .absent
+                }
+                do {
+                    let queue = try Self.openHistoryPageCache(at: self.historyPageCacheURL)
+                    state = .open(queue)
+                    return .open(queue)
+                } catch {
+                    state = .unavailable
+                    databaseLogger.error("history page cache unavailable")
+                    return .unavailable
+                }
+            }
         }
-        if let alreadyOpen { return alreadyOpen }
-        guard FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) else { return nil }
-        return self.historyPageQueue
+    }
+
+    var existingHistoryPageQueue: DatabaseQueue? {
+        if case let .open(queue) = self.lookupExistingHistoryPageQueue() { return queue }
+        return nil
     }
 
     let outboxChangeHub = OutboxChangeHub()
@@ -145,8 +170,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     }
 
     public func clearGatewayCache() async throws -> GatewayCacheUsage {
-        if let historyPageQueue = self.existingHistoryPageQueue {
-            try await historyPageQueue.writeWithoutTransaction { db in
+        let openHistoryPageQueue: DatabaseQueue? = try self.historyPageQueueState.withLock { state in
+            switch state {
+            case let .open(queue):
+                return queue
+            case .closed:
+                return nil
+            case .unopened, .unavailable:
+                try Self.removeDatabaseFilesChecked(at: self.historyPageCacheURL)
+                state = .unopened
+                return nil
+            }
+        }
+        if let openHistoryPageQueue {
+            try await openHistoryPageQueue.writeWithoutTransaction { db in
                 try db.execute(sql: "DELETE FROM history_pages")
                 do {
                     try db.execute(sql: "VACUUM")
@@ -154,8 +191,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     databaseLogger.warning("could not compact the cleared history page cache")
                 }
             }
-        } else {
-            try Self.removeDatabaseFilesChecked(at: self.historyPageCacheURL)
         }
         return try await self.cacheQueue.writeWithoutTransaction { db in
             try db.inTransaction {
@@ -375,12 +410,17 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.mediaCache?.remove(gatewayID: gatewayID)
-        if let historyPageQueue = self.existingHistoryPageQueue {
+        switch self.lookupExistingHistoryPageQueue() {
+        case .absent:
+            break
+        case let .open(historyPageQueue):
             try historyPageQueue.write { db in
                 try db.execute(sql: "DELETE FROM history_pages WHERE gateway_id = ?", arguments: [gatewayID])
             }
-        } else if FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) {
-            throw DatabaseError(message: "history page cache unavailable during gateway removal")
+        case .unavailable:
+            if FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) {
+                throw DatabaseError(message: "history page cache unavailable during gateway removal")
+            }
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
