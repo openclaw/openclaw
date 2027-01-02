@@ -65,6 +65,37 @@ beforeEach(() => {
 });
 
 describe("resolveOutboundSessionRoute", () => {
+  it("preserves an exact conversation binding instead of folding it into group scope", async () => {
+    const sessionKey = "agent:main:main:thread:1001:42";
+    const id = "-1001:topic:88";
+    const route = await resolveRoute({
+      cfg: {
+        session: { groupScope: "per-group" },
+        bindings: [
+          {
+            agentId: "main",
+            match: { channel: "bound-channel", peer: { kind: "group", id } },
+            session: { groupScope: "main" },
+          },
+        ],
+      },
+      channel: "bound-channel",
+      target: id,
+      plugin: routePlugin(
+        "bound-channel",
+        routeFixture({
+          sessionKey,
+          baseSessionKey: sessionKey,
+          recipientSessionExact: true,
+          sessionKeySource: "conversation-binding",
+          peer: { kind: "group", id },
+          chatType: "group",
+        }),
+      ),
+    });
+    expect(route).toMatchObject({ sessionKey, baseSessionKey: sessionKey });
+  });
+
   it.each([
     ["guildchat", "user-42", "user", "Alice", "directory", "directory", undefined, "Alice"],
     [

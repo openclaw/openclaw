@@ -81,12 +81,6 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-3.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
-no-self-blob-url extensions/openai/model-profiles/gpt-5-6-sol.yml	2
-no-self-blob-url extensions/openai/model-profiles/gpt-6-astra.yml	2
-no-self-blob-url extensions/openai/model-profiles/gpt-6-sol.yml	2
-no-self-blob-url src/agents/model-profiles/base.yml	6
-no-self-blob-url src/agents/model-profiles/gpt-5.yml	2
-no-self-blob-url src/agents/model-profiles/small.yml	3
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
 profile-leaf-count-ratchet extensions/anthropic/model-profiles	11
