@@ -181,7 +181,10 @@ defineDiscordVoiceTests(
       const { DiscordVoiceGuildCreateListener } = listenersModule;
       const listener = new DiscordVoiceGuildCreateListener(manager);
       const reconcile = vi.spyOn(manager, "reconcileAutoJoinGuild");
-      await listener.handle({ id: "g1", unavailable: false } as never, client as never);
+      await listener.handle(
+        { id: "g1", unavailable: false, channels: [] } as never,
+        client as never,
+      );
 
       expect(reconcile).toHaveBeenCalledExactlyOnceWith("g1");
       await reconcile.mock.results[0]?.value;

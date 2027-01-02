@@ -29,11 +29,14 @@ import {
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { accountListingIncludesModel } from "./model-catalog-account-outcomes.js";
+import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
 import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import type {
   ProviderAuthResolver,
   ProviderConfig,
 } from "./models-config.providers.secret-helpers.js";
+import type { SelectedAccountCatalogOutcome } from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
@@ -253,7 +256,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
   assertCurrent: () => void;
   withCurrent?: CurrentReadAuthority["withCurrent"];
   beforeRequest?: () => void;
-}): Promise<readonly ProviderCatalogOutcome[]> {
+}): Promise<readonly SelectedAccountCatalogOutcome[]> {
   const { providerId, profileId, authStore } = params;
   const assertCurrent = () => {
     params.assertCurrent();
@@ -353,7 +356,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
   } satisfies Parameters<typeof runProviderCatalogWithTimeout>[0] & {
     preparationAuthority: CurrentReadAuthority;
   };
-  await withCurrentReadAuthority(authority, () =>
+  const { value: result } = await withCurrentReadAuthority(authority, () =>
     withGuardedFetchRequestAuthority(
       assertCurrent,
       async () =>
@@ -363,5 +366,39 @@ export async function loadSelectedProviderAccountCatalog(params: {
       params.beforeRequest,
     ),
   );
-  return withCurrentReadAuthority(authority, () => acquired);
+  return withCurrentReadAuthority(authority, () => {
+    if (!acquired.some((outcome) => outcome.listingValidUntil)) {
+      return acquired;
+    }
+    const providerConfig = normalizePluginDiscoveryResult({ provider: params.provider, result })[
+      providerId
+    ];
+    if (!providerConfig) {
+      return acquired;
+    }
+    const selected: SelectedAccountCatalogOutcome[] = [];
+    for (const outcome of acquired) {
+      const { listedModelIds } = outcome;
+      if (outcome.status !== "ready" || !outcome.listingValidUntil || !listedModelIds) {
+        selected.push(outcome);
+        continue;
+      }
+      const listedEntries = providerConfig.models
+        .filter(
+          (model) =>
+            accountListingIncludesModel(listedModelIds, model.id) &&
+            model.inference?.chat !== false,
+        )
+        .map((model) =>
+          configuredModelCatalogEntry({
+            provider: providerId,
+            id: model.id,
+            model,
+            providerConfig,
+          }),
+        );
+      selected.push({ ...outcome, listedEntries });
+    }
+    return selected;
+  });
 }

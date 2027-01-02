@@ -70,3 +70,36 @@ it.each(["id", "name", "username", "e164", "allowed"] as const)(
     expect(policy?.deny?.includes("exec") ?? false).toBe(selector !== "allowed");
   },
 );
+
+it.each([undefined, "246"])(
+  "keeps a command turn's parent channel %s for its tool rules",
+  (parent) => {
+    const context = buildCommandAttemptToolContext({
+      cfg: {},
+      opts: { message: "check", sessionKey: "agent:main:discord:channel:357" },
+      messageChannel: "discord",
+      runContext: {
+        accountId: "work",
+        groupId: "357",
+        groupParentId: parent,
+        groupSpace: "145",
+        groupChannel: "café",
+        senderId: "guest",
+      },
+      sessionEntry: undefined,
+      spawnedBy: undefined,
+    });
+    expect(context.requesterOrigin).toEqual(
+      parent && {
+        sessionKey: "agent:main:discord:channel:357",
+        messageProvider: "discord",
+        accountId: "work",
+        groupId: "357",
+        groupParentId: "246",
+        groupSpace: "145",
+        groupChannel: "café",
+        senderId: "guest",
+      },
+    );
+  },
+);

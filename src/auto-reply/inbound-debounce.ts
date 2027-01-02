@@ -14,9 +14,13 @@ export function resolveInboundDebounceMs(params: {
   overrideMs?: number;
 }): number {
   const inbound = params.cfg.messages?.inbound;
+  const channelDebounceMs =
+    inbound?.byChannel && Object.hasOwn(inbound.byChannel, params.channel)
+      ? inbound.byChannel[params.channel]
+      : undefined;
   return (
     resolveOptionalIntegerOption(params.overrideMs, { min: 0 }) ??
-    inbound?.byChannel?.[params.channel] ??
+    channelDebounceMs ??
     inbound?.debounceMs ??
     0
   );

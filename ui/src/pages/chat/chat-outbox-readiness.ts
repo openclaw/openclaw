@@ -2,7 +2,12 @@ import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
+import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../../packages/gateway-protocol/src/restart-unavailable.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -10,7 +15,10 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  storedChatOutboxScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import {
   recordingTarget,
@@ -37,6 +45,7 @@ import {
   CHAT_OUTBOX_RETRY_DEFAULT_MS,
   retryableGatewayDelayMs,
 } from "./chat-outbox-retry-delay.ts";
+import { consumeChatOutboxRetry } from "./chat-outbox-retry.ts";
 import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
@@ -69,6 +78,30 @@ import {
 import { formatConnectError } from "./connect-error.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
+
+const REFUSAL_RETRY_LIMIT = 120;
+const refusals = new WeakMap<GatewayBrowserClient, Map<string, { id: string; count: number }>>();
+
+function refusalRetriesSpent(client: GatewayBrowserClient, key: string, id: string): boolean {
+  const scopes = refusals.get(client) ?? new Map<string, { id: string; count: number }>();
+  refusals.set(client, scopes);
+  const previous = scopes.get(key);
+  const count = previous?.id === id ? previous.count + 1 : 1;
+  if (count > REFUSAL_RETRY_LIMIT) {
+    scopes.delete(key);
+    return true;
+  }
+  scopes.set(key, { id, count });
+  return false;
+}
+
+function restartRefusalRetry(host: ChatHost, outbox: StoredChatOutboxScope, item: ChatQueueItem) {
+  if (host.client && item.sendState === "waiting-reconnect") {
+    const key = storedChatOutboxScopeKey(outbox);
+    consumeChatOutboxRetry(host, key, true, item.id);
+    refusals.get(host.client)?.delete(key);
+  }
+}
 
 function isFailedChatInput(entry: ChatQueueItem): boolean {
   return entry.sendState === "failed" && !entry.attachmentStorageError && !entry.intent;
@@ -261,7 +294,9 @@ export async function retryChatDelivery(
         wasVolatile &&
         !item.localCommandName &&
         item.sendRunId &&
-        (item.sendState === "failed" || item.sendState === "held") &&
+        (item.sendState === "failed" ||
+          item.sendState === "held" ||
+          (item.sendState === "waiting-reconnect" && !retriesAttempted)) &&
         canSendVolatileQueueItem(host, item)
       ) {
         const retry = owner.change(host, id, (entry) =>
@@ -273,6 +308,7 @@ export async function retryChatDelivery(
         }
         if (userInitiated) {
           resumeParkedChatQueueItem(host, located.scope, id);
+          restartRefusalRetry(host, located.scope, item);
         }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
@@ -307,6 +343,7 @@ export async function retryChatDelivery(
   const outbox = retried.scope;
   if (userInitiated) {
     resumeParkedChatQueueItem(host, outbox, id);
+    restartRefusalRetry(host, outbox, item);
   }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
   const options: QueuedChatSendOptions | undefined = explicitAdmission
@@ -339,6 +376,7 @@ export async function reconcileStoredChatOutboxHead(
   ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
   ownsDelivery?: () => boolean,
+  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -354,6 +392,21 @@ export async function reconcileStoredChatOutboxHead(
   };
   if (!ownerIsCurrent()) {
     return "stop";
+  }
+  const refused =
+    item.sendState === "waiting-reconnect" && !item.sendAttempts ? item.sendError : undefined;
+  if (refused && refusalRetriesSpent(client, storedChatOutboxScopeKey(outbox), item.id)) {
+    if (!updateQueuedMessage(host, item.id, (entry) => ({ ...entry, sendState: "held" }))) {
+      return storageFailed();
+    }
+    surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, refused, {
+      routingSessionKey: item.routingSessionKey,
+      inline: true,
+    });
+    return "blocked";
+  }
+  if (!chatOutboxRequiresIdle(item) && !verifyRetry && !recordingTarget(item.attachments)) {
+    return { status: "send", item };
   }
   const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
   const holdReason =
@@ -440,7 +493,7 @@ export async function reconcileStoredChatOutboxHead(
           (reviewedRetry &&
             (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision))))
     ) {
-      const error = "The conversation changed. Review this message before retrying.";
+      const error = t("chat.sendErrors.conversationChanged");
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sendState: rejectionState,
@@ -546,6 +599,17 @@ export async function reconcileStoredChatOutboxHead(
         ? CHAT_OUTBOX_RETRY_DEFAULT_MS
         : retryableGatewayDelayMs(error);
     if (delay !== null) {
+      const refusal =
+        error instanceof GatewayRequestError &&
+        !isGatewayRestartUnavailableError(error) &&
+        !isGatewaySuspendUnavailableError(error);
+      if (refusal || refused) {
+        updateQueuedMessage(host, item.id, (entry) => ({
+          ...entry,
+          sendState: "waiting-reconnect",
+          sendError: refusal ? formatConnectError(error) : undefined,
+        }));
+      }
       scheduleRetry(delay);
     } else if (error instanceof GatewayRequestError) {
       const message = formatConnectError(error);

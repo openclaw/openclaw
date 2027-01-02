@@ -547,6 +547,52 @@ describe("direct embedded retry lifecycle", () => {
     },
   );
 
+  it.each([
+    ["a retry window", 32, { providerRetryMaxRetries: 40, providerRetryMaxWindowMs: 30 * 60_000 }],
+    ["default settings", 40, {}],
+  ])("keeps silent requests out of the run limit with %s", async (_name, silences, limits) => {
+    mockedClassifyAssistantFailoverReason.mockReturnValue("timeout");
+    mockedClassifyFailoverReason.mockReturnValue("timeout");
+    mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+      assistantTexts.map((text) => ({ text })),
+    );
+    const { sleepWithAbort } = await import("../../infra/backoff.js");
+    const mockedSleep = vi.mocked(sleepWithAbort);
+    const sleep = mockedSleep.getMockImplementation()!;
+    let elapsedMs = 0;
+    const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+    mockedSleep.mockImplementation(async (ms) => {
+      elapsedMs += ms;
+    });
+    let attempts = 0;
+    mockedRunEmbeddedAttempt.mockImplementation(async () => {
+      attempts += 1;
+      const failed = attempts <= silences;
+      const assistant = makeRetryAssistant(failed, "Request timed out.");
+      return session.makeAttemptResult({
+        ...limits,
+        assistantTexts: failed ? [] : ["Recovered reply"],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+      });
+    });
+
+    try {
+      const result = await run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        timeoutMs: 24 * 60 * 60_000,
+      });
+
+      expect(attempts).toBe(silences + 1);
+      expect(result.payloads).toEqual([expect.objectContaining({ text: "Recovered reply" })]);
+    } finally {
+      monotonic.mockRestore();
+      mockedSleep.mockImplementation(sleep);
+    }
+  });
+
   it.each([true, false])(
     "bounds consecutive rate limits, not productive turns (progress=%s)",
     async (progress) => {

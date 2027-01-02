@@ -9,6 +9,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { agentRoster } from "./agent-roster.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Unconfigured model in Chat" });
 
@@ -78,7 +79,7 @@ suite.define(() => {
         await writeFile(path.join(suite.artifactDir, "send.png"), sendFrame.png);
         await setup.click();
         await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
-        await page.locator('[data-models-catalog-provider="example"] button').click();
+        await installProviderFromCatalog(page, "example");
         expect((await gateway.waitForRequest("models.authLogin")).params).toMatchObject({
           agentId: "research",
           authChoice: "example-browser",

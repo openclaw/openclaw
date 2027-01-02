@@ -1,5 +1,5 @@
-import { createSignal, Errored, For, lazy, Loading, Show } from "solid-js";
-import { titleForRoute, visibleSettingsNavigationGroups } from "../app-navigation.ts";
+import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
+import { titleForRoute } from "../app-navigation.ts";
 import { nativeEmbedHost } from "../app/native-web-chrome.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -125,16 +125,19 @@ function SettingsSidebarFallback(props: {
               onClick={() => props.sidebarProps.onExit()}
             />
             <h1 class="settings-sidebar__title">{t("nav.settings")}</h1>
-            <Show when={!props.failed}>
-              <div
-                class="settings-sidebar__agent settings-sidebar__agent--header"
-                aria-hidden="true"
-              >
-                <span class="skeleton settings-sidebar__loading-agent" />
-              </div>
-            </Show>
+            <div
+              class="settings-sidebar__agent settings-sidebar__agent--header"
+              aria-hidden="true"
+            />
           </header>
-          <Show when={props.failed} fallback={<SettingsSidebarSkeleton {...props.sidebarProps} />}>
+          <Show
+            when={props.failed}
+            fallback={
+              <div class="settings-sidebar__search" role="status" aria-label={t("common.loading")}>
+                <span class="settings-sidebar__loading-search" />
+              </div>
+            }
+          >
             <div class="settings-sidebar__empty" role="alert">
               {t("nav.settingsLoadFailed")}
               <button class="btn btn--sm" type="button" onClick={() => props.retry?.()}>
@@ -142,62 +145,17 @@ function SettingsSidebarFallback(props: {
               </button>
             </div>
           </Show>
+          <Show when={props.sidebarProps.footerStatus}>
+            {(status) => (
+              <footer class="settings-sidebar__footer" style={{ "margin-block-start": "auto" }}>
+                <div class="sidebar-shell__footer">
+                  <GatewayStatus {...status()} row />
+                </div>
+              </footer>
+            )}
+          </Show>
         </aside>
       </Show>
-      <Show when={props.sidebarProps.presentation === "sidebar" && props.sidebarProps.footerStatus}>
-        {(status) => (
-          <aside class="sidebar">
-            <div class="sidebar-shell">
-              <div class="sidebar-shell__content" />
-              <div class="sidebar-shell__footer">
-                <GatewayStatus {...status()} row />
-              </div>
-            </div>
-          </aside>
-        )}
-      </Show>
-    </>
-  );
-}
-
-function SettingsSidebarSkeleton(props: SettingsSidebarFallbackProps) {
-  const groups = () =>
-    visibleSettingsNavigationGroups(props.canAdmin, props.nativeDeviceSettings ?? null);
-  return (
-    <>
-      <div class="settings-sidebar__search" aria-hidden="true">
-        <span class="skeleton settings-sidebar__loading-search" />
-      </div>
-      <div
-        class="settings-sidebar__nav settings-loading-skeleton settings-sidebar__loading"
-        role="status"
-        aria-busy="true"
-        aria-label={t("common.loading")}
-      >
-        <For each={groups()}>
-          {(group) => (
-            <div class="settings-sidebar__group" aria-hidden="true">
-              <Show when={group.labelKey}>
-                <span class="skeleton settings-sidebar__loading-group-label" />
-              </Show>
-              <For
-                each={
-                  group.labelKey === "nav.settingsGroupAgents"
-                    ? [...group.routes, ...(props.pluginTabs ?? [])]
-                    : group.routes
-                }
-              >
-                {() => (
-                  <span class="settings-sidebar__item settings-sidebar__loading-item">
-                    <span class="skeleton settings-sidebar__loading-icon" />
-                    <span class="skeleton settings-sidebar__loading-label" />
-                  </span>
-                )}
-              </For>
-            </div>
-          )}
-        </For>
-      </div>
     </>
   );
 }
