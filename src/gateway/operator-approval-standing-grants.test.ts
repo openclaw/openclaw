@@ -321,10 +321,12 @@ describe("cron standing grant mint", () => {
     expect(readGrantRows(databaseOptions) ?? []).toEqual([]);
   });
 
-  it.each(["revoked", "already renewed"])(
-    "preserves the grants when the source was %s during review",
+  it.each(["revoked", "already renewed", "default agent changed"])(
+    "preserves the grants on a renewal conflict: %s",
     async (change) => {
-      const { databaseOptions, revision } = await seedMintedGrant();
+      const databaseOptions = createDatabaseOptions();
+      const revision = seedCronJob(databaseOptions, cronJob({ agentId: undefined }));
+      await mintGrant({ databaseOptions, jobConfigRevision: revision });
       const [source] = await listCronStandingGrants({ databaseOptions });
       const grantId = source!.grantId;
       const operationBinding = buildCronExecOperationBinding({
@@ -344,6 +346,7 @@ describe("cron standing grant mint", () => {
             operationBinding,
             renewal: {
               grantId,
+              defaultAgentId: change === "default agent changed" ? "other" : "main",
               mintedByApprovalId: "approval-1",
               operationBinding: OPERATION_BINDING,
             },
@@ -353,7 +356,7 @@ describe("cron standing grant mint", () => {
       await insertOperatorApproval({ approval: approval("review"), databaseOptions });
       if (change === "revoked") {
         await revokeCronStandingGrant({ grantId, revokedBy: "reviewer", databaseOptions });
-      } else {
+      } else if (change === "already renewed") {
         await insertOperatorApproval({ approval: approval("second"), databaseOptions });
         expect((await resolve("second")).outcome).toBe("resolved");
         expect((await consume({ databaseOptions, revision, operationBinding })).outcome).toBe(
@@ -881,14 +884,22 @@ describe("cron standing grant consumption", () => {
     },
   );
 
-  it("requires an identifiable current agent before offering renewal", async () => {
+  it("requires the current scheduler default to match a grant for a job without an agent", async () => {
     const databaseOptions = createDatabaseOptions();
     const revision = seedCronJob(databaseOptions, cronJob({ agentId: undefined }));
     await mintGrant({ databaseOptions, jobConfigRevision: revision });
     const [grant] = await listCronStandingGrants({ databaseOptions });
-    expect(
-      (await validateCronStandingGrant({ databaseOptions, renewGrantId: grant!.grantId })).outcome,
-    ).toBe("job-revision-changed");
+    const inspect = async (defaultAgentId?: string) =>
+      (
+        await validateCronStandingGrant({
+          databaseOptions,
+          renewGrantId: grant!.grantId,
+          defaultAgentId,
+        })
+      ).outcome;
+    expect(await inspect()).toBe("job-revision-changed");
+    expect(await inspect("other")).toBe("job-revision-changed");
+    expect(await inspect("main")).toBe("consumed");
     expect((await consume({ databaseOptions, revision })).outcome).toBe("consumed");
   });
 

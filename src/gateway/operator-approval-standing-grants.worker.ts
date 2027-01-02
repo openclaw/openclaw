@@ -265,7 +265,9 @@ export function lookupCronStandingGrantInDatabase(
     const revision = renewal ? grant.job_config_revision : params.jobConfigRevision;
     if (
       job.openClawIdSuspension ||
-      (renewal && (!job.enabled || tryResolveCronJobEffectiveAgentId(job) !== grant.agent_id)) ||
+      (renewal &&
+        (!job.enabled ||
+          tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== grant.agent_id)) ||
       resolveCronJobConfigRevision(job) !== revision ||
       (grant.job_config_revision !== revision &&
         (!saved || grant.job_config_revision !== hashCronJobConfig(saved)))
@@ -375,7 +377,11 @@ export function canRenewCronStandingGrantLocked(
   if (!renewal) {
     return false;
   }
-  const current = lookupCronStandingGrantInDatabase(db, { renewGrantId: renewal.grantId }, false);
+  const current = lookupCronStandingGrantInDatabase(
+    db,
+    { renewGrantId: renewal.grantId, defaultAgentId: renewal.defaultAgentId },
+    false,
+  );
   if (
     current.outcome !== "consumed" ||
     current.grant.agentId !== grant.agentId ||

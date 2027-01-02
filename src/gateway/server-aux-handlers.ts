@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../agents/mcp-codex-tool-approval.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { AgentRunApprovalClosureReason } from "../infra/agent-run-approval-leases.js";
@@ -146,7 +147,14 @@ export function createGatewayAuxHandlers(
         cronJobId: source.jobId,
         jobConfigRevision: source.jobConfigRevision,
         operationBinding,
-        ...(source.renewal ? { renewal: source.renewal } : {}),
+        ...(source.renewal
+          ? {
+              renewal: {
+                ...source.renewal,
+                defaultAgentId: tryResolveAmbientOwnerAgentId(getRuntimeConfig()),
+              },
+            }
+          : {}),
       };
     },
   );

@@ -1,7 +1,10 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
 import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
@@ -524,6 +527,21 @@ describe("openclaw channel mcp server", () => {
 
     await receive();
     await mcp.call("permissions_list_open");
+    const timeout = new GatewayClientRequestTimeoutError({
+      method: "exec.approval.get",
+      timeoutMs: 1000,
+      requestSent: true,
+    });
+    gatewayRequest.mockRejectedValueOnce(timeout);
+    const interrupted = await mcp.call("permissions_list_open");
+    expect(interrupted.structuredContent).toMatchObject({
+      approvals: [{ request: { allowedDecisions: ["deny"] } }],
+    });
+    expect((await respond()).structuredContent).toEqual({ result: { ok: true } });
+    expect((await respond()).isError).toBe(true);
+
+    await receive();
+    await mcp.call("permissions_list_open");
     const refreshing = createDeferredCore();
     const lookup = createDeferredCore<typeof details>();
     gatewayRequest.mockImplementationOnce(() => {
@@ -539,6 +557,7 @@ describe("openclaw channel mcp server", () => {
     expect((await respond()).isError).toBe(true);
     expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
       ["exec.approval.resolve", { id, decision: "deny" }],
+      ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
       ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
     ]);
   });

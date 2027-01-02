@@ -6,6 +6,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   addSafeTimeoutDelayGraceMs,
@@ -384,9 +385,13 @@ export class OpenClawChannelBridge {
     if (approval.kind !== "exec" || !request?.loginOperation) {
       return approval;
     }
+    let timedOut = false;
     const details = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
       id,
-    }).catch(() => null);
+    }).catch((error: unknown) => {
+      timedOut = error instanceof GatewayClientRequestTimeoutError;
+      return null;
+    });
     if (
       !details ||
       this.pendingApprovals.get(id) !== entry ||
@@ -394,7 +399,9 @@ export class OpenClawChannelBridge {
       approval.expiresAtMs !== details.expiresAtMs ||
       !isDeepStrictEqual(request, loginApprovalReference(details.loginOperation, details))
     ) {
-      entry.review = undefined;
+      if (!timedOut) {
+        entry.review = undefined;
+      }
       return {
         ...approval,
         request: {

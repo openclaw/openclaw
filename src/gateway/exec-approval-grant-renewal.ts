@@ -1,5 +1,5 @@
 import path from "node:path";
-import { resolveAgentConfig } from "../agents/agent-scope-config.js";
+import { resolveAgentConfig, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { buildShellCommandInvocation, getShellConfig } from "../agents/shell-utils.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
@@ -39,7 +39,11 @@ export async function prepareLoginGrantRenewal(
   if (process.platform === "win32") {
     return undefined;
   }
-  const current = await validateCronStandingGrant({ renewGrantId: grantId, assertCurrent });
+  const current = await validateCronStandingGrant({
+    renewGrantId: grantId,
+    defaultAgentId: tryResolveAmbientOwnerAgentId(config),
+    assertCurrent,
+  });
   if (current.outcome !== "consumed") {
     return undefined;
   }
