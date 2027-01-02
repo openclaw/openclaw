@@ -71,20 +71,19 @@ function formatSummary(summary: AgentSummary) {
   if (summary.model) {
     lines.push(`  Model: ${safe(summary.model)}`);
   }
+  // --bindings lists the rules under their count; a second heading repeats the label.
   lines.push(`  Routing rules: ${summary.bindings}`);
+  for (const entry of summary.bindingDetails ?? []) {
+    lines.push(`    - ${safe(entry)}`);
+  }
 
   if (summary.routes?.length) {
     lines.push(`  Routing: ${summary.routes.map(safe).join(", ")}`);
   }
-  for (const [heading, entries] of [
-    ["  Providers:", summary.providers],
-    ["  Routing rules:", summary.bindingDetails],
-  ] as const) {
-    if (entries?.length) {
-      lines.push(heading);
-      for (const entry of entries) {
-        lines.push(`    - ${safe(entry)}`);
-      }
+  if (summary.providers?.length) {
+    lines.push("  Providers:");
+    for (const entry of summary.providers) {
+      lines.push(`    - ${safe(entry)}`);
     }
   }
   return lines.join("\n");
