@@ -87,3 +87,42 @@ To watch it work in a conversation, send:
 See the [configuration reference](/concepts/active-memory/configuration) for
 every key, and [When it runs](/concepts/active-memory/how-it-works#when-it-runs)
 for eligible conversations.
+
+### Decision model escalation
+
+In `mode: "escalate"`, Active Memory can ask the agent's
+[Decision model](/concepts/decision-models), with
+[Decision assistance](/concepts/experimental-features) enabled, whether a turn needs deep recall
+instead of relying only on the built-in intent matcher:
+
+```json5
+{
+  agents: {
+    defaults: {
+      experimental: { decisionAssistance: true },
+      decisionModel: "onnx/gliclass-edge-v3.0",
+    },
+  },
+  plugins: {
+    entries: {
+      "active-memory": {
+        enabled: true,
+        config: { mode: "escalate", escalationDecision: true },
+      },
+    },
+  },
+}
+```
+
+Active Memory asks one Boolean question (`deepRecall`) for purpose
+`active-memory/escalation`, only after rule-based recall has not produced a
+strong hit. A `probabilityTrue` of at least 0.5 runs deep recall; a lower value
+skips it. The request carries only the bounded latest user message and search
+query, and it must answer within the remaining preflight budget (at most one
+second); a late answer never replaces the matcher. The request uses optional
+priority, so it never takes a provider's last free evaluation slot. Without Decision assistance
+or a selected Decision model, and when the model is unavailable or busy, fails, times
+out, or returns an invalid answer, the built-in intent matcher decides as
+before. Active Memory checks both opt-ins once, when the turn starts; a change applies to the next turn. Modes `"off"` and `"always"` never ask. Hosted Decision models receive
+that bounded text and may charge for each evaluation; prefer a local model for
+per-turn use.
