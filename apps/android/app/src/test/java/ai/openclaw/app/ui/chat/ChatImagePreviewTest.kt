@@ -187,6 +187,22 @@ class ChatImagePreviewTest {
     composeRule.onNodeWithContentDescription("Zoom in").assertIsDisplayed()
   }
 
+  @Test
+  fun draftPhotoDoesNotFlashFallbackIconWhileBase64Decodes() {
+    val encoded = android.util.Base64.encodeToString(pngFixture("DRAFT"), android.util.Base64.NO_WRAP)
+    val item = PendingAttachment(id = "draft-1", fileName = "photo.png", mimeType = "image/png", base64 = encoded)
+    composeRule.setContent {
+      CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
+        ClawDesignTheme { ChatDraftAttachments(listOf(item), onRemove = {}, onRetry = {}) }
+      }
+    }
+    composeRule.waitForIdle()
+    val pending = composeRule.onNodeWithContentDescription("View photo.png").captureToImage().asAndroidBitmap()
+    val bg = pending.getPixel(pending.width / 2, 8)
+    val noFallbackIcon = (pending.width / 4 until pending.width * 3 / 4).all { x -> pending.getPixel(x, pending.height / 2) == bg }
+    assertTrue(noFallbackIcon)
+  }
+
   private fun openPhoto(restoration: StateRestorationTester? = null) {
     val bytes = pngFixture("IMAGE FIXTURE")
     showPhotos(listOf(ChatPhoto(alt = "Sample image", artifactId = "fixture-image")), restoration) { GatewayLoadedImage(bytes, "image/png") }

@@ -160,15 +160,16 @@ private fun PhotoTile(
   val ready = attachment.preparation == AttachmentPreparation.Ready
   val failed = attachment.preparation == AttachmentPreparation.Failed
   val video = attachment.mimeType.startsWith("video/", ignoreCase = true)
+  val base64State = if (ready && !video && attachment.base64.isNotEmpty()) rememberBase64ImageState(attachment.base64, Base64ImageSource.Composer) else null
   val image =
     when {
       !ready -> null
       video -> remember(attachment.videoThumbnailBase64) { attachment.videoThumbnailBase64?.let(::decodeBase64Bitmap)?.asImageBitmap() }
-      else -> rememberBase64ImageState(attachment.base64, Base64ImageSource.Composer).image
+      else -> base64State?.image
     }
   val context = LocalContext.current
   val previewPixels = with(LocalDensity.current) { 152.dp.roundToPx() }
-  val waitingUri = attachment.previewUri.takeUnless { ready }
+  val waitingUri = attachment.previewUri.takeIf { image == null }
   val preview by produceState<ImageBitmap?>(null, waitingUri) { value = waitingUri?.let { loadImageBitmap(context, it, previewPixels, Scale.FILL) } }
   val waiting = preview
   var viewing by remember { mutableStateOf(false) }
@@ -193,11 +194,12 @@ private fun PhotoTile(
       },
     contentAlignment = Alignment.Center,
   ) {
+    val showFallbackIcon = ready && (video || attachment.base64.isEmpty() || base64State?.failed == true)
     if (image != null) {
       Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     } else if (waiting != null) {
       Image(waiting, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    } else if (ready) {
+    } else if (showFallbackIcon) {
       Icon(
         ImageVector.vectorResource(if (video) R.drawable.ic_symbol_videocam else R.drawable.ic_symbol_photo),
         contentDescription = null,
