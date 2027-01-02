@@ -98,7 +98,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly admissionReadOnly: boolean;
   private readerDeadline?: number;
   private reader?: ReaderTarget;
-  private explicitReader?: { aurora: boolean; input: PostgresReaderInput; position: bigint };
+  private explicitReader?: { aurora: boolean; input: PostgresReaderInput; writerUrl: string };
   private snapshot?: PostgresSyncConnection;
   private maintenance = false;
 
@@ -148,13 +148,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         readerTimeoutMs: input.timeoutMs,
         reuse,
       });
-      if (!hasAdmittedSource() || replayReceiptPending()) {
-        const primary = new PostgresSyncConnection(writerUrl, schema, anchor, storeId, {
-          requireWritable: true,
-          readerTimeoutMs: input.timeoutMs,
-        });
-        primary.close();
-      }
+      reader.confirmReaderSource(writerUrl);
       const aurora = reader.prepare(readerPlatformSql).get()?.aurora === 1;
       const position = requiredReplayPosition();
       const role = waitForReader(reader, aurora, position, reader.readerDeadline!);
@@ -163,7 +157,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
       }
       observePostgresReader(describeReplicaLag(role.lag_ms, input.maxLagMs));
-      reader.explicitReader = { aurora, input, position };
+      reader.explicitReader = { aurora, input, writerUrl };
       reader.readerDeadline = undefined;
       return reader;
     } catch (error) {
@@ -181,6 +175,21 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       observePostgresReader(status);
       throw new ReaderAdmissionError(status);
     }
+  }
+
+  private confirmReaderSource(writerUrl: string) {
+    if (hasAdmittedSource() && !replayReceiptPending()) {
+      return;
+    }
+    const remaining = Math.ceil((this.readerDeadline ?? 0) - performance.now());
+    if (remaining <= 0) {
+      throw new ReaderAdmissionError(postgresReaderBlocked("replay-pending"));
+    }
+    const primary = new PostgresSyncConnection(writerUrl, this.schema, this.anchor, this.storeId, {
+      requireWritable: true,
+      readerTimeoutMs: remaining,
+    });
+    primary.close();
   }
 
   private connect(): PostgresBridge {
@@ -475,17 +484,27 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     validatePostgresBindings(parameters);
     if (this.explicitReader && !this.isTransaction) {
       const state = this.explicitReader;
-      const position = requiredReplayPosition();
-      if (position > state.position) {
-        this.explicitReader = undefined;
-        this.readerDeadline = performance.now() + state.input.timeoutMs;
-        try {
-          waitForReader(this, state.aurora, position, this.readerDeadline);
-          state.position = position;
-        } finally {
-          this.readerDeadline = undefined;
-          this.explicitReader = state;
-        }
+      this.explicitReader = undefined;
+      this.readerDeadline = performance.now() + state.input.timeoutMs;
+      try {
+        this.confirmReaderSource(state.writerUrl);
+        const role = waitForReader(
+          this,
+          state.aurora,
+          requiredReplayPosition(),
+          this.readerDeadline,
+        );
+        observePostgresReader(describeReplicaLag(role.lag_ms, state.input.maxLagMs));
+      } catch (error) {
+        const status =
+          error instanceof ReaderAdmissionError
+            ? error.status
+            : postgresReaderBlocked(replayReceiptPending() ? "replay-pending" : "read-failed");
+        observePostgresReader(status);
+        throw new ReaderAdmissionError(status);
+      } finally {
+        this.readerDeadline = undefined;
+        this.explicitReader = state;
       }
     }
     const { sql, mutation: hintedMutation, route } = prepared;
@@ -599,9 +618,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
           },
         );
         active.traceStore = this.traceStore;
-        if (replayReceiptPending()) {
-          this.refreshReceipt(target);
-        }
+        active.confirmReaderSource(this.bridgeParameters.url);
         admitReaderSnapshot(target, this.schema, this.storeId, active, active.readerDeadline!);
       } catch (cause) {
         const status =

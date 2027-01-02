@@ -18,6 +18,7 @@ import {
   ReaderAdmissionError,
   readerCaughtUp,
   requiredReplayPosition,
+  replayReceiptPending,
   publishWriterReceipt,
   hasAdmittedSource,
 } from "./postgres-reader.js";
@@ -178,7 +179,7 @@ async function admitReadConnection(
       source = await withConnection(
         writer,
         async (primary) => {
-          const result = await primary.query(writerReceiptSql(aurora));
+          const result = await primary.query(writerReceiptSql(aurora, !replayReceiptPending()));
           return writerReceipt(result.rows[0], aurora);
         },
         { connectionTimeoutMillis: timeout, query_timeout: timeout, signal, deferControl: true },

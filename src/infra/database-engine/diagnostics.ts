@@ -181,9 +181,6 @@ async function inspectPostgres(
       {
         connectionTimeoutMillis: 3_000,
         query_timeout: 3_000,
-        ...(input.reader
-          ? { signal: AbortSignal.timeout(input.reader.timeoutMs), deferControl: true }
-          : {}),
       },
     );
   } catch (error) {

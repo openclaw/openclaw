@@ -199,6 +199,15 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
             },
           });
           try {
+            const buffer = getPostgresPool().replayPosition;
+            assert(buffer);
+            const shared = new BigUint64Array(buffer);
+            const admitted = Atomics.xor(shared, 2, 1n);
+            try {
+              expect.soft(() => db.prepare("SELECT 1").get()).toThrow(/wrong-store/);
+            } finally {
+              Atomics.store(shared, 2, admitted);
+            }
             db.exec("BEGIN READ ONLY");
             expect(db.isTransaction).toBe(true);
             db.exec("ROLLBACK");
@@ -289,11 +298,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(read()).toEqual({ found: true, value: { replica: 1, stamp: 123 } });
     });
 
-    async function expectStandbyRead(
-      table: string,
-      read: () => Promise<unknown>,
-      expected: unknown,
-    ) {
+    async function observeStandbyScans(table: string) {
       const scans = async () => {
         const result = await standby.query<{ scans: string }>(
           "SELECT (seq_scan + COALESCE(idx_scan, 0))::text AS scans FROM pg_stat_user_tables WHERE starts_with(schemaname, $1) AND relname = $2",
@@ -301,9 +306,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         );
         return result.rows.length === 1 ? Number(result.rows[0]!.scans) : -1;
       };
-      await expect.poll(scans, { timeout: 8_000 }).toBeGreaterThanOrEqual(0);
-      const before = await scans();
-      expect(await read()).toEqual(expected);
+      const before = Math.max(0, await scans());
       return async () => expect.poll(scans, { timeout: 8_000 }).toBeGreaterThan(before);
     }
 
@@ -318,15 +321,11 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         WorkboardStore: { openSqlite(url: URL): Store };
       }>({ pluginId: "workboard", artifactBasename: "runtime-api.js" });
       const store = WorkboardStore.openSqlite(backendUrl("workboard", "workboardSqlite"));
-      let verifyScan;
+      const verifyScan = await observeStandbyScans("workboard_boards");
       try {
         await store.ready();
         await store.upsertBoard({ id: "split-proof", name: "Streaming board", kind: "sessions" });
-        verifyScan = await expectStandbyRead(
-          "workboard_boards",
-          async () => (await store.getSessionsBoard("split-proof")).name,
-          "Streaming board",
-        );
+        expect((await store.getSessionsBoard("split-proof")).name).toBe("Streaming board");
       } finally {
         await store.close();
       }
@@ -350,7 +349,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         },
         pg,
       );
-      let verifyScan;
+      const verifyScan = await observeStandbyScans("standups");
       try {
         await runEngineStoreOperation(
           store,
@@ -360,21 +359,15 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
           undefined,
           databasePath,
         );
-        verifyScan = await expectStandbyRead(
-          "standups",
-          async () =>
-            (
-              await runEngineStoreOperation(
-                store,
-                pg,
-                false,
-                (scope) => scope.execute({ type: "getStandup", input: { day } }),
-                undefined,
-                databasePath,
-              )
-            )?.text,
-          text,
+        const row = await runEngineStoreOperation(
+          store,
+          pg,
+          false,
+          (scope) => scope.execute({ type: "getStandup", input: { day } }),
+          undefined,
+          databasePath,
         );
+        expect(row?.text).toBe(text);
       } finally {
         await store.close();
       }
@@ -402,14 +395,10 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         stateDir: root,
         workerModuleUrl: backendUrl("team-reports", "teamReportsStore"),
       });
-      let verifyScan;
+      const verifyScan = await observeStandbyScans("team_reports_runs");
       try {
         await store.startRun({ id: "streaming-run", kind: "manual", startedAtMs: 1, periods: [] });
-        verifyScan = await expectStandbyRead(
-          "team_reports_runs",
-          async () => (await store.listRuns()).map((run) => run.id),
-          ["streaming-run"],
-        );
+        expect((await store.listRuns()).map((run) => run.id)).toEqual(["streaming-run"]);
       } finally {
         await store.close();
       }
