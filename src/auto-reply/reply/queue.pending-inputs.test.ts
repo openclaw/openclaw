@@ -601,7 +601,7 @@ describe("followup queue durable input consumption", () => {
       const url = "https://example.test/kept";
       const page = "Fetched page content";
       const original = "Read " + url + "\nRemove this message";
-      const latest = deleted ? null : keep ? "Read " + url : "Remove this message";
+      const latest = keep ? "Read " + url : "Remove this message";
       const onAdopted = vi.fn();
       const prompt = original + "\n\n" + page;
       const recorder = createUserTurnTranscriptRecorder({
@@ -621,7 +621,7 @@ describe("followup queue durable input consumption", () => {
           turnAdoptionLifecycle: {
             admission: "exclusive",
             onAdopted,
-            queuedMessage: { original, read: async () => latest },
+            queuedMessage: { original, deleted, read: async () => latest },
           },
         },
         { agentId: "main", sessionKey, sessionId, config },

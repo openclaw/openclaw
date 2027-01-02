@@ -99,6 +99,7 @@ async function processDiscordMessageWithHistory(
   historyEdits?: DiscordHistoryEditWindow,
 ) {
   const dispatchStartedAt = Date.now();
+  let queuedMessageDeleted = false;
   const {
     cfg,
     accountId,
@@ -698,7 +699,11 @@ async function processDiscordMessageWithHistory(
                   (ctx.sourceMessageIds?.length ?? 1) === 1
                     ? {
                         original: text.trim(),
+                        get deleted() {
+                          return queuedMessageDeleted;
+                        },
                         read: async (signal) => {
+                          queuedMessageDeleted = false;
                           const { rest } = createDiscordRestClient({
                             cfg,
                             accountId,
@@ -710,15 +715,14 @@ async function processDiscordMessageWithHistory(
                             messageChannelId,
                             message.id,
                           ).catch((error: unknown) => {
-                            if (isUnknownDiscordMessageError(error)) {
-                              return null;
+                            if (isUnknownDiscordMessageError(error) && !signal.aborted) {
+                              queuedMessageDeleted = true;
+                              return undefined;
                             }
                             throw error;
                           });
-                          if (latest === null) {
-                            return null;
-                          }
                           if (
+                            !latest ||
                             latest.id !== message.id ||
                             latest.channel_id !== messageChannelId ||
                             latest.author?.id !== message.author?.id ||

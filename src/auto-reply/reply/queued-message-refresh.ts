@@ -36,7 +36,7 @@ export function bindQueuedMessageRefresh(
       return undefined;
     }
     const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
-    let latest: string | null | undefined;
+    let latest: string | undefined;
     if (remaining > 0) {
       const abort = resolveFollowupAbortSignal(source);
       const timeout = AbortSignal.timeout(remaining);
@@ -50,7 +50,7 @@ export function bindQueuedMessageRefresh(
     if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
-    if (latest === null) {
+    if (message.deleted) {
       return null;
     }
     const render = (body: string) =>

@@ -186,10 +186,12 @@ describe("processDiscordMessage draft streaming final delivery", () => {
           expect.objectContaining({ signal }),
         );
         get.mockRejectedValue(Object.assign(new Error("Unknown Message"), { discordCode: 10008 }));
-        expect(await queued?.read(signal)).toBeNull();
+        expect(await queued?.read(signal)).toBeUndefined();
+        expect(queued?.deleted).toBe(true);
         const unavailable = Object.assign(new Error("Missing Access"), { discordCode: 50001 });
         get.mockRejectedValue(unavailable);
         await expect(queued?.read(signal)).rejects.toBe(unavailable);
+        expect(queued?.deleted).toBe(false);
         get.mockResolvedValue(ctx.message.rawData);
         expect(await queued?.read(signal)).toBeUndefined();
         get.mockResolvedValue({ ...latest, author: { ...latest.author, id: "other-user" } });
