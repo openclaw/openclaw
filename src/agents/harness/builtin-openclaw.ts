@@ -1,7 +1,9 @@
+import { didModelStaySilent } from "../embedded-agent-runner/run/attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { runHostPreparedIsolatedCompletion } from "../host-prepared-isolated-completion.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
+import { SilentSettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
 import { projectSettledTurnFinalizationAttemptResult } from "./settled-turn-finalization-result.js";
 import { harnessSupportsTurnScopedToolRestrictions } from "./types.js";
 import type {
@@ -111,6 +113,9 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
       };
       const { runEmbeddedAttempt } = await import("../embedded-agent-runner/run/attempt.js");
       const result = await runEmbeddedAttempt(restrictedAttempt);
+      if (didModelStaySilent(result) && !result.assistantTexts.some((text) => text.trim())) {
+        throw new SilentSettledTurnFinalizationError("The model did not answer");
+      }
       return projectSettledTurnFinalizationAttemptResult(result);
     },
   };

@@ -1,5 +1,6 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const slackChannelPolicyBindings = resolveGlobalMap<string, Map<string, string>>(
   Symbol.for("openclaw.slack.channel-policy-bindings"),
@@ -23,6 +24,22 @@ export function getSlackChannelPolicyKeys(accountId: string, channelId?: string 
   }
   const bindings = slackChannelPolicyBindings.get(normalizeAccountId(accountId));
   return [...(bindings ?? [])].filter(([, resolvedId]) => resolvedId === id).map(([key]) => key);
+}
+
+export function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
+  const trimmed = raw.trim();
+  const mention = trimmed.match(/^<#([A-Z0-9]+)(?:\|([^>]+))?>$/i);
+  if (mention) {
+    const id = mention[1]?.toUpperCase();
+    const name = mention[2]?.trim();
+    return { id, name };
+  }
+  const prefixed = trimmed.replace(/^(slack:|channel:)/i, "");
+  if (/^[CG][A-Z0-9]{8,}$/i.test(prefixed)) {
+    return { id: prefixed.toUpperCase() };
+  }
+  const name = normalizeLowercaseStringOrEmpty(prefixed.replace(/^#/, ""));
+  return name ? { name } : {};
 }
 
 export function mergeSlackBoundChannelEntries<T extends object>(
@@ -58,4 +75,22 @@ export function resolveSlackBoundChannelEntries<T extends object>(
     channels,
     slackChannelPolicyBindings.get(normalizeAccountId(accountId)),
   );
+}
+
+export function resolveSlackNamedChannelEntries<T extends object>(params: {
+  accountId: string;
+  channels: Record<string, T> | undefined;
+  channelId?: string | null;
+  channelName?: string | null;
+}): Record<string, T> | undefined {
+  const bindings = new Map(slackChannelPolicyBindings.get(normalizeAccountId(params.accountId)));
+  const savedName = normalizeLowercaseStringOrEmpty(params.channelName?.replace(/^#/, ""));
+  for (const key of params.channelId ? Object.keys(params.channels ?? {}) : []) {
+    const { id, name } = parseSlackChannelMention(key);
+    const matches = id ? id === params.channelId : name !== undefined && name === savedName;
+    if (matches && !bindings.has(key) && !/^team:/i.test(key)) {
+      bindings.set(key, params.channelId!);
+    }
+  }
+  return mergeSlackBoundChannelEntries(params.channels, bindings);
 }

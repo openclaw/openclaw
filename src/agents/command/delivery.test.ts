@@ -321,18 +321,22 @@ describe("deliverAgentCommandResult payload normalization", () => {
     expect(outboundMock).not.toHaveBeenCalled();
   });
 
-  it("does not cancel final delivery for an ordinary run timeout", async () => {
-    const controller = new AbortController();
-    const timeoutError = new Error("run timed out");
-    timeoutError.name = "TimeoutError";
-    controller.abort(timeoutError);
+  it.each([undefined, true as const])(
+    "run timeout cancels live-only sends=%s",
+    async (liveOnly) => {
+      const controller = new AbortController();
+      const timeoutError = new Error("run timed out");
+      timeoutError.name = "TimeoutError";
+      controller.abort(timeoutError);
 
-    await deliverMediaReplyForTest({ opts: { abortSignal: controller.signal } });
+      await deliverMediaReplyForTest({ liveOnly, opts: { abortSignal: controller.signal } });
 
-    const deliverySignal = outboundArgs().abortSignal;
-    expect(deliverySignal).toBeInstanceOf(AbortSignal);
-    expect(deliverySignal?.aborted).toBe(false);
-  });
+      const { abortSignal: deliverySignal, skipQueue } = outboundArgs();
+      expect(deliverySignal).toBeInstanceOf(AbortSignal);
+      expect(deliverySignal?.aborted).toBe(liveOnly === true);
+      expect(skipQueue).toBe(liveOnly);
+    },
+  );
 
   it.each([false, true])("restart after durable intent=%s", async (hasIntent) => {
     const controller = new AbortController();

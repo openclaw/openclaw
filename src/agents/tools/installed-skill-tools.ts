@@ -13,6 +13,7 @@ import {
 import {
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
+  rememberSkillReadIdentity,
   type SkillInstructionResult,
 } from "../skill-instruction-result.js";
 import {
@@ -144,10 +145,14 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          const selected = catalog.find((skill) => skill.name === instructions.name);
+          if (selected) {
+            rememberSkillReadIdentity(result, selected.name, selected.source.filePath);
+          }
           if (
             relativePath === undefined &&
             whole &&
-            catalog.find((skill) => skill.name === name)?.instructionDelivery !== "forwarded"
+            selected?.instructionDelivery !== "forwarded"
           ) {
             rememberSkillInstructionDelivery(result, instructions.content);
           }

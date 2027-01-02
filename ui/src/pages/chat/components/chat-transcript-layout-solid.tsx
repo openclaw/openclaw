@@ -11,7 +11,6 @@ import {
   createSolidRenderLifecycle,
   type SolidRenderLifecycle,
 } from "../solid-render-lifecycle.ts";
-import { yieldChatTask } from "../yield-chat-task.ts";
 import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
@@ -124,7 +123,7 @@ function TranscriptRowView(props: {
               opacity: 0,
               "pointer-events": "none",
             }
-          : {}
+          : { "min-height": props.row?.minHeight ? `${props.row.minHeight}px` : undefined }
       }
       data-index={String(props.entry.index)}
       data-retained={props.entry.retained ? "true" : undefined}
@@ -204,7 +203,6 @@ export class ChatTranscriptRenderer {
   private binding?: PresentationBinding;
   private stopPresentation?: () => void;
   private commitQueued = false;
-  private readonly layoutEffects = new Set<() => void>();
   private readonly mediaDisconnect = new Set<() => void>();
   private publish?: () => void;
   private readonly presentationChanged = () => this.publishPresentation?.();
@@ -261,45 +259,6 @@ export class ChatTranscriptRenderer {
     if (this.element && this.accepted) {
       this.element.style.visibility = this.accepted.initialPositionPending() ? "hidden" : "";
     }
-  }
-
-  queueAfterCommit(effect: () => void, yieldToBrowser = false): void {
-    if (!this.lifecycle || this.layoutEffects.has(effect)) {
-      return;
-    }
-    this.layoutEffects.add(effect);
-    const release = () => {
-      this.layoutEffects.delete(effect);
-    };
-    this.lifecycle.afterCommit((done) => {
-      if (!yieldToBrowser) {
-        queueMicrotask(() => {
-          release();
-          if (this.isPresented()) {
-            effect();
-          }
-        });
-        return undefined;
-      }
-      let pending = true;
-      void yieldChatTask().then(() => {
-        if (!pending) {
-          return;
-        }
-        pending = false;
-        release();
-        if (this.isPresented()) {
-          effect();
-        }
-        done();
-      });
-      return () => {
-        if (pending) {
-          pending = false;
-          release();
-        }
-      };
-    }, release);
   }
 
   get committing(): boolean {
@@ -412,7 +371,6 @@ export class ChatTranscriptRenderer {
     this.contentSource = undefined;
     this.committed = undefined;
     this.commitQueued = false;
-    this.layoutEffects.clear();
     this.element = undefined;
   }
 }

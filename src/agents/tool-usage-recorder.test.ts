@@ -184,6 +184,7 @@ describe("run-owned tool usage", () => {
     await recorder.settle();
     expect(storage.flushAgentToolUsage).toHaveBeenCalledExactlyOnceWith({
       agentId: "main",
+      sessionKey: "agent:main:usage-test",
       runId: "main-synthetic-run",
       config,
       generation: 2,

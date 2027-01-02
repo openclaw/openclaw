@@ -206,6 +206,10 @@ describe("CI changed Node test plan", () => {
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
     ["skills/model-usage/scripts/model_usage.mjs", "test/scripts/model-usage.test.ts"],
     ["scripts/prepare-skill-helpers.mjs", "test/scripts/model-usage.test.ts"],
+    [
+      "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+      "test/scripts/openshell-workflow.lifecycle.test.ts",
+    ],
     ...[
       ".github/actions/prepare-posix-git-owner/action.yml",
       ".github/actions/prepare-posix-git-owner/owner.mts",
@@ -895,7 +899,12 @@ describe("CI changed Node test plan", () => {
       [["scripts/lib/ci-test-tier-policy.mts"], ["test/vitest-pr-exempt-retention.test.ts"]],
       [
         ["src/plugins/plugin-instance.ts"],
-        ["test/scripts/eager-import-closure.test.ts", "test/scripts/pr-worktree-provision.test.ts"],
+        [
+          "test/scripts/eager-import-closure.test.ts",
+          "test/scripts/pr-worktree-provision.hooks.test.ts",
+          "test/scripts/pr-worktree-provision.setup.test.ts",
+          "test/scripts/pr-worktree-provision.test.ts",
+        ],
       ],
       [
         ["scripts/e2e/lib/upgrade-survivor/run.sh"],

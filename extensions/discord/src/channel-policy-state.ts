@@ -1,5 +1,6 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { normalizeChannelSlug } from "openclaw/plugin-sdk/channel-targets";
+import type { DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -9,17 +10,30 @@ export type DiscordChannelPolicyBinding = {
   channelId: string;
 };
 
+type DiscordGuildChannels = NonNullable<DiscordGuildEntry["channels"]>;
+export type DiscordGuildChannelSource = {
+  guildId: string;
+  guildKey: string;
+  channelKey?: string;
+  channelId?: string;
+};
+
 const policyBindings = resolveGlobalMap<
   string,
-  { channels: readonly DiscordChannelPolicyBinding[]; guilds: ReadonlyMap<string, string> }
+  {
+    channels: readonly DiscordChannelPolicyBinding[];
+    guilds: ReadonlyMap<string, string>;
+    sources: readonly DiscordGuildChannelSource[];
+  }
 >(Symbol.for("openclaw.discord.policy-bindings"), "close-and-restart");
 
 export function setDiscordPolicyBindings(
   accountId: string,
   bindings: readonly DiscordChannelPolicyBinding[],
   guilds: ReadonlyMap<string, string> = new Map(),
+  sources: readonly DiscordGuildChannelSource[] = [],
 ): void {
-  policyBindings.set(normalizeAccountId(accountId), { channels: bindings, guilds });
+  policyBindings.set(normalizeAccountId(accountId), { channels: bindings, guilds, sources });
 }
 
 export function findDiscordGuildPolicyKey(
@@ -27,6 +41,40 @@ export function findDiscordGuildPolicyKey(
   guildId: string,
 ): string | undefined {
   return policyBindings.get(normalizeAccountId(accountId))?.guilds.get(guildId);
+}
+
+export function mergeDiscordGuildChannels(
+  guilds: Record<string, DiscordGuildEntry>,
+  existing: DiscordGuildChannels | undefined,
+  { guildKey, channelKey, channelId }: DiscordGuildChannelSource,
+): DiscordGuildChannels {
+  const source = guilds[guildKey]?.channels;
+  const merged = { ...source, ...existing };
+  const named = channelKey && channelId ? source?.[channelKey] : undefined;
+  return named && channelId
+    ? { ...merged, [channelId]: { ...named, ...merged[channelId] } }
+    : merged;
+}
+
+export function listDiscordGuildChannelSources(
+  accountId: string,
+  guildId: string,
+): DiscordGuildChannelSource[] {
+  const sources = policyBindings.get(normalizeAccountId(accountId))?.sources ?? [];
+  return sources.filter((source) => source.guildId === guildId);
+}
+
+export function resolveDiscordGuildChannels(
+  accountId: string,
+  guilds: Record<string, DiscordGuildEntry>,
+  guildId: string,
+): DiscordGuildChannels | undefined {
+  return listDiscordGuildChannelSources(accountId, guildId)
+    .filter((source) => guilds[source.guildKey])
+    .reduce<DiscordGuildChannels | undefined>(
+      (channels, source) => mergeDiscordGuildChannels(guilds, channels, source),
+      guilds[guildId]?.channels,
+    );
 }
 
 export function getDiscordChannelPolicyBinding(
@@ -53,6 +101,11 @@ export function findDiscordChannelPolicyKey(
 
 export function isDiscordChannelIdKey(key = ""): boolean {
   return /^#?\d{17,20}$/.test(key);
+}
+
+export function listDiscordChannelNameRules<T>(channels: Record<string, T> = {}): T[] {
+  const keys = Object.keys(channels).filter((key) => key !== "*" && !isDiscordChannelIdKey(key));
+  return keys.flatMap((key) => channels[key] ?? []);
 }
 
 export function normalizeDiscordDisplaySlug(value?: string | null) {

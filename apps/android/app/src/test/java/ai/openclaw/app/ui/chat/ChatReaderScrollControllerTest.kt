@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.gateway.QuestionAnswers
 import ai.openclaw.app.gateway.QuestionRecord
 import androidx.compose.runtime.saveable.SaverScope
@@ -360,6 +361,37 @@ class ChatReaderScrollControllerTest {
 
     assertNotEquals(pendingTimeline.latestContentVersion, unavailableTimeline.latestContentVersion)
     assertNotEquals(answeredWithoutValues.latestContentVersion, answeredWithValues.latestContentVersion)
+
+    val history =
+      listOf(
+        user("first", timestampMs = 100).copy(runId = "a"),
+        assistant("reply").copy(runId = "a", timestampMs = 1_100),
+        user("next", timestampMs = 900).copy(runId = "b"),
+        user("reset", timestampMs = 2_000).copy(role = "system", transcriptMarker = ChatTranscriptMarker("reset", "r")),
+        assistant("latest").copy(timestampMs = 3_000),
+      )
+    val questions =
+      listOf(
+        answered.copy(record = answered.record.copy(runId = "a")),
+        pending.copy(record = pending.record.copy(id = "skip", status = "cancelled", runId = "stopped", createdAtMs = 1_500)),
+        pending.copy(record = pending.record.copy(id = "late", status = "expired", createdAtMs = 2_500)),
+        pending.copy(record = pending.record.copy(id = "open")),
+      )
+    val chat = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null, questions = questions)
+    assertEquals(
+      listOf(
+        "question:open",
+        "message:latest",
+        "question-history:late",
+        "divider:reset:r",
+        "question-history:skip",
+        "message:next",
+        "message:reply",
+        "question-history:ask-1",
+        "message:first",
+      ),
+      chat.items.map(::chatTimelineItemKey),
+    )
   }
 
   @Test

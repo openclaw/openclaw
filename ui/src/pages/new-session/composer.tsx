@@ -142,10 +142,12 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     ) {
       return;
     }
+    const hasSubmitModifier = event.metaKey || event.ctrlKey;
+    const submitShortcut = !event.shiftKey && (!options.requiresModifier || hasSubmitModifier);
     if (
       textarea.emojiMenu.handleKeydown(event, "new-session") ||
       textarea.mentionMenu.handleKeydown(event, mentionMenuHost) ||
-      skillMenu.handleKeydown(event, skillMenuHost) ||
+      skillMenu.handleKeydown(event, skillMenuHost, submitShortcut) ||
       slashMenu.handleKeydown(event, slashMenuHost)
     ) {
       return;
@@ -153,10 +155,9 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
     if (event.key !== "Enter") {
       return;
     }
-    const hasSubmitModifier = event.metaKey || event.ctrlKey;
     const isBackgroundShortcut = hasSubmitModifier && (event.shiftKey || !options.requiresModifier);
     const background = Boolean(!event.altKey && isBackgroundShortcut && options.onBackgroundSubmit);
-    if (!background && (event.shiftKey || (options.requiresModifier && !hasSubmitModifier))) {
+    if (!background && !submitShortcut) {
       return;
     }
     if (event.repeat) {
@@ -423,6 +424,7 @@ function NewSessionComposerInput(props: {
         handleTextareaOverflowInteraction(event);
         clearCompositionEnd(event);
         textarea.composing = false;
+        textarea.skillMenu.handleBlur(event.currentTarget);
         textarea.emojiMenu.close();
       }}
       onCompositionEnd={(event) => {

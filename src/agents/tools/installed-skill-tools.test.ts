@@ -41,6 +41,7 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+
 it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails", async (phase) => {
   const skills = [skill({ reader: async () => "Ready instructions" })];
   const failed = new Error("sandbox unavailable");
@@ -71,6 +72,26 @@ it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails"
   await expect(find("cancel", "guide", AbortSignal.abort(failed))).rejects.toBe(failed);
   current = false;
   await expect(find("stale", "guide")).rejects.toThrow("attempt ended");
+});
+
+it("reads a unique skill name case-insensitively and returns its canonical name", async () => {
+  const { load } = skillTools([skill({ name: "ls", reader: async () => "List files" })]);
+  expect((await load("upper", "LS")).details).toMatchObject({ name: "ls", content: "List files" });
+});
+
+it("prefers an exact skill name and rejects ambiguous case variants before reading", async () => {
+  const reader = vi.fn(async () => "Other instructions");
+  const exactReader = vi.fn(async () => "List files");
+  const { load } = skillTools([
+    skill({ name: "Ls", reader }),
+    skill({ name: "ls", reader: exactReader }),
+  ]);
+  await expect(load("ambiguous", "LS")).rejects.toThrow("is not available to this agent");
+  expect(reader).not.toHaveBeenCalled();
+  expect(exactReader).not.toHaveBeenCalled();
+  expect((await load("exact", "ls")).details).toMatchObject({ name: "ls", content: "List files" });
+  expect(exactReader).toHaveBeenCalledOnce();
+  expect(reader).not.toHaveBeenCalled();
 });
 
 it("requires the effective native read tool for body I/O and cached body matches", async () => {

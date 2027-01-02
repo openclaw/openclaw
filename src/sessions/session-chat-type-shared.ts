@@ -114,3 +114,12 @@ export function deriveSessionChatTypeFromKey(
   }
   return "unknown";
 }
+
+export function isSharedChat(
+  chatType: string | undefined,
+  sessionKey: string | undefined,
+): boolean {
+  return [normalizeLowercaseStringOrEmpty(chatType), deriveSessionChatTypeFromKey(sessionKey)].some(
+    (type) => type === "group" || type === "channel",
+  );
+}

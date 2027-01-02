@@ -44,11 +44,11 @@ import {
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
 import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
 import {
   isVisibleChatStream,
+  prepareChatStreamRender,
   projectChatPositions,
   type ChatPositionIndex,
 } from "./chat-position-projection.ts";

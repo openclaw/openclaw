@@ -216,7 +216,7 @@ failure surfaces as `Remote workspace skill discovery failed` with a
 The mapping moves only files. It does not move shell commands or other Gateway tools. Choose where the agent runs separately:
 
 - For a remote Codex app-server, set `appServer.remoteWorkspaceRoot` to `/workspace`. See [Codex app-server policy](/plugins/codex-harness/app-server#app-server-policy). WebSocket transport is experimental and not supported for production. The remote host needs Node.js.
-- For inference on a worker, see [Worker-local inference](/gateway/cloud-workers/native-inference).
+- For the OpenClaw harness, configure the model and its credentials on the Gateway. If you previously ran inference on a worker, [update the device profile](/gateway/cloud-workers/native-inference).
 
 To keep the model from using Gateway shell tools in Codex, exclude `gateway_exec` and `gateway_process` with [`codexDynamicToolsExclude`](/plugins/codex-harness/config-fields#config-fields).
 

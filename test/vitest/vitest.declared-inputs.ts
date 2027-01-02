@@ -104,6 +104,10 @@ export const vitestDeclaredInputs = [
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
+  [
+    "test/scripts/openshell-workflow.lifecycle.test.ts",
+    "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+  ],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/ios-access-restart-proof.mjs"],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/lib/direct-run.mjs"],
   [

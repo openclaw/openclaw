@@ -523,6 +523,7 @@ struct ChatGatewayResources: Equatable {
 
     var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }
 
+    var imageScope: (@MainActor () -> OpenClawChatImageScope?)?
     var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1654,6 +1655,7 @@ private struct AttachmentRow: View {
                 height: self.att.height,
                 tileSide: self.imageTileSide,
                 maxWidth: self.column.bubbleAndMediaMaxWidth,
+                imageScope: self.gateway?.imageScope?(),
                 memoryAlias: image.memoryAlias,
                 loadingLabel: String(localized: "Loading photo"),
                 resolverReady: image.local != nil || self.gateway?.isResolverReady() == true,
@@ -1742,6 +1744,7 @@ private struct AttachmentRow: View {
                     height: self.att.height,
                     tileSide: self.imageTileSide,
                     maxWidth: self.column.bubbleAndMediaMaxWidth,
+                    imageScope: self.gateway?.imageScope?(),
                     resolverReady: resolverReady,
                     gallery: self.imageGallery,
                     load: { try await self.loadMedia($0, .image, nil) },

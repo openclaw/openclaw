@@ -34,6 +34,7 @@ export async function traceWrites(run: (sample: () => void) => Promise<void>, pr
   const trace = createDiagnosticTraceContext();
   const events: {
     request: string;
+    spanId: string | undefined;
     timing: DiagnosticWorkerRequestFields["timing"];
     owner: DiagnosticExporterPrivateData["workerDatabase"];
     postgres: DiagnosticExporterPrivateData["postgres"];
@@ -48,6 +49,7 @@ export async function traceWrites(run: (sample: () => void) => Promise<void>, pr
       ) {
         events.push({
           request: event.requestClass,
+          spanId: event.trace.spanId,
           timing: event.timing,
           owner: data.workerDatabase,
           postgres: data.postgres,

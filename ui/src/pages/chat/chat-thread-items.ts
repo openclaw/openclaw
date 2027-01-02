@@ -296,7 +296,7 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  reconciling?: true;
+  reconciling?: true | "admission";
   savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
   id: string;
@@ -328,7 +328,10 @@ export function readPendingSendStatus(
   return {
     id,
     state,
-    ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
+    ...(presentation === "footer" &&
+    (metadata.reconciling === true || metadata.reconciling === "admission")
+      ? { reconciling: metadata.reconciling }
+      : {}),
     ...(state === "failed" &&
     (metadata.savedRecording === "send" || metadata.savedRecording === "local")
       ? { savedRecording: metadata.savedRecording }
@@ -362,6 +365,8 @@ export function sanitizeStreamText(text: string): string {
 }
 
 export function queuedSendThreadMessage(item: ChatQueueItem) {
+  const state =
+    item.admissionPending && item.sendState === "sending" ? "submitting" : item.sendState;
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -375,12 +380,13 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     sender: item.sender,
     pending: {
       id: item.id,
-      state: item.sendState,
+      state,
       error: item.sendError,
       savedRecording: item.savedRecording,
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&
-        (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),
+        (state === "waiting-reconnect" || state === "submitting") &&
+        (item.admissionPending ? "admission" : true),
     },
   });
 }

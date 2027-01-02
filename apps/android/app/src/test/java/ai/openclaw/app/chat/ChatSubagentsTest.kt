@@ -29,7 +29,7 @@ class ChatSubagentsTest {
           """"key":"agent:main:subagent:dates","label":"Check dates","status":"queued","subagentRunState":"active","startedAt":3""",
           """"key":"agent:main:subagent:titles","label":"Check titles","status":"done","lastRunId":"titles-done","startedAt":4,"runtimeMs":18000""",
           """"key":"agent:main:subagent:cut","label":"Check cuts","status":"interrupted","hasActiveRun":false,"startedAt":5""",
-          """"key":"agent:main:dashboard:side","label":"Side chat","status":"running","hasActiveRun":true,"startedAt":6""",
+          """"key":"agent:main:dashboard:side","createdVia":"operator","createdSurface":"side-chat","label":"Side chat","status":"running","hasActiveRun":true,"startedAt":6""",
           """"key":"agent:main:subagent:swarm","status":"running","swarmGroupId":"swarm:main:one","startedAt":5""",
         ).joinToString(",") { "{$it,\"spawnedBy\":\"agent:main:main\"}" }
       val controller =
