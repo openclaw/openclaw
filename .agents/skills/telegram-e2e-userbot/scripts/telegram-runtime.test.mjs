@@ -44,7 +44,8 @@ test("the offline probe and detached worker share a directory and receive no bro
  assert.deepEqual(process.argv.slice(2),["--json"]);
  if (["linux","darwin"].includes(process.platform)) {
    const key=process.platform==="darwin"?"DYLD_LIBRARY_PATH":"LD_LIBRARY_PATH";
-   assert.equal(process.env[key],process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH ? "/synthetic/libs" : undefined);
+   const search = process.platform==="darwin" ? ${JSON.stringify(scripts)} + ":/synthetic/libs" : "/synthetic/libs";
+   assert.equal(process.env[key],process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH ? search : undefined);
  }
  console.log(JSON.stringify({path:process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH || process.execPath,version:"1.8.71"}));`,
   );
@@ -137,7 +138,7 @@ test("preflight selects a local TDLib path without importing restored credential
   );
   assert.equal(
     worker.DYLD_LIBRARY_PATH,
-    process.platform === "darwin" ? choice.DYLD_LIBRARY_PATH : undefined,
+    process.platform === "darwin" ? home + path.delimiter + choice.DYLD_LIBRARY_PATH : undefined,
   );
   assert.equal(resolve(choice), explicit);
   for (const key of ["TELEGRAM_PROOF_PARENT_PID", "TELEGRAM_PROOF_AUTHORITY_FILE"]) {

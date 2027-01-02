@@ -19,7 +19,11 @@ function libraryEnvironment(hostEnv) {
   const env = { TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
   const key = process.platform === "darwin" ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
   if ((process.platform === "darwin" || process.platform === "linux") && hostEnv[key]) {
-    env[key] = hostEnv[key];
+    // dyld searches by filename before trying an absolute path. Keep the selected build first.
+    env[key] =
+      process.platform === "darwin"
+        ? path.dirname(library) + path.delimiter + hostEnv[key]
+        : hostEnv[key];
   }
   return env;
 }
