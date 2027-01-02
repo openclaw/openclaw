@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { DiscordVoiceIngressContext } from "./ingress.js";
 import { createDiscordRecordingFixture } from "./transcripts-recording.test-support.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
@@ -334,7 +335,7 @@ defineDiscordVoiceTests((harness) => {
       const queued = createDeferred<void>();
       const identity = createDeferred<void>();
       const identityStarted = createDeferred<void>();
-      const authorized = createDeferred<{ speakerLabel: string; senderIsOwner: boolean } | null>();
+      const authorized = createDeferred<DiscordVoiceIngressContext | null>();
       if (wait === "queued") {
         f.entry.processingQueue = queued.promise;
       }
@@ -397,7 +398,9 @@ defineDiscordVoiceTests((harness) => {
           await files[0]!.released.promise;
         }
         authorized.resolve(
-          result === "denied" ? null : { speakerLabel: "Owner", senderIsOwner: true },
+          result === "denied"
+            ? null
+            : { speakerLabel: "Owner", senderIsOwner: true, session: f.entry },
         );
         await Promise.all(f.conversations.mock.results.map((call) => call.value));
         await Promise.all(files.map((file) => file.released.promise));

@@ -630,8 +630,7 @@ describe("memory.search gateway method", () => {
         results: [],
         stale: true,
         warning: "Memory index has pending updates. Results use the last published index.",
-        action:
-          "Retry after background indexing, or run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        action: "Retry the search after background indexing completes.",
       },
       undefined,
     );
