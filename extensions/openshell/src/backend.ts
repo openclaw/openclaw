@@ -926,8 +926,18 @@ class OpenShellSandboxBackendImpl {
     const published = await run([
       ...verify,
       "umask 077",
-      "stage=$(mktemp -d ./.openclaw-skill.XXXXXXXX)",
-      "trap 'rm -rf -- \"$stage\"' EXIT",
+      "tmp=$(mktemp -d ./.openclaw-skill.XXXXXXXX)",
+      'stage="$tmp/$1"',
+      "claim=",
+      "cleanup() {",
+      '  if test -n "$claim" && test -d "$stage" && test "$(stat -c %d:%i "$1")" = "$claim"; then',
+      '    rmdir "$1" 2>/dev/null || :',
+      "  fi",
+      '  rm -rf -- "$tmp"',
+      "}",
+      "trap 'cleanup \"$1\"' EXIT",
+      "trap 'exit 1' HUP INT TERM",
+      'mkdir "$stage"',
       ...files.flatMap((file) => {
         const name = '"$stage"/' + shellEscape(file.path);
         return [
@@ -937,11 +947,13 @@ class OpenShellSandboxBackendImpl {
         ];
       }),
       'verify "$stage"',
-      'if mv -nT -- "$stage" "$1" && test ! -d "$stage"; then',
-      "  trap - EXIT",
-      "else",
-      '  verify "$1"',
+      // Standard mv has no atomic no-clobber flag. Reserve the basename with mkdir,
+      // replace our own empty directory, then check whichever tree won publication.
+      'if mkdir "$1" 2>/dev/null; then',
+      '  claim=$(stat -c %d:%i "$1")',
+      '  mv "$stage" .',
       "fi",
+      'verify "$1"',
       "printf verified",
     ]);
     if (published !== "verified") {
