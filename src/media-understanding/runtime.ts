@@ -12,6 +12,7 @@ import { resolveAgentDir, resolveDefaultAgentDir } from "../agents/agent-scope.j
 import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -203,7 +204,7 @@ async function runFileInScope(
       params.capability === "image" &&
       attachment?.path &&
       !attachment.mime &&
-      !path.extname(attachment.path) &&
+      !mimeTypeFromFilePath(attachment.path) &&
       resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
     ) {
       const entries = resolveModelEntries({
@@ -226,7 +227,11 @@ async function runFileInScope(
           timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
           signal: execution?.signal,
         });
-        if (media.classification.class === "image") {
+        if (
+          media.classification.class === "image" &&
+          ((media.mime !== "image/bmp" && media.mime !== "image/gif") ||
+            readImageMetadataFromHeader(media.buffer))
+        ) {
           attachment.mime = media.mime;
         }
       } catch (error) {
