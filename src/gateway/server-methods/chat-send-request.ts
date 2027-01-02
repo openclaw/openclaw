@@ -88,6 +88,7 @@ export function isChatSendTextCommand(
 }
 
 export type NormalizedChatSendRequest = {
+  ordinaryChat?: boolean;
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
@@ -471,6 +472,7 @@ export function normalizeChatSendRequest(params: {
       ]);
 
   const value: NormalizedChatSendRequest = {
+    ordinaryChat,
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,

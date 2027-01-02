@@ -351,7 +351,14 @@ export async function sendPreparedChatQueueItem(
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
+        retryLifecycleRevision:
+          item.retryLifecycleRevision !== undefined
+            ? item.retryLifecycleRevision
+            : options?.backgroundRevision,
         waitingForInjection,
+        ...(!item.sendAttempts && !item.offlineTarget && options?.backgroundRevision !== undefined
+          ? { offlineTarget: "captured" as const, expectedLeafEntryId: expectedLeafEntryId ?? null }
+          : {}),
         sendError: undefined,
         sendRunId: runId,
         sendState: "sending",
@@ -433,7 +440,7 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         const deliveryLeafEntryId =
-          prepared.intent || prepared.offlineTarget
+          prepared.intent || prepared.offlineTarget || prepared.admissionPending
             ? prepared.expectedLeafEntryId
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null

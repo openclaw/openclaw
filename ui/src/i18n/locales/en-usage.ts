@@ -115,6 +115,11 @@ const enUsage = {
       description: "Usage grouped by who started each session, not by who sent each message.",
       all: "All identities",
       allUsage: "All models and providers",
+      tokensByModel: "{name}: {tokens} tokens by recorded model ID",
+      breakdownWaiting: "Model breakdown is waiting for complete usage.",
+      breakdownUnavailable:
+        "Model breakdown unavailable: recorded usage cannot establish this split.",
+      retryBreakdown: "Retry model breakdown for {name}",
       allModels: "All models",
       allProviders: "All providers",
       selectModel: "Filter Started by tokens by model or provider",

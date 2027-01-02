@@ -75,6 +75,7 @@ public struct OpenClawChatView: View {
     @State private var reactionPicker: ChatReactionPickerRequest?
     #if os(iOS)
     @Environment(\.openClawChatArtifactStage) private var artifactStage
+    @Environment(\.openClawChatPane) private var chatPane
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
     @State private var focusAfterTextSelection = false
@@ -765,7 +766,9 @@ extension OpenClawChatView {
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .background(alignment: .top) {
-                    ChatPaneAnchor(part: .column).frame(height: 0).chatColumn(self.columnLayout)
+                    if self.chatPane != nil {
+                        ChatPaneAnchor(part: .column).frame(height: 0).chatColumn(self.columnLayout)
+                    }
                 }
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
                 // Off while typing: the keyboard owns that edge, and a pull there should not leave the draft.
@@ -844,6 +847,7 @@ extension OpenClawChatView {
             self.scrollCommand.cancel()
         }
         #if os(iOS)
+        .task(id: self.openedMessage) { await self.revealOpenedMessage() }
         .onChange(of: self.viewModel.isShowingCachedTranscript) { _, cached in
             guard !cached, self.hasPerformedInitialScroll, self.scroll.followTarget == nil,
                   self.searchMessageID == nil else { return }
@@ -939,6 +943,7 @@ extension OpenClawChatView {
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
             #if os(iOS)
             self.scroll.pinHistory(from: self.viewModel)
+            if self.viewModel.openedMessage != nil { self.viewModel.openedMessage = nil }
             #endif
             self.scrollCommand.cancel()
             self.scroll.isUserScrolling = true
@@ -1040,7 +1045,7 @@ extension OpenClawChatView {
                             .padding(.vertical, Layout.messageSpacing / 2)
                     }
                 }
-                .background { if inputs.isOwnMessage(cell) { ChatPaneAnchor(part: .ownMessage) } }
+                .background { if self.chatPane != nil, inputs.isOwnMessage(cell) { ChatPaneAnchor(part: .ownMessage) } }
             }
         }
         ForEach(shown[..<split]) { row($0) }
@@ -1164,13 +1169,13 @@ extension OpenClawChatView {
             ChatSystemNoticeRow(notice: notice)
                 .frame(maxWidth: .infinity)
                 #if os(iOS)
-                .background { ChatPaneAnchor(part: .centeredRow) }
+                .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }
                 #endif
         case let .historyDivider(divider):
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
                 #if os(iOS)
-                .background { ChatPaneAnchor(part: .centeredRow) }
+                .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }
                 #endif
         #if os(iOS)
         case let .pluginViews(views):
@@ -1486,12 +1491,14 @@ extension OpenClawChatView {
                 onToggleUserMessageExpanded: { self.expandedUserMessageIDs.formSymmetricDifference([item.id]) },
                 inlineWidgetScope: self.inlineWidgetScope,
                 mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                .equatable()
                 .environment(\.openClawChatForwardedRun, true)
             if let error = self.viewModel.error(of: item.sent) {
                 Text(verbatim: error)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.placeholder)
             }
+            ChatSendAgainButton(viewModel: self.viewModel, sent: item.sent, sentAt: item.message.timestamp)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2178,6 +2185,33 @@ extension OpenClawChatView {
             anchor: anchor,
             sessionTarget: self.viewModel.currentSessionTarget)
     }
+
+    #if os(iOS)
+    private struct OpenedMessage: Equatable {
+        let id: String
+        let session: OpenClawChatSessionTarget
+    }
+
+    private var openedMessage: OpenedMessage? {
+        guard self.hasPerformedInitialScroll, !self.viewModel.isLoading,
+              let id = self.viewModel.openedMessageID else { return nil }
+        return OpenedMessage(id: id, session: self.viewModel.currentSessionTarget)
+    }
+
+    private func revealOpenedMessage() async {
+        guard let opened = self.openedMessage else { return }
+        let followTarget = self.scroll.followTarget
+        let messageID = await self.viewModel.loadHistory(through: opened.id)
+        guard !Task.isCancelled, self.openedMessage == opened else { return }
+        self.viewModel.openedMessage = nil
+        guard let messageID, self.scroll.followTarget == followTarget else { return }
+        if self.viewModel.messages.contains(where: { $0.id == messageID && $0.isInheritedContext }) {
+            self.expandedContextKey = self.viewModel.sessionKey
+        }
+        self.expandedUserMessageIDs.insert(messageID)
+        self.revealReplyOriginal(messageID)
+    }
+    #endif
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
