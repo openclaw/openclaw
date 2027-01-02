@@ -261,7 +261,7 @@ var isEvaluationInput = (() => {
               !Array.isArray(value.answers[unique_0]) &&
               "type" in value.answers[unique_0] &&
               "noul" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 2 &&
+              !0 &&
               typeof value.answers[unique_0].type == "string" &&
               value.answers[unique_0].type === "noul" &&
               Number.isFinite(value.answers[unique_0].noul) &&
@@ -274,7 +274,7 @@ var isEvaluationInput = (() => {
               "choice" in value.answers[unique_0] &&
               "confidence" in value.answers[unique_0] &&
               "probabilities" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 4 &&
+              !0 &&
               typeof value.answers[unique_0].type == "string" &&
               value.answers[unique_0].type === "choice" &&
               typeof value.answers[unique_0].choice == "string" &&
@@ -302,7 +302,7 @@ var isEvaluationInput = (() => {
               "confidence" in value.answers[unique_0] &&
               "probabilities" in value.answers[unique_0] &&
               "legend" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 5 &&
+              !0 &&
               typeof value.answers[unique_0].type == "string" &&
               value.answers[unique_0].type === "score" &&
               Number.isFinite(value.answers[unique_0].score) &&
