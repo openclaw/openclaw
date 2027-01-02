@@ -64,7 +64,7 @@ For a Gateway on the same computer, `"args": ["mcp", "serve"]` is enough.
 | `events_poll`           | Read new events after a cursor. `limit` max 200.                                                                                                        |
 | `events_wait`           | Wait for the next event. Default 30 seconds, max 300.                                                                                                   |
 | `messages_send`         | Send text to an existing conversation.                                                                                                                  |
-| `permissions_list_open` | List pending exec and plugin approvals.                                                                                                                 |
+| `permissions_list_open` | List pending exec and plugin approvals visible to this client since it connected.                                                                       |
 | `permissions_respond`   | Answer one with `allow-once`, `allow-always`, or `deny`.                                                                                                |
 
 There are no tools to edit messages or add reactions.
@@ -103,12 +103,12 @@ allowlists and pairing still apply to people who message you.
 
 ### Troubleshooting
 
-| Problem                            | What to check                                                                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A conversation is missing          | The Gateway must know where to reply. The session needs a saved channel and recipient.                                                                             |
-| Older messages are missing         | Events start when the server connects. Use `messages_read`.                                                                                                        |
-| Claude does not show notifications | The client must stay connected and support Claude channel notifications, the mode must not be `off`, and the message must have arrived after the server connected. |
-| Approvals are missing              | Only approvals requested while the server is connected are listed.                                                                                                 |
+| Problem                            | What to check                                                                                                                                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A conversation is missing          | The Gateway must know where to reply. The session needs a saved channel and recipient.                                                                                                                        |
+| Older messages are missing         | Events start when the server connects. Use `messages_read`.                                                                                                                                                   |
+| Claude does not show notifications | The client must stay connected and support Claude channel notifications, the mode must not be `off`, and the message must have arrived after the server connected.                                            |
+| Approvals are missing              | The Gateway filters requests by device or client. The approvals scope alone does not show every pending request. A request sent to a channel approval card may be missing even while the server is connected. |
 
 ## Related
 
