@@ -68,6 +68,18 @@ it("splits at exact rendered budgets while retaining source and formatting", () 
     [markdownToIR("alpha beta gamma"), 10, ["alpha ", "beta gamma"], plainText],
     [markdownToIR("abc"), Number.NaN, ["a", "b", "c"]],
     [markdownToIR(unbounded), Infinity, [unbounded]],
+    [
+      plainIR(`${"a".repeat(20)}foo.ts1${"b".repeat(10)}`),
+      28,
+      [`${"a".repeat(20)}foo.ts1b`, "b".repeat(9)],
+      ({ text }) => (text.endsWith("foo.ts") ? `${text}<code></code>` : text),
+    ],
+    [
+      plainIR(`<ab>${"汉".repeat(80)}`),
+      64,
+      [`<ab>${"汉".repeat(54)}`, "汉".repeat(26)],
+      renderEscapedHtml,
+    ],
   ];
   for (const [ir, limit, expected, render = renderEscapedHtml, rendered] of cases) {
     const chunks = renderChunks(ir, limit, render);

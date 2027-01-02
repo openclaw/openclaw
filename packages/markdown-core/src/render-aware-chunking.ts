@@ -94,15 +94,19 @@ export function renderMarkdownIRChunksWithinLimit<TRendered>(
   );
 }
 
+const NON_MONOTONIC_WRAP_MARGIN = 16;
+const MAX_NON_MONOTONIC_PROBES = 4;
+
 function splitMarkdownIRByRenderedLimit<TRendered>(
   chunk: MarkdownIR,
   renderedLimit: number,
   options: RenderMarkdownIRChunksWithinLimitOptions<TRendered>,
 ): MarkdownIR[] {
   const currentTextLength = chunk.text.length;
-  const fits = (source: MarkdownIR) =>
-    options.measureRendered(renderCandidate(options, source).output.rendered) <= renderedLimit;
-  const safeCandidateLength = findFittingPrefixLength(chunk, fits);
+  const measure = (source: MarkdownIR) =>
+    options.measureRendered(renderCandidate(options, source).output.rendered);
+  const fits = (source: MarkdownIR) => measure(source) <= renderedLimit;
+  const safeCandidateLength = findFittingPrefixLength(chunk, measure, renderedLimit);
   if (safeCandidateLength === 0) {
     return [chunk];
   }
@@ -117,17 +121,22 @@ function splitMarkdownIRByRenderedLimit<TRendered>(
   ];
 }
 
-function findFittingPrefixLength(chunk: MarkdownIR, fits: (source: MarkdownIR) => boolean): number {
+function findFittingPrefixLength(
+  chunk: MarkdownIR,
+  measure: (source: MarkdownIR) => number,
+  renderedLimit: number,
+): number {
   const { text } = chunk;
-  const fitsAt = (length: number) => fits(sliceMarkdownIR(chunk, 0, length));
+  const findEnd = createGraphemeChunkEndFinder(text);
+  const measureAt = (length: number) => measure(sliceMarkdownIR(chunk, 0, length));
   const starts = findTokenStarts(text);
   let fitting = -1;
   let overflowing = starts.length;
   let fittingLength = 0;
   while (overflowing - fitting > 1) {
     const index = fitting + Math.floor((overflowing - fitting) / 2);
-    const length = findGraphemeChunkEnd(text, 0, starts[index] ?? text.length);
-    if (fitsAt(length)) {
+    const length = findEnd(0, starts[index] ?? text.length);
+    if (measureAt(length) <= renderedLimit) {
       fitting = index;
       fittingLength = length;
     } else {
@@ -135,31 +144,69 @@ function findFittingPrefixLength(chunk: MarkdownIR, fits: (source: MarkdownIR) =
     }
   }
 
-  const upperLength = starts[overflowing] ?? text.length;
-  for (let candidateLength = upperLength - 1; candidateLength >= 1; candidateLength -= 1) {
-    const safeCandidateLength = findGraphemeChunkEnd(text, 0, candidateLength);
-    if (safeCandidateLength <= fittingLength) {
-      break;
+  let low = fittingLength;
+  let high = starts[overflowing] ?? text.length;
+  let bestFitting = fittingLength;
+  while (high - low > 1) {
+    const mid = low + Math.floor((high - low) / 2);
+    const candidate = findEnd(0, mid);
+    if (candidate <= bestFitting) {
+      low = mid;
+      continue;
     }
-    if (fitsAt(safeCandidateLength)) {
-      return safeCandidateLength;
+    const measured = measureAt(candidate);
+    if (measured <= renderedLimit) {
+      bestFitting = candidate;
+      low = Math.max(mid, candidate);
+      continue;
     }
-    candidateLength = Math.min(candidateLength, safeCandidateLength);
+    if (measured <= renderedLimit + NON_MONOTONIC_WRAP_MARGIN) {
+      let probeEnd = candidate;
+      let probes = 0;
+      while (probeEnd < high - 1 && probes < MAX_NON_MONOTONIC_PROBES) {
+        const next = findEnd(0, probeEnd + 1);
+        if (next <= probeEnd) {
+          probeEnd += 1;
+          continue;
+        }
+        if (next >= high) {
+          break;
+        }
+        probes += 1;
+        if (measureAt(next) <= renderedLimit) {
+          bestFitting = next;
+          low = next;
+          break;
+        }
+        probeEnd = next;
+      }
+      if (bestFitting > candidate) {
+        continue;
+      }
+    }
+    high = Math.min(mid, candidate);
   }
-  return fittingLength;
+  return bestFitting;
 }
 
 function findTokenStarts(text: string): number[] {
-  const angleTokens = Array.from(text.matchAll(/<[^\s>][^>\n]*>/g), ({ index, 0: token }) => ({
-    start: index,
-    end: index + token.length,
-  }));
+  const angleTokens = text.includes("<")
+    ? Array.from(text.matchAll(/<[^\s>][^>\n]*>/g), ({ index, 0: token }) => ({
+        start: index,
+        end: index + token.length,
+      }))
+    : [];
   const starts: number[] = [];
+  let tokenIndex = 0;
   for (let index = 1; index < text.length; index += 1) {
-    if (
-      /\s/.test(text[index - 1] ?? "") &&
-      !angleTokens.some((token) => token.start < index && index < token.end)
-    ) {
+    if (!/\s/.test(text[index - 1] ?? "")) {
+      continue;
+    }
+    while (tokenIndex < angleTokens.length && (angleTokens[tokenIndex]?.end ?? 0) <= index) {
+      tokenIndex += 1;
+    }
+    const token = angleTokens[tokenIndex];
+    if (!token || token.start >= index) {
       starts.push(index);
     }
   }
