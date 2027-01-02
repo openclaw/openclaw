@@ -208,9 +208,27 @@ it.each([
   { order: "after", appended: 2, displayed: 2 },
   { order: "before", appended: 18, displayed: 7 },
 ])("hands reasoning to history once $order final", async ({ order, appended, displayed }) => {
-  const text = "Checking the evidence carefully.";
-  thinking(text);
+  const prefix = "Checking the evidence";
+  const text = `${prefix} carefully.`;
+  thinking(prefix, 0);
   showReasoning(1);
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!;
+  toggle().click();
+  show();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  const paragraph = container.querySelector(".chat-thinking p")!;
+  const textNode = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 8);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  thinking(text, 1);
+  show();
+  expect(container.querySelector(".chat-thinking p")).toBe(paragraph);
+  expect(window.getSelection()?.toString()).toBe("Checking");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   if (order === "before") {
     persistReasoning(text, true, { appended, displayed });
     showReasoning(1);
@@ -219,6 +237,7 @@ it.each([
   final();
   show();
   expectAnswer();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(state.chatReasoning).toBeNull();
   if (order === "after") {
     await loadChatHistory(state);
@@ -226,6 +245,7 @@ it.each([
     persistReasoning(text, false, { appended, displayed });
     show();
     expectAnswer();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   }
   expect(state.chatMessages).toHaveLength(2);
 });
@@ -404,12 +424,24 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
     );
   for (const index of [0, 1]) {
     agent("thinking", { itemId: `thought-${index}`, text: thoughts[index] }, 1_100 + index * 100);
+    if (index === 0) {
+      show();
+      container
+        .querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!
+        .click();
+      show();
+    }
     tool(index, "start", 1_150 + index * 100);
     tool(index, "result", 1_160 + index * 100);
   }
   agent("thinking", { itemId: "thought-2", text: thoughts[2] }, 1_300);
   const expectSteps = () => {
     expect(thinkingNodes()).toHaveLength(3);
+    expect(
+      [...container.querySelectorAll(".chat-reasoning .chat-inline-disclosure")].map((button) =>
+        button.getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["true", "false", "false"]);
     expect(
       [...container.querySelectorAll(".chat-thinking, .chat-tool-msg-summary")].map(
         (node) => node.textContent,

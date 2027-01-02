@@ -1,10 +1,64 @@
 import Foundation
 
+/// The main chat's own state, kept when its row also shows its side chats' activity.
+struct ChatSideChatActivity: Codable, Sendable, Hashable {
+    let mainIsUnread: Bool
+    let mainHasActiveRun: Bool
+    let markable: [OpenClawChatSessionEntry]
+}
+
+extension OpenClawChatSessionEntry {
+    public var hasOwnActiveRun: Bool {
+        self.sideChatActivity?.mainHasActiveRun ?? (self.hasActiveRun == true)
+    }
+
+    public var canMarkRead: Bool {
+        self.sideChatActivity.map { $0.mainIsUnread || !$0.markable.isEmpty } ?? (self.unread == true)
+    }
+
+    public var unreadSideChats: [OpenClawChatSessionEntry] {
+        self.sideChatActivity?.markable ?? []
+    }
+}
+
 extension ChatSessionSidebarModel {
+    static func foldingSideChats(
+        _ sessions: [OpenClawChatSessionEntry],
+        from rows: [OpenClawChatSessionEntry]) -> [OpenClawChatSessionEntry]
+    {
+        func key(_ value: String) -> String {
+            OpenClawChatSessionKey.comparisonKey(value).lowercased()
+        }
+        let candidates = rows.filter { $0.createdSurface == "side-chat" && $0.sidebarRoot != true }
+        guard !candidates.isEmpty else { return sessions }
+        let archived = Set(rows.filter(\.isArchived).map { key($0.key) })
+        let sideChats = candidates.filter { row in
+            !row.isArchived ||
+                (row.archivedWithParent == true && row.parentSessionKey.map { archived.contains(key($0)) } == true)
+        }
+        let folded = Set(sideChats.map { key($0.key) })
+        let byParent = Dictionary(grouping: sideChats.filter { !$0.isArchived }) { key($0.parentSessionKey ?? "") }
+        return sessions.compactMap { row in
+            guard !folded.contains(key(row.key)) else { return nil }
+            guard let sideChats = byParent[key(row.key)] else { return row }
+            var row = row
+            row.childSessions = row.childSessions?.filter { !folded.contains(key($0)) }
+            let unread = sideChats.filter { $0.unread == true }
+            row.sideChatActivity = ChatSideChatActivity(
+                mainIsUnread: row.unread == true,
+                mainHasActiveRun: row.hasActiveRun == true,
+                markable: unread.filter { $0.sharingRole != .member && $0.sharingRole != .viewer })
+            if !unread.isEmpty { row.unread = true }
+            if sideChats.contains(where: { $0.hasActiveRun == true }) { row.hasActiveRun = true }
+            return row
+        }
+    }
+
     public static func familyTree(
         from sessions: [OpenClawChatSessionEntry],
         homeKeys: Set<String>) -> [Node]
     {
+        let sessions = self.foldingSideChats(sessions, from: sessions)
         func normalized(_ key: String) -> String {
             OpenClawChatSessionKey.comparisonKey(key).lowercased()
         }
@@ -15,7 +69,8 @@ extension ChatSessionSidebarModel {
             return parts.count == 3 && parts[0] == "agent" && parts[2] == "main"
         }
         func ownsPlacement(_ session: OpenClawChatSessionEntry) -> Bool {
-            session.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(session.category) != nil
+            session.pinned == true || session.sidebarRoot == true ||
+                ChatPayloadDecoding.trimmedNonEmptyString(session.category) != nil
         }
 
         func ownParent(_ session: OpenClawChatSessionEntry) -> String? {

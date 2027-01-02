@@ -400,9 +400,9 @@ export async function runCronSessionTurn(
       confirmedNoticeFailure ?? result.automationResult?.errorClassification;
     const conversationDelivered =
       conversationDelivery && result.conversationResultCommitted === true;
-    const delivered = result.deliveryAmbiguous
-      ? undefined
-      : result.delivered || conversationDelivered;
+    const deliveryUnknown =
+      result.deliveryAmbiguous && !result.sourceDeliveryOutcome?.satisfiesSourceDelivery;
+    const delivered = deliveryUnknown ? undefined : result.delivered || conversationDelivered;
     const finalDeliveredRoutes = result.deliveredRoutes?.length
       ? result.deliveredRoutes.flatMap((deliveredRoute) => {
           const channel = deliveredRoute.channel?.trim();
@@ -478,9 +478,11 @@ export async function runCronSessionTurn(
       executionStarted: result.executionStarted,
       delivered,
       hasFinalOutput,
-      deliveryState: result.deliveryAmbiguous
+      deliveryState: deliveryUnknown
         ? ({
             status: "unknown",
+            error: result.deliveryError,
+            deliverySuppressionReason: result.deliverySuppressionReason,
             failureNotification: { status: "not-requested" },
           } satisfies CronResolvedDeliveryState)
         : undefined,

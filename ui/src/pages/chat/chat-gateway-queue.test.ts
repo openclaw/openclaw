@@ -8,12 +8,8 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 import { makeChatPageHost, sessionId, sessionKey } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
-import {
-  clearChatQueue,
-  moveQueuedChatMessage,
-  resumeChatQueue,
-  resumeStoredChatOutboxes,
-} from "./chat-send-actions.ts";
+import { clearChatQueue, resumeChatQueue } from "./chat-queue-controls.ts";
+import { moveQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";

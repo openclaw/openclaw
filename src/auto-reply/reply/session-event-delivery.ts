@@ -74,6 +74,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
+  joinedReplyOwed?: () => boolean;
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
@@ -209,15 +210,16 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
           await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
-        const stale = resolveStaleCronDeliveryError({
+        stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
         });
-        if (stale) {
-          state.deliveryError = stale;
+        state.deliveryError = stale ?? state.deliveryError;
+        if (stale && (!params.joinedReplyOwed?.() || metadata?.beforeFirstInput)) {
           return;
         }
       }
@@ -257,7 +259,7 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      state.delivered ||= result.delivered;
+      state.delivered ||= result.delivered && !stale;
       if (answer) {
         state.answerMayArrive ||=
           result.delivered || result.ambiguous === true || result.queueCustody === "held";

@@ -190,6 +190,7 @@ export async function settleSessionEventTurn(params: {
   deliveryEvidence: Parameters<SessionEventExecution["onTerminal"]>[2];
   prepareCurrent: () => Promise<void>;
   outcome: "completed" | "failed" | "aborted";
+  joinedReplyOwed: boolean;
 }): Promise<
   Pick<
     SessionEventOutcome,
@@ -305,8 +306,9 @@ export async function settleSessionEventTurn(params: {
 
   const payloads = selectAutomationReplyPayloads(
     deliveryEvidence?.payloads ?? [],
-    settled.automationResult.result?.outcome === "no_change",
+    settled.automationResult.result?.outcome === "no_change" && !params.joinedReplyOwed,
     deliveryEvidence?.meta?.terminalReply?.disposition === "silent",
+    settled.automationResult.result?.outcome === "no_change" && params.joinedReplyOwed,
   ).filter(
     (payload) =>
       !shouldSuppressReasoningPayload(payload) &&

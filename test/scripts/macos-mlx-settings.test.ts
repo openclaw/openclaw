@@ -1,15 +1,92 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Header, type HeaderData } from "tar/raw";
 import { expect, it } from "vitest";
 import { hasMlxNativeProofInputs } from "../../scripts/ci-changed-scope.mjs";
 import {
   projectMlxSettingsManifest,
   verifyMlxSettingsPackageProjection,
 } from "../../scripts/lib/macos-mlx-settings-manifest.mts";
-import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
+import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+const sourceExtractor = fileURLToPath(
+  new URL("../../scripts/lib/macos-mlx-settings-source.mts", import.meta.url),
+);
+
+function extractSource(root: string) {
+  return spawnSync(resolveTestNodeExecPath(), [sourceExtractor, "stable.tar", "stable"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, PATH: root },
+    timeout: 10_000,
+  });
+}
+
+it.skipIf(process.platform === "win32")(
+  "extracts a Git source archive with executable files, long names and internal links without Python",
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mlx-source-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: root,
+          encoding: "utf8",
+          env: { HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" },
+          timeout: 10_000,
+        }).trim();
+      git("init", "-q");
+      const file = "x".repeat(110);
+      const input = Buffer.from([0xff, 0, 1]);
+      fs.writeFileSync(path.join(root, file), input, { mode: 0o755 });
+      fs.mkdirSync(path.join(root, "bin"));
+      fs.symlinkSync("../" + file, path.join(root, "bin", "tool"));
+      git("add", "--", file, "bin");
+      git("archive", "--format=tar", "--output=stable.tar", git("write-tree"));
+      const result = extractSource(root);
+      expect(result.status, result.stderr).toBe(0);
+      const tool = path.join(root, "stable", "bin", "tool");
+      expect(fs.readlinkSync(tool)).toBe("../" + file);
+      expect(fs.readFileSync(tool)).toEqual(input);
+      expect(fs.statSync(tool).mode & 0o100).toBe(0o100);
+      expect(extractSource(root).status).toBe(1);
+      expect(fs.readFileSync(tool)).toEqual(input);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+const rejectedEntries: [HeaderData, string][] = [
+  [{ path: ".git/config" }, "Invalid source path"],
+  [{ path: "../outside" }, "Invalid source path"],
+  [{ type: "SymbolicLink", linkpath: "/outside" }, "Invalid source link"],
+  [{ type: "SymbolicLink", linkpath: "../outside" }, "Source link escapes its own revision"],
+  [{ type: "Link", linkpath: "source" }, "Unsupported source entry"],
+  [{ size: 2 * 1024 ** 3 + 1 }, "Source export exceeds bound"],
+  [{ size: 512 }, "Truncated input"],
+];
+
+it.each(rejectedEntries)("rejects invalid source archives %j", (entry, diagnostic) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mlx-source-"));
+  try {
+    const header = Buffer.alloc(512);
+    new Header({ path: "fixture", type: "File", size: 0, mode: 0o644, ...entry }).encode(header);
+    fs.writeFileSync(
+      path.join(root, "stable.tar"),
+      entry.size ? header : Buffer.concat([header, Buffer.alloc(1024)]),
+    );
+    const result = extractSource(root);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(diagnostic);
+    expect(result.stderr.trim()).toMatch(/\[macos-mlx-settings-source\] FAILED \(exit 1\)$/u);
+    expect(fs.existsSync(path.join(root, "stable"))).toBe(false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("restricts the real settings test target through one manifest insertion", () => {
   const original = fs.readFileSync(
@@ -154,13 +231,24 @@ it.skipIf(process.platform === "win32")(
   "retains the original job clock across fresh Node owners",
   () => {
     const budgetURL = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
-    const original = execFileSync(
-      "python3",
-      ["-I", "-S", "-c", "import time; print(time.monotonic())"],
-      { encoding: "utf8", timeout: 5_000 },
-    ).trim();
-    expect(Number(original)).toBeGreaterThan(0);
-    const program = `
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-clock-"));
+    try {
+      const onMac = process.platform === "darwin";
+      if (!onMac) {
+        fs.writeFileSync(
+          path.join(root, "ruby"),
+          `#!${process.execPath}\nimport os from 'node:os';console.log(os.uptime());\n`,
+          { mode: 0o700 },
+        );
+      }
+      const env = { PATH: onMac ? process.env.PATH : root };
+      const original = execFileSync(
+        "ruby",
+        ["--disable=gems", "-e", "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)"],
+        { encoding: "utf8", env, timeout: 5_000 },
+      ).trim();
+      expect(Number(original)).toBeGreaterThan(0);
+      const program = `
 import assert from 'node:assert/strict';
 const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)});
 const budget=new NativeCiBudget(process.argv[1]);
@@ -168,18 +256,22 @@ assert(budget.timeout(27*60*1000)<=27*60*1000);
 assert(budget.timeout(30*60*1000,true)<=30*60*1000);
 console.log(JSON.stringify({pid:process.pid,started:budget.started}));
 `;
-    const launch = () =>
-      JSON.parse(
-        execFileSync(process.execPath, ["--input-type=module", "-e", program, original], {
-          encoding: "utf8",
-          timeout: 15_000,
-        }),
-      );
-    const first = launch();
-    const second = launch();
-    expect(first.started).toBe(original);
-    expect(second.started).toBe(original);
-    expect(second.pid).not.toBe(first.pid);
+      const launch = () =>
+        JSON.parse(
+          execFileSync(process.execPath, ["--input-type=module", "-e", program, original], {
+            env: { ...process.env, ...env, RUBYOPT: "--invalid-option" },
+            encoding: "utf8",
+            timeout: 15_000,
+          }),
+        );
+      const first = launch();
+      const second = launch();
+      expect(first.started).toBe(original);
+      expect(second.started).toBe(original);
+      expect(second.pid).not.toBe(first.pid);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   },
 );
 
@@ -188,19 +280,19 @@ it.skipIf(process.platform === "win32")(
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-budget-"));
     try {
-      const python = execFileSync(
-        "python3",
-        ["-I", "-S", "-c", "import sys; print(sys.executable)"],
-        {
-          encoding: "utf8",
-          timeout: 5_000,
-        },
-      ).trim();
       const clock = path.join(root, "now");
-      const observed = path.join(root, "started");
+      const observed = path.join(root, "samples");
       fs.writeFileSync(
-        path.join(root, "python3"),
-        `#!${python}\nimport json,pathlib,sys,time\nassert sys.argv[1:4]==['-I','-S','-c']\nprogram=sys.argv[4]\nsys.argv=[sys.argv[0],*sys.argv[5:]]\nwith open(${JSON.stringify(observed)},'a') as output: output.write(json.dumps(sys.argv[1:])+'\\n')\ntime.monotonic=lambda:float(pathlib.Path(${JSON.stringify(clock)}).read_text())\nexec(compile(program,'<native-budget-sampler>','exec'))\n`,
+        path.join(root, "ruby"),
+        `#!${process.execPath}
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+assert.deepEqual(process.argv.slice(2), ['--disable=gems','-e','puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)']);
+assert.equal(process.env.RUBYOPT,undefined);
+const now=fs.readFileSync(${JSON.stringify(clock)},'utf8');
+fs.appendFileSync(${JSON.stringify(observed)},now+'\\n');
+console.log(now);
+`,
         { mode: 0o700 },
       );
       const budgetURL = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
@@ -219,7 +311,7 @@ console.log(JSON.stringify({pid:process.pid,started:budget.started,work,cleanup}
 `;
       const options = {
         encoding: "utf8" as const,
-        env: { ...process.env, PATH: root + path.delimiter + process.env.PATH },
+        env: { ...process.env, RUBYOPT: "-w", PATH: root + path.delimiter + process.env.PATH },
         timeout: 15_000,
       };
       fs.writeFileSync(clock, "3860");
@@ -241,7 +333,9 @@ console.log(JSON.stringify({pid:process.pid,started:budget.started,work,cleanup}
       expect(first.started).toBe("2300");
       expect(second.started).toBe(first.started);
       expect(second.pid).not.toBe(first.pid);
-      const rejected = `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)}); assert.throws(()=>new NativeCiBudget('NaN'),/Missing native job monotonic start/); assert.throws(()=>new NativeCiBudget('2180'),/Invalid or exhausted/);`;
+      const rejected = `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)});
+for(const value of ['NaN','0','-1','0x8fc','Infinity']) assert.throws(()=>new NativeCiBudget(value),/Missing native job monotonic start/);
+for(const value of ['2180','2241','3862']) assert.throws(()=>new NativeCiBudget(value),/Invalid or exhausted/);`;
       execFileSync(process.execPath, ["--input-type=module", "-e", rejected], options);
       const sourceURL = new URL("../../scripts/test-macos-mlx-settings.mts", import.meta.url).href;
       const terminalProgram = `
@@ -333,13 +427,18 @@ check('cleanup-expired',()=>{now=budget.cleanupEnd+1;},()=>{now=budget.workEnd+1
 check('cleanup-expired-after-overlays',()=>{expireAfterOverlays=true;},()=>{expireAfterOverlays=false;now=budget.workEnd+1;},/Native cleanup budget exhausted/);
 `;
       execNodeEvalSync(terminalProgram, options);
-      expect(
-        fs
-          .readFileSync(observed, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line)),
-      ).toEqual([["2300"], ["2300"], ["2180"], ["2300"]]);
+      fs.writeFileSync(clock, "unavailable");
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)}); assert.throws(()=>new NativeCiBudget('2300'),/Invalid or exhausted/);`,
+        ],
+        options,
+      );
+      const samples = fs.readFileSync(observed, "utf8").trim().split("\n");
+      expect(samples).toEqual(["3860", ...Array<string>(5).fill("3861"), "unavailable"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -347,7 +446,7 @@ check('cleanup-expired-after-overlays',()=>{expireAfterOverlays=true;},()=>{expi
 );
 
 it.skipIf(process.platform === "win32")(
-  "accepts fractional Python clock subtraction without extending either deadline",
+  "accepts fractional uptime samples without extending either deadline",
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-budget-"));
     try {
@@ -355,11 +454,9 @@ it.skipIf(process.platform === "win32")(
       const now = started + 10.25;
       const sample = [started + 27 * 60 - now, started + 30 * 60 - now];
       expect(sample[1]! - sample[0]!).not.toBe(180);
-      fs.writeFileSync(
-        path.join(root, "python3"),
-        `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(sample))});\n`,
-        { mode: 0o700 },
-      );
+      fs.writeFileSync(path.join(root, "ruby"), `#!${process.execPath}\nconsole.log(${now});\n`, {
+        mode: 0o700,
+      });
       const url = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
       const program = `import assert from 'node:assert/strict'; import {performance} from 'node:perf_hooks'; const {NativeCiBudget}=await import(${JSON.stringify(url)}); const budget=new NativeCiBudget(${JSON.stringify(String(started))}); const after=performance.now(); assert(budget.workEnd<=after+${sample[0]! * 1000}); assert(budget.cleanupEnd<=after+${sample[1]! * 1000}); console.log('fractional-clock-bounded');`;
       expect(
@@ -379,6 +476,7 @@ it.each([
   "scripts/test-macos-mlx-settings.mts",
   "scripts/lib/native-ci-budget.mts",
   "scripts/lib/macos-mlx-settings-manifest.mts",
+  "scripts/lib/macos-mlx-settings-source.mts",
   "scripts/test-macos-native.mts",
   "test/helpers/macos-mlx-settings-producer.ts",
   "apps/macos/Tests/OpenClawIPCTests/MLXSettingsUpgradeTests.swift",

@@ -31,8 +31,8 @@ const deliveryRegistry = createTestRegistry([
   },
 ]);
 
-vi.mock("./hooks.js", async () => {
-  const actual = await vi.importActual<typeof import("./hooks.js")>("./hooks.js");
+vi.mock("./http-common.js", async () => {
+  const actual = await vi.importActual<typeof import("./http-common.js")>("./http-common.js");
   return {
     ...actual,
     readJsonBody: readJsonBodyMock,

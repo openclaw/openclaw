@@ -2,6 +2,7 @@ import { InvalidArgumentError, type Command } from "commander";
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import type { PluginInspectOptions } from "./plugins-inspect-command.js";
 import type { PluginsListOptions } from "./plugins-list-command.js";
 import type { PluginsReloadOptions } from "./plugins-reload-command.js";
@@ -37,6 +38,14 @@ const pluginAction = createLazyRuntimeMethodBinder(() => import("./plugins-cli.r
 const authoringAction = createLazyRuntimeMethodBinder(
   () => import("./plugins-authoring-command.js"),
 );
+
+function assertNonBlankPluginIds(ids: string[]) {
+  if (ids.some((id) => !id.trim())) {
+    throwExpectedCliError(
+      "Plugin id must not be blank. Remove the empty argument or pass a plugin id.",
+    );
+  }
+}
 
 export function registerPluginsCli(program: Command) {
   const plugins = program
@@ -92,6 +101,7 @@ export function registerPluginsCli(program: Command) {
     .argument("<ids...>", "Plugin ids")
     .option("--accept-capabilities", "Accept each plugin's declared capabilities", false)
     .action(async (ids: string[], opts: { acceptCapabilities?: boolean }) => {
+      assertNonBlankPluginIds(ids);
       const { runPluginsEnableCommand } = await import("./plugins-cli.runtime.js");
       for (const id of ids) {
         await runPluginsEnableCommand(id, opts);
@@ -103,6 +113,7 @@ export function registerPluginsCli(program: Command) {
     .description("Disable one or more plugins in config")
     .argument("<ids...>", "Plugin ids")
     .action(async (ids: string[]) => {
+      assertNonBlankPluginIds(ids);
       const { runPluginsDisableCommand } = await import("./plugins-cli.runtime.js");
       for (const id of ids) {
         await runPluginsDisableCommand(id);

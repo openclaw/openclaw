@@ -117,6 +117,7 @@ function enqueueSessionEvent(
     groupSpace?: string;
     groupParentId?: string;
     groupChannel?: string;
+    groupPolicyChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
@@ -173,6 +174,7 @@ function enqueueSessionEvent(
     groupSpace: options.groupSpace,
     groupParentId: options.groupParentId,
     groupChannel: options.groupChannel,
+    groupPolicyChannel: options.groupPolicyChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
     createIfMissing: options.createIfMissing,

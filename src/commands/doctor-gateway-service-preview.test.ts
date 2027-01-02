@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as cliProfile from "../cli/profile.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
@@ -11,9 +12,17 @@ import {
 } from "./doctor-gateway-runtime.test-utils.js";
 import { maybeRepairGatewayServiceConfig } from "./doctor-gateway-services.js";
 import { fsMocks, mocks } from "./doctor-gateway-services.native.test-support.js";
+import {
+  noteDeclinedGatewayServiceRepair,
+  reportGatewayServiceFailure,
+} from "./doctor-service-audit.js";
 
 await vi.hoisted(() => import("./doctor-gateway-services.native.test-support.js"));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -25,6 +34,38 @@ beforeEach(() => {
   mocks.needsNodeRuntimeMigration.mockReturnValue(true);
   mocks.resolveSystemNodeInfo.mockResolvedValue(null);
 });
+
+it.each([
+  ["work", "work", undefined, "openclaw --profile work", "openclaw --profile work"],
+  ["default", "default", undefined, "openclaw --profile default", "openclaw --profile default"],
+  [undefined, "work", undefined, "openclaw", "openclaw --profile work"],
+  [undefined, "default", undefined, "openclaw", "openclaw"],
+  [undefined, undefined, "sample", "openclaw --container sample", "openclaw --container sample"],
+] as const)(
+  "keeps flag %s, environment profile %s and container %s in service repair commands",
+  async (selected, profile, container, retry, install) => {
+    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+      async () => {
+        const onFinding = vi.fn();
+        reportGatewayServiceFailure("Service repair blocked", makeDoctorIo(), onFinding);
+        noteDeclinedGatewayServiceRepair(true, null);
+        for (const command of ["gateway status --deep", "doctor --fix"]) {
+          expectPartialCall(onFinding, {
+            fixHint: expect.stringContaining(`${retry} ${command}`),
+          });
+        }
+        for (const command of [`${retry} doctor --fix`, `${install} gateway install --force`]) {
+          expect(mocks.note).toHaveBeenCalledWith(
+            expect.stringContaining(`\`${command}\``),
+            "Gateway service config",
+          );
+        }
+      },
+    );
+  },
+);
 
 it.each([false, true])(
   "previews unresolved runtime and source findings before consent (approved=%s)",

@@ -5,6 +5,7 @@ import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveDiscordPolicyScope } from "../group-policy.js";
 import type { Client } from "../internal/discord.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
@@ -37,6 +38,11 @@ function summarizeAgentTurnPayloads(
   ).length;
 
   return `payloadCount=${payloads.length} textPayloads=${payloads.length} nonEmptyTextPayloads=${nonEmptyTextPayloads} reasoningPayloads=0 errorPayloads=${errorPayloads} mediaPayloads=${mediaPayloads}`;
+}
+
+export async function loadVoiceChannelName(client: Client, id?: string) {
+  const channel = id ? await client.fetchChannel(id).catch(() => null) : null;
+  return channel?.name ?? undefined;
 }
 
 export async function resolveDiscordVoiceIngressContext(params: {
@@ -77,30 +83,40 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
-  const policySpeaker = await params.speakerContext
-    .resolvePolicyIdentity(entry.agentSessionContext.groupSpace, userId)
-    .catch(async (error: unknown) => {
-      logger.warn(`discord voice: policy identity lookup failed: ${formatErrorMessage(error)}`);
-      try {
-        const { sendMessageDiscord } = await import("../send.outbound.js");
-        await sendMessageDiscord(
-          `channel:${entry.channelId}`,
-          `${formatMention({ userId })}, I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.`,
-          {
-            cfg: params.cfg,
-            accountId: params.accountId,
-            assertPlatformSendAuthorized: () => {
-              if (entry.sessionLifecycle.status !== "active") {
-                throw new Error("Discord voice session ended before identity notice");
-              }
-            },
+  const session = entry.agentSessionContext;
+  const scope = resolveDiscordPolicyScope({ ...params, ...session });
+  const needsName = session.groupSpace && scope.needsName;
+  if (needsName && !session.groupChannel) {
+    const id = session.groupParentId ?? session.groupId;
+    const name = await loadVoiceChannelName(params.client, id);
+    session.groupChannel ??= name;
+  }
+  const unnamed = needsName && !session.groupChannel;
+  const identity = unnamed
+    ? Promise.reject(new Error("channel name unavailable"))
+    : params.speakerContext.resolvePolicyIdentity(session.groupSpace, userId);
+  const policySpeaker = await identity.catch(async (error: unknown) => {
+    logger.warn(`discord voice: policy lookup failed: ${formatErrorMessage(error)}`);
+    try {
+      const { sendMessageDiscord } = await import("../send.outbound.js");
+      await sendMessageDiscord(
+        `channel:${entry.channelId}`,
+        `${formatMention({ userId })}, ${unnamed ? "I can’t reach Discord right now. Please try again in a moment." : "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination."}`,
+        {
+          cfg: params.cfg,
+          accountId: params.accountId,
+          assertPlatformSendAuthorized: () => {
+            if (entry.sessionLifecycle.status !== "active") {
+              throw new Error("Discord voice session ended before identity notice");
+            }
           },
-        );
-      } catch (noticeError) {
-        logger.warn(`discord voice: identity notice failed: ${formatErrorMessage(noticeError)}`);
-      }
-      return null;
-    });
+        },
+      );
+    } catch (noticeError) {
+      logger.warn(`discord voice: identity notice failed: ${formatErrorMessage(noticeError)}`);
+    }
+    return null;
+  });
   if (!policySpeaker) {
     return null;
   }

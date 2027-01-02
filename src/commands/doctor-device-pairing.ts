@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import {
-  formatCliCommand,
-  formatNonDevRecoveryCommand,
-  formatRecoveryCommand,
-} from "../cli/command-format.js";
+import { formatNonDevRecoveryCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName } from "../cli/profile-utils.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
   normalizePathForComparison,
@@ -433,7 +431,22 @@ async function collectLocalDeviceAuthFindings(
   return findings;
 }
 
-async function collectLegacyPairingStoreFindings(cfg: OpenClawConfig): Promise<HealthFinding[]> {
+function formatOfflineRepairCommand(env: NodeJS.ProcessEnv = process.env): string {
+  const cliProfile = getSelectedCliProfile();
+  const command = formatRecoveryCommand("openclaw doctor --fix", { OPENCLAW_PROFILE: cliProfile });
+  if (env.OPENCLAW_CONTAINER_HINT?.trim()) {
+    return `${command} in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)`;
+  }
+  const envProfile = cliProfile ? undefined : env.OPENCLAW_PROFILE?.trim();
+  return envProfile && isValidProfileName(envProfile)
+    ? `${command} with OPENCLAW_PROFILE=${envProfile} set`
+    : command;
+}
+
+async function collectLegacyPairingStoreFindings(
+  cfg: OpenClawConfig,
+  fixCommand: string,
+): Promise<HealthFinding[]> {
   if (cfg.gateway?.mode === "remote") {
     return [];
   }
@@ -443,11 +456,10 @@ async function collectLegacyPairingStoreFindings(cfg: OpenClawConfig): Promise<H
     severity: "warning",
     category: "fix-now",
     docsUrl: "https://docs.openclaw.ai/cli/devices",
-    message: `Legacy pairing store ${filePath} has not been imported into SQLite. Stop the Gateway and run openclaw doctor --fix. Unreadable sources remain in place for repair.`,
+    message: `Legacy pairing store ${filePath} has not been imported into SQLite. Stop the Gateway and run ${fixCommand}. Unreadable sources remain in place for repair.`,
     path: "devices.legacy-store",
     requirement: "pairing-store-legacy-file",
-    fixHint:
-      "Stop the Gateway and run openclaw doctor --fix to import and archive the legacy pairing stores.",
+    fixHint: `Stop the Gateway and run ${fixCommand} to import and archive the legacy pairing stores.`,
   }));
 }
 
@@ -456,14 +468,14 @@ export async function collectDevicePairingHealthFindings(params: {
   healthOk?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<HealthFinding[]> {
-  const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg);
+  const fixCommand = formatOfflineRepairCommand(params.env);
+  const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg, fixCommand);
   const { detectLegacyDeviceAuth } = await import("../infra/state-migrations.device-auth.js");
   const deviceAuth = detectLegacyDeviceAuth({ stateDir: resolveStateDir(params.env) });
   if (deviceAuth.sourcePresent) {
     try {
       await loadDeviceIdentityIfPresentAsync({ env: params.env ?? process.env });
     } catch {
-      const fixCommand = formatCliCommand("openclaw doctor --fix", params.env);
       const fixHint = `Stop the Gateway and run ${fixCommand} to finish local credential migration or repair.`;
       legacyStoreFindings.push({
         checkId: DEVICE_PAIRING_CHECK_ID,

@@ -26,11 +26,10 @@ struct SettingsHubScreen: View {
         NavigationStack(path: self.$navigationPath) {
             self.root
                 .background(SidebarNavigationMarginAnchor())
+                .background(SettingsNavigationBarStyleAnchor(colorScheme: self.colorScheme))
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
-                        .toolbarColorScheme(self.colorScheme, for: .navigationBar)
                 }
-                .toolbarColorScheme(self.colorScheme, for: .navigationBar)
         }
         .tint(.primary)
         .onChange(of: self.navigationPath, initial: true) { _, path in
@@ -45,7 +44,7 @@ struct SettingsHubScreen: View {
             }
 
             Section {
-                self.appearance
+                self.appearanceRow
                 NotificationSettingsHubRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
@@ -257,18 +256,14 @@ struct SettingsHubScreen: View {
         return nil
     }
 
-    private var appearance: some View {
-        Picker(selection: Binding(
-            get: { self.appearanceModel.preference },
-            set: { self.appearanceModel.select($0) }))
-        {
-            Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
-            Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
-            Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
-        } label: {
-            self.label("Appearance", icon: "sun.max")
+    private var appearanceRow: some View {
+        NavigationLink(value: SettingsRoute.appearance) {
+            HStack {
+                self.label("Appearance", icon: "sun.max")
+                Spacer(minLength: 8)
+                SettingsValueText(.verbatim(ControlUIAppearance.shared.selection.displayName))
+            }
         }
-        .settingsMenuPicker()
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
@@ -287,6 +282,8 @@ struct SettingsHubScreen: View {
     @ViewBuilder
     private func destination(_ route: SettingsRoute) -> some View {
         switch route {
+        case .appearance:
+            NativeAppearanceSettingsScreen()
         case .voiceAndTalk:
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
@@ -936,6 +933,38 @@ private struct SettingsAccountHeader: View {
                         .font(SettingsType.description)
                 }
             }
+        }
+    }
+}
+
+private struct SettingsNavigationBarStyleAnchor: UIViewRepresentable {
+    let colorScheme: ColorScheme
+
+    func makeUIView(context _: Context) -> AnchorView {
+        AnchorView()
+    }
+
+    func updateUIView(_ uiView: AnchorView, context _: Context) {
+        uiView.style = self.colorScheme == .dark ? .dark : .light
+    }
+
+    final class AnchorView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { self.applyStyle() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            self.applyStyle()
+        }
+
+        private func applyStyle() {
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UINavigationController) {
+                responder = current.next
+            }
+            guard let navigation = responder as? UINavigationController else { return }
+            navigation.navigationBar.overrideUserInterfaceStyle = self.style
         }
     }
 }

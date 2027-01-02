@@ -1514,8 +1514,9 @@ test.each([
         postgres: {
           traceparent: traceparent!,
           dropped: 0,
-          statements: ["UPDATE", "COMMIT"].map((operation) => ({
+          statements: ["UPDATE", "COMMIT"].map((operation, index) => ({
             operation,
+            backendPid: 1200 + index,
             store,
             startedAt: Date.now(),
             durationMs: 0.2,
@@ -1545,7 +1546,11 @@ test.each([
     expect(database.attributes["openclaw.postgresql.store"]).toBe(
       requestEngine === "postgres" ? store : undefined,
     );
-    for (const operation of ["UPDATE", "COMMIT"]) {
+    expect(database.attributes["openclaw.postgresql.backend_pid"]).toBeUndefined();
+    for (const [operation, pid] of [
+      ["UPDATE", 1200],
+      ["COMMIT", 1201],
+    ] as const) {
       const statement = spanNamed(spans, operation)!;
       expect(statement.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
       expect(statement.attributes).toEqual({
@@ -1553,6 +1558,7 @@ test.each([
         "db.operation.name": operation,
         "db.query.summary": operation,
         "openclaw.postgresql.store": store,
+        "openclaw.postgresql.backend_pid": pid,
       });
     }
   },
@@ -1721,6 +1727,7 @@ test.each(["session.history.read", "state.read"])(
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
   const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
   const timing = {
+    backendPid: 4321,
     store: "agent",
     namespace: "fixture_agent_0123456789abcdef",
     outcome: "ok",
@@ -1755,7 +1762,9 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
+  expect(database.attributes["db.query.text"]).toBeUndefined();
   expect(database.attributes).toMatchObject({
+    "openclaw.postgresql.backend_pid": 4321,
     "openclaw.postgresql.lock_wait_ms": 3,
     "openclaw.postgresql.statement_ms": 7,
     "openclaw.postgresql.commit_ms": 2,
@@ -1782,6 +1791,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
       "db.operation.name": operation,
       "db.namespace": "fixture_agent_0123456789abcdef",
       "openclaw.postgresql.store": "agent",
+      "openclaw.postgresql.backend_pid": 4321,
       ...(collection ? { "db.collection.name": collection } : {}),
       "db.query.summary": summary,
     });
@@ -1806,6 +1816,9 @@ test.each(["session.history.read", "state.read"])(
       postgres: {
         traceparent: formatDiagnosticTraceparent({ traceId, spanId })!,
         dropped: 0,
+        bridgeMs: 0.75,
+        roundTrips: 1,
+        statementMs: 0.1,
         statements: [
           {
             operation: "SELECT",
@@ -1821,9 +1834,15 @@ test.each(["session.history.read", "state.read"])(
     const spans = finishedSpans();
     const database = spanNamed(spans, "openclaw.postgresql.request")!;
     expect(database.parentSpanContext).toMatchObject({ spanId, isRemote: false });
-    expect(database.attributes["openclaw.sqlite.request_class"]).toBe(
-      name === "state.read" ? "state-read" : "history-page",
-    );
+    expect(database.attributes).toMatchObject({
+      "openclaw.sqlite.request_class": name === "state.read" ? "state-read" : "history-page",
+      "openclaw.postgresql.bridge_ms": 0.75,
+      "openclaw.postgresql.round_trips": 1,
+      "openclaw.postgresql.statement_ms": 0.1,
+    });
+    for (const recorded of spans) {
+      expect(recorded.attributes).not.toHaveProperty(["db.query.text"]);
+    }
     expect(spanNamed(spans, "SELECT")?.parentSpanContext?.spanId).toBe(
       database.spanContext().spanId,
     );

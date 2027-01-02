@@ -292,6 +292,11 @@ export function buildCliMcpGrantContext(params: {
     ...(execOverrides ? { execOverrides } : {}),
     ...(bashElevated ? { bashElevated } : {}),
     ...(params.run.trigger ? { trigger: params.run.trigger } : {}),
+    ...(params.run.bootstrapContextRunKind === "cron" ||
+    params.run.admittedRunContext?.admissionSource !== undefined ||
+    params.run.scheduledToolPolicy !== undefined
+      ? { scheduledRun: true as const }
+      : {}),
     ...(normalizeOptionalString(params.run.approvalReviewerDeviceId)
       ? { approvalReviewerDeviceId: params.run.approvalReviewerDeviceId?.trim() }
       : {}),

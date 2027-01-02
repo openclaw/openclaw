@@ -72,7 +72,7 @@ import {
   createSlackResponseUrlBudget,
   SlackResponseAlreadyReportedError,
 } from "./response-url-budget.js";
-import { resolveSlackRoomContextHints } from "./room-context.js";
+import { resolveSlackChannelMetadata } from "./room-context.js";
 import { captureSlackSessionTargetGuard } from "./session-run-targets.js";
 import { resolveSlackCommandMenuModelContext } from "./slash-menu-model-context.js";
 import type { SlackCommandInvocation } from "./types.js";
@@ -623,11 +623,7 @@ export function createSlackCommandHandler(params: {
         sanitizeSlackMonitorReplyPayload,
       } = await loadSlashDispatchRuntime();
 
-      const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
-        isRoomish,
-        channelInfo,
-        channelConfig,
-      });
+      const channelMetadata = resolveSlackChannelMetadata({ isRoomish, channelInfo });
 
       const slashReplyTarget = resolveSlackDeferredActionTarget({
         eventScope,
@@ -677,7 +673,7 @@ export function createSlackCommandHandler(params: {
         extra: {
           CommandArgs: commandArgs,
           GroupSubject: isRoomish ? roomLabel : undefined,
-          GroupSystemPrompt: groupSystemPrompt,
+          GroupPolicyChannel: isRoom && channelName ? roomLabel : undefined,
           ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
           WasMentioned: true,
           CommandTargetSessionKey: commandTargetSessionKey,

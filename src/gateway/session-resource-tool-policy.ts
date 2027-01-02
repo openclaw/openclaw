@@ -11,7 +11,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { operatorRefusalText } from "./operator-refusal.js";
-import { resolveChatSendCallerContext } from "./server-methods/gateway-client-identity.js";
+import {
+  captureGatewayClientRequesterOrigin,
+  resolveChatSendCallerContext,
+} from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
@@ -95,6 +98,7 @@ export function resolveSessionResourceToolPolicy(params: {
     modelProvider: model?.provider,
     modelId: model?.model,
     pluginMetadataSnapshot: metadata,
+    requesterOrigin: captureGatewayClientRequesterOrigin(params.client, current.canonicalKey),
     messageProvider: caller.Provider,
     messageChannel: caller.Surface,
     senderId: caller.SenderId,

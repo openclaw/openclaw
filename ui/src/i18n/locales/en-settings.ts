@@ -1311,6 +1311,18 @@ const enSettings = {
       back: "Back",
     },
     catalog: {
+      add: "+ Add provider",
+      browse: "Browse providers",
+      saveKey: "Save API key",
+      firstKey: "Saving this key will test and select a model for this agent.",
+      checkingSavedKey: "API key saved. Cancel stops verification without removing the key.",
+      verificationCancelled: "API key saved. Model verification was cancelled.",
+      close: "Close provider setup",
+      navigation: "Provider setup",
+      localModels: "Local models",
+      localUnavailable: "Local models couldn’t load. You can still connect an account.",
+      popular: "Popular providers",
+      allProviders: "All providers",
       firstTitle: "Connect a provider",
       firstDescription:
         "Sign in with your account or add an API key. Your agents use its models right away.",
@@ -1475,10 +1487,8 @@ const enSettings = {
         "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
-      checkInconclusive:
-        "API key saved, but the check didn’t finish. {reason} Use Test access to try again.",
-      checkUnavailable:
-        "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
+      checkInconclusive: "API key saved, but the check didn’t finish. {reason} Try again.",
+      checkUnavailable: "API key saved, but OpenClaw couldn’t check it. Try again.",
       authModeBlocked: "This provider isn’t set up to use an API key.",
     },
     voice: {

@@ -293,6 +293,9 @@ export function createSubagentRegistrySweeper(params: {
             });
             continue;
           }
+          if (!executionRetired && entry.requesterTurnYielded && !entry.requesterSettleWake) {
+            params.resumeRequesterSettleWake(runId, entry);
+          }
           if (
             !executionRetired &&
             entry.requesterSettleWake &&

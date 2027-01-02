@@ -235,7 +235,7 @@ export class VaultScanner {
       files: ScanCache["files"],
       directories: ScanDirectories | undefined,
     ) => void,
-    private readonly cache?: ScanCache,
+    protected readonly cache?: ScanCache,
     private readonly assertCurrent?: () => void,
   ) {}
   private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>, stamp?: string) {

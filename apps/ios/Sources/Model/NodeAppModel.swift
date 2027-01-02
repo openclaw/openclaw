@@ -611,6 +611,7 @@ final class NodeAppModel {
     @ObservationIgnored private(set) var controlUIAppearanceTask: Task<Void, Never>?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
+    @ObservationIgnored private var openedMessageID: String?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -626,6 +627,7 @@ final class NodeAppModel {
     // that destination cannot replay a request that the prior view already handled.
     @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
+    private(set) var archivedOpenChatCount = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
     private(set) var pendingAgentDeepLinkPrompt: AgentDeepLinkPrompt?
@@ -1027,6 +1029,7 @@ final class NodeAppModel {
                   let binding = self.sidebarCredentialBinding else { return nil }
             return (cache, gatewayID, binding)
         }
+        let privateImages = incognito ? OpenClawChatImageMemory() : nil
         return IOSGatewayChatTransport(
             gateway: self.operatorSession,
             widgetGateway: self.nodeGateway,
@@ -1034,6 +1037,21 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             imageCacheProvider: incognito ? nil : imageCacheProvider,
+            imageScopeProvider: { [weak self] target in
+                guard let self, !self.isResettingClientDatabases,
+                      let memory = privateImages ?? self.clientDatabases?.mediaCache?.decodedImages,
+                      let gatewayID = self.chatTranscriptCacheGatewayID,
+                      let binding = self.sidebarCredentialBinding else { return nil }
+                return OpenClawChatImageScope(memory: memory) { id in
+                    OpenClawChatMediaCacheKey(
+                        gatewayID: gatewayID,
+                        credentialBinding: binding,
+                        sessionKey: target.sessionKey,
+                        agentID: target.agentID,
+                        artifactID: id,
+                        variant: .intermediate)
+                }
+            },
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
             subscriptions: self.chatMessageSubscriptions,
@@ -1713,6 +1731,7 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        talkMode.chatOwner = self.chatPresentation
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
@@ -3936,19 +3955,27 @@ extension NodeAppModel {
 
     /// `preview` is the list row that was tapped. The chat header shows its title until the
     /// opened chat loads its own copy of the row, instead of a placeholder.
-    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil, messageID: String? = nil) {
+        self.openedMessageID = messageID
+        self.chatPresentation.viewModel?.openedMessage = nil
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
         self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
-           focusChanged || current.sessionKey != self.chatSessionKey,
+           focusChanged || current.sessionKey != self.chatSessionKey || messageID != nil,
            self.chatSessionRoutingContract != nil
         {
             self.chatPresentation.sync(appModel: self)
         }
         self.openChatRequestID &+= 1
+    }
+
+    func handOpenedMessage(to viewModel: OpenClawChatViewModel) {
+        guard let messageID = self.openedMessageID else { return }
+        self.openedMessageID = nil
+        viewModel.openedMessage = (self.chatSessionKey, messageID)
     }
 
     /// The tapped row for this chat, when it came from the same Gateway.
@@ -4000,6 +4027,11 @@ extension NodeAppModel {
                 kind: .error,
                 action: .tryAgain { [weak self] in self?.requestLiveVoiceStart() }))
         }
+    }
+
+    func openChatWasArchived() {
+        guard self.chatPresentation.viewModel?.isAttachmentOwnerPinned != true else { return }
+        self.archivedOpenChatCount &+= 1
     }
 
     func requestNewChat() {
@@ -7384,7 +7416,6 @@ extension NodeAppModel {
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
         var databaseOwner = self.clientDatabases
         do {
-            guard UIApplication.shared.isProtectedDataAvailable else { throw WatchMessagingError.admissionUnavailable }
             databaseOwner = await self.prepareClientDatabases()
             guard let databases = databaseOwner else { throw WatchMessagingError.admissionUnavailable }
             let journal = databases.watchMessages

@@ -377,9 +377,9 @@ function runYamlPackageSubprocess(
   mkdirSync(tempRoot);
   const params = { fixture, packageRoot, sentinelPath, tempRoot };
   options.mutate?.(params);
-  writeFixture(
-    fixture.root,
-    "yaml-package-harness.mts",
+  const harness = join(fixture.root, "yaml-package-harness.mts");
+  writeFileSync(
+    harness,
     `
 ${options.beforeImport?.(params) ?? ""}
 const { produceReleasePlan, produceVerifiedReleaseInventory } = await import("./scripts/release-plan-producer.mts");
@@ -453,7 +453,7 @@ if (leakedSnapshotCache.length > 0) {
     });
   }
   return {
-    result: spawnSync(process.execPath, [join(fixture.root, "yaml-package-harness.mts")], {
+    result: spawnSync(process.execPath, [harness], {
       cwd: fixture.root,
       encoding: "utf8",
       env: {
@@ -467,6 +467,32 @@ if (leakedSnapshotCache.length > 0) {
     sentinelPath,
     tempRoot,
   };
+}
+
+function replaceAmbientCore({ fixture, sentinelPath }: YamlPackageHarnessParams) {
+  writeFileSync(
+    join(fixture.root, "scripts/release-plan-producer-core.mts"),
+    `require("node:fs").writeFileSync(${JSON.stringify(sentinelPath)}, "ambient-core");\n`,
+  );
+}
+
+function expectYamlTreeMismatch(result: ReturnType<typeof runYamlPackageSubprocess>["result"]) {
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+}
+
+function expectChangedYamlRejected(modulePath: string) {
+  const { result, sentinelPath } = runYamlPackageSubprocess({
+    mutate: ({ packageRoot, sentinelPath: sentinel }) => {
+      const path = join(packageRoot, modulePath);
+      writeFileSync(
+        path,
+        `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(path, "utf8")}`,
+      );
+    },
+  });
+  expectYamlTreeMismatch(result);
+  expect(existsSync(sentinelPath)).toBe(false);
 }
 
 function yamlTempEntries(root: string) {
@@ -1229,13 +1255,7 @@ exit 1
 
   it("rejects a forged remote tooling SHA before executing ambient tooling", () => {
     const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ fixture, sentinelPath: sentinel }) => {
-        writeFixture(
-          fixture.root,
-          "scripts/release-plan-producer-core.mts",
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "ambient-core");\n`,
-        );
-      },
+      mutate: replaceAmbientCore,
       remoteToolingSha: ({ fixture }) => fixture.candidateSha,
     });
     expect(result.status).toBe(1);
@@ -1247,13 +1267,7 @@ exit 1
 
   it("ignores uncommitted ambient tooling after verifying the exact tooling commit", () => {
     const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ fixture, sentinelPath: sentinel }) => {
-        writeFixture(
-          fixture.root,
-          "scripts/release-plan-producer-core.mts",
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "ambient-core");\n`,
-        );
-      },
+      mutate: replaceAmbientCore,
     });
     expect(result.status).toBe(0);
     expect(existsSync(sentinelPath)).toBe(false);
@@ -1340,9 +1354,9 @@ exports.parse = source => {
 };
 `,
     );
-    writeFixture(
-      fixture.root,
-      "foreign-yaml-harness.mts",
+    const harness = join(fixture.root, "foreign-yaml-harness.mts");
+    writeFileSync(
+      harness,
       `
 import { produceReleasePlan } from "./scripts/release-plan-producer.mts";
 
@@ -1362,13 +1376,12 @@ produceReleasePlan({
 });
 `,
     );
-    const result = spawnSync(process.execPath, [join(fixture.root, "foreign-yaml-harness.mts")], {
+    const result = spawnSync(process.execPath, [harness], {
       cwd: fixture.root,
       encoding: "utf8",
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
   });
 
   it.each([false, true])(
@@ -1396,33 +1409,11 @@ produceReleasePlan({
   );
 
   it("rejects a changed yaml entry before executing it", () => {
-    const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ packageRoot, sentinelPath: sentinel }) => {
-        const entryPath = join(packageRoot, "dist/index.js");
-        writeFileSync(
-          entryPath,
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(entryPath, "utf8")}`,
-        );
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
-    expect(existsSync(sentinelPath)).toBe(false);
+    expectChangedYamlRejected("dist/index.js");
   });
 
   it("rejects a changed yaml transitive module before execution", () => {
-    const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ packageRoot, sentinelPath: sentinel }) => {
-        const transitivePath = join(packageRoot, "dist/public-api.js");
-        writeFileSync(
-          transitivePath,
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(transitivePath, "utf8")}`,
-        );
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
-    expect(existsSync(sentinelPath)).toBe(false);
+    expectChangedYamlRejected("dist/public-api.js");
   });
 
   it("rejects internal yaml package symlinks", () => {
@@ -1443,8 +1434,7 @@ produceReleasePlan({
         writeFileSync(join(packageRoot, "unexpected.js"), "module.exports = {};\n");
       },
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
   });
 
   it("rejects missing yaml transitive files through tree attestation", () => {
@@ -1453,8 +1443,7 @@ produceReleasePlan({
         rmSync(join(packageRoot, "dist/public-api.js"));
       },
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
     expect(result.stderr).not.toContain("MODULE_NOT_FOUND");
   });
 
