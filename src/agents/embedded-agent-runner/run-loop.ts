@@ -677,6 +677,13 @@ export async function runPreparedEmbeddedLoop(
               createAttemptControls: input.laneController.createAttemptControls,
               abortSignal: input.laneController.abortSignal,
               waitForModel: failoverRetryController.maybeRetryTransient,
+              onEmptyAnswer: () =>
+                failoverRetryController.observeAttempt({
+                  ...attempt,
+                  hasSuccessfulModelResponse:
+                    (attempt.providerRetryMaxRetries ?? attempt.providerRetryMaxWindowMs) !==
+                    undefined,
+                }),
             },
           }),
         );
