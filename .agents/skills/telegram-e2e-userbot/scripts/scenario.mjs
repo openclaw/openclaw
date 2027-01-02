@@ -97,7 +97,7 @@ function nonEmptyString(value, label) {
   return value;
 }
 
-export function parseScenario(value) {
+export function parseScenario(value, { preserveActionOrder = false } = {}) {
   assertObject(value, "scenario");
   assertKnownKeys(value, SCENARIO_KEYS, "scenario");
   if (!Array.isArray(value.actions) || value.actions.length === 0) {
@@ -145,7 +145,8 @@ export function parseScenario(value) {
         );
       }
       const text =
-        (photo !== undefined || photos !== undefined) && action.text === undefined
+        (photo !== undefined || photos !== undefined) &&
+        (action.text === undefined || action.text === "")
           ? ""
           : nonEmptyString(action.text, `${label}.text`);
       if (action.type === "send" && action.replyToPrevious !== undefined) {
@@ -351,7 +352,7 @@ export function parseScenario(value) {
     }
   }
   return {
-    actions: orderedActions,
+    actions: preserveActionOrder ? actions : orderedActions,
     ...(health ? { health } : {}),
   };
 }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { recordSelectedChat } from "../scripts/telegram-recorder.mjs";
 
 const require = createRequire(import.meta.url);
 const cli = fileURLToPath(new URL("../scripts/telegram-tdlib.mjs", import.meta.url));
@@ -33,3 +34,37 @@ test("the offline probe uses the trusted skill package from another working dire
   assert.equal(invalid.status, 2);
   assert.equal(invalid.stdout, "");
 });
+
+test(
+  "the prepared TDLib client ends a recording on close before authorization",
+  { timeout: 15_000 },
+  async (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "telegram-recorder-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const tdlib = require("./node_modules/prebuilt-tdlib");
+    const tdl = require("./node_modules/tdl");
+    tdl.configure({ tdjson: tdlib.getTdjson(), useOldTdjsonInterface: true, verbosityLevel: 0 });
+    const client = tdl.createBareClient();
+    const updates = client.iterUpdates();
+    const recording = recordSelectedChat({
+      client,
+      chatId: 7,
+      seconds: 10,
+      recordPath: join(cwd, "events.ndjson"),
+    });
+    try {
+      const state = await client.invoke({ _: "getAuthorizationState" });
+      assert.equal(state._, "authorizationStateWaitTdlibParameters");
+      assert.equal((await updates.next()).done, false);
+    } finally {
+      await updates.return();
+      await client.close();
+    }
+    const result = await recording;
+    assert.equal(client.isClosed(), true);
+    assert.equal(result.recordingComplete, false);
+    assert.match(result.recordingError, /TDLib closed/u);
+    assert.deepEqual(result.sentMessageIds, []);
+    assert.deepEqual(result.timeline, []);
+  },
+);

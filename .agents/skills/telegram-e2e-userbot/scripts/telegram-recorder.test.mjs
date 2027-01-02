@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, on } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -288,12 +288,15 @@ test("native text replies select the previous confirmed ID and the requested for
   });
 });
 
-test("unqualified media and SUT quote actions cannot dispatch as native text", async (t) => {
+test("preflights the entire scenario before admitting a first native send", async (t) => {
   const options = fixture(t);
-  for (const fields of [
-    { photo: "image.png" },
-    { photos: ["image.png"] },
-    { replyToSut: { text: "pick" } },
+  for (const [fields, failure] of [
+    [{ photo: options.root }, /photo file/u],
+    [{ photos: ["one"] }, /2-10/u],
+    [{ photos: [join(options.root, "missing"), "two"] }, /ENOENT/u],
+    [{ photo: "image.png", replyToSut: { text: "pick" } }, /text sends only/u],
+    [{ type: "forwardBurst", photo: "image.png" }, /private peer/u],
+    [{ type: "unsupported" }, /supported scenario action/u],
   ]) {
     await assert.rejects(
       recordSelectedChat({
@@ -303,7 +306,7 @@ test("unqualified media and SUT quote actions cannot dispatch as native text", a
           { type: "send", text: "second", atMs: 0, ...fields },
         ],
       }),
-      /qualified action owner/u,
+      failure,
     );
   }
   assert.equal(existsSync(options.readyPath), false);
@@ -402,7 +405,7 @@ test("settles early and out-of-order album updates without consuming the recorde
     async send(action, target) {
       targets.push(target);
       assert.equal(options.client.listenerCount("update"), 2);
-      if (action === album) {
+      if (action.photos) {
         options.client.emit("update", success(13, baseId + 2));
         options.client.emit("update", {
           _: "updateNewMessage",
@@ -711,7 +714,7 @@ test("records every album receipt and waits for a fresh, quoted reply before pub
       });
       assert.equal(existsSync(join(options.root, "1")), false);
       sent.push(replyTo);
-      if (action === album)
+      if (action.photos)
         return { _: "messages", messages: [message(baseId, ""), message(baseId + 1, "")] };
       const reply = { _: "messageReplyToMessage", message_id: baseId + 2, chat_id: chatId };
       for (const candidate of [
@@ -830,4 +833,409 @@ test("reports a missing reply after a confirmed send and leaves the success barr
   assert.deepEqual(result.sentMessageIds, [baseId]);
   assert.deepEqual(json(join(options.root, "action-failure.json")), result.actions.at(-1));
   assert.equal(existsSync(join(options.root, "0")), false);
+});
+
+function nativeFixture(t) {
+  const options = fixture(t);
+  const requests = [];
+  const { client, root } = options;
+  const getChat = client.invoke;
+  const add = (m) => client.emit("update", { _: "updateNewMessage", message: m });
+  const edit = (id, content) =>
+    client.emit("update", {
+      _: "updateMessageContent",
+      chat_id: chatId,
+      message_id: id,
+      new_content: content,
+    });
+  const invoke = (run) => {
+    client.invoke = async (request) => {
+      if (request._ === "getChat") return getChat(request);
+      requests.push(request);
+      return run(request, requests.length);
+    };
+  };
+  const photo = join(root, "photo.png");
+  writeFileSync(photo, "local fixture");
+  return { options, requests, add, edit, invoke, photo };
+}
+
+test("builds native photo and album requests and binds the next reply to the final album member", async (t) => {
+  const { options, requests, invoke, photo } = nativeFixture(t);
+  const second = join(options.root, "second.png");
+  writeFileSync(second, "second fixture");
+  const topic = { _: "messageTopicForum", forum_topic_id: 19 };
+  invoke((request, n) => {
+    if (request._ === "sendMessageAlbum") {
+      options.client.emit("update", {
+        ...success(12, baseId + 2),
+        message: message(baseId + 2, "", { topic_id: topic }),
+      });
+      options.client.emit("update", {
+        ...success(11, baseId + 1),
+        message: message(baseId + 1, "", { topic_id: topic }),
+      });
+      return { _: "messages", messages: [pending(11), pending(12)] };
+    }
+    return message(n === 1 ? baseId : baseId + 3, "");
+  });
+  const result = await recordSelectedChat({
+    ...options,
+    sutUsername: "@testbot",
+    actions: [
+      { type: "send", photo },
+      {
+        type: "send",
+        photos: [photo, second],
+        text: "🦊 @{sut}",
+        forumTopicId: 19,
+        replyToPrevious: true,
+      },
+      { type: "send", text: "done", replyToPrevious: true },
+    ],
+  });
+  assert.deepEqual(result.sentMessageIds, [baseId, baseId + 1, baseId + 2, baseId + 3]);
+  const [first, album, last] = requests;
+  assert.equal(first._, "sendMessage");
+  assert.equal(first.input_message_content._, "inputMessagePhoto");
+  assert.equal(first.input_message_content.caption.text, "");
+  assert.deepEqual(album.topic_id, topic);
+  assert.equal(album._, "sendMessageAlbum");
+  assert.equal(album.reply_to.message_id, baseId);
+  assert.equal(album.options.disable_notification, true);
+  const [captioned, plain] = album.input_message_contents;
+  assert.equal(captioned.photo._, "inputPhoto");
+  assert.equal(captioned.photo.photo._, "inputFileLocal");
+  assert.equal(captioned.photo.photo.path, first.input_message_content.photo.photo.path);
+  assert.equal(readFileSync(plain.photo.photo.path, "utf8"), "second fixture");
+  assert.equal(captioned.caption.text, "🦊 @testbot");
+  assert.deepEqual(
+    captioned.caption.entities.map(({ offset, length }) => [offset, length]),
+    [[3, 8]],
+  );
+  assert.equal(plain.caption.text, "");
+  assert.equal(last.reply_to.message_id, baseId + 2);
+  assert.deepEqual(result.actions[1].messageIds, [baseId + 1, baseId + 2]);
+});
+
+test("quotes the latest edited SUT text in UTF-16, excluding outgoing and deleted matches", async (t) => {
+  const { options, requests, invoke, add, edit } = nativeFixture(t);
+  invoke((request, n) => {
+    if (n === 1) {
+      add(message(7, "old"));
+      add(message(8, "draft"));
+      edit(8, message(8, "🐾 hi 🐶 dog").content);
+      add(message(9, "hi 🐶 dog"));
+      options.client.emit("update", {
+        _: "updateDeleteMessages",
+        chat_id: chatId,
+        message_ids: [9],
+      });
+      add(message(10, "hi 🐶 dog", { is_outgoing: true }));
+      add(
+        message(11, "hi 🐶 dog", { sender_id: { _: "messageSenderUser", user_id: sutUserId + 1 } }),
+      );
+    }
+    return message(baseId + n, "");
+  });
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [
+      { type: "send", text: "start" },
+      {
+        type: "send",
+        text: "respond",
+        replyToSut: { text: "hi", quote: "hi 🐶 dog", quoteBold: ["dog", "🐶"] },
+      },
+    ],
+  });
+  assert.equal(result.actions[1].replyToMessageId, 8);
+  const target = requests[1].reply_to;
+  assert.equal(target.message_id, 8);
+  assert.equal(target.quote.position, 3);
+  assert.equal(target.quote.text.text, "hi 🐶 dog");
+  assert.deepEqual(
+    target.quote.text.entities.map(({ offset, length, type }) => [offset, length, type._]),
+    [
+      [3, 2, "textEntityTypeBold"],
+      [6, 3, "textEntityTypeBold"],
+    ],
+  );
+});
+
+test("preserves rich quote blocks and fails before a missing selection can send", async (t) => {
+  const { options, requests, invoke, add } = nativeFixture(t);
+  const rich = {
+    _: "messageRichMessage",
+    message: { is_full: true, blocks: [{ _: "richTextPlain", text: "pick one 👋 now" }] },
+  };
+  invoke((request, n) => {
+    if (n === 1) add(message(8, "", { content: rich }));
+    return message(baseId + n, "");
+  });
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [
+      { type: "send", text: "start" },
+      {
+        type: "send",
+        text: "yes",
+        replyToSut: { text: "pick", quote: "one 👋 now", quoteBold: ["👋"] },
+      },
+      { type: "send", text: "no", replyToSut: { text: "pick", quote: "missing" } },
+      { type: "send", text: "never" },
+    ],
+  });
+  assert.equal(requests.length, 2);
+  const { quote } = requests[1].reply_to;
+  assert.equal(quote.position, 5);
+  assert.deepEqual(quote.text, { _: "formattedText", text: "", entities: [] });
+  assert.deepEqual(quote.rich_texts, [
+    {
+      _: "richTexts",
+      texts: [
+        { _: "richTextPlain", text: "one " },
+        { _: "richTextBold", text: { _: "richTextPlain", text: "👋" } },
+        { _: "richTextPlain", text: " now" },
+      ],
+    },
+  ]);
+  assert.match(result.actionError, /quote is not in/u);
+  assert.equal(json(join(options.root, "action-failure.json")).sendOutcome, "not-sent");
+});
+const click = { type: "click", messageText: "pick", buttonText: "Yes", timeoutMs: 10 };
+const keyboard = (data) => ({
+  _: "replyMarkupInlineKeyboard",
+  rows: [
+    [
+      { text: "Yes", type: { _: "inlineKeyboardButtonTypeUrl", url: "https://example.org" } },
+      { text: "Yes", type: { _: "inlineKeyboardButtonTypeCallback", data } },
+    ],
+  ],
+});
+
+test("clicks the edited inline callback and stores the answer only in the private raw artifact", async (t) => {
+  const { options, requests, invoke, add, edit } = nativeFixture(t);
+  invoke((request, n) => {
+    if (n === 1) {
+      add(message(8, "draft", { reply_markup: keyboard("b2xk") }));
+      edit(8, message(8, "pick").content);
+      add(message(7, "pick", { reply_markup: keyboard("b2xk") }));
+      options.client.emit("update", {
+        _: "updateMessageEdited",
+        chat_id: chatId,
+        message_id: 8,
+        reply_markup: keyboard("bmV3"),
+      });
+      add(message(9, "pick", { reply_markup: keyboard("b2xk") }));
+      options.client.emit("update", {
+        _: "updateMessageEdited",
+        chat_id: chatId,
+        message_id: 9,
+        reply_markup: null,
+      });
+      return message(baseId, "");
+    }
+    return { _: "callbackQueryAnswer", text: "private answer" };
+  });
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [{ type: "send", text: "open" }, click],
+  });
+  assert.deepEqual(requests[1], {
+    _: "getCallbackQueryAnswer",
+    chat_id: chatId,
+    message_id: 8,
+    payload: { _: "callbackQueryPayloadData", data: "bmV3" },
+  });
+  assert.equal(result.actions[1].status, "completed");
+  assert.equal(result.actions[1].durationMs, 0);
+  assert.doesNotMatch(JSON.stringify(result), /private answer|bmV3/u);
+  const row = JSON.parse(readFileSync(options.recordPath, "utf8").trimEnd().split("\n").at(-1));
+  assert.deepEqual(row.raw, { "@type": "callbackQueryAnswer", text: "private answer" });
+});
+
+test("waits for a new button and records missing, failed and timed-out clicks without retrying", async (t) => {
+  for (const phase of ["absent", "error", "expired"]) {
+    const { options, requests, invoke, add } = nativeFixture(t);
+    invoke((request, n) => {
+      if (request._ === "getCallbackQueryAnswer") {
+        if (phase === "expired") return new Promise(() => {});
+        throw Object.assign(new Error("must not display"), { code: 406 });
+      }
+      return message(baseId + n, "");
+    });
+    const result = recordSelectedChat({
+      ...options,
+      actions: [click, { type: "send", text: "after" }],
+    });
+    if (phase !== "absent") {
+      await setImmediate();
+      add(message(8, "pick", { reply_markup: keyboard("YQ==") }));
+    }
+    const summary = await result;
+    assert.equal(requests.length, phase === "absent" ? 1 : 2);
+    assert.equal(summary.actions[0].status, "failed");
+    assert.doesNotMatch(summary.actions[0].error, /must not display/u);
+    assert.match(
+      summary.actions[0].error,
+      phase === "absent" ? /No matching/u : phase === "expired" ? /timed out/u : /failed/u,
+    );
+    assert.equal(summary.actions[1].status, "completed");
+    assert.equal(summary.actionError, undefined);
+  }
+});
+
+test("respects parent restart and patch barriers without losing observations or original indexes", async (t) => {
+  const { options, add, invoke, requests } = nativeFixture(t);
+  const barrier = (n) => join(options.root, String(n));
+  invoke((request, n) => message(baseId + n, ""));
+  const result = recordSelectedChat({
+    ...options,
+    clock: Date.now,
+    seconds: 0.18,
+    actions: [
+      { type: "patchConfig", patch: {}, atMs: 0 },
+      { type: "restartGateway" },
+      { type: "send", text: "second", atMs: 1 },
+      { type: "systemEvent", text: "parent only" },
+      { type: "send", text: "first" },
+    ],
+  });
+  await setImmediate();
+  add(message(9, "during restart"));
+  writeFileSync(barrier(1), "");
+  await setImmediate();
+  assert.equal(requests.length, 0);
+  writeFileSync(barrier(0), "");
+  const summary = await result;
+  assert.deepEqual(
+    requests.map((r) => r.input_message_content.text.text),
+    ["first", "second"],
+  );
+  assert.deepEqual(
+    summary.actions.map((a) => a.actionIndex),
+    [4, 2],
+  );
+  assert.deepEqual(summary.sutRevisionTexts, ["during restart"]);
+});
+
+test("cancelling a parent wait releases the recorder without a late send", async (t) => {
+  const { options, requests, invoke } = nativeFixture(t);
+  const stop = new AbortController();
+  invoke(() => message(baseId, ""));
+  const result = recordSelectedChat({
+    ...options,
+    seconds: 30,
+    signal: stop.signal,
+    actions: [{ type: "restartGateway" }, { type: "send", text: "blocked" }],
+  });
+  await setImmediate();
+  stop.abort(new Error("parent stopped"));
+  await assert.rejects(result, /parent stopped/u);
+  writeFileSync(join(options.root, "0"), "");
+  await setImmediate();
+  assert.equal(requests.length, 0);
+  assert.equal(options.client.listenerCount("update"), 0);
+  assert.equal(options.client.listenerCount("close"), 0);
+});
+
+test("records a missing parent barrier without dispatch", async (t) => {
+  const { options, requests, invoke } = nativeFixture(t);
+  invoke(() => message(6, ""));
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [{ type: "restartGateway" }, { type: "send", text: "blocked" }],
+  });
+  assert.match(result.actionError, /parent action/u);
+  assert.equal(requests.length, 0);
+  const failure = json(join(options.root, "action-failure.json"));
+  assert.equal(failure.actionIndex, 1);
+  assert.equal(failure.sendOutcome, "not-sent");
+});
+test("forwards only a new matching SUT text followed by a photo and confirms both origins", async (t) => {
+  const { options, invoke, add, photo, requests } = nativeFixture(t);
+  const image = { content: { _: "messagePhoto" } };
+  invoke((request, n) => {
+    if (n === 1) add(message(5, "here"));
+    if (request._ === "forwardMessages") {
+      const forwarded = (id) => message(id, "", { forward_info: { _: "messageForwardInfo" } });
+      return { _: "messages", messages: [forwarded(baseId + 2), forwarded(baseId + 3)] };
+    }
+    return message(baseId + n + (n === 1 ? 0 : 1), "");
+  });
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [
+      { type: "send", text: "start" },
+      { type: "forwardBurst", text: "here", photo },
+      { type: "send", text: "later", replyToPrevious: true },
+    ],
+    postForwardSources: async ({ text, photo: path, signal }) => {
+      assert.equal(text, "here");
+      assert.equal(readFileSync(path, "utf8"), "local fixture");
+      assert.equal(signal.aborted, false);
+      add(message(6, "", image));
+      add(message(7, "here", { chat_id: chatId + 1 }));
+      add(message(8, "", image));
+      add(message(9, "here"));
+      add(message(10, "", { ...image, is_outgoing: true }));
+      add(message(11, "", image));
+    },
+  });
+  assert.equal(result.actionError, undefined);
+  assert.deepEqual(result.sentMessageIds, [baseId + 1, baseId + 2, baseId + 3, baseId + 4]);
+  assert.deepEqual(requests[1], {
+    _: "forwardMessages",
+    chat_id: chatId,
+    from_chat_id: chatId,
+    topic_id: null,
+    message_ids: [9, 11],
+    options: {
+      _: "messageSendOptions",
+      disable_notification: true,
+      from_background: false,
+      scheduling_state: null,
+    },
+    send_copy: false,
+    remove_caption: false,
+  });
+  assert.deepEqual(result.actions[1].sourceMessageIds, [9, 11]);
+  assert.deepEqual(result.actions[1].messageIds, [baseId + 2, baseId + 3]);
+  assert.equal(requests[2].reply_to.message_id, baseId + 3);
+});
+
+test("distinguishes missing forward sources from an uncertain receipt and keeps earlier ids", async (t) => {
+  for (const phase of ["publish", "missing", "partial", "copy"]) {
+    const { options, invoke, add, photo, requests } = nativeFixture(t);
+    invoke((request, n) => {
+      if (n === 1) return message(baseId, "");
+      add(message(14, "late"));
+      return {
+        _: "messages",
+        messages: [message(baseId + 1, ""), phase === "partial" ? null : message(baseId + 2, "")],
+      };
+    });
+    const result = await recordSelectedChat({
+      ...options,
+      actions: [
+        { type: "send", text: "start" },
+        { type: "forwardBurst", text: "here", photo },
+        { type: "send", text: "never" },
+      ],
+      postForwardSources: async () => {
+        if (phase === "publish") throw new Error("publisher unavailable");
+        add(message(9, "here"));
+        if (phase !== "missing") add(message(11, "", { content: { _: "messagePhoto" } }));
+      },
+    });
+    const sent = ["partial", "copy"].includes(phase);
+    assert.equal(requests.length, sent ? 2 : 1);
+    assert.deepEqual(result.sentMessageIds, [baseId]);
+    assert.equal(result.actions[1].sendOutcome, sent ? "unknown" : "not-sent");
+    assert.equal(result.actions[1].actionType, "forwardBurst");
+    if (sent) assert.equal(result.sutRevisionTexts.at(-1), "late");
+    assert.equal(options.client.listenerCount("update"), 0);
+    assert.equal(json(join(options.root, "action-failure.json")).error, result.actionError);
+  }
 });
