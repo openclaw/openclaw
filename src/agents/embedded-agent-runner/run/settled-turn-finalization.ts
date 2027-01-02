@@ -15,6 +15,7 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
+import { SilentSettledTurnFinalizationError } from "../../harness/settled-turn-finalization-outcome.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   CUT_OFF_SUMMARY_NOTICE_TEXT,
@@ -187,6 +188,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
+    waitForModel: (retry: { reason: "timeout"; closing: true }) => Promise<boolean>;
   };
 }) {
   const initial = input.initial;
@@ -246,7 +248,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     for (;;) {
       finalizationAttempt += 1;
       assertFinalizationActive();
-      const runFinalization = () =>
+      const runFinalization = (): ReturnType<typeof runPreparedSettledTurnFinalization> =>
         runPreparedSettledTurnFinalization({
           attempt: finalizationParams,
           settledAttempt: initial.attempt,
@@ -254,6 +256,14 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           prompt,
           createAttemptControls: input.finalization.createAttemptControls,
           abortSignal: input.finalization.abortSignal,
+        }).catch(async (error: unknown) => {
+          const silent = error instanceof SilentSettledTurnFinalizationError;
+          const retry = { reason: "timeout", idleTimedOut: true, closing: true } as const;
+          if (!silent || !(await input.finalization.waitForModel(retry))) {
+            throw error;
+          }
+          assertFinalizationActive();
+          return runFinalization();
         });
       const finalization = finalizationParams.sessionManager
         ? await withSessionManagerWriteAssertion(

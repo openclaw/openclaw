@@ -30,11 +30,11 @@ import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wire.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./embedded-agent-runner/session-prompt-update.js";
+import { prepareInternalSessionEffectsSession } from "./internal-session-effects.js";
 import {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-} from "./gpt5-prompt-overlay.js";
-import { prepareInternalSessionEffectsSession } from "./internal-session-effects.js";
+} from "./model-profiles/openai-personality.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
 
 async function activateCacheConfig(

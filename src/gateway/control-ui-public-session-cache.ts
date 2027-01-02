@@ -12,7 +12,7 @@ export type PublicSessionRepresentation = {
   isCurrent(): boolean;
 };
 
-export function publicSessionRepresentationEtag(body: string | Buffer): string {
+function publicSessionRepresentationEtag(body: string | Buffer): string {
   return `"${createHash("sha256").update(body).digest("base64url")}"`;
 }
 

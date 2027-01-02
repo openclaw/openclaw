@@ -617,15 +617,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
     return false;
   };
-  const emitWaitStatus = async (reason: "offline" | "silent", tellPerson?: boolean) => {
-    const message = reason === "offline" ? "Waiting for network" : "Waiting for the AI service";
-    const event = {
-      stream: "run_status",
-      data: { phase: "retrying", message, reason, ...(tellPerson ? { tellPerson } : {}) },
-    };
-    emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
-    await params.onAgentEvent?.(event);
-  };
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     const authRetryPending = attempt.boundarySummaryFailure
       ? await handleSummaryFailure(attempt.boundarySummaryFailure)
@@ -792,7 +783,6 @@ export async function recoverEmbeddedRunAttempt(input: {
         !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
-      onWait: emitWaitStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();
