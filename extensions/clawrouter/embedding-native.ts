@@ -105,6 +105,22 @@ function usage(value: unknown): EmbeddingUsage | undefined {
     : undefined;
 }
 
+function hasShallowJsonShape(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== "object") {
+    return true;
+  }
+  if (depth >= 8) {
+    return false;
+  }
+  const children = Array.isArray(value) ? value : Object.values(value);
+  for (const child of children) {
+    if (child !== null && typeof child === "object" && !hasShallowJsonShape(child, depth + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function validateVectors(vectors: number[][], count: number, dimensions: number): number[][] {
   if (
     vectors.length !== count ||
@@ -377,7 +393,10 @@ function prepareNativeEmbeddingRequests(
           ) {
             throw new Error("Invalid Marengo embedding count");
           }
-          const raw = encode(payload);
+          const raw =
+            (directCohere || spec.family === "titan-v2") && hasShallowJsonShape(payload)
+              ? { parsedJson: payload }
+              : encode(payload);
           const vectors = cohere
             ? readCohereEmbeddingBatch(spec.family, raw)
             : [readBedrockSingleEmbedding(spec.family, raw)];
