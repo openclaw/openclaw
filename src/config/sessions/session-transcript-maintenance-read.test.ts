@@ -139,8 +139,6 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       expect(siblingRows).toBeLessThan(gap.length);
       expect(reads.textBytes.transcript).toBeLessThan(128 * 1024);
       expect(() => read("abandoned")).toThrow("selected");
-      // The sibling starts with two large entries, then crosses the row limit. Only
-      // the first page should read through all 300 later entries to resolve the path.
       const local = {
         operation: "rewrite",
         version,

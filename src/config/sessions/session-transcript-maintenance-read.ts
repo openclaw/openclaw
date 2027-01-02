@@ -97,8 +97,6 @@ function readLocalBranchPage(
     transcriptEventHeaderReadBytesSql().as("bytes"),
   ]);
   if (request.branchWindow) {
-    // A continuation carries the preceding selected row, this page and one lookahead.
-    // Imports can put a parent after its child, so SQL order is not branch order.
     const seqs = request.branchWindow;
     if (seqs.length < 2 || seqs.length > REWRITE_PAGE_ROWS + 2) {
       throw new Error("Invalid transcript rewrite window");
@@ -176,8 +174,6 @@ function readLocalBranchPage(
   if (!page.rewrite.nextEntryId) {
     return page;
   }
-  // The active index cannot order a locally selected sibling. Replay its controls once,
-  // then let the same version-pinned rewrite page over just the selected sequences.
   const branchSeqs = path.slice(start).map(({ index }) => metadata[index]!.seq);
   return { ...page, rewrite: { ...page.rewrite, branchSeqs } };
 }

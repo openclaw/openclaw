@@ -109,7 +109,6 @@ export class SessionManagerHydration extends SessionManagerCore {
         version,
         entryId,
         pendingLeafId: pendingLeaf ?? undefined,
-        // A byte-limited page may consume fewer than REWRITE_PAGE_ROWS entries.
         branchWindow: branchSeqs?.slice(order.size - 1, order.size + REWRITE_PAGE_ROWS + 1),
         retainedIds: retained.map((entry) => entry.id),
         firstKeptIds: retained.flatMap(({ id }) => {
