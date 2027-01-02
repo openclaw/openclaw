@@ -88,6 +88,14 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Web-tool policy grouping for search/fetch providers, limits, and fallback behavior tuning. Keep enabled settings aligned with API key availability and outbound networking policy.",
   "tools.exec":
     "Exec-tool policy grouping for shell execution host, security mode, approval behavior, and runtime bindings. Keep conservative defaults in production and tighten elevated execution paths.",
+  "tools.exec.memoryReserveMiB":
+    "Host memory in MiB reserved for consumers outside the Gateway (inference engines, desktop sessions). The shared exec memory budget subtracts this reserve and tracks current MemAvailable, so co-tenant growth shrinks the exec budget instead of assuming the whole host is discretionary. Omitted keeps stock host-derived budgeting.",
+  "tools.exec.admission":
+    "Spawn-time memory admission: defers new exec while host free RAM net of live exec consumption is below the floor. Bounded wait, then a clear failure; no automatic retry. Lightweight commands pass instantly on a healthy host.",
+  "tools.exec.admission.floorMiB":
+    "Admission floor in MiB (default 512). Exec spawns defer while headroom is below this value.",
+  "tools.exec.admission.maxWaitMs":
+    "Maximum admission wait in milliseconds (default 120000). After the wait the exec fails with a clear deferral message; it is never replayed automatically.",
   "tools.openclaw":
     "Approval policy for persistent changes delegated to the OpenClaw system agent.",
   "tools.openclaw.autoApproveChanges":

@@ -166,6 +166,9 @@ export function resolveExecToolConfig(params: { cfg?: OpenClawConfig; agentId?: 
     }),
     reviewer: agentExec?.reviewer ?? globalExec?.reviewer,
     backgroundMs: agentExec?.backgroundMs ?? globalExec?.backgroundMs,
+    memoryReserveMiB: agentExec?.memoryReserveMiB ?? globalExec?.memoryReserveMiB,
+    admissionFloorMiB: agentExec?.admission?.floorMiB ?? globalExec?.admission?.floorMiB,
+    admissionMaxWaitMs: agentExec?.admission?.maxWaitMs ?? globalExec?.admission?.maxWaitMs,
     timeoutSec: agentExec?.timeoutSeconds ?? globalExec?.timeoutSeconds,
     approvalRunningNoticeMs:
       agentExec?.approvalRunningNoticeMs ?? globalExec?.approvalRunningNoticeMs,

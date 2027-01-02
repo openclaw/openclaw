@@ -55,6 +55,9 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   executionAgentId?: string;
   backgroundMs?: number;
   cleanupMs?: number;
+  memoryReserveMiB?: number;
+  admissionFloorMiB?: number;
+  admissionMaxWaitMs?: number;
   timeoutSec?: number;
   approvalWarningText?: string;
   approvalFollowupText?: string;

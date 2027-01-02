@@ -19,6 +19,8 @@ import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-comma
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
+import { configureHostExecMemoryReserve } from "../process/child-memory.js";
+import { configureExecMemoryAdmission } from "../process/exec-memory-admission.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
   isSecretEgressProxyActive,
@@ -150,6 +152,14 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     10,
     MAX_EXEC_YIELD_MS,
   );
+  // Co-tenant memory policy: configured per exec call from resolved config.
+  // Unset values reset to stock behaviour (admission disabled, reserve zero).
+  configureExecMemoryAdmission({
+    reserveMiB: defaults?.memoryReserveMiB,
+    floorMiB: defaults?.admissionFloorMiB,
+    maxWaitMs: defaults?.admissionMaxWaitMs,
+  });
+  configureHostExecMemoryReserve((defaults?.memoryReserveMiB ?? 0) * 1024 ** 2);
   const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
   const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);

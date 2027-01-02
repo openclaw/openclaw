@@ -237,6 +237,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     sessionsYieldAvailabilityRef: { value: tools.some((tool) => tool.name === "sessions_yield") },
     backgroundMs: execConfig.backgroundMs,
     cleanupMs: execConfig.cleanupMs,
+    memoryReserveMiB: execConfig.memoryReserveMiB,
+    admissionFloorMiB: execConfig.admissionFloorMiB,
+    admissionMaxWaitMs: execConfig.admissionMaxWaitMs,
     eventRouting: resolveEventSessionRoutingPolicy({
       cfg: attempt.config,
       sessionKey: taskSessionKey,
