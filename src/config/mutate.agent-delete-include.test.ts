@@ -64,4 +64,54 @@ describe("agent deletion through a whole-map entries include", () => {
       other: { workspace: "/srv/workspace-other" },
     });
   });
+
+  it("removes a root-authored agent beside an unrelated root include", async () => {
+    const home = await suiteRootTracker.make("root-include-delete");
+    const configPath = path.join(home, ".openclaw", "openclaw.json");
+    const storagePath = path.join(home, ".openclaw", "storage.json5");
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        $include: "./storage.json5",
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: { workspace: "/srv/workspace" },
+            other: { workspace: "/srv/workspace-other" },
+            doomed: { workspace: "/srv/workspace-doomed" },
+          },
+        },
+      }),
+    );
+    const storageRaw = JSON.stringify({ logging: { level: "info" } });
+    await fs.writeFile(storagePath, storageRaw);
+    const configIO = createConfigIO({
+      env: { ...process.env, OPENCLAW_CONFIG_PATH: configPath },
+      observe: false,
+      pluginValidation: "skip",
+    });
+    const { snapshot, writeOptions } = await configIO.readConfigFileSnapshotForWrite();
+    const { config: nextConfig } = pruneAgentConfig(snapshot.sourceConfig, "doomed");
+
+    await replaceConfigFile({
+      baseHash: snapshot.hash,
+      snapshot,
+      writeOptions: { ...writeOptions, allowedAgentRosterRemovals: ["doomed"] },
+      nextConfig,
+      io: {
+        readConfigFileSnapshotForWrite: () => configIO.readConfigFileSnapshotForWrite(),
+        writeConfigFile: (config, options) => configIO.writeConfigFile(config, options),
+      },
+    });
+
+    const written = JSON.parse(await fs.readFile(configPath, "utf-8"));
+    expect(written.$include).toBe("./storage.json5");
+    expect(written.agents.entries).toEqual({
+      main: { workspace: "/srv/workspace" },
+      other: { workspace: "/srv/workspace-other" },
+    });
+    expect(written).not.toHaveProperty("logging");
+    await expect(fs.readFile(storagePath, "utf-8")).resolves.toBe(storageRaw);
+  });
 });
