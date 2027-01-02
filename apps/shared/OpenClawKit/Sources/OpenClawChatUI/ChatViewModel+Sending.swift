@@ -178,7 +178,8 @@ extension OpenClawChatViewModel {
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
             isDraftStored: false,
-            offlineSessionID: self.healthOK ? nil : self.composedSessionID)
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
         draft.isSeparate = true
         draft.attachmentSourceMessageID = sourceID
         self.isSubmittingDraft = true
@@ -412,7 +413,8 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
-        let offlineSessionID: String?
+        let sessionID: String?
+        var isOffline: Bool
         var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
         var isSeparate = false
@@ -691,7 +693,8 @@ extension OpenClawChatViewModel {
                 (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
                 ? nil : UUID(),
             isDraftStored: composerDraftKey != nil,
-            offlineSessionID: self.healthOK ? nil : self.composedSessionID)
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
         draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
@@ -810,7 +813,7 @@ extension OpenClawChatViewModel {
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         if outbox != nil, draft.attachments.isEmpty, draft.mentionPicks.isEmpty,
-           !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
+           draft.isOffline || !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
         {
             guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
                 return .finished(false)
@@ -818,6 +821,8 @@ extension OpenClawChatViewModel {
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         if outbox != nil, await self.transport.hasLiveConnection() == false {
+            var draft = draft
+            draft.isOffline = true
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         return .live
@@ -833,7 +838,7 @@ extension OpenClawChatViewModel {
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
             replyToId: draft.replyToID,
-            expectedSessionID: draft.offlineSessionID,
+            expectedSessionID: draft.isOffline ? draft.sessionID : nil,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)

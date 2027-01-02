@@ -1365,13 +1365,6 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             let updated = try await databases.stateQueue.write { db in
-                if status == .awaitingConfirmation {
-                    try Self.releaseSession(
-                        db,
-                        behindOwnReset: id,
-                        attemptVersion: attemptVersion,
-                        gatewayID: gatewayID)
-                }
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
@@ -1406,13 +1399,10 @@ extension OpenClawChatSQLiteTranscriptCache {
             db,
             sql: """
             SELECT * FROM outbox_commands
-            WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ? AND status = 'sending'
+            WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
             """,
             arguments: [gatewayID, id, attemptVersion])
-        guard let reset, (reset["text"] as String).range(
-            of: #"^\s*/(new|reset)(?![^\s:@])(?!\S*\s+soft(\s|$))"#,
-            options: [.regularExpression, .caseInsensitive]) != nil
-        else { return }
+        guard let reset, OpenClawChatOutboxCommand.resetsConversation(reset["text"]) else { return }
         try db.execute(sql: """
         UPDATE outbox_commands SET expected_session_id = NULL
         WHERE gateway_id = ? AND session_key = ? AND agent_id = ? AND (created_at, enqueue_sequence) > (?, ?)
