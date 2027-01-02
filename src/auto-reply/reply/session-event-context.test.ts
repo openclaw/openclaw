@@ -81,8 +81,8 @@ import { resolveElevatedPermissions } from "./reply-elevated.js";
 import {
   captureInboundRequesterOrigin,
   resolveInboundConversationToolPolicy,
+  resolveInboundReplyToolAuthorityOverlay,
 } from "./reply-tool-authority-inbound.js";
-import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 import { createQuietTypingSignaler } from "./reply.test-helpers.js";
 import * as routedReplies from "./route-reply.js";
 import { buildSessionEventContext } from "./session-event-context.js";
