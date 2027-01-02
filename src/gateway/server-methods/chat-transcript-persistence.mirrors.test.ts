@@ -2776,4 +2776,77 @@ describe("assistant display rewrite with hook-edited captions", () => {
     });
     expect(readAssistantDisplayContent(replayed)).toEqual(expected);
   });
+
+  it("restores normalized responsePrefix space and newline-separated responseUsageLine on additive outbound edits across replay", () => {
+    const message = cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]);
+    const usageLine = "Usage: 12 in / 3 out";
+    const originalText = `Note Caption.\n${usageLine}`;
+    const displayContent = [text(`${originalText}\n\nOUTBOUND NOTE`), managedImage];
+    const deliveryCaptionEdit = {
+      originalText,
+      appendedSuffix: "\n\nOUTBOUND NOTE",
+    };
+    const expected = [
+      text("Note Caption.\n"),
+      managedImage,
+      text(`FOOTER LINE\n${usageLine}`),
+      text("OUTBOUND NOTE"),
+    ];
+    const rewritten = buildAssistantDisplayRewrite({
+      message,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      responsePrefix: "Note",
+      responseUsageLine: usageLine,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(rewritten)).toEqual(expected);
+    const replayed = buildAssistantDisplayRewrite({
+      message: rewritten,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      responsePrefix: "Note",
+      responseUsageLine: usageLine,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+  });
+
+  it("does not falsely prepend unspaced responsePrefix when original caption starts with a longer word on additive outbound edits", () => {
+    const message = cliAssistant([text(`Notebook ready.\n\nMEDIA:${localMediaPath}`)]);
+    const displayContent = [text("Notebook ready.\n\nOUTBOUND NOTE"), managedImage];
+    const deliveryCaptionEdit = {
+      originalText: "Notebook ready.",
+      appendedSuffix: "\n\nOUTBOUND NOTE",
+    };
+    const expected = [text("Notebook ready.\n"), managedImage, text("OUTBOUND NOTE")];
+    const rewritten = buildAssistantDisplayRewrite({
+      message,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      responsePrefix: "Note",
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(rewritten)).toEqual(expected);
+    const replayed = buildAssistantDisplayRewrite({
+      message: rewritten,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      responsePrefix: "Note",
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+  });
 });

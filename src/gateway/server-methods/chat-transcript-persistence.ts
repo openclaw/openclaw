@@ -812,11 +812,18 @@ export function buildAssistantDisplayRewrite(params: {
           }
         }
         consumedDisplay.add(editedBlock);
+        const rawPrefix = params.responsePrefix?.trimStart() ?? "";
+        const expectedPrefix =
+          rawPrefix.trim().length > 0
+            ? rawPrefix.endsWith(" ")
+              ? rawPrefix
+              : `${rawPrefix} `
+            : "";
         const restoredResponsePrefix =
-          params.responsePrefix &&
-          originalDelivered.startsWith(params.responsePrefix.trim()) &&
-          !addedPrefix.includes(params.responsePrefix.trim())
-            ? params.responsePrefix
+          expectedPrefix &&
+          originalDelivered.startsWith(expectedPrefix) &&
+          !addedPrefix.startsWith(expectedPrefix)
+            ? expectedPrefix
             : "";
         if (restoredResponsePrefix) {
           prependCaptionPrefix(content, restoredResponsePrefix, captionDecorationExcluded);
@@ -843,14 +850,22 @@ export function buildAssistantDisplayRewrite(params: {
             }
           }
         }
-        const restoredUsageLine =
-          params.responseUsageLine &&
-          originalDelivered.endsWith(params.responseUsageLine.trim()) &&
-          !hasExactDisplayBlockOrLine(content, params.responseUsageLine, captionDecorationExcluded)
+        const usageLine =
+          params.responseUsageLine && params.responseUsageLine.trim().length > 0
             ? params.responseUsageLine
             : "";
-        if (restoredUsageLine) {
-          appendCaptionUsage(content, restoredUsageLine, captionDecorationExcluded);
+        const preparedUsageLine = usageLine.trimEnd();
+        const restoredUsageSuffix =
+          usageLine &&
+          (originalDelivered.endsWith(`\n${usageLine}`) ||
+            originalDelivered.endsWith(`\n${preparedUsageLine}`) ||
+            originalDelivered === usageLine ||
+            originalDelivered === preparedUsageLine) &&
+          !hasExactDisplayBlockOrLine(content, usageLine, captionDecorationExcluded)
+            ? `\n${usageLine}`
+            : "";
+        if (restoredUsageSuffix) {
+          appendCaptionUsage(content, restoredUsageSuffix, captionDecorationExcluded);
         }
         const trailingAddition = addedSuffix.trim();
         if (
