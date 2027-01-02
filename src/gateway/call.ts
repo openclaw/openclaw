@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { helloSentSuppliedTokenAlone } from "../../packages/gateway-client/src/hello-auth-evidence.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -38,6 +39,9 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
+  CallGatewayResponseOptions,
+  GatewayCallBinding,
+  GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
 import {
@@ -86,6 +90,7 @@ import {
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
 import { ADMIN_SCOPE, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
+  GatewayTransportError,
   type GatewayTransportErrorKind,
   createGatewayCloseTransportError,
   createGatewayTimeoutTransportError,
@@ -466,8 +471,23 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
   );
 }
 
+type BoundGatewayCall = {
+  route: string;
+  credential: string;
+  deviceIdentity: NonNullable<
+    Awaited<ReturnType<typeof resolveGatewayCallDeviceAuth>>["deviceIdentity"]
+  >;
+};
+const boundGatewayCalls = new WeakMap<GatewayCallBinding, BoundGatewayCall>();
+const helloBindings = new WeakMap<object, GatewayCallBinding>();
+
+export function gatewayCallBindingFor(hello: object): GatewayCallBinding | undefined {
+  return helloBindings.get(hello);
+}
+const BOUND_CALL_CHANGED = "Gateway sign-in changed between reads. Run the command again.";
+
 async function callGatewayWithScopes<T = Record<string, unknown>>(
-  input: CallGatewayBaseOptions,
+  input: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[] | undefined,
   { localCliAbort = false, explicitScopes = false, preferRead = false } = {},
 ): Promise<T> {
@@ -492,8 +512,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestedStoredDeviceAuth = input.useStoredDeviceAuth === true;
   const hasExplicitAuth = Boolean(context.explicitAuth.token || context.explicitAuth.password);
   const useStoredDeviceAuth = requestedStoredDeviceAuth && !hasExplicitAuth;
+  const bound = input.boundTo ? boundGatewayCalls.get(input.boundTo) : undefined;
+  if (input.boundTo && !bound) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
   const bootstrap = await resolveGatewayClientBootstrap({
     ...gatewayCallBootstrapOptions(input, context),
+    ...(bound ? { explicitAuth: { token: bound.credential } } : {}),
     skipImplicitAuth: useStoredDeviceAuth || input.skipImplicitAuth === true,
     ...(useStoredDeviceAuth
       ? {}
@@ -512,15 +537,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     throw new Error("Gateway destination changed. Refresh the selected Gateway before retrying.");
   }
   const deviceAuthScope = bootstrap.deviceAuthScope;
-  const token = useStoredDeviceAuth ? undefined : bootstrap.auth.token;
-  const password = useStoredDeviceAuth ? undefined : bootstrap.auth.password;
+  const route = JSON.stringify([url, deviceAuthScope, bootstrap.tlsFingerprint]);
+  if (bound && bound.route !== route) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
+  const token = bound?.credential ?? (useStoredDeviceAuth ? undefined : bootstrap.auth.token);
+  const password = bound || useStoredDeviceAuth ? undefined : bootstrap.auth.password;
   const resolvedAuth = resolveGatewayConnectionAuth({
     config: context.config,
     configSkipped: context.configSkipped,
     auth: { token, password },
   });
   const { clientOptions, omitDeviceIdentity, deviceIdentity } = await resolveGatewayCallDeviceAuth({
-    opts: input,
+    opts: bound ? { ...input, deviceIdentity: bound.deviceIdentity } : input,
     url,
     authMode: resolvedAuth.mode,
     isImplicitLocalTarget: !urlOverrideSource && !context.isRemoteMode,
@@ -528,7 +557,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     password,
   });
   const opts = { ...input, ...clientOptions };
-  let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
+  let storedAuth: DeviceAuthEntry | null | undefined = bound
+    ? { token: bound.credential, role: "operator", scopes: [], updatedAtMs: 0 }
+    : opts.preparedDeviceAuth;
   if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
@@ -637,7 +668,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, () => timer?.refresh());
+    const refreshTimeout = () => timer?.refresh();
+    const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, refreshTimeout);
     let responseWork: Promise<void> | undefined;
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
@@ -647,6 +679,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       startAbort.abort();
       opts.signal?.removeEventListener("abort", abortHandler);
       clearTimeout(timer);
+      timer = undefined;
     };
     const stopClientThenSettle = (err?: Error, value?: T) => {
       const complete = () => {
@@ -731,6 +764,18 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           clearTimeout(timer);
           timer = undefined;
         }
+        const admittedByDeviceToken = hello.auth?.method === "device-token";
+        if (bound && !admittedByDeviceToken) {
+          stop(new Error(BOUND_CALL_CHANGED));
+          return;
+        }
+        const credential =
+          hello.auth?.deviceToken ?? (helloSentSuppliedTokenAlone(hello) ? token : undefined);
+        if (!bound && admittedByDeviceToken && credential && deviceIdentity) {
+          const binding: GatewayCallBinding = { kind: "gateway-call-binding" };
+          boundGatewayCalls.set(binding, { route, credential, deviceIdentity });
+          helloBindings.set(hello, binding);
+        }
         try {
           opts.onHelloOk?.(hello);
         } catch {}
@@ -767,8 +812,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
+              const request: GatewayRequestFunction = async (method, params, options) => {
+                if (!client.connected) {
+                  throw new GatewayTransportError({
+                    kind: "closed",
+                    connectionDetails,
+                    requestDispatched: primaryRequestStarted,
+                    message: "Gateway connection closed before the follow-up request",
+                  });
+                }
+                return await client.request(method, params, options);
+              };
               responseWork = Promise.resolve().then(() =>
-                onResponse(client.request.bind(client), startAbort.signal, result),
+                onResponse(request, startAbort.signal, result, refreshTimeout),
               );
               await responseWork;
             }
@@ -907,7 +963,7 @@ export async function buildGatewayProbeConnectionDetails(
 }
 
 async function callGatewayWithScopeEscalation<T>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[],
 ): Promise<T> {
   try {
@@ -922,7 +978,7 @@ async function callGatewayWithScopeEscalation<T>(
 }
 
 export async function callGatewayCli<T = Record<string, unknown>>(
-  input: CallGatewayCliOptions,
+  input: CallGatewayCliOptions<T>,
 ): Promise<T> {
   assertGatewayCliMessageContext(input.method);
   const signal =
@@ -948,7 +1004,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
 }
 
 export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
 ): Promise<T> {
   const { resolveLeastPrivilegeOperatorScopesForMethod } = await import("./method-scopes.js");
   const scopes = resolveLeastPrivilegeOperatorScopesForMethod(opts.method, opts.params);
@@ -956,7 +1012,7 @@ export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
 }
 
 export async function callGateway<T = Record<string, unknown>>(
-  opts: CallGatewayOptions,
+  opts: CallGatewayOptions<T>,
 ): Promise<T> {
   const callerMode = opts.mode ?? GATEWAY_CLIENT_MODES.BACKEND;
   const callerName = opts.clientName ?? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT;

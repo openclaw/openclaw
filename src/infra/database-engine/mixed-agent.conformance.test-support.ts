@@ -9,11 +9,74 @@ import { resetConfigRuntimeState } from "../../config/runtime-snapshot.js";
 import { installGatewayDatabaseEngine } from "../../gateway/server-database-engine.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  registerDiagnosticExporterListener,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticExporterPrivateData,
+} from "../diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
+import type { DiagnosticWorkerRequestFields } from "../diagnostic-process-types.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../diagnostic-trace-propagation.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import type { DatabaseEngineId } from "./types.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
+export async function traceWrites(run: (sample: () => void) => Promise<void>, prefix = "session.") {
+  const enabled = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const trace = createDiagnosticTraceContext();
+  const events: {
+    request: string;
+    spanId: string | undefined;
+    timing: DiagnosticWorkerRequestFields["timing"];
+    owner: DiagnosticExporterPrivateData["workerDatabase"];
+    postgres: DiagnosticExporterPrivateData["postgres"];
+  }[] = [];
+  const stop = registerDiagnosticExporterListener(
+    markTrustedOtelDiagnosticListener((event, _metadata, data: DiagnosticExporterPrivateData) => {
+      if (
+        event.type === "worker.request" &&
+        event.phase === "completed" &&
+        event.trace?.traceId === trace.traceId &&
+        event.requestClass.startsWith(prefix)
+      ) {
+        events.push({
+          request: event.requestClass,
+          spanId: event.trace.spanId,
+          timing: event.timing,
+          owner: data.workerDatabase,
+          postgres: data.postgres,
+        });
+      }
+    }),
+    { include: ["worker.request"] },
+  );
+  let sampled = false;
+  const unregister = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: () => (sampled ? trace : undefined),
+  });
+  try {
+    await runWithDiagnosticTraceContext(trace, () =>
+      run(() => {
+        sampled = true;
+      }),
+    );
+    await waitForDiagnosticEventsDrained();
+    return events;
+  } finally {
+    unregister();
+    stop();
+    setDiagnosticsEnabledForProcess(enabled);
+  }
+}
+
 export const mixedAgentConnection = typeof configured === "string" ? configured : undefined;
 export const mixedAgentPairs = [
   { stateEngine: "sqlite", agentEngine: "sqlite" },

@@ -5,6 +5,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { takePreparedCatalogTerminal } from "../../lib/sessions/catalog-terminal-start.ts";
 import {
+  TerminalInputPausedError,
   TerminalOpenTimeoutError,
   TerminalOpenUnusableSessionError,
 } from "./terminal-connection.ts";
@@ -45,9 +46,11 @@ export function captureTerminalDeliveryError(
   client: TerminalGatewayClient | null,
   tab: TerminalPanelSessionTab,
   setError: (text: string) => void,
-): () => void {
+  action: "input" | "reply" | "resize" = "input",
+  onInputFailed: (uncertain: boolean) => void = () => {},
+): (error?: unknown) => void {
   const recoveryScope = client?.recoveryScope;
-  return () => {
+  return (error) => {
     if (
       host.isConnected &&
       host.inputs.client === client &&
@@ -55,7 +58,15 @@ export function captureTerminalDeliveryError(
       !client?.offlineRecoveryRetired &&
       state.tabs.includes(tab)
     ) {
-      setError(t("terminal.deliveryFailed"));
+      if (!host.inputs.toolbar) {
+        setError(t("terminal.deliveryFailed"));
+      } else if (action === "input") {
+        const refused = error instanceof TerminalInputPausedError;
+        if (refused && host.inputs.gatewayConnected) {
+          setError(t("terminal.inputPaused"));
+        }
+        onInputFailed(!refused);
+      }
     }
   };
 }
@@ -66,7 +77,7 @@ export function adoptTerminalPanelSession(params: {
   agentOwned: boolean;
   connection: TerminalConnection | null;
   readiness: ReturnType<typeof createTerminalTabReadiness<TerminalPanelSessionTab>>;
-  onDeliveryError: () => void;
+  onDeliveryError: (action: "input" | "resize") => (error?: unknown) => void;
 }): void {
   const { tab, result } = params;
   delete tab.cancelPendingIntent;
@@ -82,9 +93,9 @@ export function adoptTerminalPanelSession(params: {
     const { cols, rows } = tab.controller.terminal;
     void params.connection
       ?.resize(result.sessionId, cols || 80, rows || 24)
-      .catch(params.onDeliveryError);
+      .catch(params.onDeliveryError("resize"));
     for (const data of pendingInput) {
-      void params.connection?.input(result.sessionId, data).catch(params.onDeliveryError);
+      void params.connection?.input(result.sessionId, data).catch(params.onDeliveryError("input"));
     }
   }
   if (tab.status === "connecting") {
@@ -107,8 +118,13 @@ export async function bootTerminalPanelSession(params: {
   isCurrent: () => boolean;
   shouldFocusOnOpen?: () => boolean;
   onReady: (tab: TerminalPanelSessionTab) => void;
+  onOutput: (tab: TerminalPanelSessionTab) => void;
   onExit: (tab: TerminalPanelSessionTab, info: Parameters<TerminalSink["onExit"]>[0]) => void;
-  captureDeliveryError: (tab: TerminalPanelSessionTab) => (error: unknown) => void;
+  captureDeliveryError: (
+    tab: TerminalPanelSessionTab,
+    action: "input" | "reply" | "resize",
+  ) => (error: unknown) => void;
+  onSendingInput: (tab: TerminalPanelSessionTab) => () => void;
 }) {
   const { panel, connection } = params;
   const host = document.createElement("div");
@@ -129,17 +145,19 @@ export async function bootTerminalPanelSession(params: {
       tabReference.current?.status === "exited"
         ? undefined
         : tabReference.current?.gatewaySessionId,
-    () => (tabReference.current ? params.captureDeliveryError(tabReference.current) : () => {}),
+    (action) =>
+      tabReference.current ? params.captureDeliveryError(tabReference.current, action) : () => {},
     () =>
       panel.inputs.gatewayConnected &&
       panel.inputs.available &&
       !tabReference.current?.controller.readOnly,
+    () => (tabReference.current ? params.onSendingInput(tabReference.current) : () => {}),
   );
   const { createTerminalDefaultColorQueryResponder } =
     await import("@openclaw/libterminal/browser");
   const defaultColorQueries = createTerminalDefaultColorQueryResponder({
     getColors: terminalDynamicColors,
-    reply: (data) => startupInput.onData(TERMINAL_OUTPUT_ENCODER.encode(data)),
+    reply: startupInput.onReply,
   });
   const createController = (parent: HTMLElement, controllerOptions?: { readOnly?: boolean }) =>
     createIsolatedGhosttyTerminal(
@@ -147,7 +165,7 @@ export async function bootTerminalPanelSession(params: {
         parent,
         readOnly: controllerOptions?.readOnly ?? false,
         terminalOptions: {
-          fontSize: 11,
+          fontSize: panel.inputs.toolbar ? 14 : 11,
           fontFamily: panel.terminalFontFamily,
           cursorBlink: true,
           theme: terminalTheme(panel.inputs.themeMode),
@@ -195,6 +213,7 @@ export async function bootTerminalPanelSession(params: {
         tab.controller.write(TERMINAL_OUTPUT_ENCODER.encode(data));
         if (data.length > 0) {
           params.onReady(tab);
+          params.onOutput(tab);
         }
       }
     },
@@ -209,6 +228,7 @@ export async function bootTerminalPanelSession(params: {
         if (suffix) {
           tab.controller.write(TERMINAL_OUTPUT_ENCODER.encode(suffix));
           params.onReady(tab);
+          params.onOutput(tab);
         }
         return undefined;
       }
@@ -218,6 +238,9 @@ export async function bootTerminalPanelSession(params: {
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
+            }
+            if (data.length > newlyObservedFrom) {
+              params.onOutput(tab);
             }
           }
         });

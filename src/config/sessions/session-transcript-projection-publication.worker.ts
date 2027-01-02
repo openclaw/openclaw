@@ -24,7 +24,6 @@ import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-aut
 import type {
   TranscriptIndexBacklogRequest,
   TranscriptIndexScanRequest,
-  TranscriptIndexProgress,
 } from "./session-transcript-index-maintenance.js";
 import {
   isSessionTranscriptIndexReady,
@@ -65,10 +64,6 @@ export type TranscriptProjectionRebuildOperations = {
 type ProjectionStatus = ReturnType<typeof maintainSessionTranscriptIndexStatus>;
 
 export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebuildOperations & {
-  preflight: {
-    input: undefined;
-    output: TranscriptIndexProgress & { hasPending: boolean };
-  };
   listPendingSessions: {
     input: (TranscriptIndexBacklogRequest & TranscriptIndexScanRequest) | undefined;
     output: ProjectionStatus;
@@ -93,20 +88,9 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
     command: SqliteWorkerCommand<TranscriptProjectionPublicationOperations>,
   ): TranscriptProjectionPublicationOperations[keyof TranscriptProjectionPublicationOperations]["output"] {
     backend.assertOpen();
-    if (
-      command.type === "preflight" ||
-      command.type === "listPendingSessions" ||
-      command.type === "sweep"
-    ) {
-      const statusReply = (status: ProjectionStatus) => {
-        if (command.type !== "preflight") {
-          return status;
-        }
-        const { sessionIds, ...progress } = status;
-        return { ...progress, hasPending: sessionIds.length > 0 };
-      };
+    if (command.type === "listPendingSessions" || command.type === "sweep") {
       if (isSessionTranscriptIndexReady(context.databasePath)) {
-        return statusReply({ sessionIds: [], hasMore: false, traversalComplete: true });
+        return { sessionIds: [], hasMore: false, traversalComplete: true };
       }
       context.admit("transaction");
       context.admit("commit");
@@ -117,12 +101,7 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
             db,
             () => {
               entered = true;
-              return maintainSessionTranscriptIndexStatus(
-                db,
-                command.type === "preflight",
-                command.input,
-                command.input?.scan,
-              );
+              return maintainSessionTranscriptIndexStatus(db, command.input, command.input?.scan);
             },
             {
               operationLabel:
@@ -136,12 +115,12 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
         if (!status.hasMore && status.sessionIds.length === 0) {
           publishSessionTranscriptIndexReady(db, context.databasePath);
         }
-        return statusReply(status);
+        return status;
       } catch (error) {
         if (entered || !isSqliteLockError(error)) {
           throw error;
         }
-        return statusReply({ sessionIds: [], hasMore: true, traversalComplete: false });
+        return { sessionIds: [], hasMore: true, traversalComplete: false };
       }
     }
     return withSqlitePostCommitPublications(db, () =>

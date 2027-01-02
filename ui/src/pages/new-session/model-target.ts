@@ -12,6 +12,7 @@ import { registerModelControlsEnglish } from "../../i18n/locales/en-model-contro
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
 import {
+  chatModelKey,
   buildQualifiedChatModelValue,
   normalizeChatModelProviderId,
   resolvePreferredServerChatModelValue,
@@ -204,6 +205,20 @@ export function resolveDraftModelTarget(
     model: entry?.id ?? modelId,
     provider: providerId || null,
   };
+}
+
+export function isDraftModelListed(
+  model: string,
+  catalog: ModelCatalogEntry[],
+  agentRuntime?: string,
+): boolean {
+  const entry = resolveDraftModelTarget(model, undefined, catalog, agentRuntime)?.entry;
+  return (
+    entry !== undefined &&
+    entry.available !== false &&
+    entry.manualSelectionAllowed !== false &&
+    chatModelKey(entry) === chatModelKey(model)
+  );
 }
 
 export function isDraftAccountModelAvailable(

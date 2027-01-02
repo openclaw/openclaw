@@ -170,7 +170,7 @@ For unattended setup, agree to the download with a flag:
 
 ```bash
 openclaw config set memory.search.provider local
-openclaw onboard --non-interactive --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice llama-cpp --llama-cpp-embedding-only
 openclaw memory index --force
 openclaw memory status --deep
@@ -433,9 +433,7 @@ new one. Supply a new key if it needs one, with `--llama-server-api-key <API_KEY
 non-interactive setup:
 
 ```bash
-openclaw onboard \
-  --non-interactive \
-  --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice llama-cpp-existing-server \
   --custom-base-url http://127.0.0.1:9931/v1 \
   --custom-model-id my-model

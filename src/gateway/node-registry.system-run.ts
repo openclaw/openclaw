@@ -8,6 +8,7 @@ import {
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
@@ -43,6 +44,7 @@ export function resolvePendingSystemRunEvent(params: {
       : undefined;
   return {
     runId,
+    diagnosticTrace: getActiveDiagnosticTraceContext(),
     ...(invocationDeliveryContext ? { invocationDeliveryContext } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -122,7 +124,7 @@ export class NodeSystemRunEvents {
     sessionKey: string;
     terminal: boolean;
   }):
-    | (Pick<PendingSystemRunEvent, "invocationDeliveryContext"> & {
+    | (Pick<PendingSystemRunEvent, "invocationDeliveryContext" | "diagnosticTrace"> & {
         expectedTarget?: SessionEventTarget;
         release?: () => void;
         holdNotice?: (notify: () => void) => void;
@@ -171,6 +173,7 @@ export class NodeSystemRunEvents {
       );
     }
     return {
+      diagnosticTrace: event?.diagnosticTrace,
       ...(source ? { invocationDeliveryContext: { ...source } } : {}),
       ...(event?.source
         ? {
@@ -223,6 +226,7 @@ export class NodeSystemRunEvents {
       authorized.resultDelivered = true;
       const source = authorized.source;
       delete authorized.source;
+      delete authorized.diagnosticTrace;
       source?.release();
     }
   }

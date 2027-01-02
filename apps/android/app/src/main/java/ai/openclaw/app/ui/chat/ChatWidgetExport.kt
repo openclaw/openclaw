@@ -83,6 +83,7 @@ internal suspend fun exportChatWidgetImage(
 private suspend fun captureChatWidgetWithPixelCopy(webView: WebView): Bitmap? {
   if (!webView.isAttachedToWindow) return null
   val window = webView.context.findActivity()?.window ?: return null
+  if (webView.rootView !== window.decorView) return null
   val globalVisibleRect = Rect()
   if (
     !canCaptureWithPixelCopy(

@@ -14,6 +14,7 @@ import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
@@ -77,6 +78,7 @@ import {
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
+  isDirectAgentUserRequest,
   releasePreparedAgentRunUserTurn,
 } from "./agent-run-user-turn.js";
 
@@ -293,6 +295,25 @@ async function executeAgentRun(
         if (recordCompletion) {
           try {
             await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+            if (
+              !dispatched &&
+              prepared.nativePreparationModel &&
+              err instanceof PreparedModelRuntimePublicationSupersededError &&
+              prepared.userTurn.recorder?.isPendingInputConsumed?.() === false &&
+              params.resolvedSessionKey &&
+              params.resolvedSessionId
+            ) {
+              const { recordUndispatchedChildFailure } =
+                await import("../../agents/subagents/registry/subagent-run-recovery-control.js");
+              await recordUndispatchedChildFailure({
+                runId: params.runId,
+                agentId: params.activeSessionAgentId,
+                sessionKey: params.resolvedSessionKey,
+                sessionId: params.resolvedSessionId,
+                model: prepared.nativePreparationModel,
+                assertCurrent: assertDispatchCurrent,
+              });
+            }
           } catch (completionError) {
             diagnostics.warning("input completion persistence failed")(completionError);
           }
@@ -440,7 +461,12 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        if (prepared.activeRunAbort.entry) {
+          prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
+        }
+        const directUserRequest = isDirectAgentUserRequest(params);
         const runContext = {
+          ...(directUserRequest ? { currentInboundEventKind: "user_request" as const } : {}),
           messageChannel: params.delivery.originMessageChannel,
           accountId: params.delivery.resolvedAccountId,
           groupId: params.groupId,
@@ -501,11 +527,15 @@ async function executeAgentRun(
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
+                nativeRecoveryModel: prepared.nativeRecoveryModel,
                 ...(params.client?.internal?.agentRunTracking === "native_subagent"
                   ? { nativeSubagentLaunch: true }
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
@@ -607,6 +637,10 @@ async function executeAgentRun(
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
+                getQueueDeadlineAtMs: () => {
+                  const timing = prepared.activeRunAbort.entry?.adapter.timing;
+                  return timing?.startedAtMs === undefined ? timing?.queueDeadlineAtMs : undefined;
+                },
                 onExecutionStarted: () => {
                   if (!prepared.activeRunAbort.markExecutionStarted()) {
                     return;

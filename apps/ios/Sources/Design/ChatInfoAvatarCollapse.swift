@@ -47,14 +47,14 @@ struct ChatInfoAvatarMotion: Equatable {
         }
     }
 
-    static func missingScroll(content: CGFloat, visible: CGFloat) -> CGFloat {
+    static func missingScroll(content: CGFloat, visible: CGFloat, handoff: CGFloat) -> CGFloat {
         let distance = content - visible
         guard visible > 0, distance > 0 else { return 0 }
-        return max(0, self.titleHandoff + 4 - distance)
+        return max(0, handoff + 4 - distance)
     }
 
-    static func titleOpacity(offset: CGFloat) -> CGFloat {
-        1 - self.ease(offset, from: 76, to: self.titleHandoff)
+    static func titleOpacity(offset: CGFloat, handoff: CGFloat) -> CGFloat {
+        1 - self.ease(offset, from: handoff - 20, to: handoff)
     }
 
     static func ease(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> CGFloat {
@@ -131,6 +131,7 @@ extension Path {
 
 struct ChatInfoCollapseRoom: ViewModifier {
     let visibleHeight: CGFloat
+    let handoff: CGFloat
     @State private var contentHeight: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -138,19 +139,23 @@ struct ChatInfoCollapseRoom: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { self.contentHeight = $0 }
             .padding(
                 .bottom,
-                ChatInfoAvatarMotion.missingScroll(content: self.contentHeight, visible: self.visibleHeight))
+                ChatInfoAvatarMotion.missingScroll(
+                    content: self.contentHeight,
+                    visible: self.visibleHeight,
+                    handoff: self.handoff))
     }
 }
 
-struct ChatInfoAgentTitle: View {
-    let name: String
+struct ChatInfoPageTitle: View {
+    let title: String
     let scroll: ChatInfoAvatarScroll
+    let handoff: CGFloat
 
     var body: some View {
-        Text(verbatim: self.name).font(OpenClawType.title2)
+        Text(verbatim: self.title).font(OpenClawType.title2)
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            .opacity(ChatInfoAvatarMotion.titleOpacity(offset: self.scroll.offset))
-            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
+            .opacity(ChatInfoAvatarMotion.titleOpacity(offset: self.scroll.offset, handoff: self.handoff))
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
