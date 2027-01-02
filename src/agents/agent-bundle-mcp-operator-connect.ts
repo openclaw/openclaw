@@ -27,7 +27,6 @@ export type OperatorMcpConnectContext = {
   chatType?: string;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
-  /** Absent when the turn's own tool list was narrowed. */
   readTurnToolNames?: () => readonly string[];
 };
 

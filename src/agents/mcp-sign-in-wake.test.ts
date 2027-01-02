@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   startLink: vi.fn(),
   enqueue: vi.fn(),
   release: vi.fn(),
+  settings: vi.fn(),
 }));
 
 // mock-isolation: The provider redirect is external I/O.
@@ -23,6 +24,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
   captureSessionEventTargetForHost: async (agentId: string, sessionKey: string) => ({
     agentId,
     sessionKey,
+    settings: mocks.settings(),
   }),
   enqueueSessionEventForHost: mocks.enqueue,
 }));
@@ -52,6 +54,7 @@ async function signIn(sessionKey: string, state: string, toolNames: string[] | u
 beforeEach(() => {
   mocks.startLink.mockReset();
   mocks.release.mockReset();
+  mocks.settings.mockReset();
   mocks.enqueue.mockReset().mockResolvedValue({ settled: Promise.resolve({ status: "ok" }) });
 });
 afterEach(() => vi.useRealTimers());
@@ -73,6 +76,16 @@ it("continues only the chat that started a shared link, once, with that server's
     }),
   );
   expect(mocks.release.mock.calls).toEqual([["agent:main:second"], ["agent:main:first"]]);
+});
+
+it("uses the server name this chat sees when it has switched another server off", async () => {
+  mocks.settings.mockReturnValue({ toolOverrides: { mcpServers: { "my-docs": false } } });
+  await signIn("agent:main:overrides", "overrides", ["read"]);
+  await wakeChatAfterMcpSignIn("overrides");
+  expect(mocks.enqueue.mock.calls[0]?.[1].expectedTarget.toolsAllow).toEqual([
+    "read",
+    "my-docs__*",
+  ]);
 });
 
 it.each([

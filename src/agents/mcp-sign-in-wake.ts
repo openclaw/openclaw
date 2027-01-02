@@ -20,7 +20,6 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 type SignIn = Parameters<typeof startOperatorMcpOAuthLink>[0];
 type Turn = { workspaceDir: string; toolNames?: readonly string[] };
 
-/** Keyed by OAuth state. Chats asking for the same server share one link; the first one continues. */
 const waitingChats = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpSignInWaitingChats"),
   () =>
@@ -30,7 +29,6 @@ const waitingChats = resolveGlobalSingleton(
     >(),
 );
 
-/** Callers omit `turn` when its own tool list was narrowed: continuing adds the server's tools. */
 export async function startChatMcpSignIn(params: SignIn, turn?: Turn) {
   const started = await startOperatorMcpOAuthLink(params);
   const state =
@@ -57,6 +55,7 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
     const safeName = loadSessionMcpConfig({
       cfg,
       workspaceDir: turn.workspaceDir,
+      toolOverrides: expectedTarget.settings?.toolOverrides,
       manifestRegistry: metadata?.pluginIds === undefined ? metadata?.manifestRegistry : undefined,
       logDiagnostics: false,
     }).safeServerNamesByServer.get(serverName);
