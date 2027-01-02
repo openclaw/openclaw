@@ -1,7 +1,8 @@
-/* @vitest-environment jsdom */
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
 import { IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+/* @vitest-environment jsdom */
+import { CHAT_SEND_MENTIONS_NOTIFY_ONLY } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -559,6 +560,102 @@ it("keeps a saved recording without a destination until the user retries it", as
     { attachments: [{ type: "native-audio", content }] },
   ]);
   expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
+});
+
+it.each([true, false])(
+  "marks only waiting mentions as notify-only when the Gateway supports it (%s)",
+  async (supported) => {
+    const mention = { profileId: "profile-alex", start: 0, end: 5 };
+    const prior = makeChatHost({
+      connected: false,
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      chatMessage: "@Alex waiting",
+      chatMentions: [mention],
+      requestHandlers: {},
+    });
+    await handleSendChat(prior);
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.hello = {
+      ...host.hello!,
+      features: {
+        ...host.hello!.features!,
+        capabilities: supported ? [CHAT_SEND_MENTIONS_NOTIFY_ONLY] : [],
+      },
+    };
+    await subscribeAndResume(host);
+    host.chatMessage = "@Alex direct";
+    host.chatMentions = [mention];
+    await handleSendChat(host);
+    expect(
+      requestCalls(host.request, "chat.send").map(([, params]) => {
+        const { message, mentions, mentionsNotifyOnly } = requireRecord(params, "send");
+        return { message, mentions, mentionsNotifyOnly };
+      }),
+    ).toEqual([
+      {
+        message: "@Alex waiting",
+        mentions: [mention],
+        mentionsNotifyOnly: supported || undefined,
+      },
+      { message: "@Alex direct", mentions: [mention], mentionsNotifyOnly: undefined },
+    ]);
+  },
+);
+
+it("keeps a refused waiting mention notify-only when the user retries it", async () => {
+  const prior = makeChatHost({
+    connected: false,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    chatMessage: "@Alex waiting",
+    chatMentions: [{ profileId: "profile-alex", start: 0, end: 5 }],
+    requestHandlers: {},
+  });
+  await handleSendChat(prior);
+  const send = vi
+    .fn(ack("ok"))
+    .mockRejectedValueOnce(gatewayRequestError("INVALID_REQUEST", "Mention them again"));
+  const host = makeAnchoredHost({ "chat.send": send });
+  host.hello = {
+    ...host.hello!,
+    features: { ...host.hello!.features!, capabilities: [CHAT_SEND_MENTIONS_NOTIFY_ONLY] },
+  };
+  await subscribeAndResume(host);
+  expect(host.chatQueue[0]?.sendState).toBe("failed");
+  expect(host.chatError).toBe("Mention them again");
+  await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+  expect(
+    send.mock.calls.map(([params]) => requireRecord(params, "send").mentionsNotifyOnly),
+  ).toEqual([true, true]);
+});
+
+it("retries a mention notify-only while browser storage is full", async () => {
+  const send = vi
+    .fn(ack("ok"))
+    .mockRejectedValueOnce(gatewayRequestError("INVALID_REQUEST", "Not now"));
+  const host = makeAnchoredHost({ "chat.send": send });
+  host.hello = {
+    ...host.hello!,
+    features: { ...host.hello!.features!, capabilities: [CHAT_SEND_MENTIONS_NOTIFY_ONLY] },
+  };
+  const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage unavailable", "QuotaExceededError");
+  });
+  try {
+    host.chatMessage = "@Alex direct";
+    host.chatMentions = [{ profileId: "profile-alex", start: 0, end: 5 }];
+    await handleSendChat(host);
+    const failed = host.chatQueue[0]!;
+    expect(failed.sendState).toBe("failed");
+    expect(chatOutboxOwner(host).hasVolatile(host, failed.id)).toBe(true);
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+  } finally {
+    writer.mockRestore();
+  }
+  expect(
+    send.mock.calls.map(([params]) => requireRecord(params, "send").mentionsNotifyOnly),
+  ).toEqual([undefined, true]);
 });
 
 it("sends an offline message without loading the history fallback", async () => {

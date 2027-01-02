@@ -435,6 +435,7 @@ export const ChatSendParamsSchema = closedObject({
   replacesQueued: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
+  mentionsNotifyOnly: Type.Optional(Type.Literal(true)),
   appContext: Type.Optional(
     Type.Array(
       closedObject({

@@ -21,6 +21,7 @@ import {
 } from "../../config/sessions/session-pending-input-history.js";
 import { parseSessionPendingInputMessage } from "../../config/sessions/session-pending-input-value.js";
 import {
+  addSessionMember,
   readSessionMembersInWorker,
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.js";
@@ -461,6 +462,55 @@ describe("committed human mentions", () => {
     expect(await fixture.read()).toEqual([]);
   });
 
+  it("does not add a member back who was removed while the message waited", async () => {
+    await using fixture = await createInvitationFixture();
+    await addSessionMember(fixture.scope, {
+      identityId: fixture.bobId,
+      addedBy: fixture.aliceId,
+    });
+    const { recorder } = await admitPending(fixture);
+    await removeSessionMember(fixture.scope, fixture.bobId, undefined, fixture.scope.sessionId);
+    const committed = await recorder.persistApproved();
+    expect(committed?.appended).toBe(true);
+    expect(await fixture.members()).toEqual([]);
+    await fixture.finishDispatch();
+  });
+
+  it("notifies someone who can already read the chat", async () => {
+    await using fixture = await createInvitationFixture({ agentTurn: false });
+    await addSessionMember(fixture.scope, { identityId: fixture.bobId, addedBy: fixture.aliceId });
+    fixture.params.mentionsNotifyOnly = true;
+    expectStarted(await fixture.send());
+    await fixture.finishDispatch();
+    expect(await fixture.read()).toHaveLength(1);
+    expect(await fixture.members()).toHaveLength(1);
+  });
+
+  it("notifies without inviting and still recognizes an accepted message", async () => {
+    await using fixture = await createInvitationFixture({ agentTurn: false });
+    fixture.params.mentionsNotifyOnly = true;
+    const refused = vi.fn<RespondFn>();
+    await fixture.send(refused);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("can't open this chat") }),
+    );
+    expect(await fixture.members()).toEqual([]);
+
+    delete fixture.params.mentionsNotifyOnly;
+    expectStarted(await fixture.send());
+    await fixture.finishDispatch();
+    expect(await fixture.members()).toHaveLength(1);
+    await removeSessionMember(fixture.scope, fixture.bobId, undefined, fixture.scope.sessionId);
+
+    fixture.params.mentionsNotifyOnly = true;
+    const repeated = vi.fn<RespondFn>();
+    await fixture.send(repeated);
+    expect(repeated.mock.calls[0]?.[0]).toBe(true);
+    expect(await fixture.members()).toEqual([]);
+  });
+
   it.each(["plain text", "rewritten", "non-manager"] as const)(
     "does not invite from %s mentions",
     async (kind) => {
@@ -832,10 +882,26 @@ describe("committed human mentions", () => {
     },
   );
 
-  it.for([false, true])(
-    "restores a queued human invitation with its original offsets (notification failure: %s)",
-    async (notificationFailure, { signal }) => {
+  it.for([
+    "invite",
+    "invite, notification fails",
+    "notify only, then removed",
+    "member, then removed",
+  ] as const)(
+    "restores a queued human mention with its original offsets (%s)",
+    async (mode, { signal }) => {
+      const notificationFailure = mode === "invite, notification fails";
+      const removed = mode.endsWith("then removed");
       await using fixture = await createInvitationFixture();
+      if (removed) {
+        await addSessionMember(fixture.scope, {
+          identityId: fixture.bobId,
+          addedBy: fixture.aliceId,
+        });
+        if (mode === "notify only, then removed") {
+          fixture.params.mentionsNotifyOnly = true;
+        }
+      }
       const sourceFixture = await createOperatorRecoveryFixture({
         stateDir: resolveStateDir(),
         context: fixture.context,
@@ -850,7 +916,10 @@ describe("committed human mentions", () => {
       fixture.params.message = "hello\n\n@Bob please review";
       fixture.params.mentions = [{ profileId: fixture.bobId, start: 7, end: 11 }];
       await admitPending(fixture);
-      expect(await fixture.members()).toEqual([]);
+      expect(await fixture.members()).toHaveLength(removed ? 1 : 0);
+      if (removed) {
+        await removeSessionMember(fixture.scope, fixture.bobId, undefined, fixture.scope.sessionId);
+      }
       const approvalCount = fixture.beforeApprove.mock.calls.length;
       const physical = await prepareSqliteScope(fixture.scope);
       if (!physical.path) {
@@ -897,6 +966,10 @@ describe("committed human mentions", () => {
         expect(committed?.message.content).toBe(fixture.params.message);
         expect(committed?.message["__openclaw"]?.humanMentions).toEqual(fixture.params.mentions);
         expect(fixture.beforeApprove).toHaveBeenCalledTimes(approvalCount);
+        if (removed) {
+          expect(await fixture.members()).toEqual([]);
+          return;
+        }
         expect(await fixture.members()).toEqual([
           expect.objectContaining({ identityId: fixture.bobId, addedBy: fixture.aliceId }),
         ]);

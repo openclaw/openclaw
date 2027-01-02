@@ -137,6 +137,9 @@ export function createGatewayChatUserTurnController(params: {
       : params.client;
   const selectedMentions =
     recoveredInput?.target.message["__openclaw"]?.humanMentions ?? request.mentions;
+  const notifyOnlyProfileIds = recoveredInput
+    ? recoveredInput.target.message["__openclaw"]?.notifyOnlyProfileIds
+    : request.notifyOnlyProfileIds;
   const humanInput =
     !mentionClient?.internal?.syntheticClient &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
@@ -301,6 +304,7 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatRequestIdentity;
         delete metadata.suppressCommandInterpretation;
         delete metadata.widgetPrompt;
+        delete metadata.notifyOnlyProfileIds;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
@@ -345,6 +349,7 @@ export function createGatewayChatUserTurnController(params: {
               ? { suppressCommandInterpretation: true }
               : {}),
             ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
+            ...(notifyOnlyProfileIds ? { notifyOnlyProfileIds } : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {
@@ -387,7 +392,12 @@ export function createGatewayChatUserTurnController(params: {
                   if (message.idempotencyKey !== sourceId) {
                     return undefined;
                   }
-                  const { retained, text } = selectedCommittedMentions(message);
+                  const { retained: selected, text } = selectedCommittedMentions(message);
+                  const retained = selected.filter(
+                    ({ profileId }) =>
+                      !Array.isArray(notifyOnlyProfileIds) ||
+                      !notifyOnlyProfileIds.includes(profileId),
+                  );
                   if (!retained.length) {
                     return undefined;
                   }

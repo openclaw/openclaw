@@ -79,6 +79,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   idleConfirmed?: boolean;
+  mentionsNotifyOnly?: boolean;
   userInitiated?: boolean;
   recordingRunId?: string;
   refreshTarget?: ChatRefreshSendTarget;
@@ -664,6 +665,7 @@ async function drainStoredChatOutbox(
       {
         ...pendingOptions,
         idleConfirmed,
+        ...(!freshAdmission ? { mentionsNotifyOnly: true } : {}),
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
         ...(!visible ? { routingSessionKey: undefined } : {}),

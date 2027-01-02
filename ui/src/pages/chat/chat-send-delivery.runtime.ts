@@ -402,6 +402,7 @@ export async function sendPreparedChatQueueItem(
           workContext: prepared.workContext,
           appContext: prepared.appContext,
           mentions: submitted.mentions,
+          mentionsNotifyOnly: options?.mentionsNotifyOnly,
           attachments: attachments.length ? attachments : undefined,
           runId,
           sessionKey: route,

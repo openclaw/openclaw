@@ -37,6 +37,7 @@ export type MentionInbox = {
     client: GatewayClient | null,
     input: UsersMentionableParams,
     profileIds: readonly string[],
+    notifyOnly?: boolean,
   ) => Promise<Result<readonly string[], ErrorShape>>;
   /** @deprecated Await listAsync and publish its current result. The synchronous adapter rejects calls; its signature is removed in a later release after stable deprecation. */
   list: (client: GatewayClient | null) => Result<MentionsListResult, ErrorShape>;
