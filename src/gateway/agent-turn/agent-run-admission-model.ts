@@ -1,5 +1,7 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveRunnableConfiguredAcpTarget } from "../../acp/configured-agent-target.js";
+import { captureAcpSessionEntryBinding } from "../../acp/runtime/session-meta-entry.kernel.js";
+import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
@@ -14,8 +16,42 @@ import {
   resolveAcpSpawnRuntimePolicyError,
 } from "../../agents/subagents/spawn/acp-spawn-policy.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
+
+async function hasStoredAcpPlacement(
+  params: Pick<
+    PrepareAgentRunDispatchParams,
+    "cfg" | "cfgForAgent" | "sessionEntry" | "resolvedSessionKey" | "activeSessionAgentId"
+  >,
+): Promise<boolean> {
+  const sessionKey = params.resolvedSessionKey?.trim();
+  if (!sessionKey) {
+    return false;
+  }
+  const cfg = params.cfgForAgent ?? params.cfg;
+  if (isIncognitoSessionKey(sessionKey)) {
+    // Memory sessions keep their ACP metadata in the session owner, not in the state database.
+    const { readAcpSessionMetaAsync } = await import("../../acp/runtime/session-meta-read.js");
+    return (
+      (await readAcpSessionMetaAsync({ cfg, sessionKey, agentId: params.activeSessionAgentId })) !==
+      undefined
+    );
+  }
+  // Persisted sessions: Gateway already prepared the key and entry, so read only the metadata.
+  const [meta] = await readAcpSessionMetaForEntries({
+    cfg,
+    entries: [
+      {
+        sessionKey,
+        agentId: params.activeSessionAgentId,
+        entry: params.sessionEntry ? captureAcpSessionEntryBinding(params.sessionEntry) : undefined,
+      },
+    ],
+  });
+  return meta != null;
+}
 
 export async function resolveAgentRunAdmissionModel(
   params: Pick<
@@ -70,9 +106,9 @@ export async function resolveAgentRunAdmissionModel(
     runtimeConfig,
     params.activeSessionAgentId,
   );
+  const isRawModelRun = params.request.modelRun === true || params.request.promptMode === "none";
   const runnableAcpTarget =
-    params.request.modelRun !== true &&
-    params.request.promptMode !== "none" &&
+    !isRawModelRun &&
     !effectiveModelOverride &&
     !effectiveProviderOverride &&
     !resolvePersistedSessionRuntimeId(params.sessionEntry) &&
@@ -111,7 +147,7 @@ export async function resolveAgentRunAdmissionModel(
     configuredAcpTarget,
   };
   if (!activeModel) {
-    if (configuredAcpTarget) {
+    if (configuredAcpTarget || (!isRawModelRun && (await hasStoredAcpPlacement(params)))) {
       const providerFacts: { providerId?: string; authProviderId?: string } = {};
       return { resolvedRuntime: undefined, providerFacts, modelSelection };
     }

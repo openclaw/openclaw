@@ -189,6 +189,8 @@ export async function finalizeEmbeddedAgentCommand(params: {
               tokens: params.attempt.goalUsageUnavailable ? undefined : params.attempt.goalTokens,
             }
           : undefined;
+      const servedByFallback = fallbackProvider !== provider || fallbackModel !== model;
+      const providerStarted = result.meta.providerStarted !== false;
       const { updateSessionStoreAfterAgentRun } = await loadSessionStoreRuntime();
       await updateSessionStoreAfterAgentRun({
         agentId: sessionAgentId,
@@ -208,11 +210,15 @@ export async function finalizeEmbeddedAgentCommand(params: {
         touchInteraction:
           params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
         preserveRuntimeModel:
-          result.meta.providerStarted === false ||
+          !providerStarted ||
           fallbackExhausted ||
-          fallbackProvider !== provider ||
-          fallbackModel !== model ||
+          servedByFallback ||
           params.preserveUserFacingSessionModelState,
+        recordFallbackRuntime:
+          servedByFallback &&
+          providerStarted &&
+          !fallbackExhausted &&
+          terminal.outcome.status === "ok",
         preserveUserFacingSessionModelState: params.preserveUserFacingSessionModelState,
       });
       sessionEntry = sessionStore[sessionKey] ?? sessionEntry;

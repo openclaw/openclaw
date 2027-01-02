@@ -2538,6 +2538,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
     expectRecordFields(mockCallArg(state.updateSessionStoreAfterAgentRunMock), {
       preserveRuntimeModel: true,
+      recordFallbackRuntime: true,
     });
   });
 
@@ -3555,6 +3556,56 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     });
     expect(terminalErrors[0]?.data).not.toHaveProperty("errorObservation");
   });
+
+  it.each([
+    { served: "a fallback model", provider: "openai", recorded: true },
+    { served: "the selected model", provider: "anthropic", recorded: false },
+    { served: "no model", provider: "openai", outcome: "exhausted", recorded: false },
+    { served: "a run that never started", provider: "openai", started: false, recorded: false },
+    { served: "a fallback turn that failed", provider: "openai", failed: true, recorded: false },
+  ])(
+    "records the fallback runtime ($recorded) when $served answers",
+    async ({ provider, outcome = "completed", started, failed, recorded }) => {
+      setupStoredSession();
+      const model = provider === "openai" ? "gpt-5.4" : "claude";
+      const success = makeSuccessResult(provider, model);
+      state.runAgentAttemptMock.mockResolvedValueOnce({
+        ...success,
+        ...(failed
+          ? { payloads: [{ text: "Command may have changed state", isError: true }] }
+          : {}),
+        meta: {
+          ...success.meta,
+          providerStarted: started,
+          ...(failed
+            ? {
+                replayInvalid: true,
+                error: {
+                  kind: "incomplete_turn",
+                  message: "Command may have changed state",
+                  fallbackSafe: false,
+                },
+              }
+            : {}),
+        },
+      });
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => ({
+          outcome,
+          result: await runInitialFallbackAttempt(params, provider, model),
+          provider,
+          model,
+          attempts: [],
+        }),
+      );
+
+      await runBasicAgentCommand();
+
+      expectRecordFields(mockCallArg(state.updateSessionStoreAfterAgentRunMock), {
+        recordFallbackRuntime: recorded,
+      });
+    },
+  );
 
   it.each(["exhausted", "completed"] as const)(
     "delivers %s error results with a failure lifecycle",
