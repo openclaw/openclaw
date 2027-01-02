@@ -191,6 +191,12 @@ async function prepareGatewaySessionStoreReadInWorker(
     ...(retiredOwner ? listAgentIds(params.cfg) : []),
     ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
   ];
+  const pointRead =
+    params.pointRead &&
+    agentIds.length === 1 &&
+    (parsedAgent ? !retiredOwner : isConfiguredSessionStoreAgentId(params.cfg, agentId))
+      ? true
+      : undefined;
   const { candidates, ...inventory } = {
     ...(await prepareSessionStorePointInventory(
       {
@@ -200,8 +206,8 @@ async function prepareGatewaySessionStoreReadInWorker(
         captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
       },
       {
-        reuseAdmittedStore: params.reuseAdmittedStore,
-        pointRead: params.pointRead,
+        reuseAdmittedStore: pointRead && params.reuseAdmittedStore,
+        pointRead,
         signal: params.signal,
       },
     )),
@@ -215,7 +221,7 @@ async function prepareGatewaySessionStoreReadInWorker(
     undefined,
     undefined,
     undefined,
-    params.pointRead,
+    pointRead,
   );
   const captured = new Map<
     GatewaySessionStoreRead,
@@ -296,7 +302,7 @@ async function prepareGatewaySessionStoreReadInWorker(
             snapshotFields:
               typeof read.options.projection === "object" ? read.options.projection : undefined,
             env: inventory.env,
-            pointRead: params.pointRead,
+            pointRead,
           })),
           (loaded) => {
             assertCurrent();

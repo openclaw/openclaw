@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import type { TranscriptSessionSummary } from "@openclaw/gateway-protocol";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
@@ -149,7 +150,17 @@ function ReadBoundary(props: {
   );
 }
 
-function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSummary }) {
+function formatMeetingStart(value: string | number, formatter: Intl.DateTimeFormat) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? date.toString() : formatter.format(date);
+}
+
+function MeetingRow(
+  props: TranscriptsViewProps & {
+    entry: TranscriptSessionSummary;
+    timeFormatter: Intl.DateTimeFormat;
+  },
+) {
   let row!: HTMLAnchorElement;
   onSettled(() => props.onLibraryRow?.(props.entry.selector, row));
   const selection = () => ({ selector: props.entry.selector, find: null, tab: null });
@@ -189,10 +200,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           <span class="meetings-row__when">
             {props.entry.providerName || props.entry.providerId} ·{" "}
             <time datetime={props.entry.startedAt}>
-              {new Date(props.entry.startedAt).toLocaleTimeString(getLocale(), {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              {formatMeetingStart(props.entry.startedAt, props.timeFormatter)}
             </time>
             {!props.entry.active && duration() ? ` · ${duration()}` : null}
           </span>{" "}
@@ -226,9 +234,44 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const days = createMemo(() =>
-    Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0)),
+  const localTimeZone = createMemo(
+    () => {
+      void props.list;
+      return typeof Temporal !== "undefined"
+        ? Temporal.Now.timeZoneId()
+        : new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    },
+    { lazy: true },
   );
+  const formats = createMemo(
+    () => {
+      const locale = getLocale();
+      const timeZone = localTimeZone();
+      return {
+        day: new Intl.DateTimeFormat(locale, {
+          timeZone,
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+        }),
+        time: new Intl.DateTimeFormat(locale, {
+          timeZone,
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+    },
+    { lazy: true },
+  );
+  const days = createMemo(() => {
+    void localTimeZone();
+    const groups = Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0));
+    return Array.from(groups, ([day, entries]) => ({
+      day,
+      entries,
+      key: new Date(day).toDateString(),
+    }));
+  });
   return (
     <>
       {props.listError ? (
@@ -244,21 +287,21 @@ function Library(props: TranscriptsViewProps) {
             <LoadingIndicator label={t("meetings.loadingMeetings")} />
           ) : (
             <>
-              {days().size ? (
+              {days().length ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
-                  <For each={[...days().keys()]}>
-                    {(day) => (
+                  <For each={days()} keyed={(group) => group.key}>
+                    {(group) => (
                       <section class="meetings-day">
-                        <h2>
-                          {new Date(day).toLocaleDateString(getLocale(), {
-                            year: "numeric",
-                            month: "long",
-                            day: "numeric",
-                          })}
-                        </h2>
+                        <h2>{formatMeetingStart(group().day, formats().day)}</h2>
                         <ol class="transcripts-list">
-                          <For each={days().get(day)} keyed={(entry) => entry.selector}>
-                            {(entry) => <MeetingRow {...props} entry={entry()} />}
+                          <For each={group().entries} keyed={(entry) => entry.selector}>
+                            {(entry) => (
+                              <MeetingRow
+                                {...props}
+                                entry={entry()}
+                                timeFormatter={formats().time}
+                              />
+                            )}
                           </For>
                         </ol>
                       </section>

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join as joinPath } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import * as labelGenerator from "../auto-reply/reply/conversation-label-generator.js";
@@ -43,6 +43,8 @@ import { isCrustaceanSlug } from "../agents/session-slug.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -114,7 +116,9 @@ function mockSessionUpdate(
 function pendingLabel(once = false) {
   const started = createDeferredCore();
   const label = createDeferredCore<string>();
+  let parent: string | undefined;
   const generate = () => {
+    parent = getActiveDiagnosticTraceContext()?.spanId;
     started.resolve();
     return label.promise;
   };
@@ -123,7 +127,13 @@ function pendingLabel(once = false) {
   } else {
     mocks.generate.mockImplementation(generate);
   }
-  return { ...label, started: started.promise };
+  return {
+    ...label,
+    started: started.promise,
+    get parent() {
+      return parent;
+    },
+  };
 }
 
 function expectCalls(count: number, ...fns: Array<{ mock: { calls: unknown[][] } }>) {
@@ -1367,8 +1377,23 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     "retries with a full title attempt after a long turn (session-title: %s)",
     async (budget) => {
       vi.useFakeTimers();
+      const exported: (string | undefined)[] = [];
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext: () => undefined,
+          startBackgroundCompletion(trace) {
+            exported.push(trace.spanId);
+            return () => {};
+          },
+        }),
+      );
       const first = pendingLabel(true);
       const reply = createDeferredCore();
+      let retryParent: string | undefined;
+      mocks.generate.mockImplementationOnce(async () => {
+        retryParent = getActiveDiagnosticTraceContext()?.spanId;
+        return "Release Planning";
+      });
       const pending = maybeGenerateDashboardSessionTitle({
         ...titleParams(),
         cfg: {
@@ -1388,6 +1413,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       reply.resolve();
       await expect(pending).resolves.toBe(true);
       expect(mocks.load().displayName).toBe("Release Planning");
+      expect(retryParent).toBeDefined();
+      expect(retryParent).toBe(first.parent);
+      expect(exported).toEqual([retryParent]);
       expect(
         mocks.generate.mock.calls.map(([request]) => [request.deadline, request.timeoutMs]),
       ).toEqual([
@@ -1401,6 +1429,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     "does not restart the model budget after a %s ms retry wait",
     async (elapsed) => {
       vi.useFakeTimers();
+      const end = vi.fn();
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext: () => undefined,
+          startBackgroundCompletion: () => end,
+        }),
+      );
       const reply = createDeferredCore();
       const first = pendingLabel(true);
       const pending = maybeGenerateDashboardSessionTitle({
@@ -1423,6 +1458,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         reply.resolve();
         expect(mocks.generate).toHaveBeenCalledOnce();
       }
+      expect(end).toHaveBeenCalledExactlyOnceWith(elapsed >= 1_000);
     },
   );
 

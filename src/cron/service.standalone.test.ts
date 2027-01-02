@@ -6,7 +6,7 @@ import { disableCronJobsBoundToSessions } from "./job-session-bindings.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
+import { resolveCronRequesterExecutionRevision } from "./service/jobs-tool-policy.js";
 import {
   applyStandaloneCronJob,
   assertStandaloneCronDefinition,
@@ -113,7 +113,7 @@ it.each([
     }
     const proposal = structuredClone(previous);
     applyStandaloneCronJob(proposal);
-    const revision = resolveCronOperatorExecutionRevision(proposal);
+    const revision = resolveCronRequesterExecutionRevision(proposal);
 
     await service.update(
       id,
@@ -127,7 +127,9 @@ it.each([
     await disableCronJobsBoundToSessions({
       cron: service,
       cfg: {},
-      sessionKeys: [parent.sessionKey],
+      sessions: new Map([[parent.sessionKey, { ...parent, agentId: "main" }]]),
+      action: "archive",
+      prepareGuard: async () => () => {},
     });
     const saved = await read();
     const detached = await admit(saved);
@@ -144,7 +146,6 @@ it.each([
       createdActor,
       ownerProfileId: "profile-1",
       owner: { agentId: "main" },
-      originalConversation: parent,
       schedule: previous.schedule,
       sessionTarget: "isolated",
       delivery,
@@ -154,6 +155,7 @@ it.each([
     });
     expect(saved.accessSource?.unsigned).toBeUndefined();
     expect(saved.state).toEqual(previous.state);
+    expect(saved).not.toHaveProperty("originalConversation");
     expect(saved).not.toHaveProperty("sourceConversation");
     expect(saved).not.toHaveProperty("sessionKey");
     expect(saved.owner).not.toHaveProperty("sessionKey");
@@ -172,13 +174,13 @@ it("leaves a linked job untouched when detachment has no matching owner authoriz
   const previous = await read();
   const proposal = structuredClone(previous);
   applyStandaloneCronJob(proposal);
-  const revision = resolveCronOperatorExecutionRevision(proposal);
+  const revision = resolveCronRequesterExecutionRevision(proposal);
 
   for (const [authorization, executionRevision] of [
     [undefined, revision],
     [{ ...saver, profileId: "different-owner" }, revision],
     [{ ...saver, unsigned: true }, revision],
-    [saver, resolveCronOperatorExecutionRevision(previous)],
+    [saver, resolveCronRequesterExecutionRevision(previous)],
   ] as const) {
     await expect(
       service.update(

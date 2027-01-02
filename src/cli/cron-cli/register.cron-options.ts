@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { assertCronActiveHours } from "../../cron/active-hours.js";
 import type { CronDeliveryPatch, CronJob, CronJobPatch } from "../../cron/types.js";
@@ -12,6 +12,7 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--name <name>", "Job name")
     .option("--display-name <name>", "Human-readable job label")
     .option("--description <text>", "Job description")
+    .option("--lifetime <kind>", "Label as temporary or lasting; keep completed one-shots")
     .option(
       "--delete-after-run",
       "Delete one-shot after successful completion (confirmed/no delivery, intentional silence, or best effort); failed/unknown required delivery retains it disabled",
@@ -54,7 +55,6 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option(
       "--tz <iana>",
       "Timezone for cron expressions (IANA; cron default: Gateway host local timezone)",
-      create ? "" : undefined,
     )
     .option("--stagger <duration>", "Cron stagger window (e.g. 30s, 5m)")
     .option("--exact", "Disable cron staggering (set stagger to 0)", create ? false : undefined)
@@ -69,7 +69,12 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--no-skip-if-scratch-empty", "Run agent turns even with empty scratch")
     .option("--include-reasoning", "Include reasoning in agent job delivery")
     .option("--no-include-reasoning", "Keep reasoning out of agent job delivery")
-    .option("--script <file|->", "Headless script payload file, or - for stdin")
+    .addOption(
+      new Option("--script <file|->", "Headless script payload file, or - for stdin").conflicts([
+        "triggerScript",
+        "triggerOnce",
+      ]),
+    )
     .option("--script-timeout-seconds <n>", "Script wall-clock timeout seconds")
     .option("--script-tool-budget <n>", "Maximum script tool calls")
     .option(
@@ -134,8 +139,18 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
 export async function resolveCronExecutionPolicyOptions(
   opts: Record<string, unknown>,
   loadExistingJob?: () => Promise<CronJob>,
-): Promise<Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram">> {
-  const patch: Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram"> = {};
+): Promise<Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime">> {
+  const patch: Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime"> =
+    {};
+  if (opts.lifetime !== undefined) {
+    if (opts.lifetime !== "temporary" && opts.lifetime !== "lasting") {
+      throw new CronCliError("--lifetime must be temporary or lasting");
+    }
+    if (opts.deleteAfterRun) {
+      throw new CronCliError("Use --lifetime or --delete-after-run, not both");
+    }
+    patch.lifetime = opts.lifetime;
+  }
   if (opts.clearAccess && opts.access !== undefined) {
     throw new CronCliError("Use --access or --clear-access, not both");
   }

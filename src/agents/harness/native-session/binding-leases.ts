@@ -431,7 +431,7 @@ type NativeSessionBindingLease = { token: string; expiresAt: number };
 export type NativeSessionBindingRecord = { lease?: NativeSessionBindingLease };
 
 /**
- * @deprecated Use NativeSessionBindingStateStoreV2. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use NativeSessionBindingStateStoreV2. Removal is pending until published plugins have migrated.
  */
 export type NativeSessionBindingStateStore<TRecord extends NativeSessionBindingRecord> = Pick<
   PluginStateSyncKeyedStore<TRecord>,

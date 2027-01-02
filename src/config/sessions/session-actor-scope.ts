@@ -40,6 +40,8 @@ export async function runSessionActorCommand<Value>(
         undefined,
         undefined,
         "session-actor.command",
+        undefined,
+        { chatKeys: [actor.target.sessionKey] },
       )
     : run());
 }

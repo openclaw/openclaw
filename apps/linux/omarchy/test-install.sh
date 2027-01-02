@@ -277,9 +277,48 @@ test "$(stat -c %d:%i "$plugin_dir/local-note")" = "$local_inode"
 test "$(cat "$plugin_dir/local-note")" = updated
 test "$(cat "$plugin_dir/new-note")" = created
 cmp "$config_dir/shell.json" "$scratch/layout"
-found=false
-for old in "$config_dir"/backups/*/plugin/bridge.py; do
-  if cmp -s "$old" "$scratch/old-worker"; then found=true; break; fi
-done
-$found || { echo "Prior plugin backup missing." >&2; exit 1; }
+
+reported_backup() {
+  local path
+  path=$(sed -n 's/^Previous files: //p' "$1")
+  [[ -d $path && ${path%/*} == "$2/backups" ]] || { echo "Missing backup in $2: $path" >&2; return 1; }
+  printf '%s\n' "$path"
+}
+upgrade_backup=$(reported_backup "$scratch/upgrade-result" "$config_dir")
+cmp "$upgrade_backup/plugin/bridge.py" "$scratch/old-worker"
+
+rm -- "$fixture_home/change-during-build" "$fixture_home/lose-reply"
+backup_home="$scratch/config with spaces"
+backup_config="$backup_home/omarchy"
+registry="$backup_config/plugins"
+widget="$registry/openclaw.desktop"
+neighbor="$registry/other.widget"
+expected="$scratch/expected-backups"
+mkdir -p -- "$widget/local" "$neighbor" "$expected" "$scratch/original/plugin"
+printf '%s\n' '{"id":"openclaw.desktop","version":"0.9.0"}' > "$widget/manifest.json"
+cp -- "$scratch/old-service" "$widget/Service.qml"
+cp -- "$scratch/old-worker" "$widget/bridge.py"
+cp -- "$widget/"{manifest.json,Service.qml,bridge.py} "$scratch/original/plugin/"
+printf '%s\n' '{ "operatorPlacement": "left", "enabled": false }' > "$scratch/original/shell.json"
+cp -- "$scratch/original/shell.json" "$backup_config/shell.json"
+printf '%s\n' custom > "$widget/local/custom.qml"
+printf '%s\n' 'other widget' > "$neighbor/Panel.qml"
+cp -a -- "$widget/local" "$neighbor" "$scratch/"
+
+run_install "$backup_home" > "$scratch/replacement-result"
+first=$(reported_backup "$scratch/replacement-result" "$backup_config")
+mv -- "$scratch/original" "$expected/${first##*/}"
+diff -r --no-dereference -- "$expected" "$backup_config/backups"
+cmp "$backup_config/shell.json" "$scratch/layout"
+cmp "$widget/manifest.json" "$source_dir/manifest.json"
+
+run_install "$backup_home" > "$scratch/reinstall-result"
+second=$(reported_backup "$scratch/reinstall-result" "$backup_config")
+test "$second" != "$first"
+mkdir -- "$expected/${second##*/}"
+cp -- "$scratch/layout" "$expected/${second##*/}/shell.json"
+diff -r --no-dereference -- "$expected" "$backup_config/backups"
+cmp "$backup_config/shell.json" "$scratch/layout"
+diff -r --no-dereference -- "$scratch/local" "$widget/local"
+diff -r --no-dereference -- "$scratch/other.widget" "$neighbor"
 echo "Panel install, idempotent reinstall, rollback and preserved upgrade passed."

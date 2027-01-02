@@ -965,6 +965,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -999,6 +1000,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -1061,6 +1063,7 @@ describe("ci workflow guards", () => {
     const requiredScripts = [
       "check:doctor-deprecation-registry",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:coercion-helpers",
     ];
     const current = runCheckShardFixture({
@@ -1073,6 +1076,7 @@ describe("ci workflow guards", () => {
       "tool-display:check",
       "check:host-env-policy:swift",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:temp-path-guardrails",
       "dup:check",
       "check:coercion-helpers",
@@ -1655,11 +1659,14 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["test/scripts/local-workspace-btrfs-probes.test.ts"], true],
+    ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
+    ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
     ["node", undefined, true],
     ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
   ] as const)(
-    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    "provisions Bun with %s for the Node shard selecting %j: %s",
     (policy, files, requiresBun) => {
       const manifest = runBundledManifest({
         bunTestRuntime: true,

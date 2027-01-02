@@ -1,4 +1,3 @@
-import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
@@ -18,8 +17,6 @@ type CronStatusState = Pick<
   | "canRefresh"
   | "cronAgentId"
   | "cronEditingJob"
-  | "cronTransferConflict"
-  | "cronFormEdited"
   | "cronStatus"
   | "cronStatusError"
   | "cronError"
@@ -33,41 +30,6 @@ type CronStatusRequest = {
   queued?: Deferred;
 };
 const activeCronStatusRequests = new WeakMap<CronStatusState, CronStatusRequest>();
-
-export function retainCronTransferDraft(
-  state: CronStatusState,
-  current: CronJob | null,
-  error?: unknown,
-) {
-  const selected = state.cronEditingJob;
-  if (
-    !selected ||
-    !state.cronFormEdited ||
-    (!selected.pendingOwnerProfileId &&
-      !current?.pendingOwnerProfileId &&
-      state.cronTransferConflict === undefined)
-  ) {
-    return false;
-  }
-  if (current?.id === selected.id && current.configRevision) {
-    state.cronTransferConflict = { job: current, status: "current" };
-  } else {
-    const missing = readCronJobNotFoundError(error)?.jobId === selected.id;
-    const previous = state.cronTransferConflict?.job ?? selected;
-    state.cronTransferConflict = {
-      status: missing ? "missing" : "unavailable",
-      job: {
-        ...retireCronViewerActions(previous),
-        configRevision: undefined,
-        canManage: undefined,
-        ...(missing
-          ? { pendingOwnerProfileId: undefined, reauthorizationRequired: undefined }
-          : {}),
-      },
-    };
-  }
-  return true;
-}
 
 export function retireCronStatusRequest(state: CronStatusState) {
   activeCronStatusRequests.get(state)?.queued?.resolve();
@@ -113,7 +75,6 @@ export async function loadCronStatus(
         (fresh) => {
           if (ownsSelectedJob()) {
             if (fresh?.id !== selectedJob.id) {
-              retainCronTransferDraft(state, null);
               state.cronEditingJob = retireCronViewerActions(selectedJob);
               return;
             }
@@ -124,7 +85,6 @@ export async function loadCronStatus(
             if (changed) {
               opts?.onDefinitionChanged?.(fresh);
               if (ownsSelectedJob()) {
-                retainCronTransferDraft(state, fresh);
                 state.cronEditingJob = retireCronViewerActions(selectedJob);
               }
               return;
@@ -132,7 +92,6 @@ export async function loadCronStatus(
             if (!fresh.configRevision) {
               return;
             }
-            state.cronTransferConflict = undefined;
             if (
               fresh.canManage !== selectedJob.canManage ||
               fresh.canMakeStandalone !== selectedJob.canMakeStandalone ||
@@ -155,13 +114,8 @@ export async function loadCronStatus(
         },
         (error: unknown) => {
           if (ownsSelectedJob()) {
-            retainCronTransferDraft(state, null, error);
             state.cronEditingJob = retireCronViewerActions(selectedJob);
-            if (
-              state.cronTransferConflict?.status !== "missing" &&
-              request.reportErrors &&
-              (!opts?.coalesce || !request.queued)
-            ) {
+            if (request.reportErrors && (!opts?.coalesce || !request.queued)) {
               state.cronError = formatUiError(error);
             }
           }

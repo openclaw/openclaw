@@ -17,8 +17,6 @@ type OptionalViewProp =
   | "channelMeta"
   | "highlightedRunId"
   | "onRunMount"
-  | "transferConflict"
-  | "sharedOwnerVerificationUnavailable"
   | "onMakeStandalone"
   | "onAcceptTransfer";
 

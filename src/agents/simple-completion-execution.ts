@@ -12,7 +12,7 @@ import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-l
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
 } from "../infra/diagnostic-trace-context.js";
 import { isDiagnosticsTimelineEnabled } from "../infra/diagnostics-timeline.js";
 import {
@@ -167,7 +167,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       api: params.model.api,
       transport: "auto",
       purpose: params.purpose,
-      trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
+      trace: getDiagnosticTraceParent() ?? createDiagnosticTraceContext(),
       nextCallId: () => callId,
       suppressPluginHooks: true,
       priority: getModelTransportContext()?.priority,

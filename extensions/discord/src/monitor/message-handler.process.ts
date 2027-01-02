@@ -27,7 +27,10 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { createDiscordRestClient } from "../client.js";
+import { getChannelMessage } from "../internal/api.messages.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
@@ -41,6 +44,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { resolveDiscordMessageText } from "./message-text.js";
 import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
@@ -681,7 +685,55 @@ async function processDiscordMessageWithHistory(
       replyOptions: {
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
-        ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
+        ...(turnAdoptionLifecycle
+          ? {
+              turnAdoptionLifecycle: {
+                ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle).turnAdoptionLifecycle,
+                queuedMessage:
+                  isDirectMessage &&
+                  !isRoomEvent &&
+                  !ctx.hasControlCommand &&
+                  ctx.preflightAudioTranscript === undefined &&
+                  (ctx.sourceMessageIds?.length ?? 1) === 1
+                    ? {
+                        original: text.trim(),
+                        read: async (signal) => {
+                          const { rest } = createDiscordRestClient({
+                            cfg,
+                            accountId,
+                            token,
+                            signal,
+                          });
+                          const latest = await getChannelMessage(
+                            rest,
+                            messageChannelId,
+                            message.id,
+                          );
+                          if (
+                            latest.id !== message.id ||
+                            latest.channel_id !== messageChannelId ||
+                            latest.author?.id !== message.author?.id ||
+                            typeof latest.content !== "string" ||
+                            latest.edited_timestamp === message.rawData.edited_timestamp
+                          ) {
+                            return undefined;
+                          }
+                          return resolveDiscordMessageText(
+                            new Message(ctx.client, {
+                              ...message.rawData,
+                              content: latest.content,
+                              mentions: latest.mentions,
+                              embeds: latest.embeds,
+                              components: latest.components,
+                            }),
+                            { includeForwarded: true },
+                          ).trim();
+                        },
+                      }
+                    : undefined,
+              },
+            }
+          : {}),
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,

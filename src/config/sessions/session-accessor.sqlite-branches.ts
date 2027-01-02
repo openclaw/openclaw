@@ -61,7 +61,7 @@ function trackRetainedPrefixes(): void {
     stopTrackingPrefixes?.();
     stopTrackingPrefixes = undefined;
   } else {
-    stopTrackingPrefixes ??= sessionChanges.subscribeFacts(trackBranchPrefix);
+    stopTrackingPrefixes = sessionChanges.subscribeFacts(trackBranchPrefix);
   }
 }
 

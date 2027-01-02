@@ -4,7 +4,13 @@ import type { CronAddOptions, CronSaver } from "../service/job-options.types.js"
 import type { CronNotificationIntent } from "../service/notification-intents.js";
 import type { CronUpdateOptions } from "../service/state.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
-import type { CronJobCreate, CronJobPatch, CronStoredJob, CronStoreFile } from "../types.js";
+import type {
+  CronDelivery,
+  CronJobCreate,
+  CronJobPatch,
+  CronStoredJob,
+  CronStoreFile,
+} from "../types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 import type { CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 
@@ -28,11 +34,13 @@ type CronJobMutationOptions = Pick<
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   makeStandalone?: CronUpdateOptions["makeStandalone"];
   watchedCommandExited?: true;
-  offerOwnerProfileId?: string | null;
+  retireTemporary?: true;
   expectedOfferedOwner?: string;
   reauthorizeOpenClawId?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
-  declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
+  declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery" | "failureDeliveryIntent">;
+  failureDeliveryIntent?: string;
+  preparedFailureDestination?: CronDelivery["failureDestination"];
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };
@@ -63,7 +71,7 @@ export type CronJobMutation =
       options: CronJobMutationOptions;
     }
   | { kind: "update"; id: string; patch: CronJobPatch; options: CronJobMutationOptions }
-  | { kind: "remove"; ids: string[]; systemOwned?: boolean };
+  | { kind: "remove"; ids: string[]; systemOwned?: boolean; retiredThroughMs?: number };
 
 export type CronJobMutationSnapshot = {
   nowMs: number;
@@ -75,6 +83,7 @@ export type CronJobMutationPlan = {
   previous: CronStoreFile;
   next: CronStoreFile;
   job?: CronStoredJob;
+  declaration?: { reenabled: boolean; replayedFailureChannel?: string };
   reauthorization?: CronReauthorizationResult;
   created?: boolean;
   updated?: boolean;

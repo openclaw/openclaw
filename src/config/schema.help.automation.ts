@@ -34,7 +34,7 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.store":
     "Sets the session storage file path used to persist session records across restarts. Use an explicit path only when you need custom disk layout, backup routing, or mounted-volume storage.",
   "session.transcriptStorage":
-    'Selects the storage format for new transcripts: "v1" (default) or experimental "v2". Changing this setting does not migrate existing transcripts.',
+    'Selects how transcripts are stored: "v1" (default) or experimental "v2", which lets forks share history. With v2 on, an existing transcript converts the first time a fork shares its history, and switching back to v1 does not convert it back. Once v2 is on, older OpenClaw versions can no longer open this agent\'s chats, even after switching back to v1, so make a backup first.',
   "session.mainKey":
     'Accepted but ignored: the per-agent main session suffix is always "main". Omit this field; global session scope uses "global" instead.',
   "session.sendPolicy":
@@ -156,6 +156,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Default announce destination for this person's automations that name no route. Wins over `cron.agents.<agentId>.delivery` and `cron.delivery`; replaces them whole.",
   "cron.creators.*.failureAlert":
     "Default failure-alert route (`mode`, `channel`, `to`, `threadId`, `accountId`) for this person's automations. Wins over the owner agent's route and replaces the `cron.failureAlert` route fields whole; `enabled`, `after`, `cooldownMs`, and `includeSkipped` stay Gateway-wide.",
+  "cron.retiredJobRetention":
+    "How long to keep a temporary automation after retirement (positive duration, default: `30d`). Does not remove paused or lasting automations or change run history retention.",
   "cron.sessionRetention":
     "Controls how long completed automation run sessions are kept before pruning (`24h`, `7d`, `1h30m`, or `false` to disable pruning; a zero duration such as `0h` also disables; default: `24h`). Use shorter retention to reduce storage growth on high-frequency schedules.",
   transcripts:

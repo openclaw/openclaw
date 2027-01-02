@@ -137,7 +137,7 @@ Sign in as the job's owner. Review the prompt or script, allowed tools, paths, a
 
 Use a time-based script or agent turn and choose no delivery, a webhook, or an explicit external channel, account (`--account`), and recipient. For new jobs, omit `--session-key`. Detach an existing `current` or `isolated` job separately from other edits, between runs. Its ID, run history, schedule, delivery, and enabled state stay the same. A paused job stays paused until you run `openclaw automations enable <jobId>`.
 
-Automatic repair requests no longer go to the original conversation. For separate failure alerts, use a webhook or set the external channel, recipient, and sending account (`--failure-alert-account-id`). Specify any required thread explicitly before detaching.
+Detaching removes the link without keeping a copy of the original conversation identifiers on the job. Automatic repair requests no longer go to the original conversation. For separate failure alerts, use a webhook or set the external channel, recipient, and sending account (`--failure-alert-account-id`). Specify any required thread explicitly before detaching.
 
 Jobs with a pending owner transfer, a pinned execution target, a separate app grant, or an account binding that cannot be carried over stay unchanged. Create a new standalone job for those cases.
 
@@ -227,14 +227,23 @@ openclaw automations runs --all --status error --limit 20
 
 ### Manual runs
 
-`run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
+`run` requests an immediate run and returns a `runId`. Running a disabled job leaves its schedule disabled. Interrupting the CLI does not stop the run.
 
-| Flag                         | Effect                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
-| `--wait-timeout <duration>`  | Default: `10m`.                                                           |
-| `--poll-interval <duration>` | Default: `2s`.                                                            |
-| `--due`                      | Run only if the job is due. Both modes check the condition trigger first. |
+Manual runs still check the job's trigger. If the condition is false, OpenClaw records the run as `skipped` without starting the job.
+
+If you used an always-false trigger only to prevent scheduled runs, disable the schedule and remove that trigger in one edit. You can then run the job on demand with the same ID.
+
+```bash
+openclaw automations edit <job-id> --disable --clear-trigger
+openclaw automations run <job-id> --wait
+```
+
+| Flag                         | Effect                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`. |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                          |
+| `--poll-interval <duration>` | Default: `2s`.                                                           |
+| `--due`                      | Run only if the job is due.                                              |
 
 ### Run history
 
@@ -267,7 +276,7 @@ If a job is skipped because it has no owner, run `openclaw doctor --fix`, set `a
 - A repeated job that fails waits longer before each new try: 30s, 1m, 5m, 15m, then 60m. After a success it returns to its schedule. Temporary provider errors are first retried after 30s, 1m, and 5m, without an alert.
 - An `--at` job is deleted after it succeeds. Use `--keep-after-run` to keep it. If the run or a required delivery fails, it stays disabled.
 - An `--on-exit` job is not retried after an error.
-- If a local model server is not reachable, the run is skipped. Start the server and run the job.
+- If a supported local provider is unreachable, [preflight](/automation/cron-jobs/payloads#local-endpoint-preflight) considers configured fallbacks before skipping the run. Start the server and run the job.
 
 Run history is kept for 7 days, up to 2,000 runs per job. Sessions of isolated runs are deleted after `cron.sessionRetention` (default `24h`; `false` keeps them).
 

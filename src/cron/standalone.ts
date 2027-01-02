@@ -17,17 +17,14 @@ function isExternalAnnounce(route: { channel?: string; to?: string; accountId?: 
   );
 }
 
-function standaloneParent(job: CronStoredJob) {
-  if (job.sourceConversation) {
-    return job.sourceConversation;
-  }
-  const sessionKey =
-    (job.scheduledToolPolicy?.mode === "account"
-      ? job.scheduledToolPolicy.ownerSessionKey
-      : undefined) ??
-    job.owner?.sessionKey ??
-    job.sessionKey;
-  return sessionKey ? { sessionKey } : undefined;
+function hasConversationLink(job: CronStoredJob): boolean {
+  return Boolean(
+    job.sessionTarget === "current" ||
+    job.sourceConversation ||
+    (job.scheduledToolPolicy?.mode === "account" && job.scheduledToolPolicy.ownerSessionKey) ||
+    job.owner?.sessionKey ||
+    job.sessionKey,
+  );
 }
 
 function supportsStandaloneRun(job: Pick<CronStoredJob, "payload" | "schedule" | "sessionTarget">) {
@@ -57,7 +54,7 @@ export function canOfferStandalone(job: CronStoredJob): boolean {
     !job.ownerTransferPending &&
     !job.useTransferredOwnerAccount &&
     !hasRestrictedAuthority(job) &&
-    (job.sessionTarget === "current" || Boolean(standaloneParent(job)))
+    hasConversationLink(job)
   );
 }
 
@@ -136,12 +133,8 @@ export function applyStandaloneCronJob(
       "This automation has restricted execution authority that cannot be detached. Create a standalone automation and authorize it separately.",
     );
   }
-  const parent = standaloneParent(job);
-  if (!parent && job.sessionTarget !== "current") {
+  if (!hasConversationLink(job)) {
     throw new TypeError("This automation is not linked to a conversation.");
-  }
-  if (parent) {
-    job.originalConversation ??= { ...parent };
   }
   const sessionAgentId = parseAgentSessionKey(job.sessionKey)?.agentId;
   if (!job.agentId && sessionAgentId) {

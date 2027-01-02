@@ -12,6 +12,7 @@ import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
+import { CronJobConfigRevisionConflictError } from "../../cron/config-revision.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
@@ -62,6 +63,7 @@ import {
   respondInvalidCronParams,
   respondRefusedCronAgent,
 } from "./cron-job-access.js";
+import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
@@ -106,10 +108,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const callerScope = readCronCallerScope(client);
-  // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
   const { standalone, ...definition } = candidate;
-  const cfg = context.getRuntimeConfig();
+  // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
   const jobCreate = applyCronCreateCallerScopeDefault(definition as CronJobCreate, callerScope);
+  const cfg = context.getRuntimeConfig();
   if (standalone) {
     if (
       callerScope ||
@@ -261,11 +263,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       );
     }
     await assertValidCronSessionTarget(jobCreate, cfg);
-    await assertValidCronCreateDelivery(
-      cfg,
-      { ...jobCreate, createdActor: creatorOptions.createdActor },
-      context.cron.getDefaultAgentId(),
-    );
+    if (!jobCreate.declarationKey) {
+      await assertValidCronCreateDelivery(
+        cfg,
+        {
+          ...jobCreate,
+          createdActor: creatorOptions.createdActor,
+          sourceConversation: creatorOptions.sourceConversation,
+        },
+        context.cron.getDefaultAgentId(),
+      );
+    }
   } catch (err) {
     creatorOptions?.release?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
@@ -343,16 +351,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   let deliveryChannel: CronDeliveryChannelRead | undefined;
   let result: Awaited<ReturnType<typeof context.cron.add>>;
   try {
+    const requestedJob = {
+      ...jobCreate,
+      sourceConversation: creatorOptions.sourceConversation,
+      createdActor: creatorOptions.createdActor,
+    };
     deliveryPreview = await resolveCronDeliveryPreview({
       ...previewContext,
       onChannelResolved: (read) => {
         deliveryChannel = read;
       },
-      job: {
-        ...jobCreate,
-        sourceConversation: creatorOptions.sourceConversation,
-        createdActor: creatorOptions.createdActor,
-      },
+      job: requestedJob,
     });
     const streamSandbox = execPolicy?.sandboxContext
       ? (() => {
@@ -387,10 +396,25 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
-          validateJob: (job) => {
+          validateJob: (job, configuredChannels, retainedFrom, replayedFailureChannel) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
+            if (keepDeclarationFor && retainedFrom) {
+              return assertValidCronCreateDelivery(
+                cfg,
+                requestedJob,
+                defaultAgentId,
+                configuredChannels,
+              );
+            }
+            return jobCreate.declarationKey
+              ? assertValidCronCreateDelivery(cfg, job, defaultAgentId, configuredChannels, {
+                  retainedFrom,
+                  replayedFailureChannel,
+                  requestedFailureAlert: jobCreate.failureAlert,
+                })
+              : undefined;
           },
           onPlanRejected: () => {
             beforeMutation = !streamExecApproval;
@@ -445,6 +469,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     }
     if (err instanceof AutomationEditError) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, err.message));
+      return;
+    }
+    if (err instanceof CronJobConfigRevisionConflictError) {
+      respondCronJobConfigRevisionConflict(respond, err);
       return;
     }
     if (
