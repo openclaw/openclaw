@@ -560,6 +560,9 @@ it.for([
         senderId: "alice",
       };
       const sourceSessionKey = "image_generate:sample";
+      if (turn !== "web chat") {
+        original.run.requesterOrigin = origin;
+      }
       if (image) {
         original.run.inputProvenance = {
           kind: "inter_session",

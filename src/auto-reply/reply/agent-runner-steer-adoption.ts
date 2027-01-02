@@ -280,13 +280,16 @@ export async function runActiveReplySteer(
       return await fallback("injection_unavailable");
     }
     assertReadCurrent();
-    const separateDiscordRequester =
+    if (
       isInboundUserMessage &&
       inputChannel === "discord" &&
       params.sessionCtx.ChatType === "channel" &&
       resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
-      hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation);
+      hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation)
+    ) {
+      return await fallback("independent-request", injectionTarget.runId);
+    }
     delivery = prepareSteeringDelivery({
       agentId: followupRun.run.agentId,
       sessionKey,
@@ -310,7 +313,6 @@ export async function runActiveReplySteer(
         })
       : undefined;
     const collaborativeCaller =
-      !separateDiscordRequester &&
       inboundCaller &&
       readReplyInputChannel(inboundCaller) &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
@@ -347,9 +349,6 @@ export async function runActiveReplySteer(
           : undefined,
     });
     if (steeringAuthority.kind === "deferred") {
-      if (separateDiscordRequester && steeringAuthority.reason === "requester-mismatch") {
-        return await fallback("independent-request", injectionTarget.runId);
-      }
       if (
         steeringAuthority.reason === "requester-mismatch" &&
         isInboundUserMessage &&
@@ -374,9 +373,6 @@ export async function runActiveReplySteer(
       );
     }
     releaseToolAuthority = steeringAuthority.toolAuthority.release;
-    if (separateDiscordRequester && steeringAuthority.continuationKind !== "completion-requester") {
-      return await fallback("independent-request", injectionTarget.runId);
-    }
     assertReadCurrent();
     if (
       !isCurrentOwner() ||
