@@ -22,19 +22,22 @@ const diagnose = (indexIdentity: Record<string, unknown>) =>
   resolveMemoryIndexIdentityDiagnostic(withIdentity(indexIdentity));
 
 describe("memory search staleness", () => {
-  it("reports pending index work without discarding published results", () => {
-    const status: MemoryProviderStatus = {
-      backend: "builtin",
-      provider: "none",
-      dirty: true,
-    };
-    expect(staleness(status, "support")).toMatchObject({
-      stale: true,
-      warning: expect.stringContaining("pending updates"),
-      action:
-        "Retry after background indexing, or run: openclaw memory status --index --agent support. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
-    });
-  });
+  it.each([{ dirty: true }, { dirty: false, custom: { indexRebuilding: true } }])(
+    "reports pending index work without discarding published results: %j",
+    (pending) => {
+      const status: MemoryProviderStatus = {
+        backend: "builtin",
+        provider: "none",
+        ...pending,
+      };
+      expect(staleness(status, "support")).toMatchObject({
+        stale: true,
+        warning: expect.stringContaining("pending updates"),
+        action:
+          "Retry after background indexing, or run: openclaw memory status --index --agent support. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+      });
+    },
+  );
 
   it("shows the restart trigger only when the index scope alone changed", () => {
     const scope = mismatch("index scope changed", "scope", "configuration");
