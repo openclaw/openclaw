@@ -214,6 +214,7 @@ export default definePluginEntry({
               agentSessionKey: ctx.sessionKey,
               sandboxed: ctx.sandboxed,
               conversationRecall: ctx.conversationRecall,
+              assertCompleteResult: ctx.assertCompleteResult,
               memoryContext: {
                 authority: ctx.sessionKey
                   ? {

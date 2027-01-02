@@ -55,6 +55,36 @@ const compilerModule = "scripts/lib/vitest-worker-run.mts";
 const compilerEntry = "scripts/lib/vitest-worker-compiler.mts";
 const artifactsModule = "scripts/lib/vitest-worker-artifacts.mts";
 
+function isolatedWorkerEnv(directory: string) {
+  return {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR,
+    HOME: directory,
+    USERPROFILE: directory,
+    TMPDIR: directory,
+    TMP: directory,
+    TEMP: directory,
+  };
+}
+
+function writeBundledProvider(
+  directory: string,
+  id: string,
+  manifest: string,
+  entry: "index.mjs" | "index.cjs",
+  source: string,
+) {
+  const bundled = path.join(directory, "bundled");
+  const pluginRoot = path.join(bundled, id);
+  writeFixture(pluginRoot, "openclaw.plugin.json", manifest);
+  fs.writeFileSync(path.join(pluginRoot, entry), source);
+  return {
+    OPENCLAW_BUNDLED_PLUGINS_DIR: bundled,
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+  };
+}
+
 function heldWorkerBorrowingProbe(directory: string) {
   const observed = path.join(directory, "generations.jsonl");
   const test = writeFixture(
@@ -233,14 +263,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
             ],
             relocated,
             {
-              PATH: process.env.PATH,
-              SystemRoot: process.env.SystemRoot,
-              WINDIR: process.env.WINDIR,
-              HOME: relocated,
-              USERPROFILE: relocated,
-              TMPDIR: relocated,
-              TMP: relocated,
-              TEMP: relocated,
+              ...isolatedWorkerEnv(relocated),
               OPENCLAW_FS_SAFE_NATIVE_MODE: mode,
             },
           );
@@ -757,26 +780,17 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
       try {
         const manifest = await prepareWorkers(owner);
         const directory = workerArtifacts.fixtureDirectory();
-        const bundled = path.join(directory, "bundled");
-        const pluginRoot = path.join(bundled, "anthropic");
-        writeFixture(
-          pluginRoot,
-          "openclaw.plugin.json",
+        const providerEnv = writeBundledProvider(
+          directory,
+          "anthropic",
           fs.readFileSync(path.join(root, "extensions/anthropic/openclaw.plugin.json"), "utf8"),
-        );
-        writeFixture(
-          pluginRoot,
           "index.mjs",
           `export {default} from ${JSON.stringify(pathToFileURL(path.join(owner.descriptor.directory, "dist/extensions/anthropic/index.js")).href)};`,
         );
         const result = await node(
           [path.join(owner.descriptor.directory, "dist/test-support/anthropic-preparation.js")],
           root,
-          {
-            ...testRunnerFixtureEnv(),
-            OPENCLAW_BUNDLED_PLUGINS_DIR: bundled,
-            OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-          },
+          testRunnerFixtureEnv(providerEnv),
         );
         console.log(JSON.stringify({ preparationMs: manifest.durationMs }));
         console.log(result.stdout);
@@ -804,19 +818,14 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           for (const scope of ["scoped", "prepared"] as const) {
             const directory = workerArtifacts.fixtureDirectory();
             const events = path.join(directory, "provider-events.jsonl");
-            const bundled = path.join(directory, "bundled");
-            const pluginRoot = path.join(bundled, "fixture-hook");
-            writeFixture(
-              pluginRoot,
-              "openclaw.plugin.json",
+            const providerEnv = writeBundledProvider(
+              directory,
+              "fixture-hook",
               JSON.stringify({
                 id: "fixture-hook",
                 providers: ["fixture-provider"],
                 configSchema: { type: "object", additionalProperties: false, properties: {} },
               }),
-            );
-            writeFixture(
-              pluginRoot,
               "index.cjs",
               `
             const fs = require('node:fs');
@@ -965,11 +974,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
                 ).href,
               ],
               root,
-              {
-                ...testRunnerFixtureEnv(),
-                OPENCLAW_BUNDLED_PLUGINS_DIR: bundled,
-                OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-              },
+              testRunnerFixtureEnv(providerEnv),
             );
             console.log(result.stdout);
             expect(result.code, result.stderr + result.stdout).toBe(0);
@@ -1651,14 +1656,7 @@ export default class {
           [path.join(initialDirectory, "dist/entry.js"), "--version"],
           fixture,
           {
-            PATH: process.env.PATH,
-            SystemRoot: process.env.SystemRoot,
-            WINDIR: process.env.WINDIR,
-            HOME: fixture,
-            USERPROFILE: fixture,
-            TMPDIR: fixture,
-            TMP: fixture,
-            TEMP: fixture,
+            ...isolatedWorkerEnv(fixture),
             OPENCLAW_NO_RESPAWN: "1",
           },
         );
@@ -1707,16 +1705,7 @@ export default class {
             path.join(initialDirectory, "dist/plugin-sdk/file-access-runtime.js"),
           ],
           fixture,
-          {
-            PATH: process.env.PATH,
-            SystemRoot: process.env.SystemRoot,
-            WINDIR: process.env.WINDIR,
-            HOME: fixture,
-            USERPROFILE: fixture,
-            TMPDIR: fixture,
-            TMP: fixture,
-            TEMP: fixture,
-          },
+          isolatedWorkerEnv(fixture),
         );
         expect(policy.code, policy.stderr + policy.stdout).toBe(0);
         const directories = new Map<string, Promise<string | undefined>>();

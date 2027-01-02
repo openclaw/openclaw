@@ -22,6 +22,7 @@ import {
   parseAgentSessionKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
@@ -345,6 +346,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   };
 
   private sessionObservation: {
+    confirmedTitleSessionId?: string;
     retryFailedRead: () => void;
     matchesPane: () => boolean;
     observation: SessionRowObservation | null;
@@ -516,6 +518,15 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     return binding?.matchesPane() && binding.observation?.isCurrent() ? binding.observation : null;
   }
 
+  protected confirmedReconnectTitleRow() {
+    const sessionId = this.sessionObservation?.confirmedTitleSessionId;
+    if (!sessionId || this.context.sessions.canonicalListReady) {
+      return undefined;
+    }
+    const row = this.resourceSessionObservation()?.row;
+    return row?.sessionId === sessionId ? row : undefined;
+  }
+
   protected retireSessionObservation() {
     this.modelParentRevision = undefined;
     this.retireParentSessionObservation();
@@ -630,7 +641,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           }
           let eventResult = result;
           let predecessorSessionId = retainedTranscriptSessionId;
-          const incoming = readSessionChangedEvent(event.payload);
+          const parsed = parseSessionChangedEvent(event.payload);
+          const incoming = parsed?.[0];
           if (binding.observation && !binding.observation.isCurrent()) {
             const previousSessionId = binding.observation.sessionId;
             predecessorSessionId = previousSessionId;
@@ -661,6 +673,17 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             eventResult = { applied: false };
           }
           const observation = this.sessionObservation?.observation;
+          if (
+            parsed &&
+            eventResult.admittedRow?.sessionId &&
+            eventResult.admittedRow.sessionId === observation?.sessionId &&
+            !sessions.canonicalListReady &&
+            ["label", "displayName", "derivedTitle", "titlePending"].some((field) =>
+              Object.hasOwn(parsed[2], field),
+            )
+          ) {
+            binding.confirmedTitleSessionId = observation.sessionId;
+          }
           const transcriptSessionId = state.currentSessionId ?? predecessorSessionId;
           if (
             incoming?.sessionId &&

@@ -95,6 +95,11 @@ it.each(server.browser === "webkit" ? [true] : [false, true])(
       record("chat:v3:attachment", { text: "", attachments: [attachment(buffer)] }),
       record("chat:v3:bad", { revision: -1 }),
       record("chat:v3:empty", { revision: 2, text: "" }),
+      record("chat:v3:model-only", {
+        text: "",
+        modelSelection: { agentId: "main", model: "openai/gpt-5", thinkingLevel: "high" },
+      }),
+      record("chat:v3:permission-only", { text: "", permissionMode: "guarded" }),
       record("chat:v3:expired", { updatedAt: Date.now() - expiry }),
       record("questions:v1:hidden"),
       record("chat:v3:foreign", { ownerKey: "another owner", gatewayOwner: "another gateway" }),
@@ -108,8 +113,22 @@ it.each(server.browser === "webkit" ? [true] : [false, true])(
       presence: new Map([
         ["attachment", { revision: 1, active: true }],
         ["empty", { revision: 2, active: false }],
+        ["model-only", { revision: 1, active: false }],
+        ["permission-only", { revision: 1, active: false }],
         ["expired", { revision: Number.MAX_SAFE_INTEGER, active: false }],
       ]),
+    });
+    expect(
+      await readDurableComposerDraft({ ...owner, scopeKey: "chat:v3:model-only" }),
+    ).toMatchObject({
+      status: "found",
+      draft: { modelSelection: { model: "openai/gpt-5" }, text: "" },
+    });
+    expect(
+      await readDurableComposerDraft({ ...owner, scopeKey: "chat:v3:permission-only" }),
+    ).toMatchObject({
+      status: "found",
+      draft: { permissionMode: "guarded", text: "" },
     });
     expect(await stored("chat:v3:bad")).toMatchObject({ revision: -1, text: "draft" });
     const restored = await readDurableComposerDraft({ ...owner, scopeKey: "chat:v3:attachment" });
