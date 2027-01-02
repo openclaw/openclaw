@@ -337,18 +337,31 @@ export class EmbeddedBlockChunker {
       tables.sort((left, right) => left.start - right.start);
     }
     const wholeFence = fenceSpans[0]?.start === 0 && fenceSpans[0].end === source.length;
-    const paragraphOnly = chunking.flushOnParagraph && !force && source.length < maxChars;
-    const inlineCode =
-      !paragraphOnly && !wholeFence && /`[^`]+`/u.test(source)
-        ? findMarkdownCodeRegions(source).filter(
-            (span) => !span.block && span.end - span.start <= maxChars,
-          )
-        : [];
-    const unsafe =
-      tables.length || inlineCode.length
-        ? mergeBreakSpans([...fenceSpans, ...tables, ...inlineCode])
-        : fenceSpans;
-    const spans = { fences: fenceSpans, tables, unsafe, inlineCode };
+    const baseUnsafe = tables.length ? mergeBreakSpans([...fenceSpans, ...tables]) : fenceSpans;
+    const mayHaveInlineCode = !wholeFence && /`[^`]+`/u.test(source);
+    let resolvedInlineCode: BreakSpan[] | undefined;
+    const getInlineCode = (): readonly BreakSpan[] => {
+      if (!mayHaveInlineCode) {
+        return [];
+      }
+      resolvedInlineCode ??= findMarkdownCodeRegions(source).filter(
+        (span) => !span.block && span.end - span.start <= maxChars,
+      );
+      return resolvedInlineCode;
+    };
+    const isSafeBreak = (index: number): boolean => {
+      if (!isSafeFenceBreak(baseUnsafe, index)) {
+        return false;
+      }
+      if (!mayHaveInlineCode) {
+        return true;
+      }
+      if (resolvedInlineCode === undefined && !couldBeInsideInlineCode(source, index, maxChars)) {
+        return true;
+      }
+      return isSafeFenceBreak(getInlineCode(), index);
+    };
+    const spans = { fences: fenceSpans, tables, unsafe: baseUnsafe };
     const originalIndex = (index: number) =>
       removedFenceInfo.reduce(
         (offset, removed) => offset + (removed.at <= index ? removed.length : 0),
@@ -387,7 +400,7 @@ export class EmbeddedBlockChunker {
       }
 
       if (chunking.flushOnParagraph && !force) {
-        const paragraphBreak = findNextParagraphBreak(source, unsafe, start, minChars);
+        const paragraphBreak = findNextParagraphBreak(source, baseUnsafe, start, minChars);
         const paragraphLimit = Math.max(1, maxChars - reopenPrefix.length);
         if (paragraphBreak !== null && paragraphBreak - start <= paragraphLimit) {
           const chunk = `${reopenPrefix}${source.slice(start, paragraphBreak)}`;
@@ -417,11 +430,24 @@ export class EmbeddedBlockChunker {
       const minBreak = Math.max(force ? 1 : minChars, boundaryLength + 1);
       const breakResult =
         force && remainingLength <= maxChars && !openFence
-          ? this.#pickPreferredBreakIndex(view, unsafe, chunking, false, minBreak, start, openFence)
+          ? this.#pickPreferredBreakIndex(
+              view,
+              isSafeBreak,
+              chunking,
+              false,
+              minBreak,
+              start,
+              openFence,
+            )
           : this.#pickBreakIndex(
               { ...params, force },
               view,
+              source,
               spans,
+              isSafeBreak,
+              mayHaveInlineCode,
+              () => resolvedInlineCode !== undefined,
+              getInlineCode,
               chunking,
               minBreak,
               start,
@@ -537,7 +563,7 @@ export class EmbeddedBlockChunker {
 
   #pickPreferredBreakIndex(
     buffer: string,
-    unsafeSpans: readonly BreakSpan[],
+    isSafeBreak: (index: number) => boolean,
     chunking: BlockReplyChunking,
     reverse: boolean,
     minCharsOverride?: number,
@@ -556,9 +582,9 @@ export class EmbeddedBlockChunker {
       let index = reverse ? buffer.lastIndexOf(separator) : buffer.indexOf(separator);
       while (reverse ? index >= minChars : index !== -1) {
         for (let candidate = index; candidate < index + separator.length; candidate++) {
-          if (candidate >= minChars && isSafeFenceBreak(unsafeSpans, offset + candidate)) {
+          if (candidate >= minChars && isSafeBreak(offset + candidate)) {
             while (candidate > minChars && buffer[candidate - 1] === "\n") {
-              if (!isSafeFenceBreak(unsafeSpans, offset + candidate - 1)) {
+              if (!isSafeBreak(offset + candidate - 1)) {
                 break;
               }
               candidate -= 1;
@@ -581,10 +607,7 @@ export class EmbeddedBlockChunker {
           continue;
         }
         const candidate = at + 1;
-        if (
-          offset + candidate !== openFence?.end &&
-          isSafeFenceBreak(unsafeSpans, offset + candidate)
-        ) {
+        if (offset + candidate !== openFence?.end && isSafeBreak(offset + candidate)) {
           sentenceIdx = candidate;
         }
       }
@@ -599,7 +622,12 @@ export class EmbeddedBlockChunker {
   #pickBreakIndex(
     { force, mutablePreview }: BlockChunkDrain,
     buffer: string,
-    spans: BreakSpans & { inlineCode: BreakSpan[] },
+    source: string,
+    spans: BreakSpans,
+    isSafeBreak: (index: number) => boolean,
+    mayHaveInlineCode: boolean,
+    hasResolvedInlineCode: () => boolean,
+    getInlineCode: () => readonly BreakSpan[],
     chunking: BlockReplyChunking,
     minCharsOverride?: number,
     offset = 0,
@@ -615,7 +643,7 @@ export class EmbeddedBlockChunker {
 
     const preferred = this.#pickPreferredBreakIndex(
       window,
-      spans.unsafe,
+      isSafeBreak,
       chunking,
       true,
       minChars,
@@ -636,7 +664,7 @@ export class EmbeddedBlockChunker {
     }
 
     for (let i = window.length - 1; i >= minChars; i--) {
-      if (/\s/.test(window.charAt(i)) && isSafeFenceBreak(spans.unsafe, offset + i)) {
+      if (/\s/.test(window.charAt(i)) && isSafeBreak(offset + i)) {
         return { index: i };
       }
     }
@@ -690,7 +718,12 @@ export class EmbeddedBlockChunker {
       const index =
         wholeEnd ||
         (firstGraphemeClusterLength(graphemeSource) >= forcedBreakIndex ? forcedBreakIndex : 0);
-      const inline = findFenceSpanAt(spans.inlineCode, offset + index);
+      const inline =
+        mayHaveInlineCode &&
+        (hasResolvedInlineCode() ||
+          couldBeInsideInlineCode(source, offset + index, chunking.maxChars))
+          ? findFenceSpanAt(getInlineCode(), offset + index)
+          : undefined;
       if (inline && inline.start > offset) {
         const beforeCode = inline.start - offset;
         return {
@@ -702,6 +735,21 @@ export class EmbeddedBlockChunker {
 
     return { index: -1 };
   }
+}
+
+function couldBeInsideInlineCode(source: string, index: number, maxChars: number): boolean {
+  if (index <= 0 || index >= source.length) {
+    return false;
+  }
+  const prevTick = source.lastIndexOf("`", index - 1);
+  if (prevTick < 0 || index - prevTick >= maxChars) {
+    return false;
+  }
+  const nextTick = source.indexOf("`", index);
+  if (nextTick < 0 || nextTick - prevTick >= maxChars) {
+    return false;
+  }
+  return !/\n[ \t]*\r?\n/.test(source.slice(prevTick, nextTick));
 }
 
 function skipLeadingNewlines(value: string, start = 0): number {

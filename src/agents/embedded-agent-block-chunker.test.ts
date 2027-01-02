@@ -140,19 +140,22 @@ describe("EmbeddedBlockChunker", () => {
     },
   );
 
-  it("waits for a possible cut before parsing inline code during paragraph streaming", () => {
-    const source = "Read `alpha beta` ".padEnd(1200, "x");
-    const chunker = paragraphChunker(800, 1200, { flushOnParagraph: true });
-    const parse = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");
-    try {
-      const { chunks, metadata } = streamChunks(chunker, source, 1);
-      expect(chunks).toEqual([source]);
-      expectSourceCoverage(metadata, source);
-      expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
-    } finally {
-      parse.mockRestore();
-    }
-  });
+  it.each([true, false])(
+    "waits for a possible cut before parsing inline code during streaming (flushOnParagraph=%s)",
+    (flushOnParagraph) => {
+      const source = "Read `alpha beta` ".padEnd(1200, "x");
+      const chunker = paragraphChunker(800, 1200, { flushOnParagraph });
+      const parse = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");
+      try {
+        const { chunks, metadata } = streamChunks(chunker, source, 1);
+        expect(chunks).toEqual([source]);
+        expectSourceCoverage(metadata, source);
+        expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+      } finally {
+        parse.mockRestore();
+      }
+    },
+  );
 
   it("emits a whole leading grapheme that exactly fills the hard cap", () => {
     const cluster = `e${"\u0301".repeat(1199)}`;
