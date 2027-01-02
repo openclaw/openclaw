@@ -393,6 +393,12 @@ it("produces no raw dictionary findings for the default core tools", () => {
   expect(tools.map((tool) => tool.name)).toEqual(
     expect.arrayContaining(["exec", "dashboard", "automations", "sessions_spawn"]),
   );
+  expect(tools.find((tool) => tool.name === "exec")?.parameters).toHaveProperty(
+    "properties.command.description",
+    expect.stringContaining(
+      "file tools that can write to the intended destination. If the destination shell and exec policy allow POSIX heredocs, quote the delimiter (<<'EOF')",
+    ),
+  );
   expect(inspectOpenDictionaryToolSchemas(tools)).toEqual([]);
 });
 
