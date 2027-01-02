@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as cliProfile from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import { recordPluginSdkDeprecatedImport } from "../plugins/sdk-deprecated-imports.js";
@@ -95,6 +96,8 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     });
     mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
+    using selection = vi.spyOn(cliProfile, "getSelectedCliProfile");
+    selection.mockReturnValue("default");
     const env = { OPENCLAW_PROFILE: "default" };
     expect(collectWorkspaceStatusHealthFindings({}, { env })).toEqual([
       expect.objectContaining({
@@ -105,6 +108,15 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ),
       }),
     ]);
+  });
+
+  it("leaves inherited profiles implicit for plugin inspection and retry", () => {
+    const [finding] = collectPluginLoadHealthFindings(
+      [{ level: "error", pluginId: "broken", message: "load failed" }],
+      { OPENCLAW_PROFILE: "work" },
+    );
+    expect(finding?.fixHint).toContain("Run openclaw plugins inspect broken --runtime");
+    expect(finding?.fixHint).toContain("rerun openclaw doctor.");
   });
 
   it("keeps plugin load recovery commands in the selected container", () => {

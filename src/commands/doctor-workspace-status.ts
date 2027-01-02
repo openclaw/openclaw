@@ -1,5 +1,6 @@
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
@@ -125,9 +126,13 @@ function pluginVersionReadinessToHealthFindings(
 function pluginDiagnosticToHealthFinding(
   diagnostic: WorkspacePluginDiagnostic,
   message: string,
-  env?: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv = process.env,
 ): HealthFinding {
-  const inspect = formatRecoveryCommand("openclaw plugins inspect", env);
+  const recoveryEnv = {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+    OPENCLAW_CONTAINER_HINT: env.OPENCLAW_CONTAINER_HINT,
+  };
+  const inspect = formatRecoveryCommand("openclaw plugins inspect", recoveryEnv);
   return {
     checkId: WORKSPACE_STATUS_CHECK_ID,
     severity: diagnostic.level === "warn" ? "warning" : diagnostic.level,
@@ -143,7 +148,7 @@ function pluginDiagnosticToHealthFinding(
     fixHint:
       diagnostic.fixHint ??
       (diagnostic.level === "error"
-        ? `Run ${inspect} ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun ${formatRecoveryCommand("openclaw doctor", env)}.`
+        ? `Run ${inspect} ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun ${formatRecoveryCommand("openclaw doctor", recoveryEnv)}.`
         : `Run ${inspect} --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available.`),
     message,
     ...(diagnostic.pluginId ? { target: diagnostic.pluginId } : {}),
