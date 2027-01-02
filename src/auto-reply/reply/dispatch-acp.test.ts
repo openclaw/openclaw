@@ -2174,8 +2174,13 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(delivered).toEqual(["[Bot] Private."]);
   });
 
-  it("keeps every word of an unclosed ACP speech block when speech is off", async () => {
-    ttsCapabilityMocks.autoMode = "off";
+  it.each<NonNullable<OpenClawConfig["tts"]>>([
+    { auto: "off" },
+    { auto: "inbound" },
+    { auto: "tagged", mode: "all", modelOverrides: { enabled: false } },
+  ])("keeps every word of an unclosed ACP speech block when speech cannot run: %o", async (tts) => {
+    ttsCapabilityMocks.autoMode = tts.auto ?? "off";
+    ttsCapabilityMocks.overrides = tts.modelOverrides?.enabled !== false;
     mockVisibleTextTurn("Intro. [[tts:text]]The answer.");
     const delivered: string[] = [];
     const dispatcher = createReplyDispatcher({
@@ -2185,7 +2190,7 @@ describe("tryDispatchAcpReplyCore", () => {
     });
     await runDispatch({
       bodyForAgent: "reply",
-      cfg: liveConfig({ auto: "off" }),
+      cfg: liveConfig(tts),
       dispatcher,
       ctxOverrides: { Provider: "telegram", Surface: "telegram" },
     });

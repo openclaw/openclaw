@@ -1,10 +1,11 @@
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { TtsConfig } from "../../config/types.tts.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { setSpeechRuntimeAvailabilityGuard } from "../../tts/runtime-availability.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -184,6 +185,18 @@ it.each<{
   },
   {
     name: "an unclosed speech block",
+    blocks: [`Hi there. [[tts:text]]${spoken}`],
+    expected: ["Hi there.", spoken],
+  },
+  {
+    name: "an unclosed speech block with overrides disabled",
+    tts: { auto: "tagged", mode: "all", modelOverrides: { enabled: false } },
+    blocks: [`Hi there. [[tts:text]]${spoken}`],
+    expected: ["Hi there.", spoken],
+  },
+  {
+    name: "an unclosed speech block without inbound audio",
+    tts: { auto: "inbound" },
     blocks: [`Hi there. [[tts:text]]${spoken}`],
     expected: ["Hi there.", spoken],
   },
@@ -586,6 +599,24 @@ it.each<{
   expect(delivered.map(({ text, mediaUrl }) => ({ text, mediaUrl }))).toEqual(
     expected.map(({ text, mediaUrl }) => ({ text, mediaUrl })),
   );
+});
+
+it("sends an operator's voice request as text when the speech runtime is unavailable", async () => {
+  setSpeechRuntimeAvailabilityGuard(() => {
+    throw new Error("unavailable");
+  });
+  onTestFinished(() => setSpeechRuntimeAvailabilityGuard(undefined));
+  const send = (payload: ReplyPayload) =>
+    maybeApplyTtsToPayloadCore(
+      { payload, cfg: { tts: { auto: "off" } }, kind: "final", literalText: true },
+      async () => audioPath,
+    );
+  const request = setReplyPayloadMetadata(
+    { text: "" },
+    { tts: { tagged: true, text: spoken }, ttsExplicit: true },
+  );
+  expect((await send(request)).text).toBe(spoken);
+  expect((await send({ text: mixed })).text).toBe(mixed);
 });
 
 it("leaves text an operator supplied as written when overrides are disabled", async () => {

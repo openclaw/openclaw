@@ -20,7 +20,10 @@ import {
   appendTtsBlockSource,
   createTtsDirectiveTextStreamCleaner,
 } from "../../tts/directive-facts.js";
-import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
+import {
+  isAutomaticSpeechSkipped,
+  resolveTtsSettingsSnapshotAsync,
+} from "../../tts/tts-settings.js";
 import { dropBareResponsePrefix } from "../../tts/tts-visible-text.js";
 import {
   copyReplyPayloadMetadata,
@@ -110,14 +113,17 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
     cleanBlockTtsDirectiveText: createTtsDirectiveTextStreamCleaner({
-      keepUnclosedText: !(await shouldAttemptTtsPayload({
-        cfg: params.cfg,
-        preparedTtsPreferences: params.preparedTtsPreferences,
-        ttsAuto: params.sessionTtsAuto,
-        agentId: params.agentId,
-        channelId: params.ttsChannel,
-        accountId: resolvedAccountId,
-      })),
+      keepUnclosedText: isAutomaticSpeechSkipped(
+        await resolveTtsSettingsSnapshotAsync({
+          cfg: params.cfg,
+          preparedTtsPreferences: params.preparedTtsPreferences,
+          sessionAuto: params.sessionTtsAuto,
+          agentId: params.agentId,
+          channelId: params.ttsChannel,
+          accountId: resolvedAccountId,
+        }),
+        params.inboundAudio,
+      ),
     }),
     deliveredFinalReply: false,
     pendingAnswerDelivery: false,

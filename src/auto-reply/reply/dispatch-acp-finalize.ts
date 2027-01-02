@@ -13,7 +13,7 @@ import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
-import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import { isAutomaticSpeechSkipped, resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
 import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { markReplyPayloadAsTtsSupplement, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { AcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
@@ -45,7 +45,7 @@ export async function finalizeAcpTurnOutput(params: {
   });
   const accumulatedBlockTtsText = params.delivery.getAccumulatedBlockTtsText();
   const hasAccumulatedBlockText = accumulatedBlockTtsText.trim().length > 0;
-  const { autoMode, config: ttsConfig } = resolveTtsSettingsSnapshot({
+  const speechSettings = resolveTtsSettingsSnapshot({
     cfg: params.cfg,
     preparedTtsPreferences: params.preparedTtsPreferences,
     sessionAuto: params.sessionTtsAuto,
@@ -53,10 +53,7 @@ export async function finalizeAcpTurnOutput(params: {
     channelId: params.ttsChannel,
     accountId: params.ttsAccountId,
   });
-  const speechSkipped =
-    autoMode === "off" ||
-    (autoMode === "tagged" && !ttsConfig.modelOverrides.enabled) ||
-    (autoMode === "inbound" && !params.inboundAudio);
+  const speechSkipped = isAutomaticSpeechSkipped(speechSettings, params.inboundAudio);
   const ttsInput = setReplyPayloadMetadata(
     { text: accumulatedBlockTtsText },
     { responsePrefix: params.delivery.getResponsePrefix() },

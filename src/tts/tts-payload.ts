@@ -100,10 +100,14 @@ export async function maybeApplyTtsToPayloadCore(
   },
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
-  const renderWithoutSpeech = () =>
-    params.kind === "tool" || params.literalText
+  const renderWithoutSpeech = () => {
+    if (params.literalText) {
+      return applyExplicitSpeechVisibleFallback(params.payload, params.channel);
+    }
+    return params.kind === "tool"
       ? params.payload
       : renderReplyWithoutSpeech(params.payload, params.channel);
+  };
   if (!isSpeechRuntimeAvailable()) {
     return renderWithoutSpeech();
   }

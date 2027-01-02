@@ -10,7 +10,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
-import { resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
+import {
+  isAutomaticSpeechSkipped,
+  resolveTtsSettingsSnapshotAsync,
+} from "../../tts/tts-settings.js";
 import { dropBareResponsePrefix, markSpeechBesideContent } from "../../tts/tts-visible-text.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
@@ -319,7 +322,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     throwIfDispatchOperationAborted();
   }
   if (!suppressDelivery && !channelTransformSuppressed && deferredTtsTextPending.trim()) {
-    const { autoMode, config: ttsConfig } = await resolveTtsSettingsSnapshotAsync({
+    const speechSettings = await resolveTtsSettingsSnapshotAsync({
       cfg,
       preparedTtsPreferences: state.preparedTtsPreferences,
       sessionAuto: state.sessionTtsAuto,
@@ -327,12 +330,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
-    const speechSkipped =
-      autoMode === "off" ||
-      (autoMode === "tagged" && !ttsConfig.modelOverrides.enabled) ||
-      (autoMode === "inbound" &&
-        !state.inboundAudio &&
-        state.getDispatchReplyOperation()?.acceptedSteeredInboundAudio !== true);
+    const { autoMode, config: ttsConfig } = speechSettings;
+    const speechSkipped = isAutomaticSpeechSkipped(
+      speechSettings,
+      state.inboundAudio || state.getDispatchReplyOperation()?.acceptedSteeredInboundAudio === true,
+    );
     const { responsePrefix, hasNonTextAnswer } = state.progressState;
     const visibleBlockText = dropBareResponsePrefix(
       cleanDeferredFinalText(deferredTtsTextPending, { keepUnclosedText: state.keepUnclosedText }),
