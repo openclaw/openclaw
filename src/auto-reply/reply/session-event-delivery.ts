@@ -314,14 +314,14 @@ export function createSessionEventReplyDelivery(params: {
         const error = result.error ?? "Session event delivery failed";
         state.deliveryError = afterReport ? (state.deliveryError ?? error) : error;
         if (!params.options.scheduledAutomation) {
-          const error = new Error(state.deliveryError);
+          const failure = new Error(state.deliveryError);
           if (metadata?.precedingInputAnswer) {
-            state.precedingDeliveryFailure ??= error;
-            const finalization = Promise.reject(error);
+            state.precedingDeliveryFailure ??= failure;
+            const finalization = Promise.reject(failure);
             void finalization.catch(() => {});
             return { visibleReplySent: false, finalization };
           }
-          throw error;
+          throw failure;
         }
       }
       return undefined;
