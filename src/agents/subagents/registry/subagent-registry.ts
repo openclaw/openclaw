@@ -15,7 +15,10 @@ import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-matc
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
-import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_GATEWAY_STOPPED_ERROR,
+} from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { emitSubagentProgressEndedHook } from "./subagent-registry-completion.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
@@ -591,7 +594,7 @@ export async function terminateLiveSubagentsForShutdown(
       await completeSubagentRunAttempt(subagentLifecycleController, {
         runId: entry.runId,
         reason: SUBAGENT_ENDED_REASON_ERROR,
-        outcome: { status: "error", error: "Gateway stopped" },
+        outcome: { status: "error", error: SUBAGENT_GATEWAY_STOPPED_ERROR },
         triggerCleanup: false,
         suppressSessionEffects: true,
       });
@@ -599,8 +602,11 @@ export async function terminateLiveSubagentsForShutdown(
   );
 }
 
-export function findRestartRetainedSubagentRun(childSessionKey: string) {
-  const entry = latestSubagentRun(getSubagentRunsForChildSession(childSessionKey));
+export function findRestartRetainedSubagentRun(childSessionKey: string, interruptedRunId?: string) {
+  const entry = latestSubagentRun(
+    getSubagentRunsForChildSession(childSessionKey),
+    (run) => !interruptedRunId || isSameSubagentRunOwner(subagentRuns.get(interruptedRunId), run),
+  );
   if (!entry) {
     return undefined;
   }
@@ -625,11 +631,9 @@ export async function adoptRestartRetainedSubagentRun(params: {
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
-  const retained = findRestartRetainedSubagentRun(params.childSessionKey);
+  const retained = findRestartRetainedSubagentRun(params.childSessionKey, params.interruptedRunId);
   if (
     !retained ||
-    (params.interruptedRunId !== undefined &&
-      !isSameSubagentRunOwner(subagentRuns.get(params.interruptedRunId), retained)) ||
     (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
   ) {
     return false;
@@ -637,6 +641,7 @@ export async function adoptRestartRetainedSubagentRun(params: {
   return subagentRunManager.replaceSubagentRunAfterSteer({
     previousRunId: retained.runId,
     nextRunId: params.runId,
+    toolsAllow: retained.toolsAllow,
     expected: retained,
     allowEndedSource: isYieldedSubagentRun(retained),
     refreshCompletionAuthority: true,
@@ -647,8 +652,11 @@ export async function adoptRestartRetainedSubagentRun(params: {
   });
 }
 
-export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {
-  const entry = findRestartRetainedSubagentRun(childSessionKey);
+export async function settleRestartRetainedSubagentRun(
+  childSessionKey: string,
+  interruptedRunId?: string,
+): Promise<void> {
+  const entry = findRestartRetainedSubagentRun(childSessionKey, interruptedRunId);
   if (!entry) {
     return;
   }

@@ -209,6 +209,7 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const createDiscordRestClientForTest = createDiscordRestClientSpy;
 export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
 export const logVerboseForTest = runtimeEnvMocks.logVerbose;

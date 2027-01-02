@@ -17,6 +17,7 @@ import type { ChatHistoryPageParams } from "../config/sessions/session-history-t
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
+import { prepareModelPromptProjection } from "../sessions/user-turn-transcript.message.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -455,6 +456,22 @@ it("builds the CLI history index once per change to its own transcript, even for
       });
       expect(await readIds()).toEqual(["updated", "steer"]);
       expect(builds).toHaveBeenCalledTimes(12);
+
+      await fs.writeFile(fixture.filePath, native("latest", "Latest reply", 1));
+      const visit = claudeSource.visitClaudeCliSessionMessages;
+      using scans = vi.spyOn(claudeSource, "visitClaudeCliSessionMessages");
+      scans.mockImplementationOnce(async (...args) => {
+        const turn = local("steer", null, "New input", 1000, "user");
+        await fixture.setEvents([
+          { ...turn, message: prepareModelPromptProjection(turn.message, "[context] New input") },
+        ]);
+        return visit(...args);
+      });
+      expect(await Promise.all([readIds(), readIds()])).toEqual([
+        ["latest", "steer"],
+        ["latest", "steer"],
+      ]);
+      expect(scans).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -614,19 +631,23 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
   });
 });
 
-it("serves a captured history prefix while both transcripts append and observes the next revision", async () => {
+it("captures the local prefix after prompt recording and observes later appends on the next read", async () => {
   await withPagingHistory("cli-prefix", async (fixture) => {
     const { scope, entry, readers: base, filePath } = fixture;
-    await fixture.setEvents(
-      Array.from({ length: 70 }, (_, index) =>
-        local(`local-${index + 1}`, index ? `local-${index}` : null, "Local", index + 1),
-      ),
+    const history = Array.from({ length: 69 }, (_, index) =>
+      local(`local-${index + 1}`, index ? `local-${index}` : null, "Local", index + 1),
     );
+    const turn = local("local-70", "local-69", "Question", 70, "user");
+    await fixture.setEvents([...history, turn]);
     await fs.writeFile(filePath, native("external-prefix"));
     const resolveSource = claudeSource.resolveClaudeCliHistorySource;
     using capture = vi.spyOn(claudeSource, "resolveClaudeCliHistorySource");
     capture.mockImplementationOnce(async (params) => {
       const source = await resolveSource(params);
+      await fixture.setEvents([
+        ...history,
+        { ...turn, message: prepareModelPromptProjection(turn.message, "[context] Question") },
+      ]);
       await fs.appendFile(filePath, `\n${native("external-appended", undefined, 1000)}`);
       return source;
     });

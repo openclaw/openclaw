@@ -78,6 +78,7 @@ import {
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
+  isDirectAgentUserRequest,
   releasePreparedAgentRunUserTurn,
 } from "./agent-run-user-turn.js";
 
@@ -460,7 +461,12 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        if (prepared.activeRunAbort.entry) {
+          prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
+        }
+        const directUserRequest = isDirectAgentUserRequest(params);
         const runContext = {
+          ...(directUserRequest ? { currentInboundEventKind: "user_request" as const } : {}),
           messageChannel: params.delivery.originMessageChannel,
           accountId: params.delivery.resolvedAccountId,
           groupId: params.groupId,
@@ -527,6 +533,9 @@ async function executeAgentRun(
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
@@ -618,6 +627,8 @@ async function executeAgentRun(
                       // Restart recovery resumes this run under the same ceiling.
                       prepared.activeRunAbort.entry.adapter.permissionCeiling =
                         admittedRunContext.executionGrant?.permissionCeiling;
+                      prepared.activeRunAbort.entry.adapter.senderPermissionMode =
+                        params.client?.internal?.agentToolCaller?.senderPermissionMode;
                     }
                   }
                 },
@@ -628,6 +639,10 @@ async function executeAgentRun(
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
+                getQueueDeadlineAtMs: () => {
+                  const timing = prepared.activeRunAbort.entry?.adapter.timing;
+                  return timing?.startedAtMs === undefined ? timing?.queueDeadlineAtMs : undefined;
+                },
                 onExecutionStarted: () => {
                   if (!prepared.activeRunAbort.markExecutionStarted()) {
                     return;

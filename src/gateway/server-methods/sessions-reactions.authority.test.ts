@@ -6,6 +6,7 @@ import {
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.native.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   bindSessionRowProjection,
@@ -32,6 +33,21 @@ afterEach(() => {
   resetSystemEventsForTest();
   vi.restoreAllMocks();
 });
+
+it("makes worker timeouts retryable only for reaction reads", () =>
+  withReactionState(async () => {
+    await seedSession();
+    const cause = new WorkerTaskError("worker task timed out", "timeout");
+    const unavailable = { code: "UNAVAILABLE", retryable: true };
+    vi.spyOn(transcriptReaders, "readSessionReactionsAsync").mockRejectedValueOnce(cause);
+    expect.soft((await listReactions())[2]).toMatchObject(unavailable);
+    vi.spyOn(sharingPreparation, "prepareSessionMutationFacts").mockRejectedValueOnce(
+      new sharingPreparation.SessionMutationFactsUnavailableError({ cause }),
+    );
+    expect.soft((await listReactions())[2]).toMatchObject(unavailable);
+    vi.spyOn(transcriptReaders, "readSessionMessageByIdAsync").mockRejectedValueOnce(cause);
+    expect((await setReaction("message"))[2]?.code).toBe("INVALID_REQUEST");
+  }));
 
 it("lists and commits member reactions without caller-thread SQL", () =>
   withReactionState(async () => {

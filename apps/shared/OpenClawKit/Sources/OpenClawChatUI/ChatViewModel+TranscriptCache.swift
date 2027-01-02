@@ -95,6 +95,7 @@ extension OpenClawChatViewModel {
         }
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
+        if reconciled.messages.isEmpty { self.clearCachedFullMessages() }
         #if os(iOS)
         self.retireRecordedStoppedTools()
         #endif

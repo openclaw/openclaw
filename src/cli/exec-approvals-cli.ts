@@ -29,7 +29,7 @@ import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import {
   collectExecPolicyScopeSnapshots,
@@ -61,6 +61,7 @@ import {
 } from "./exec-approvals-cli.shared.js";
 import { loadSnapshotLocal, saveSnapshotLocal } from "./exec-approvals-local.js";
 import { registerNativeExecApprovalsCli } from "./exec-approvals-native-cli.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli } from "./gateway-rpc.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { nodesCallOpts, resolveCliNode } from "./nodes-cli/rpc.js";
@@ -112,7 +113,12 @@ const APPROVAL_TERMINAL_UNSAFE_CHAR =
   /^[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]$/u;
 
 async function readApprovalsFile(filePath: string): Promise<string> {
-  const handle = await fs.open(filePath, "r");
+  const handle = await fs.open(filePath, "r").catch((err: unknown) => {
+    if (hasErrnoCode(err, "ENOENT")) {
+      throw new Error(`Exec approvals file not found: ${filePath}`);
+    }
+    throw err;
+  });
   try {
     const bytes = await readFileDescriptorBounded(handle.fd, EXEC_APPROVALS_STDIN_MAX_BYTES);
     return decodeUtf8Input(bytes, "Exec approvals file");
@@ -925,6 +931,11 @@ export function registerExecApprovalsCli(program: Command) {
           opts,
           limit !== undefined ? { limit } : {},
         )) as ExecApprovalGrantsListResult; // SAFETY: matches ExecApprovalGrantsListResultSchema.
+        if (!Array.isArray(result?.grants)) {
+          throwExpectedCliError(
+            "Gateway exec.approval.grants.list reply did not include a grants array. Try again, or contact the Gateway admin if the problem persists.",
+          );
+        }
         if (opts.json) {
           defaultRuntime.writeJson(result, 0);
           return;
@@ -971,6 +982,15 @@ export function registerExecApprovalsCli(program: Command) {
         const result = (await callGatewayFromCli("exec.approval.grants.revoke", opts, {
           grantId,
         })) as ExecApprovalGrantsRevokeResult; // SAFETY: closed enum from the revoke result schema.
+        if (
+          result?.outcome !== "revoked" &&
+          result?.outcome !== "already-revoked" &&
+          result?.outcome !== "not-found"
+        ) {
+          throwExpectedCliError(
+            "Gateway exec.approval.grants.revoke reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.",
+          );
+        }
         if (opts.json) {
           defaultRuntime.writeJson(result, 0);
           return;

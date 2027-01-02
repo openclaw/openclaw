@@ -21,6 +21,7 @@ export type DispatchCronDeliveryParams = {
   deps: CliDeps;
   job: CronJob;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  onResultReady?: () => void;
   agentId: string;
   workspaceDir: string;
   agentSessionKey: string;

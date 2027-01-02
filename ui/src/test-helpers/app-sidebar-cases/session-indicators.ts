@@ -290,7 +290,7 @@ describe("AppSidebar session indicators", () => {
       );
       expect(home?.querySelector(".sidebar-agent-roster__avatar")).not.toBeNull();
       expect(home?.querySelectorAll(".session-run-spinner")).toHaveLength(0);
-      expect(home?.querySelectorAll('[aria-label="Unread"]')).toHaveLength(0);
+      expect(home?.querySelectorAll('[aria-label="Unread"]')).toHaveLength(1);
       const activityLabel = "Active run";
       expect(homeRing?.getAttribute("aria-label")).toBe(activityLabel);
       expect(homeRing?.classList.contains("session-glyph__ring--queued")).toBe(false);
@@ -499,6 +499,7 @@ describe("AppSidebar session indicators", () => {
       } else if (row.key === keys.sideChat) {
         row.forkSource = { sessionKey: "agent:main:main", sessionId: "source-session" };
         row.createdSurface = "side-chat";
+        row.parentSessionKey = keys.plain;
       } else if (row.key === keys.unread) {
         row.unread = true;
       } else if (row.key === keys.runningUnread) {
@@ -551,21 +552,11 @@ describe("AppSidebar session indicators", () => {
     expect(forkIndicator?.getAttribute("aria-label")).toBe("Forked session");
     expect(forkIndicator?.hasAttribute("title")).toBe(false);
 
-    const sideChat = sidebar.querySelector(`[data-session-key="${keys.sideChat}"]`);
-    const sideChatIndicator = sideChat?.querySelector(
-      ".sidebar-recent-session__name .sidebar-session-fork-indicator",
-    );
-    expect(sideChatIndicator?.getAttribute("aria-label")).toBe("Side chat");
-    expect(sideChatIndicator?.innerHTML).not.toBe(forkIndicator?.innerHTML);
-    const sideChatState = sideChat?.querySelector("a")?.getAttribute("aria-describedby");
-    expect(sidebar.querySelector(`[id="${sideChatState}"]`)?.textContent).toBe("Side chat");
+    expect(sidebar.querySelector(`[data-session-key="${keys.sideChat}"]`)).toBeNull();
     onTestFinished(() => i18n.setLocale("en"));
     await i18n.setLocale("de");
     await waitForFast(() => {
       expect(forkIndicator?.getAttribute("aria-label")).toBe(i18n.t("sessionsView.forkedSession"));
-      expect(sideChatIndicator?.getAttribute("aria-label")).toBe(
-        i18n.t("chat.sidePanel.companion"),
-      );
     });
     expect(forkIndicator?.getAttribute("aria-label")).not.toBe("Forked session");
     await i18n.setLocale("en");

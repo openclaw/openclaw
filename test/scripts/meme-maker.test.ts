@@ -48,6 +48,49 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
 }
 
 describe("meme-maker local rendering", () => {
+  it.skipIf(process.platform !== "linux")(
+    "retries a partial template write without caching the incomplete file",
+    async () => {
+      const root = createTempDir("openclaw-meme-cache-write-");
+      const cache = path.join(root, "cache");
+      const imageDir = path.join(cache, "openclaw/meme-maker");
+      const hook = path.join(root, "template.mjs");
+      fs.writeFileSync(hook, "globalThis.fetch = async () => new Response(new Uint8Array(8192));");
+      const out = path.join(root, "meme.svg");
+      const args = [
+        "--import",
+        hook,
+        scriptPath,
+        "render",
+        template.id,
+        "--text",
+        "Retry",
+        "--out",
+        out,
+      ];
+      const options = { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 5_000 };
+
+      await expect(
+        execFileAsync(
+          "bash",
+          ["-c", 'trap "" XFSZ; ulimit -f 1; exec "$@"', "meme-maker", testNodeExecPath, ...args],
+          options,
+        ),
+      ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("EFBIG") });
+      expect(fs.existsSync(out)).toBe(false);
+      expect(fs.readdirSync(imageDir)).toEqual([]);
+
+      await execFileAsync(testNodeExecPath, args, options);
+      const name = `${template.id}-${template.imgflipId}.jpg`;
+      const image = Buffer.alloc(8192);
+      expect(fs.readdirSync(imageDir)).toEqual([name]);
+      expect(fs.readFileSync(path.join(imageDir, name))).toEqual(image);
+      expect(fs.readFileSync(out, "utf8")).toContain(
+        `data:image/jpeg;base64,${image.toString("base64")}`,
+      );
+    },
+  );
+
   it("keeps a long caption complete without overflowing its text box height", async () => {
     const text =
       "First we carefully inspect every important user request before silently dropping the rest of their caption including this critical final punchline";

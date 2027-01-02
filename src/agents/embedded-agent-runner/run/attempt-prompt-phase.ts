@@ -1,6 +1,7 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { savesMemoryNotes } from "../../../auto-reply/reply/memory-flush-plan.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -20,6 +21,7 @@ import {
   noteServedRoute,
   promptCacheKeepWarmCandidateKey,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import { scheduleOwedNotes } from "../../session-maintenance/owed-notes.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import {
@@ -136,7 +138,7 @@ export async function runEmbeddedAttemptPromptPhase(
   let requestBoundaryCompacted = false;
   let engineCompactionRequested = false;
   const useRequestBoundary =
-    compactionEnabled &&
+    (compactionEnabled || attempt.rejectedPrompt !== undefined) &&
     attempt.operation !== "settled-tool-finalization" &&
     attempt.trigger !== "memory";
 
@@ -398,6 +400,8 @@ export async function runEmbeddedAttemptPromptPhase(
           authStorage: attempt.authStorage,
         }),
         extraParams: effectiveExtraParams,
+        resolveCachePreference: (target) =>
+          attempt.runtimePlan?.transport?.resolveCachePreference?.(target),
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,
@@ -613,8 +617,16 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.windowedHistory === true ||
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
+                savesNotesAfterTurn: !attempt.sessionForkRequest && !attempt.oneShotCliRun,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 turnSignal: attempt.abortSignal,
+                savesNotes: () =>
+                  savesMemoryNotes({
+                    cfg: attempt.config,
+                    contextWindowTokens: promptContext.contextTokenBudget,
+                    sessionKey: attempt.sessionKey,
+                    writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                  }),
                 createLateSummaryWriter: () =>
                   createUtilityCheckpointWriter({
                     config: attempt.config,
@@ -673,7 +685,20 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
+                },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
+                rejectedPrompt: attempt.rejectedPrompt,
                 ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {
@@ -807,6 +832,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
   } finally {
     stopAcceptingSteerMessages();
+    if (useRequestBoundary && !attempt.sessionForkRequest) {
+      void scheduleOwedNotes({ agentId: sessionAgentId, agentDir: input.agentDir }, attempt);
+    }
   }
 
   if (requestBoundaryCompacted) {

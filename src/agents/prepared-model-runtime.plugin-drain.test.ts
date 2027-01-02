@@ -243,6 +243,9 @@ it("drains prepared hooks while overlapping turns await their own reload", async
   try {
     await nextTurn();
     expect(instance.retainedWorkCount).toBe(0);
+    expect(controls.every((control) => !control.stopAtStep(false))).toBe(true);
+    expect(controls[0]!.request("tool")).toBe(true);
+    expect(controls[0]!.stopAtStep(false)).toBe(true);
     expect(controls.every((control) => control.stopAtStep())).toBe(true);
   } finally {
     retry();
@@ -268,6 +271,11 @@ it("keeps an admitted tool callable until its turn reaches the handover step", a
         });
       await nextTurn();
       expect(retryReady).toBe(false);
+      const releaseRetry = instance.reserveReplacement();
+      await nextTurn();
+      expect(control.stopAtStep(false)).toBe(false);
+      expect(control.stopAtStep(true)).toBe(true);
+      releaseRetry();
       const cancel = instance.reserveReplacement();
       try {
         await nextTurn();

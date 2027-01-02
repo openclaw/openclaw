@@ -5,6 +5,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -145,7 +146,13 @@ it.each([
     client: {
       authenticatedUserProfile: gatewayProfile(profileId),
       connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
-      internal: kind === "synthetic" ? { syntheticClient: true } : { authenticatedOperator: true },
+      internal:
+        kind === "synthetic"
+          ? { syntheticClient: true }
+          : {
+              authenticatedOperator: true,
+              ...(kind === "own" ? { pluginSubagentToolsAllow: [] } : {}),
+            },
     },
     admittedOperatorAuthority: authority,
     inputProvenance:
@@ -176,6 +183,7 @@ it.each([
       deliver: false,
       lane: "custom",
       model: "test-override",
+      toolsAllow: [],
     });
   } else if (kind === "reset follow-up") {
     expect(options.recoverySource).toHaveProperty(
@@ -386,3 +394,69 @@ it.each([
     deliver ? undefined : source,
   );
 });
+
+it.each([
+  ["id:bob-profile", ["exec"]],
+  ["name:Bob", ["exec"]],
+  ["name:Alice", undefined],
+])("applies the %s tool rule to the signed-in sender", async (selector, denied) => {
+  loadEntry(sessionEntry);
+  const { requesterOrigin } = await prepareTurn(sessionEntry, {
+    client: {
+      connect: { client: { displayName: "Alice" } },
+      authenticatedUserProfile: { profileId: "bob-profile", displayName: "Bob" },
+    } as TurnParams["client"],
+  });
+  expect(
+    resolveSenderToolPolicy({
+      config: { tools: { toolsBySender: { [selector]: { deny: ["exec"] } } } },
+      ...requesterOrigin,
+    })?.deny,
+  ).toEqual(denied);
+});
+
+it.each(["owner", "wrong profile", "no longer owner"])(
+  "binds queued owner sends to the original authority: %s",
+  async (kind) => {
+    const profileId = "relay-user";
+    const scopes = [kind === "no longer owner" ? "operator.write" : "operator.admin"];
+    const authority = createTestOperatorAuthority({
+      profileId,
+      scopes,
+      recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", { scopes }),
+    });
+    const route = {
+      agentId: "helper",
+      sessionKey: "agent:helper:main",
+      runtimePolicySessionKey: "agent:helper:policy",
+    };
+    await prepareTurn(sessionEntry, {
+      client: {
+        authenticatedUserProfile: gatewayProfile(profileId),
+        connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+        internal: {
+          syntheticClient: true,
+          operatorRunAuthority: authority,
+          pluginSubagentToolsAllow: ["read"],
+          agentToolCaller: {
+            ...route,
+            workerMessageOwner: kind === "wrong profile" ? "other" : profileId,
+            senderPermissionMode: "read-only",
+          },
+        },
+      },
+      admittedOperatorAuthority: authority,
+      inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+    });
+    const source = mocks.stageSessionPendingInput.mock.calls[0]![1].recoverySource;
+    expect(source).toMatchObject({
+      kind: kind === "owner" ? "gateway" : "unavailable",
+      ownerRelay: route,
+      permissionCeiling: "read-only",
+    });
+    if (kind === "owner") {
+      expect(source).toHaveProperty("agentRequest.idempotencyKey", "admitted-session-run");
+      expect(source).toHaveProperty("agentRequest.toolsAllow", ["read"]);
+    }
+  },
+);

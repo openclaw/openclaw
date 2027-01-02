@@ -60,19 +60,14 @@ export function prepareRpcDispatch(
   }
   const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
   if (traceContext?.spanId && !dispatchSpans.has(traceContext)) {
-    dispatchSpans.start(
-      traceContext,
-      runtime.spanWithDuration(
-        "openclaw.gateway.rpc.dispatch",
-        { "openclaw.gateway.rpc.method": evt.method },
-        undefined,
-        {
-          startTimeMs: evt.ts,
-          parentContext,
-        },
-      ),
-      evt.ts,
+    const span = runtime.spanWithDuration(
+      "openclaw.gateway.rpc.dispatch",
+      { "openclaw.gateway.rpc.method": evt.method },
+      undefined,
+      { startTimeMs: evt.ts, parentContext },
     );
+    dispatchSpans.start(traceContext, span, evt.ts);
+    runtime.captureTurn(metadata, span, "dispatch");
   }
 }
 
@@ -94,13 +89,17 @@ export function recordDatabaseRequest(
   const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
   const system = engine === "postgres" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
-  const store = postgres?.statements[0]?.store;
-  if (
-    engine === "postgres" &&
-    store &&
-    postgres?.statements.every((item) => item.store === store)
-  ) {
-    attrs["openclaw.postgresql.store"] = store;
+  if (engine === "postgres" && postgres?.statements.length) {
+    const { store, backendPid } = postgres.statements[0]!;
+    if (store && postgres.statements.every((item) => item.store === store)) {
+      attrs["openclaw.postgresql.store"] = store;
+    }
+    if (
+      backendPid !== undefined &&
+      postgres.statements.every((item) => item.backendPid === backendPid)
+    ) {
+      attrs["openclaw.postgresql.backend_pid"] = backendPid;
+    }
   }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
@@ -128,6 +127,9 @@ export function recordDatabaseRequest(
         {
           "db.system.name": "postgresql",
           "openclaw.postgresql.store": statement.store,
+          ...(statement.backendPid !== undefined
+            ? { "openclaw.postgresql.backend_pid": statement.backendPid }
+            : {}),
           ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
           ...(statement.collection ? { "db.collection.name": statement.collection } : {}),
@@ -278,6 +280,14 @@ export function createOperationsRecorders(
           native_commit_ms: timing.nativeCommitMs,
           wal_checkpoint_ms: timing.walCheckpointMs,
           wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
+        });
+      }
+      const postgresTiming = workerDatabase?.postgresTiming;
+      if (postgresTiming) {
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          lock_wait_ms: postgresTiming.lockWaitMs,
+          statement_ms: postgresTiming.statementMs,
+          commit_ms: postgresTiming.commitMs,
         });
       }
       if (evt.lockHolderOperation) {
@@ -617,7 +627,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTurnSpan(trustedTrace, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts, metadata);
     },
   } satisfies DiagnosticHandlers;
 }

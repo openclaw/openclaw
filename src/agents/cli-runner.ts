@@ -12,6 +12,7 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -22,7 +23,7 @@ import {
   bindOperatorModelExecution,
   readRunOperatorAuthority,
 } from "./admitted-run-context.js";
-import type { CliOutput } from "./cli-output-contracts.js";
+import type { CliNativeToolResultCheckpoint, CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
@@ -67,6 +68,7 @@ import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
+  readStoppedCliToolSession,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
 import {
@@ -80,9 +82,12 @@ import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnosti
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
-import { runWithCliTurn } from "./cli-runner/turn-admission.js";
+import { runWithCliTurn, startCliPromptHook } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
-import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
+import {
+  claudeCliSessionTranscriptHasContent,
+  claudeCliSessionTranscriptHasOrphanedToolUse,
+} from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import {
   hasVisibleOutboundDeliveryEvidence,
@@ -125,7 +130,11 @@ export async function isCliBindingFlushed(
   sessionId: string | undefined,
   provider: string | undefined,
   workspaceDir?: string,
-  options?: { skipTranscriptProbe?: boolean; env?: NodeJS.ProcessEnv },
+  options?: {
+    skipTranscriptProbe?: boolean;
+    env?: NodeJS.ProcessEnv;
+    requiredToolResult?: CliNativeToolResultCheckpoint;
+  },
 ): Promise<boolean> {
   if (!provider || !isClaudeCliBackend(provider)) {
     return true;
@@ -136,14 +145,25 @@ export async function isCliBindingFlushed(
   if (options?.skipTranscriptProbe) {
     return true;
   }
-  for (const delayMs of [0, 50, 150]) {
+  const requiredToolResult = options?.requiredToolResult;
+  const transcript = { sessionId, workspaceDir, env: options?.env };
+  for (const delayMs of options?.requiredToolResult ? [0] : [0, 50, 150]) {
     if (delayMs > 0) {
       await sleep(delayMs);
     }
     if (
-      await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir, env: options?.env })
+      await claudeCliSessionTranscriptHasContent({
+        ...transcript,
+        requiredToolResult,
+      })
     ) {
-      return true;
+      return (
+        !requiredToolResult ||
+        !(await claudeCliSessionTranscriptHasOrphanedToolUse({
+          ...transcript,
+          scanCompleteTranscript: true,
+        }))
+      );
     }
   }
   return false;
@@ -305,7 +325,8 @@ async function runPreparedCliAgentOwned(
   const controlOperation = params.controlOperation !== undefined;
   const turnSideEffectsDisabled = isolatedCompletion || controlOperation;
   const hookRunner = turnSideEffectsDisabled ? undefined : getGlobalHookRunner();
-  const hasLlmInputHooks = hookRunner?.hasHooks("llm_input") === true;
+  const hasLlmInputHooks =
+    !isIncognitoSessionKey(params.sessionKey) && hookRunner?.hasHooks("llm_input") === true;
   const hasLlmOutputHooks = hookRunner?.hasHooks("llm_output") === true;
   const hasAgentEndHooks = hookRunner?.hasHooks("agent_end") === true;
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
@@ -355,6 +376,7 @@ async function runPreparedCliAgentOwned(
     hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
+    beforePrompt: () => startCliPromptHook(params),
     model: context.modelId,
     prompt: promptForHooks,
     history: () => historyMessages,
@@ -414,6 +436,7 @@ async function runPreparedCliAgentOwned(
     error: unknown,
     output: CliOutput,
     cliSessionIdToUse: string | undefined,
+    requiredToolResult?: CliNativeToolResultCheckpoint,
   ) => {
     const sessionId = output.sessionId;
     if (
@@ -429,6 +452,7 @@ async function runPreparedCliAgentOwned(
       !isClaudeCliBackend(params.provider) ||
       !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir, {
         env: resolveCliChildEnv(context.preparedBackend).env,
+        requiredToolResult,
       }))
     ) {
       return;
@@ -511,6 +535,20 @@ async function runPreparedCliAgentOwned(
           }
         : undefined,
     ).catch(async (error: unknown) => {
+      const stopped = readStoppedCliToolSession(error);
+      if (stopped) {
+        await persistStoppedFirstCliSession(
+          params.abortSignal?.reason,
+          {
+            text: "",
+            sessionId: stopped.checkpoint.sessionId,
+            terminalInterruption: { reason: "aborted" },
+            finalPromptText: stopped.finalPromptText,
+          },
+          cliSessionIdToUse,
+          stopped.checkpoint,
+        );
+      }
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
@@ -733,6 +771,7 @@ async function runPreparedCliAgentOwned(
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
+          turn: nativeReplies.turn,
           ...resolveCliAssistantRows({
             output,
             preserveNativeWrites:
@@ -749,6 +788,7 @@ async function runPreparedCliAgentOwned(
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
+            savedReplies: nativeReplies.turn.savedByReplyKey,
             sourceReplyWasDelivered,
           }),
           modelId: context.modelId,
@@ -901,8 +941,9 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
-    if (params.beforePrompt && hookRunner?.hasHooks("before_agent_run")) {
-      await params.beforePrompt();
+    const gateContext = buildAgentHookContext(hookContext);
+    if (hookRunner?.hasHooks("before_agent_run", gateContext)) {
+      await startCliPromptHook(params);
     }
     const block = await runBeforeAgentRunGate(
       hookRunner,
@@ -916,15 +957,15 @@ async function runPreparedCliAgentOwned(
         senderId: params.senderId ?? undefined,
         senderIsOwner: params.senderIsOwner,
       },
-      buildAgentHookContext(hookContext),
+      gateContext,
     );
     if (block) {
       return finishBlockedRun(block.message, block.blockedBy);
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
-    if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
-      await params.beforePrompt();
+    if (hasLlmInputHooks) {
+      await startCliPromptHook(params);
     }
     runAgentHarnessLlmInputHook({
       event: {

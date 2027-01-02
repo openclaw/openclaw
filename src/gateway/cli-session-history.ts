@@ -207,7 +207,6 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
-  const revision = await readRevision?.();
   const scope = {
     agentId: params.sessionAgentId,
     sessionId: params.sessionId,
@@ -216,7 +215,9 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     sessionEntry: params.entry,
   };
   const provider = normalizeProviderId(params.provider ?? "");
-  if (provider && provider !== "claude-cli" && provider !== "anthropic") {
+  const checkLocalTail = provider && provider !== "claude-cli" && provider !== "anthropic";
+  const tailRevision = checkLocalTail ? await readRevision?.() : undefined;
+  if (checkLocalTail) {
     const tail = await readIncrementalChatHistoryTail({
       entry: params.entry,
       readScope: scope,
@@ -244,10 +245,20 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     retire(identity);
     return undefined;
   }
+  const revision = tailRevision ?? (await readRevision?.());
   const revisionKey = (value: CliHistoryRevision) =>
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
-  const localRevision = revision ? revisionKey(revision) : undefined;
-  const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
+  const indexKey = (value: CliHistoryRevision | undefined) =>
+    JSON.stringify([value && revisionKey(value), source[1], params.entry?.sessionStartedAt]);
+  let key = indexKey(revision);
+  let generation = revision?.generation;
+  const captureLocalRevision = async () => {
+    if (!checkLocalTail && readRevision && revision) {
+      const local = await readRevision();
+      generation = local.generation;
+      key = indexKey(local);
+    }
+  };
   const keyForWindow = (
     window: Pick<CachedIndex, "displaySource" | "readWindow"> & { index: CliSessionHistoryIndex },
     count = window.index.count,
@@ -268,10 +279,13 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     retire(identity);
     cached = undefined;
   }
-  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
+  const buildKey = revision?.database
+    ? JSON.stringify([identity, source[1], params.entry?.sessionStartedAt])
+    : undefined;
   const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
   for (let pending = findPending(); !cached && pending; pending = findPending()) {
     await pending;
+    await captureLocalRevision();
     const built = indexes.get(identity);
     cached = built?.database === revision?.database && built?.key === key ? built : undefined;
   }
@@ -280,8 +294,8 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       return;
     }
     const current = await readRevision();
-    if (current.database !== revision?.database || current.generation !== revision.generation) {
-      if (revision?.database) {
+    if (current.database !== revision.database || current.generation !== generation) {
+      if (cached?.database && indexes.get(identity) === cached) {
         retire(identity);
       }
       throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
@@ -312,6 +326,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         return undefined;
       }
       coverage.flush(index.importedCount - 1);
+      await captureLocalRevision();
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
@@ -380,7 +395,12 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         index instanceof CliSessionHistoryIndex
           ? keyForWindow({ index, displaySource, readWindow })
           : createTranscriptDisplaySource([JSON.stringify([key, displaySource])]);
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (
+        activeSource &&
+        revision?.database &&
+        currentSource?.[1] === source[1] &&
+        !indexes.has(identity)
+      ) {
         cached = {
           database: revision?.database,
           key,

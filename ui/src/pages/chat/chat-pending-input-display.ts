@@ -1,7 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
+import { readPersistedMediaFacts } from "../../../../src/media/persisted-media-facts.js";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -52,6 +52,8 @@ export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
+  canEdit = true,
+  steerErrors?: ReadonlyMap<string, string>,
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -61,12 +63,16 @@ export function preparePendingInputQueueItems(
         input.runId &&
         isRealUserInput(input.message),
     )
-    .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
+    .toSorted(
+      (left, right) =>
+        (left.order ?? Infinity) - (right.order ?? Infinity) || left.acceptedAt - right.acceptedAt,
+    )
     .map<ChatQueueDisplayItem>((input) => {
       const text = describePendingInputMessage(input.message, preparation);
       const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
         input.message,
       );
+      const media = readPersistedMediaFacts(asNullableRecord(input.message) ?? {});
       return {
         id: `pending-input:${input.id}`,
         text,
@@ -74,11 +80,22 @@ export function preparePendingInputQueueItems(
         createdAt: input.acceptedAt,
         pendingRunId: input.runId,
         serverQueued: true,
+        paused: input.paused,
+        orderKey: input.order,
+        editable:
+          canEdit &&
+          asNullableRecord(asNullableRecord(input.message)?.["__openclaw"])?.truncated !== true &&
+          !media?.length &&
+          normalizedMessage.content.every((part) => part.type === "text"),
         unconfirmed: input.unconfirmed,
         waitingFor: input.waitingFor,
         steering: input.steering,
         sendNow: input.sendNow,
-        sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
+        sendError: input.stuck
+          ? preparation.t("chat.pendingInputs.stuck")
+          : input.queued
+            ? steerErrors?.get(input.id)
+            : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,

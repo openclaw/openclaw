@@ -642,6 +642,28 @@ describe("session controller executable pilot", () => {
     }
   });
 
+  it("retains optional execution until release and declines it after completion", async () => {
+    const operation = operationFor("agent:main:pilot-optional-execution");
+    const releaseExecution = operation.tryRetainExecution();
+    try {
+      assert(releaseExecution);
+      operation.complete();
+      expect(operation.result).toBeNull();
+      releaseExecution();
+      releaseExecution();
+      await operation.ownerSettlement;
+      expect(operation.result?.kind).toBe("completed");
+      expect(operation.tryRetainExecution()).toBeUndefined();
+      expect(() => operation.retainExecution()).toThrow(
+        "Cannot borrow execution from a completed session operation",
+      );
+    } finally {
+      releaseExecution?.();
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
+
   it("keeps a restart-interrupted lifecycle lease until the actual owner and delivery settle", async () => {
     const operation = operationFor("agent:main:pilot-lease", "pilot-lease");
     operation.setPhase("running");

@@ -8,7 +8,10 @@ import { archiveSubagentDescendants } from "../../config/sessions/session-subage
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { resumeSessionControllerMailboxes } from "../../sessions/session-controller.mailbox.js";
+import {
+  reorderSessionControllerInputs,
+  resumeSessionControllerMailboxes,
+} from "../../sessions/session-controller.mailbox.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
@@ -17,6 +20,7 @@ import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { persistSessionPatchModelSelection } from "./sessions-patch-model-selection.js";
 import type { GroupAdmissionResult } from "./sessions-patch-types.js";
 import { sessionLog } from "./sessions-shared.js";
+import { archiveSideChats, restoreSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestContext, SessionMutationAuthorization } from "./types.js";
 
 export async function publishSessionPatchEffects(params: {
@@ -33,6 +37,7 @@ export async function publishSessionPatchEffects(params: {
     assertCurrent: () => void;
     target: {
       canonicalKey: string;
+      rowAlreadyPublished?: true;
       fullPatch: SessionsPatchParams;
       initialEntry?: SessionEntry;
       requestedAgentId?: string;
@@ -51,14 +56,16 @@ export async function publishSessionPatchEffects(params: {
       sessionKey: target.canonicalKey,
       patch: target.fullPatch,
     });
+    const controllerTarget = captureSessionTarget({
+      storeScope: target.storePath,
+      sessionKey: target.canonicalKey,
+      agentId: target.targetAgentId,
+    });
+    if (target.fullPatch.queueOrder) {
+      reorderSessionControllerInputs(controllerTarget, target.fullPatch.queueOrder);
+    }
     if (target.fullPatch.queuePausedAt === null) {
-      resumeSessionControllerMailboxes(
-        captureSessionTarget({
-          storeScope: target.storePath,
-          sessionKey: target.canonicalKey,
-          agentId: target.targetAgentId,
-        }),
-      );
+      resumeSessionControllerMailboxes(controllerTarget);
     }
     persistSessionPatchModelSelection({
       cfg: params.cfg,
@@ -78,13 +85,16 @@ export async function publishSessionPatchEffects(params: {
         target.fullPatch.agentRuntime !== undefined ||
         target.fullPatch.sidebarParentKey !== undefined ||
         target.fullPatch.sidebarRoot !== undefined ||
+        target.fullPatch.archived === false ||
         (entry.$sidebarParentKey && target.fullPatch.archived !== undefined)
           ? { catalogChanged: true }
           : {}),
       },
       {
         accessChanged,
-        ...(target.fullPatch.archived === true ? { rowAlreadyPublished: true } : {}),
+        ...(target.fullPatch.archived === true || (target.rowAlreadyPublished && !accessChanged)
+          ? { rowAlreadyPublished: true }
+          : {}),
       },
     );
     if (target.accessProgramChange) {
@@ -109,9 +119,19 @@ export async function publishSessionPatchEffects(params: {
         reason: target.fullPatch.archived ? "archive" : "unarchive",
       });
     }
+    const mainChat = {
+      agentId: target.targetAgentId,
+      sessionKey: target.canonicalKey,
+      storePath: target.storePath,
+    };
+    const previouslyArchivedAt = target.initialEntry?.archivedAt;
+    if (target.fullPatch.archived === false && previouslyArchivedAt !== undefined) {
+      void restoreSideChats(params.context, mainChat);
+    }
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);
-      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+      if (entry.archivedAt !== undefined && previouslyArchivedAt === undefined) {
+        void archiveSideChats(params.context, mainChat, params.callerCanManageCron);
         try {
           await archiveSubagentDescendants({
             cfg: params.cfg,

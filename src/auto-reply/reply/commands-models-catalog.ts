@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { listCliRuntimeModelBackendBindings } from "../../agents/cli-backends.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { createPickerListingPolicy } from "../../agents/model-catalog-account-outcomes.js";
 import {
   createModelCatalogDecisions,
   prepareModelCatalogDecisions,
@@ -287,8 +288,26 @@ export async function loadModelsProviderData(
     visibilityPolicy.allowConfigPath === LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH;
 
   const byProvider = new Map<string, Set<string>>();
+  const canOffer = createPickerListingPolicy(owner.metadataSnapshot);
   const add = (p: string, m: string) => {
     const key = normalizeProviderId(p);
+    const ref = { provider: key, id: m };
+    if (!canOffer(ref)) {
+      const entry = catalog.find(
+        (row) => normalizeProviderId(row.provider) === key && row.id === m,
+      );
+      if (
+        !entry ||
+        !canOffer(
+          entry,
+          snapshot,
+          evaluateEntry(entry),
+          decisionsForEntry(entry).snapshot.providerOutcomes,
+        )
+      ) {
+        return;
+      }
+    }
     if (isRetiredModelPickerProvider(key)) {
       return;
     }

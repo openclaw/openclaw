@@ -677,6 +677,9 @@ it.each([0, 4])(
     });
     work.observe("sessions_history", clipped, false);
     expect(readHistoryDetails(clipped).contentTruncated).toBe(true);
+    if (batch) {
+      expect(() => work.finishWindow(key, 3000)).toThrow("limit: 1");
+    }
     expect(work.check()).toContain("offset 1");
     expect(work.check()).toContain("maxChars: 64000");
 
@@ -1044,6 +1047,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
   expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
   run1.observe("sessions_history", first, false);
   expect(() => run1.publicationWindow(key, 400)).toThrow("No complete read");
+  expect(() => run1.finishWindow(key, 399, true)).toThrow("through: 400");
+  expect(run1.finishWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   expect(run1.publicationWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
@@ -1125,7 +1130,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     }
     if (!checkedGapRejection && details.hasMore) {
       checkedGapRejection = true;
-      expect(() => run2.publicationWindow(key, 600, true)).toThrow("offset: 2");
+      expect(() => run2.finishWindow(key, 600, true)).toThrow("offset: 2");
+      expect(run2.checkReply("Scribe status: failed")).toContain("offset 2");
     }
     offset = details.hasMore ? (details.nextOffset as number) : undefined;
   }
@@ -1482,4 +1488,78 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
   expect(w2Texts).not.toContain("older 4");
   expect(w2Texts).not.toContain("scoped covered");
   expect(widenRun2.publicationWindow(key, 1000)).toBe(1050);
+});
+
+it("keeps readable rows ahead of a clipped row and defers only the refused source", async () => {
+  const key = "agent:main:long";
+  const other = "agent:main:other";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    {
+      details: { sessions: [key, other].map((id) => ({ key: id, updatedAt: 10 })), hasMore: false },
+    },
+    false,
+  );
+  work.inventory();
+  work.observe(
+    "knowledge_plan_conversations",
+    { details: { pending: [key, other], covered: [], coveredCount: 0, remaining: 0 } },
+    false,
+  );
+  const { tool } = resumedHistory(
+    work,
+    ["x".repeat(65000), "first", "second"].map((content, i) => ({
+      content,
+      role: "user",
+      timestamp: i + 1,
+    })),
+  );
+  const read = async (offset: number, sessionKey = key, limit = 200) => {
+    const page = await tool.execute("read", {
+      sessionKey,
+      offset,
+      limit,
+      maxChars: 64000,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", page, false);
+    return page.details;
+  };
+  expect(await read(0)).toMatchObject({
+    contentTruncated: false,
+    nextOffset: 2,
+    messages: [{ content: "first" }, { content: "second" }],
+  });
+  expect(() => work.finishWindow(key, 3)).toThrow("offset: 2");
+  expect(await read(2)).toMatchObject({ contentTruncated: true });
+  expect(() => work.finishWindow(key, 3)).toThrow("limit: 1");
+  expect(work.inventory()?.outstanding).toContain(key);
+  expect(() => work.finishWindow(key, 3)).toThrow("Nothing was published");
+  expect(work.inventory()?.outstanding).toEqual([other]);
+  expect(work.checkReply("Scribe status: failed")).toContain(other);
+  await read(0, other, 1);
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
+  work.observe("knowledge_finish_conversation", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
+  work.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: other,
+        through: 3,
+        partialBefore: 3,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(work.checkReply("Scribe status: on")).toContain("Leave deferred checkpoints unchanged");
+  work.observe("sessions_history", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
 });

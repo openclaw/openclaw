@@ -10,6 +10,7 @@ import {
 import { boundaryTestFiles, e2eSourceTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
   includesRuntimeConfig,
+  isE2eBuildSkipped,
   resolveVitestRuntimeConfigScopes,
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
@@ -133,6 +134,8 @@ const runtimeOnlyUnitFiles = new Set([
   "test/scripts/eager-import-closure.test.ts",
   "test/scripts/lint-suppressions.test.ts",
   "test/scripts/plugin-sdk-surface-report.test.ts",
+  "test/scripts/pr-worktree-provision.hooks.test.ts",
+  "test/scripts/pr-worktree-provision.setup.test.ts",
   "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
@@ -280,6 +283,7 @@ export function shouldUseToolingOnlyVitestWorkers(
   return (
     (boundary ||
       config === "test/vitest/vitest.tooling.config.ts" ||
+      config === "test/vitest/vitest.unit-fast.config.ts" ||
       config === "test/vitest/vitest.unit-fast-isolated.config.ts") &&
     areToolingOnlyVitestUnitFiles(
       selectedFiles(args, env, includePatterns, boundary ? boundaryTestFiles : []),
@@ -352,11 +356,12 @@ export function canRunE2eFromSource(
 ): boolean {
   const files = selectedFiles(args, env, includePatterns ?? undefined);
   return (
-    env.OPENCLAW_E2E_SKIP_BUILD !== "1" &&
-    env.OPENCLAW_E2E_USE_PREBUILT_DIST !== "1" &&
+    !isE2eBuildSkipped(env) &&
     files.length > 0 &&
     ["dist", "dist-runtime"].every((output) => !fs.existsSync(path.join(cwd, output))) &&
-    files.every((file) => e2eSourceFiles.has(file))
+    files.every((file) =>
+      e2eSourceFiles.has(path.relative(cwd, path.resolve(cwd, file)).replaceAll("\\", "/")),
+    )
   );
 }
 

@@ -3,6 +3,7 @@ import { preparedSessionTargetRelation } from "../config/sessions/prepared-sessi
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
@@ -46,12 +47,9 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
   endedAt: number;
   result: CompactionResult;
   applicationAttempted?: true;
-  /**
-   * A memory-notes attempt for the history it replaces is still open; until then only this process
-   * holds it. Earlier versions stored a summary first, so a restored one gets one more attempt
-   * before it replaces an active chat's history.
-   */
-  notesDue?: true | "return" | "restored";
+  /** The memory notes for the history it replaces are not saved yet. */
+  notesDue?: true;
+  stored?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };
@@ -286,6 +284,19 @@ class HeldIdleCompactions {
     this.#prepared.clear();
   }
 
+  forgetRemoved(key: string, storePath: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        [slot.target.storePath, slot.databasePath].some((path) =>
+          sameSessionTranscriptStorePath(path, storePath),
+        ) &&
+        !slot.idle?.pendingAppend
+      ) {
+        this.#remove(key, slot);
+      }
+    }
+  }
+
   beginAppend(
     idle: PromptCacheIdleCompaction,
     pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
@@ -406,6 +417,12 @@ export function notePromptCacheKeepWarmChange(
     promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
+  }
+  if (facts?.kind === "removed" && storePath) {
+    promptCacheKeepWarmState.held.forgetRemoved(
+      promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+      storePath,
+    );
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;

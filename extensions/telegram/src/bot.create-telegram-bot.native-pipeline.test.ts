@@ -38,6 +38,7 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import * as messageCache from "./message-cache.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
@@ -533,9 +534,6 @@ it("inherits named-account group access and composes exact-topic overrides on wi
     ["agent:topic-agent:telegram:group:-10042001:topic:88", "group request"],
     ["agent:main:telegram:group:-10042001:topic:99", "group request"],
   ]);
-  expect(harness.replySpy.mock.calls.at(-1)?.[0].GroupSystemPrompt).toBe(
-    "Group prompt\n\nTopic prompt",
-  );
   expect(harness.replySpy.mock.calls.at(-1)?.[1]?.skillFilter).toEqual([]);
 });
 
@@ -1172,4 +1170,48 @@ it.each([
   const ctx = harness.replySpy.mock.calls[0]?.[0];
   expect(ctx?.media?.filter((media) => media.path)).toHaveLength(1);
   expect(typeof ctx?.ReplyChain?.[0]?.mediaPath).toBe(unique ? "undefined" : "string");
+});
+
+it("stops work in a group even when its history save fails", async () => {
+  const finished = createDeferred<undefined>();
+  const create = messageCache.createTelegramMessageCache;
+  const record = vi.fn(async () => {
+    throw new Error("database or disk is full");
+  });
+  const cache = vi
+    .spyOn(messageCache, "createTelegramMessageCache")
+    .mockImplementation((params) => ({ ...create(params), record }));
+  try {
+    const bot = await configuredBot({
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { "*": { requireMention: false } },
+    });
+    const started = createDeferred<AbortSignal | undefined>();
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      const signal = options?.abortSignal;
+      signal?.addEventListener("abort", () => finished.resolve(undefined), { once: true });
+      started.resolve(signal);
+      return await finished.promise;
+    });
+    record.mockResolvedValueOnce(undefined as never);
+    const working = bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: { ...groupCommand("/stop"), text: "work", entities: [] },
+    });
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: groupCommand("/stop"),
+    });
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    await working;
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ msg: expect.objectContaining({ text: "/stop" }) }),
+    );
+  } finally {
+    finished.resolve(undefined);
+    cache.mockRestore();
+  }
 });

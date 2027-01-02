@@ -173,7 +173,7 @@ const SessionsHistoryOutputSchema = Type.Union([
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
-                ["steerNow", "steerOutcome", "stuck"],
+                ["steerNow", "steerOutcome", "stuck", "paused", "order"],
                 ObjectOptions(ChatPendingInputsPageSchema.properties.items.items),
               ),
               ArrayOptions(ChatPendingInputsPageSchema.properties.items),
@@ -991,6 +991,14 @@ export function createSessionsHistoryTool(opts?: {
               sanitized.some((item) => item.truncated) ||
               pending?.truncated === true;
             initialVisibleCount ??= visible.length;
+            if (tracking && !windowReset && pageOffset !== undefined && contentTruncated) {
+              const clipped = sanitized.findLastIndex((row) => row.truncated);
+              const readable = sanitized.length - clipped - 1;
+              if (clipped >= 0 && readable > 0 && readable < (pageLimit ?? 200)) {
+                pageLimit = readable;
+                continue;
+              }
+            }
             const droppedMessages = visible.length < initialVisibleCount;
             const oldest = asOptionalRecord(raw[0])?.timestamp;
             const reachedCheckpoint =
@@ -1068,6 +1076,7 @@ export function createSessionsHistoryTool(opts?: {
               if (
                 payload.contentTruncated &&
                 conversationOnly &&
+                limit === 1 &&
                 pageLimit === 1 &&
                 maxChars === 64_000 &&
                 !windowReset &&

@@ -367,7 +367,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         sessionKey: this.sessionKey,
         agentId: parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId,
         dispatchEvent: (event) => this.element.dispatchEvent(event),
-        transcriptLoadingChanged: this.synchronizeForegroundTranscript,
+        transcriptLoadingChanged: () => {
+          this.synchronizeForegroundTranscript();
+          this.scheduleTranscriptRetry();
+        },
       },
       this.chatMessagesBySession,
     );
@@ -507,6 +510,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         }
         if (state && event.event === "sessions.changed") {
           this.refreshInheritedModel(event.payload);
+          handleQuestionPromptEvent(this.questionPromptState, event);
           const reason = asNonArrayRecord(event.payload).reason;
           if (reason === "sharing") {
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;

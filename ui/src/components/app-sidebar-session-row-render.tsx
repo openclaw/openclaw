@@ -12,16 +12,16 @@ import {
 } from "solid-js";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
-import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
   canToggleSessionPin,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
+import { canMoveSidebarSession } from "../lib/sessions/sidebar-move.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type {
@@ -140,9 +140,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);
   const { running, stateId, metaId, pullRequest, childrenExpanded } = indicators;
   const controls: CatalogRowControls = {};
-  const openMenuFromEvent: JSX.EventHandler<HTMLDivElement, MouseEvent | KeyboardEvent> = (
-    event,
-  ) => {
+  const openMenuFromEvent = (event: MouseEvent | KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement) {
       return;
     }
@@ -152,22 +150,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const movable = createMemo(() => {
-    const row = session();
-    return (
-      !row.snapshot &&
-      !row.archived &&
-      !row.incognito &&
-      Boolean(row.sessionId) &&
+  const movable = createMemo(
+    () =>
       archiveAllowed() &&
-      readSessionMethodAccess(host().sessionDataContext?.gateway.snapshot, {
-        method: "sessions.patch",
-        params: { key: row.key, sidebarParentKey: row.key },
-        sessionScope: true,
-        session: row,
-      }).allowed
-    );
-  });
+      canMoveSidebarSession(session(), host().sessionDataContext?.gateway.snapshot),
+  );
   const rowDrag = (event: DragEvent) => {
     if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
@@ -179,7 +166,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     const sessionValue = session();
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
   });
-  const menuOpen = createMemo(() => host().sidebarMenus.sessionMenu?.session.key === session().key);
+  const menuOpen = () => host().sidebarMenus.sessionMenu?.session.key === session().key;
   const highlighted = createMemo(() => host().routeFlags[session().key]?.highlighted === true);
   const color = createMemo(() => normalizeSessionColorValue(session().color ?? ""));
   const archived = createMemo(() => session().archived === true);
@@ -297,7 +284,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         aria-describedby={[stateId(), metaId()].filter(Boolean).join(" ") || undefined}
         aria-busy={session().titlePending ? "true" : undefined}
         onClick={(event: MouseEvent) => {
-          if (!rename()) {
+          if (!rename() && !handleMacControlClick(event, openMenuFromEvent, menuOpen)) {
             host().handleSessionRowClick(event, actionSession());
           }
         }}

@@ -91,6 +91,12 @@ the `ollama` provider must have `apiKey: "ollama-local"`. If you set
     It also accepts the request fields `format`, `keep_alive`, `truncate`, and
     `shift`. OpenClaw omits `format` when it offers tools.
 
+    The native Ollama API (`api: "ollama"`) forwards `params.num_thread` unchanged.
+    Keep it within the server's CPU limit. Exceeding a container's CPU quota can
+    slow decoding by an order of magnitude or more without warning.
+    [llmman](/providers/llmman#advanced-configuration) derives its default thread
+    count from the quota and warns on a fresh model load if a request exceeds it.
+
     Local chat requests default to `truncate: false` and `shift: false`, so Ollama
     rejects input that is too long instead of dropping history. OpenClaw then
     compacts the session and retries. Older Ollama servers can ignore these fields.

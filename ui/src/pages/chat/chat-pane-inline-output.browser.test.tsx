@@ -444,7 +444,16 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       (candidate) =>
         candidate.textContent?.includes("Earlier message ") && intersectsReader(candidate),
     );
-  await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
+  await expect
+    .poll(async () => {
+      const sampledRow = visibleHistoryRow();
+      if (!sampledRow) {
+        return undefined;
+      }
+      await settleViewport();
+      return visibleHistoryRow() === sampledRow ? sampledRow.textContent : undefined;
+    })
+    .toContain("Earlier message ");
   const readerIsIdle = () =>
     readerStart === undefined && !scrolling && !pane.transcript.isProgrammaticScroll;
   const settleReader = () =>

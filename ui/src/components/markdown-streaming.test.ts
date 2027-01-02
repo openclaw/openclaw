@@ -100,6 +100,39 @@ describe("toStreamingMarkdownParts", () => {
     },
   );
 
+  it.each([
+    { where: "a finished row", table: "| Operator |\n| --- |\n| a |\n| \\| |\n", cell: 2 },
+    { where: "a full render", table: "| Operator |\n| --- |\n| #abcdef |\n| \\| |\n", cell: 2 },
+    { where: "the header", table: "| \\| |\n| --- |\n", cell: 0 },
+  ])(
+    "keeps a pipe cell in $where unchanged while the next row starts",
+    ({ where, table, cell }) => {
+      const key = `table-pipe-cell-${where}`;
+      const target = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(target);
+      onTestFinished(() => reconciler.dispose());
+      const update = (source: string) => {
+        reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+        expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(streamHtml(source));
+      };
+      let source = table;
+      update(source);
+      source += "|";
+      update(source);
+      const finished = target.querySelectorAll("th, td")[cell]!;
+      for (const chunk of [" And", " more", " |\n", "| next"]) {
+        source += chunk;
+        const previewed = reconciler.canPreview(key, source);
+        if (previewed) {
+          reconciler.preview(source);
+        }
+        expect(finished.textContent).toBe("|");
+        expect(previewed).toBe(chunk === " more");
+        update(source);
+      }
+    },
+  );
+
   it("renders and canonicalizes only appended rows in interleaved streams", () => {
     const target = document.createElement("div");
     const reconciler = new MarkdownDomReconciler(target);
@@ -188,6 +221,36 @@ describe("toStreamingMarkdownParts", () => {
         expect(streamHtml(prefix, {}, "rich-stream-budget")).toBe(expected[index]);
       }
       expect(sanitizedChars()).toBeLessThan(prefixes.at(-1)!.length * 20);
+    });
+  });
+
+  it.each([
+    ["two-space code", "```\n  code\n```\n\n", true],
+    ["four-space code", "```\n    code\n```\n\n", true],
+    ["tabbed code", "```\n\tcode\n```\n\n", true],
+    ["diff markers", "```diff\n-\n+\n```\n\n", true],
+    ["fence after a list", "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n", true],
+    ["nested fence", "- item\n\n  ```\n    code\n  ```\n\n", false],
+    ["indented code after a fence", "```\n    code\n```\n\n    more code\n\n", false],
+    ["blockquote", "> Quoted line\n\n", false],
+  ] as const)("keeps the expected prefix rendering cost for %s", (name, block, reusesPrefix) => {
+    const key = `fenced-prefix-${name}`;
+    const padding = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} has **formatted** text.\n\n`,
+    ).join("");
+    const prefix = block + padding;
+    const paragraph = "One more **formatted** paragraph.\n\n";
+    const expected = toSanitizedMarkdownHtml(prefix + paragraph);
+    streamHtml(prefix, {}, key);
+
+    withSanitizerBudget(() => {
+      expect(streamHtml(prefix + paragraph, {}, key)).toBe(expected);
+      if (reusesPrefix) {
+        expect(sanitizedChars()).toBeLessThan(paragraph.length * 2);
+      } else {
+        expect(sanitizedChars()).toBeGreaterThan(padding.length);
+      }
     });
   });
 
@@ -299,6 +362,9 @@ describe("toStreamingMarkdownParts", () => {
       "- first\n\n  continuation\n\n# Done\n\n- next\n\n+ changed marker\n\nAfter\n\n",
       "1. one\n\n    - nested\n\n        code\n\n# Done\n\nAfter\n\n",
       "- before\n\n~~~\n- ~~~\n*literal\n~~~\n\nAfter\n\n",
+      "- item\n\n  ~~~diff\n  -old\n  +new\n  ~~~\n\nAfter\n\n",
+      "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n    indented text\n\nAfter\n\n",
+      "\t~~~\n    indented text\n\t~~~\n\nAfter\n\n",
       "- [x] Safe\n\nDone\n\n- [evil](javascript:alert(1))\n\n<script>alert(1)</script>\n\nAfter\n\n",
       "- one\n\n  - nested\n\n[Docs][ref\\]]\n\n[ref\\]]: /docs",
       "`` multiline\n<details> remains code\n``\n\n<details>\n<summary>Real</summary>",

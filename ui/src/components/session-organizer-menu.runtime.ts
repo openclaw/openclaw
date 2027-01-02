@@ -194,6 +194,12 @@ export async function runSessionAction(
       return organizer.runOperation((operations, scope) =>
         promoteFromMenu(organizer, session, scope, operations.promoteSession, trigger),
       );
+    case "hand-over":
+      return organizer.patchSession(
+        session,
+        { sidebarParentKey: action.parentKey, reportsToParent: true },
+        { sessionScope: true },
+      );
     case "move-to-group":
       return organizer.assignSessionCategory(
         session,

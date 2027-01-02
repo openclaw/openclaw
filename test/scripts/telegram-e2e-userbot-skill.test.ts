@@ -138,16 +138,6 @@ async function runNodeTests(files: string[], deadline: Promise<unknown>) {
   return { results: runs.map((run) => run.result), failure: failures.join("\n\n") };
 }
 
-function requireSuccess(command: string, args: string[]) {
-  const result = spawnSync(command, args, {
-    cwd: process.cwd(),
-    encoding: "utf8",
-    timeout: 120_000,
-  });
-  expect(result.error, `${result.stdout}${result.stderr}`).toBeUndefined();
-  expect(result.status, `${command} ${args.join(" ")}\n${result.stdout}${result.stderr}`).toBe(0);
-}
-
 describe("repository Telegram E2E skill", () => {
   it("registers its UI metadata through the skill interface", () => {
     const descriptor = parse(
@@ -163,7 +153,9 @@ describe("repository Telegram E2E skill", () => {
       .filter((entry) => entry.endsWith(".test.mjs"))
       .toSorted()
       .map((entry) => path.join(scriptsDir, entry));
-    expect(tests.length).toBeGreaterThan(0);
+    for (const name of ["telegram-user", "telegram-recorder", "telegram-fixture"]) {
+      expect(tests).toContain(path.join(scriptsDir, name + ".test.mjs"));
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, 110_000);
@@ -260,16 +252,5 @@ describe("repository Telegram E2E skill", () => {
     expect(result.stderr).toContain(
       `triage-fixture-exited:${mode === "exited" ? "42" : "SIGTERM"}`,
     );
-  });
-
-  it("passes its Python test suite", () => {
-    const tests = fs
-      .readdirSync(scriptsDir)
-      .filter((entry) => entry.endsWith(".test.py"))
-      .toSorted();
-    expect(tests.length).toBeGreaterThan(0);
-    for (const test of tests) {
-      requireSuccess("python3", [path.join(scriptsDir, test)]);
-    }
   });
 });

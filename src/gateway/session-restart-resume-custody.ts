@@ -6,7 +6,7 @@ import {
   mutateRequesterCompletionBatch,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
-import { settleRequesterBatchMemberDelivery } from "../agents/subagents/completion/subagent-completion-mutation.kernel.js";
+import { settleRequesterBatchMemberDelivery } from "../agents/subagents/completion/subagent-completion-record.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import {
   disarmDiscardedRun,

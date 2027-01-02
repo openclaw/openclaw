@@ -3,7 +3,10 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -18,6 +21,32 @@ const options = {
   viewport: { width: 1280, height: 1000 },
 } as const;
 suite.define(() => {
+  it("loads Labs on a direct load when the document already carries a display config", async () => {
+    await suite.withPage(options, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        deferredMethods: ["connect"],
+        presenceUsers: [{ id: "reader", self: true }],
+        methodResponses: { "config.get": configSnapshot({}, "labs-direct") },
+      });
+      await page.route("**/control-ui-config.json", (route) =>
+        route.fulfill({
+          json: {
+            ...createControlUiMockBootstrapConfig({}),
+            preferences: { profileId: "reader", config: {} },
+          },
+        }),
+      );
+      const document = page.waitForResponse("**/control-ui-config.json");
+      await page.goto(suite.server.baseUrl + "settings/labs");
+      await gateway.waitForRequest("connect");
+      await document;
+      await gateway.resolveDeferred("connect");
+      const decision = page.getByRole("switch", { name: "Decision assistance" });
+      await expect.poll(() => decision.isEnabled()).toBe(true);
+      expect(await gateway.getRequests("config.get")).toHaveLength(1);
+    });
+  });
+
   it("keeps the prediction model picker and the next setting still when the choice changes", async () => {
     await suite.withPage(
       { ...options, hasTouch: true, isMobile: true, viewport: { width: 1180, height: 820 } },

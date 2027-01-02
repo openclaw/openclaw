@@ -161,6 +161,7 @@ async function runEmbeddedAttemptOwned(
     sandbox,
     sessionAgentId,
   } = setup;
+  params = { ...params, sandbox: sandbox ?? undefined };
 
   sandbox?.workspaceSync?.defer();
 
@@ -518,6 +519,7 @@ async function runEmbeddedAttemptOwned(
       );
       const preparedSystemPrompt = preparedSessionRuntime.systemPrompt;
       const promptToolPolicy = createPromptBuildToolPolicy({
+        getDeferredEditors: () => preparedToolCatalog.deferredEditors,
         diagnosticIdentity: {
           agentId: sessionAgentId,
           sessionKey: params.sessionKey,
@@ -530,12 +532,16 @@ async function runEmbeddedAttemptOwned(
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
         onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
-        onApplied: (surface) => {
+        onApplied: (surface, toolsAllow) => {
           const allowedNames = new Set([
             ...surface.callableToolNames,
             ...surface.uncompactedEffectiveTools.map((tool) => tool.name),
           ]);
           preparedToolCatalog.applyPromptToolPolicy(allowedNames);
+          preparedBundleTools.settleSessionEventTools(
+            surface.uncompactedEffectiveTools,
+            toolsAllow,
+          );
         },
         forceToolNames: [
           ...(preparedToolBase.forceDirectMessageTool ? ["message"] : []),

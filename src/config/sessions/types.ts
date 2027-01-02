@@ -91,6 +91,8 @@ export type SessionOrigin = {
   avatar?: string;
   accountId?: string;
   threadId?: string | number;
+  threadParentId?: string;
+  policyChannel?: string;
 };
 
 export type SessionDeliveryState =
@@ -150,8 +152,8 @@ export type SessionIdleSummary = {
   /** When the prompt cache it was made on expires; a return before then keeps the full history. */
   expiresAt: number;
   endedAt: number;
-  /** The returning turn still has to save the memory notes. */
-  notesOwed?: true;
+  /** Whether its memory notes are still due. Absent on rows from releases that stored it first. */
+  notesOwed?: boolean;
   /** The transcript holds this summary; it stays here until its notes are saved. */
   applied?: true;
   result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
@@ -271,9 +273,11 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
+    $reportsToParent?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;
@@ -351,6 +355,8 @@ type SessionEntryCore = SessionEntryProvenance &
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
     queuePausedAt?: number;
+    queuePausedFor?: Record<string, number>;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -574,6 +580,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     };
     operatorSource?: QueuedOperatorRecoverySource;
     sourcePolicy?: unknown;
+    route?: DeliveryContext & { replyToId?: string };
     scope?: string;
   };
   operatorSources?: Record<

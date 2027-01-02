@@ -5,10 +5,10 @@ import { runningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { projectSessionTree, SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
+  summarizeTeamSessionSlots,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
 import { showsSessionActivity } from "./session-leading-indicator.ts";
-import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const homeKey = "agent:main:main";
 const conversationKey = "agent:main:dashboard:conversation";
@@ -24,6 +24,7 @@ function present(row: GatewaySessionRow, isChild = false): SidebarRecentSession 
     yieldWaitReasons: row.yieldWaitReasons,
     subagentRunState: row.subagentRunState,
     unread: row.unread === true,
+    isSideChat: row.createdSurface === "side-chat",
     status: row.status,
   };
 }
@@ -47,6 +48,47 @@ function project(
     toSidebarSession: present,
   });
 }
+
+it("keeps side chats off the list and shows their activity on the main chat", () => {
+  const sideChatKey = "agent:main:dashboard:side-chat";
+  const main = makeRow(conversationKey, { childSessions: [sideChatKey] });
+  const sideChat = makeRow(sideChatKey, {
+    parentSessionKey: conversationKey,
+    createdSurface: "side-chat",
+    category: "Work",
+    hasActiveRun: true,
+    unread: true,
+  });
+  const tree = project([main, sideChat]);
+  expect(tree.map((row) => row.key)).toEqual([conversationKey]);
+  expect(tree[0]).toMatchObject({
+    children: [],
+    childSessionKeys: [],
+    unreadChildCount: 1,
+    runningChildCount: 1,
+    subagentSummary: {
+      unreadChildCount: 1,
+      runningChildCount: 1,
+      unreadHiddenRuns: [{ key: sideChatKey }],
+    },
+  });
+
+  const moved = { ...sideChat, createdSurface: undefined, sidebarRoot: true };
+  expect(project([main, moved]).map((row) => row.key)).toEqual([conversationKey, sideChatKey]);
+
+  const shortcut = { ...sideChat, sidebarRoot: true };
+  expect(project([shortcut]).map((row) => row.key)).toEqual([sideChatKey]);
+
+  const archived = { ...sideChat, archived: true };
+  expect(project([archived]).map((row) => row.key)).toEqual([sideChatKey]);
+  const shownKeys = (rows: GatewaySessionRow[]) =>
+    project(rows).flatMap((row) => [row.key].concat(row.children.map((child) => child.key)));
+  const archivedMain = { ...main, archived: true };
+  expect(shownKeys([archivedMain, { ...archived, archivedWithParent: true }])).toEqual([
+    conversationKey,
+  ]);
+  expect(shownKeys([archivedMain, archived])).toContain(sideChatKey);
+});
 
 it("reattaches a persistent session through hidden runs and reveals its visible ancestor", () => {
   const parent = makeRow(homeKey, { childSessions: [workerKey] });

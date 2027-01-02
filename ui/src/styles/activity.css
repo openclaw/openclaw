@@ -489,7 +489,6 @@ openclaw-activity-page {
   }
 
   .activity-feed__session-headline {
-    color: var(--muted);
     font-size: var(--control-ui-text-sm);
   }
 
@@ -844,7 +843,7 @@ openclaw-activity-page {
   align-items: center;
   gap: 4px;
   height: 24px;
-  margin: 0 auto 0 0;
+  margin: 0;
   padding: 0 4px 0 0;
   border: 0;
   border-radius: 6px;
@@ -889,6 +888,7 @@ openclaw-activity-page {
 }
 
 .activity-profile__usage-summary {
+  margin-inline-start: auto;
   color: var(--muted);
   font-size: 12px;
   line-height: 16px;
@@ -897,6 +897,15 @@ openclaw-activity-page {
 .activity-profile__usage-summary b {
   color: var(--text);
   font-weight: 500;
+}
+
+.activity-profile__usage-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: -10px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .activity-profile__plot {

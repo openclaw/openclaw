@@ -96,6 +96,8 @@ const enChatSession = {
       newSideChatShort: "New",
       sideChatBehind: "The main chat has moved on.",
       sideChatStartNew: "Start new",
+      archiveSideChat: "Archive this side chat",
+      archiveSideChatNamed: "Archive {title}",
       people: "People",
       participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",

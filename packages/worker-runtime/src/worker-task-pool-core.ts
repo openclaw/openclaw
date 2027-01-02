@@ -292,6 +292,12 @@ export class WorkerTaskPoolCore<Input, Output> {
       task.abort();
     } else {
       this.dispatch();
+      if (options.waitForCapacity === false && !task.slot && !task.done) {
+        this.cancel(
+          task,
+          new WorkerTaskError("worker task cannot dispatch immediately", "overloaded"),
+        );
+      }
     }
     return task;
   }

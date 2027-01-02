@@ -65,6 +65,34 @@ describe("openclaw path CLI", () => {
     expect(isPathMachineOutput({ argv: [...argv, "--human"], stdoutIsTTY: false })).toBe(false);
   });
 
+  it.each(["human", "json"] as const)("ends every %s result with one newline", async (mode) => {
+    const { workspaceDir, filePath } = fileFixture("config.jsonc");
+    writeFileSync(filePath, '{ "items": [{ "id": "a" }, { "id": "b" }] }\n');
+    const options = { cwd: workspaceDir, [mode]: true };
+    const item = "oc://config.jsonc/items/0/id";
+    const runs: ((rt: TestRuntime) => Promise<void>)[] = [
+      (rt) => pathFindCommand("oc://config.jsonc/items/*/id", options, rt),
+      (rt) => pathFindCommand("oc://config.jsonc/missing/*", options, rt),
+      (rt) => pathResolveCommand(item, options, rt),
+      (rt) => pathResolveCommand("oc://config.jsonc/items/9/id", options, rt),
+      (rt) => pathValidateCommand(item, { [mode]: true }, rt),
+      (rt) => pathValidateCommand("config.jsonc", { [mode]: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "z", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", options, rt),
+      (rt) => pathEmitCommand("config.jsonc", options, rt),
+    ];
+    const outputs: string[] = [];
+    for (const run of runs) {
+      const rt = createTestRuntime();
+      await run(rt);
+      outputs.push(stdoutText(rt));
+    }
+    expect(outputs.filter((output) => !/[^\n]\n$/.test(output))).toEqual([]);
+  });
+
   describe("validate", () => {
     it("CLI-V02 rejects a malformed path with code 1", async () => {
       const rt = createTestRuntime();
@@ -688,7 +716,7 @@ describe("openclaw path CLI", () => {
       expect(rt.exitCode).toBe(1);
       expect(stderrText(rt)).toBe("");
       if (human) {
-        expect(stdoutText(rt)).toBe(testCase.expected);
+        expect(stdoutText(rt).split("\n")).toEqual([testCase.expected, ""]);
       } else {
         expect(JSON.parse(stdoutText(rt))).toEqual(testCase.expected);
       }
@@ -821,6 +849,42 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it("explains how to preserve an ID after a precision refusal", async () => {
+      const { filePath } = fileFixture("scores.json");
+      writeFileSync(filePath, '{"id":1}\n');
+      const address = "oc://scores.json/id";
+      const rt = createTestRuntime();
+      await pathSetCommand(address, "9007199254740993", { file: filePath, json: true }, rt);
+      const { detail } = JSON.parse(stdoutText(rt));
+      expect(detail).toContain("--value-json");
+      expect(detail).toContain("editor");
+
+      const retry = createTestRuntime();
+      await pathSetCommand(
+        address,
+        '"9007199254740993"',
+        { file: filePath, valueJson: true, json: true },
+        retry,
+      );
+      expect(retry.exitCode, stderrText(retry)).toBe(0);
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ id: "9007199254740993" });
+    });
+
+    it.each([
+      ["scores.json", "id", "9007199254740993"],
+      ["events.jsonl", "+", '{"id":9007199254740993}'],
+    ])("leaves %s unchanged when an incoming ID would round", async (name, target, value) => {
+      const { filePath } = fileFixture(name);
+      const before = '{"id":1}\r\n';
+      writeFileSync(filePath, before);
+      const rt = createTestRuntime();
+      await pathSetCommand(`oc://${name}/${target}`, value, { file: filePath, json: true }, rt);
+
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(filePath, "utf8")).toBe(before);
+    });
+
     it.each(["\n", "\r\n", "mixed"])(
       "preserves JSONL bytes outside a leaf and across append with %j separators",
       async (ending) => {

@@ -615,6 +615,7 @@ export function SkillsPage(props: SkillsPageProps) {
         >
           <Skills
             state={viewState()}
+            offlineStable={gateway.snapshot?.offlineStable ?? false}
             mutationSkills={mutations.rows()}
             saving={mutations.saving()}
             toggleSavingSkillKey={mutations.toggle()?.skillKey}
@@ -673,6 +674,7 @@ export function SkillsPage(props: SkillsPageProps) {
               })
             }
             onRefresh={() => void refreshPage()}
+            onRetryInventory={() => void loadSkills(data)}
             onToggle={(key, enabled) => {
               if (canUpdateSkills()) {
                 void mutations.run(() => updateSkillEnabled(data, key, enabled, canUpdateSkills), {

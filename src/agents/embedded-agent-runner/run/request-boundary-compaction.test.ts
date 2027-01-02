@@ -18,6 +18,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import * as memoryFlushCycle from "../../../auto-reply/reply/memory-flush-cycle.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -417,6 +418,7 @@ async function fixture(
     boundary?: boolean;
     initialHistoryGuard?: boolean;
     sessionKey?: string;
+    rejectedPrompt?: Parameters<typeof createRequestBoundaryCompaction>[0]["rejectedPrompt"];
     toolSafe?: boolean;
     isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
@@ -447,6 +449,9 @@ async function fixture(
     beforeBoundaryCompaction?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["beforeBoundaryCompaction"];
+    holdCompactionReadiness?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["holdCompactionReadiness"];
     modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
     projectedHistory?: true;
     shortenedHistory?: true;
@@ -527,6 +532,7 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          rejectedPrompt: options.rejectedPrompt,
           maxOutputTokens: options.maxOutputTokens,
           resolveOutputTokens:
             options.resolveOutputTokens ??
@@ -547,6 +553,7 @@ async function fixture(
           onHistoryOmitted,
           onFallbackRequested: options.onFallbackRequested,
           summaryHandOff: options.summaryHandOff,
+          holdCompactionReadiness: options.holdCompactionReadiness,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -976,6 +983,47 @@ describe("history guard compaction at the request boundary", () => {
       ["RequestBoundaryCompactedSignal", "sent"],
       ["RequestBoundaryCompactedSignal", "sent"],
     ]);
+  });
+
+  it("saves no image omissions while it shortens a rejected request", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    for (let turn = 0; turn < 20; turn++) {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const savedOmissions = async (rejectedPrompt?: { tokens: number; contextWindow: number }) => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        rejectedPrompt,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      if (rejectedPrompt) {
+        expect(JSON.stringify(await f.prepareRequest(100))).toContain("Go on");
+      } else {
+        await expect(f.prepareRequest(100)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      }
+      f.session.dispose();
+      const entries = (await open(scope, limits)).getEntries();
+      return entries.filter(
+        (entry) => entry.type === "custom" && entry.customType === IMAGE_OMISSION_CUSTOM_TYPE,
+      ).length;
+    };
+    expect(await savedOmissions({ tokens: 256_000, contextWindow: 128_000 })).toBe(0);
+    expect(await savedOmissions()).toBe(1);
   });
 
   it("leaves room for more results after a compaction for stored size", async () => {
@@ -2381,20 +2429,42 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
-  it("checkpoints memory once before the cold summary when the request carries a switch view", async () => {
-    replies = ["summary"];
-    const order: string[] = [];
-    const checkpoint = vi.fn(async () => {
-      order.push(`checkpoint:${requests.length}`);
-      return "flushed";
-    });
-    const f = await fixture({ projectedHistory: true, beforeBoundaryCompaction: checkpoint });
-    await f.submit();
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(order).toEqual(["checkpoint:0"]);
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
+  it.each([true, false])(
+    "holds readiness through the memory checkpoint and summary (committed: %s)",
+    async (committed) => {
+      replies = committed ? ["summary"] : ["length", "length", "done"];
+      const order: string[] = [];
+      let held = false;
+      const checkpoint = vi.fn(async () => {
+        expect(held).toBe(true);
+        expect(requests).toHaveLength(0);
+        order.push("checkpoint");
+        return "flushed";
+      });
+      const f: Awaited<ReturnType<typeof fixture>> = await fixture({
+        projectedHistory: true,
+        beforeBoundaryCompaction: checkpoint,
+        holdCompactionReadiness: () => {
+          held = true;
+          order.push("held");
+          return () => {
+            order.push("released:" + f.onCompacted.mock.calls.length + ":" + requests.length);
+            held = false;
+          };
+        },
+      });
+      await f.submit();
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect(held).toBe(false);
+      expect(order, "compaction readiness must cover checkpoint and summary").toEqual([
+        "held",
+        "checkpoint",
+        committed ? "released:1:1" : "released:0:2",
+      ]);
+      expect(requests.map(isSummaryRequest)).toEqual(committed ? [true] : [true, true, false]);
+      expect(completedCompactions(f.events)).toHaveLength(committed ? 1 : 0);
+    },
+  );
 
   it("keeps the requested warm summary budget without a verified stream cap", async () => {
     const f = await fixture({
@@ -3913,7 +3983,7 @@ describe("idle summary held by keep-warm", () => {
 
   it.each([
     { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
-    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 1 },
     {
       name: "a chat with background summaries off",
       key: "agent:main:main",
@@ -4227,35 +4297,64 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
-  it("saves the notes that an early summary still needs before it applies it", async () => {
-    let compactionsAtCheckpoint: number | undefined;
-    const checkpoint = vi.fn(async () => {
-      compactionsAtCheckpoint = compactionEntries(f.manager).length;
-      return "flushed";
-    });
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compactionsAtCheckpoint).toBe(0);
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each(["early summary", "idle summary"])(
+    "commits an %s with its notes still owed and does not wait for them",
+    async (kind) => {
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({
+        beforeBoundaryCompaction: checkpoint,
+        ...(kind === "early summary" ? { endedAt: Date.now() } : {}),
+      });
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.notesDue = true;
+      const append = f.manager.appendCompactionAsync.bind(f.manager);
+      let marked: unknown;
+      vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+        const id = await append(...args);
+        marked = loadSessionEntry(f.scope)?.idleSummary;
+        return id;
+      });
+      await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const mark = { applied: true, notesOwed: true, source: { entryId: held.source.entryId } };
+      expect(marked).toMatchObject(mark);
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(heldFor(f.manager)).toBeUndefined();
+      await nextTurn();
+      expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject(mark);
+    },
+  );
 
-  it("leaves the notes that need the returning owner until after a cold return", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    const held = expectDefined(heldFor(f.manager), "held summary");
-    held.notesDue = "return";
-    held.row = f.scope;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).not.toHaveBeenCalled();
-    expect(heldFor(f.manager)).toBeUndefined();
-    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
-      applied: true,
-      source: { entryId: held.source.entryId },
-    });
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each(["saved notes", "last reply"] as const)(
+    "still compacts when the %s cannot be looked up",
+    async (lookup) => {
+      const notesDue = lookup === "saved notes";
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({ endedAt: Date.now(), beforeBoundaryCompaction: checkpoint });
+      const failing = notesDue
+        ? vi.spyOn(memoryFlushCycle, "areMemoryNotesSettled")
+        : vi.spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync");
+      failing.mockRejectedValueOnce(new Error("database is busy"));
+      if (notesDue) {
+        expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      } else {
+        promptCacheKeepWarmState.held.clear();
+        replies = ["summary"];
+      }
+      try {
+        await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      } finally {
+        failing.mockRestore();
+      }
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+      expect(checkpoint).toHaveBeenCalledTimes(notesDue ? 0 : 1);
+      expect(loadSessionEntry(f.scope)?.idleSummary?.notesOwed).toBe(notesDue || undefined);
+    },
+  );
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();

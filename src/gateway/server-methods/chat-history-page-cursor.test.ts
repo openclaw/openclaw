@@ -255,12 +255,24 @@ it("distinguishes silent and delivered activity across history pages", async () 
   });
 });
 
-it.each([undefined, 0])("pages across a dense silent gap from offset %s", async (offset) => {
+const silentReply = makeMessage("NO_REPLY");
+const namelessNotice = makeMessage("Task update saved.", {
+  role: "custom",
+  customType: "subagent-completion-notice",
+  display: true,
+  details: { runId: "announce:subagent-status:child:1", waiting: false },
+});
+it.each([
+  ["silent replies", undefined, silentReply],
+  ["silent replies", 0, silentReply],
+  ["nameless helper updates", undefined, namelessNotice],
+  ["nameless helper updates", 0, namelessNotice],
+])("pages across a dense gap of %s from offset %s", async (_name, offset, hidden) => {
   await withHistoryState(async () => {
     const { read } = await seedHistory([
       makeMessage("Older question", { role: "user" }),
       makeMessage("Older answer"),
-      ...Array.from({ length: 80 }, () => makeMessage("NO_REPLY")),
+      ...Array.from({ length: 80 }, () => hidden),
       makeMessage("Latest answer"),
     ]);
     const first = await read({ limit: 1, offset, maxChars: 100 });
