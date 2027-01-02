@@ -1,13 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { noteInstallPolicyHealth } from "./doctor-install-policy.js";
 
 const noteMock = vi.hoisted(() => vi.fn());
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
+beforeEach(() => {
+  cliProfile.selected = undefined;
+});
 
 async function collectInstallPolicyHealthLines(
   cfg: OpenClawConfig,
@@ -91,6 +100,35 @@ it("keeps static validation errors on one terminal line", async () => {
 
   expectSanitized(lines, "missing");
 });
+
+it.each([
+  [undefined, "work", undefined, "openclaw doctor --deep"],
+  ["default", "work", undefined, "openclaw --profile default doctor --deep"],
+  ["work", undefined, undefined, "openclaw --profile work doctor --deep"],
+  [undefined, undefined, "demo", "openclaw --container demo doctor --deep"],
+] as const)(
+  "keeps the selected CLI context in the install policy hints",
+  async (selected, inherited, container, expectedCommand) => {
+    cliProfile.selected = selected;
+    const env = {
+      ...process.env,
+      OPENCLAW_PROFILE: inherited,
+      OPENCLAW_CONTAINER_HINT: container,
+    };
+    const lines = await collectInstallPolicyHealthLines(await policyConfig("allow"), { env });
+    expect(lines.join("\n")).toContain(`Static checks passed. Run ${expectedCommand}`);
+    const onFinding = vi.fn();
+    await noteInstallPolicyHealth(
+      { security: { installPolicy: { enabled: true } } },
+      { env, onFinding },
+    );
+    expect(onFinding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fixHint: expect.stringContaining(`then run ${expectedCommand}.`),
+      }),
+    );
+  },
+);
 
 function expectSanitized(lines: string[], prefix: string) {
   expect(lines).not.toContain("- ERROR: forged");
