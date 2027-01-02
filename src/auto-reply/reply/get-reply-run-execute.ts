@@ -607,8 +607,7 @@ export async function executePreparedReplyRun(
       clientCaps:
         ctx.GatewayClientCaps ??
         (ctx.ReplayedUserInput &&
-        opts?.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui" &&
-        preparedSessionState.sessionEntry?.clientCapabilities?.includes("inline-widgets")
+        opts?.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui"
           ? ["inline-widgets"]
           : undefined),
       ...resolveTurnPersonalProfiles(

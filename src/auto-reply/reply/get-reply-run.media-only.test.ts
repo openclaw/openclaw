@@ -2328,7 +2328,12 @@ describe("runPreparedReply media-only handling", () => {
     ["an interrupted Control UI turn", "control-ui", { interrupted: true }, undefined],
     ["a waiting message from another client", "internal", { replayed: true }, undefined],
     ["a turn that is neither", "control-ui", {}, undefined],
-    ["a chat never opened with widgets", "control-ui", { replayed: true, caps: [] }, undefined],
+    [
+      "a waiting Control UI message in a chat last used from the terminal",
+      "control-ui",
+      { replayed: true, caps: ["tool-events"] },
+      ["inline-widgets"],
+    ],
     [
       "a connected client",
       "control-ui",
