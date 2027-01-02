@@ -574,7 +574,10 @@ async function playChat(
       chat.saved.filter(
         (name) =>
           offered.some(
-            (later) => place(name) < place(later) && turnOf.get(name) === turnOf.get(later),
+            (later) =>
+              place(name) < place(later) &&
+              (turnOf.get(name) === turnOf.get(later) ||
+                startedBy.get(name) === startedBy.get(later)),
           ) &&
           unread(name) &&
           !offered.includes(name) &&
@@ -607,7 +610,11 @@ async function playChat(
       JSON.stringify([startedByRunId, notifyDeliveryContext, mcpTask, resumesYieldedRun]),
     );
     ended++;
-    if (startedBy.get(session.id) === chat.active && !session.mcpTask) {
+    if (
+      startedBy.get(session.id) === chat.active &&
+      !session.mcpTask &&
+      !session.resumesYieldedRun
+    ) {
       readableBy.set(session.id, chat.active!);
     }
     void maybeNotifyOnExit(session, "failed", false);
@@ -674,8 +681,9 @@ async function playChat(
       can: () => running.length > 0,
       run: (pick) => {
         const session = running.splice(pick % running.length, 1)[0]!;
-        if (pick % 7 === 0 && session.startedByRunId !== chat.active?.runId) {
+        if (pick % 7 === 0) {
           session.resumesYieldedRun = true;
+          session.resumeOwnerRunId = session.startedByRunId;
         }
         settleCommand(session);
       },
@@ -1143,6 +1151,40 @@ it("leaves the result of an MCP job to its own turn, in order", async () => {
   await finish();
   expect(names(chat.followUps)).toEqual(["b", "c"]);
 });
+
+it.each(
+  [
+    { name: "an MCP job", extra: { mcpTask: true as const }, isReadable: false },
+    {
+      name: "a yielded run",
+      extra: { resumesYieldedRun: true, resumeOwnerRunId: RUN },
+      isReadable: false,
+    },
+    {
+      name: "another chat",
+      extra: { notifyDeliveryContext: { channel: "other", to: "peer" } },
+      isReadable: true,
+    },
+  ].flatMap((middle) => [0, 1, 2, 3].map((exits) => [middle.name, exits, middle] as const)),
+)(
+  "keeps a run's order around a result of %s (timer after exit %i)",
+  async (_name, exitsBeforeTimer, { extra, isReadable }) => {
+    const run = startRun();
+    for (const [index, name] of ["a", "b", "c"].entries()) {
+      await exit(name, index === 1 ? extra : undefined);
+      if (index + 1 === exitsBeforeTimer) {
+        await vi.advanceTimersByTimeAsync(SETTLE_WINDOW);
+      }
+    }
+    for (let count = 0; count < 3; count++) {
+      await request();
+      await accept();
+    }
+    expect(names(run.taken)).toEqual([isReadable ? "a+b+c" : "a"]);
+    await finish();
+    expect(names(chat.followUps)).toEqual(isReadable ? [] : ["b", "c"]);
+  },
+);
 
 it("leaves a result promised to the original chat to its own turn", async () => {
   startRun();

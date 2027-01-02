@@ -207,14 +207,15 @@ function owed(
   }: Partial<Omit<Parameters<typeof wakeForOwed>[0], "owed">> & { sourceRunId?: string } = {
     startedBy: run,
   },
+  text = id,
 ) {
-  rows.set(id, id);
+  rows.set(id, text);
   return wakeForOwed({
     owed: {
       id,
       to: chatRef({ agentId: "main", sessionKey, storePath: "chat" }),
       kind: "exec",
-      text: id,
+      text,
       originFacts: { sourceRunId },
     },
     requester: "owner",
@@ -398,8 +399,8 @@ test("a run reads results while they are joined, and none of them comes back", a
     await store(...write);
   });
   owed("a");
-  owed("x", { requester: "owner", options: { deliveryContext: { channel: "other", to: "peer" } } });
   owed("b");
+  owed("x", { requester: "owner", options: { deliveryContext: { channel: "other", to: "peer" } } });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(await read()).toBe("a\nb");
   saved.resolve(undefined);
@@ -446,42 +447,52 @@ test("a drain keeps a result whose fold was saved but reported an error", async 
   expect([...rows]).toEqual([]);
 });
 
-const holdNextRead = async (id: string, meanwhile: () => unknown) => {
+test.each([
+  { name: "has another model", extra: { model: { provider: "other", model: "other" } } },
+  { name: "has another request", extra: { options: askedBy("another request") } },
+  {
+    name: "has no permission",
+    extra: {
+      admit: async () => {
+        throw new OperatorRefusalError("access-ended");
+      },
+    },
+  },
+  { name: "was polled", end: "poll", expected: ["a\nc"] },
+  { name: "is too long to join", extra: { size: 32_000 }, expected: ["a", "b", "c"] },
+])("a run keeps its order around a result that $name", async ({ extra, end, expected }) => {
+  const { size = 0, ...wake } = { size: undefined, ...extra };
+  owed("a");
+  const middle = owed("b", { startedBy: run, ...wake }, "b".padEnd(size));
+  owed("c");
+  if (end) {
+    middle.withdraw();
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  const given: string[] = [];
+  for (let text = await read(); text; text = await read()) {
+    given.push(text.replaceAll(/ +/gu, ""));
+  }
+  expect(given).toEqual(expected ?? ["a\nb\nc"]);
+});
+
+test("a result polled while the next one is checked is not told with it", async () => {
   const released = createDeferredCore();
-  const { readPendingOwed } = owedStore;
-  const real = vi.mocked(readPendingOwed).getMockImplementation()!;
+  const real = vi.mocked(owedStore.readPendingOwed).getMockImplementation()!;
   let isHeld = false;
-  vi.mocked(readPendingOwed).mockImplementation(async (item) => {
-    if (item.id === id && !isHeld) {
+  vi.mocked(owedStore.readPendingOwed).mockImplementation(async (item) => {
+    if (item.id === "b" && !isHeld) {
       isHeld = true;
       await released.promise;
     }
     return await real(item);
   });
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(isHeld).toBe(true);
-  await meanwhile();
-  released.resolve(undefined);
-  await settle();
-};
-
-test("a result that its run took meanwhile is not joined by one that the run could not take", async () => {
-  owed("a");
-  owed("b", { sourceRunId: "other" });
-  owed("c");
-  await holdNextRead("c", () => expect(take()).toBe("a"));
-  send();
-  await attempt.onTurnAccepted();
-  endRun();
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(texts()).toEqual(["a", "b"]);
-  expect(log).toContain("cancel a");
-});
-
-test("a result polled while the next one is checked is not told with it", async () => {
   const receipt = owed("a", {});
   owed("b", {});
-  await holdNextRead("b", () => receipt.withdraw());
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(isHeld).toBe(true);
+  receipt.withdraw();
+  released.resolve(undefined);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(texts()).toEqual(["b"]);
   expect(log).toEqual(["end a user-stop"]);
@@ -559,7 +570,7 @@ test.each([
 });
 
 type Play = {
-  owners: ("this run" | "same ID" | "other ID")[];
+  owners: ("this run" | "own job" | "same ID" | "other ID")[];
   picks: [event: number, detail: number][];
   failures: ("before" | "after" | undefined)[];
   ending: "turns" | "drain";
@@ -578,6 +589,7 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
   const stopped = new Set<string>();
   const options = isOneRequest ? askedBy("request") : undefined;
   const receipts = new Map<string, ReturnType<typeof owed>>();
+  const launchers = new Map<string, ReplyOperation>();
   let isHolding = true;
   let isDraining = false;
   let inRequest: string[] | undefined;
@@ -677,7 +689,10 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
             to: chatRef({ agentId: "main", sessionKey, storePath: "chat" }),
             kind: "exec",
             text: name,
-            originFacts: { sourceRunId: owner === "other ID" ? "other" : "run" },
+            originFacts: {
+              sourceRunId: owner === "other ID" ? "other" : "run",
+              mcpTask: owner === "own job" || undefined,
+            },
           },
           requester: "owner",
           admit: async () => ({ target }),
@@ -686,6 +701,9 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
           options,
         });
         receipts.set(name, receipt);
+        if (owner === "this run" || owner === "own job") {
+          launchers.set(name, run);
+        }
         void receipt.settled.then((isRead) => isRead && claimed.add(name));
       },
     },
@@ -695,7 +713,23 @@ async function play({ owners, picks, failures, ending, isOneRequest }: Play) {
       run: (detail) => held.splice(detail % held.length, 1)[0]!(),
     },
     { weight: 6, can: () => held.length > 0, run: () => held.shift()!() },
-    { weight: 3, can: () => true, run: take },
+    {
+      weight: 3,
+      can: () => true,
+      run: () => {
+        const given = take()?.split("\n") ?? [];
+        const own = [...launchers].filter(([, launcher]) => launcher === run);
+        const due = own
+          .map(([name]) => name)
+          .filter(
+            (name) =>
+              given.includes(name) || (rows.has(name) && !closed.has(name) && !answered.has(name)),
+          );
+        expect(given, "a run skipped an earlier result of its own").toEqual(
+          due.slice(0, given.length),
+        );
+      },
+    },
     {
       weight: 3,
       can: () => true,
@@ -806,10 +840,13 @@ test("marks no result delivered that no model saw, however storage is held", asy
   await fc.assert(
     fc.asyncProperty(
       fc.record({
-        owners: fc.array(fc.constantFrom("this run", "same ID", "other ID"), {
-          minLength: 2,
-          maxLength: 3,
-        }),
+        owners: fc.array(
+          fc.constantFrom("this run", "this run", "own job", "same ID", "other ID"),
+          {
+            minLength: 2,
+            maxLength: 3,
+          },
+        ),
         picks: fc.array(fc.tuple(fc.nat(10_000), fc.nat(10_000)), { maxLength: 50, size: "max" }),
         failures: fc.array(
           fc.option(fc.constantFrom("before", "after"), { nil: undefined, freq: 4 }),

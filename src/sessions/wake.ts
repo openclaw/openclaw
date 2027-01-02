@@ -541,11 +541,13 @@ async function gather(
   }
   const others: Waiting[] = [];
   const folding = (head.folding = { others, owed: head.owed });
+  let passedOne = false;
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
+      passedOne = true;
       continue;
     }
-    if (!sharesReader(head, item)) {
+    if (!sharesReader(head, item) || (passedOne && liveRunOf(item))) {
       break;
     }
     if (!(await refresh(waiting, item))) {
@@ -567,9 +569,6 @@ async function gather(
     }
     if (isStopped(item)) {
       continue;
-    }
-    if (!sharesReader(head, item)) {
-      break;
     }
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
