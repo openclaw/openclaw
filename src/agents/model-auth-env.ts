@@ -72,8 +72,9 @@ export function resolveProviderEnvAuthEvidence(
   const providerId = normalizeProviderIdForAuth(provider);
   const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
   const normalized = aliasMap[providerId] ?? providerId;
+  const candidates = Object.hasOwn(candidateMap, normalized) ? candidateMap[normalized] : undefined;
 
-  for (const envVar of candidateMap[normalized] ?? []) {
+  for (const envVar of candidates ?? []) {
     if (!normalizeOptionalSecretInput(env[envVar])) {
       continue;
     }
@@ -89,7 +90,10 @@ export function resolveProviderEnvAuthEvidence(
     };
   }
 
-  const localEvidence = resolveLocalProviderAuthEvidence(authEvidenceMap[normalized], env);
+  const evidence = Object.hasOwn(authEvidenceMap, normalized)
+    ? authEvidenceMap[normalized]
+    : undefined;
+  const localEvidence = resolveLocalProviderAuthEvidence(evidence, env);
   if (localEvidence) {
     return {
       mode: normalized === "amazon-bedrock" ? "aws-sdk" : "api-key",
