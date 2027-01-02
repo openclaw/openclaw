@@ -19,6 +19,8 @@ import {
 } from "./plugin-model-catalog.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import {
+  COMPANION_AUTH_ALIAS_PROVIDER_ID,
+  COMPANION_SHARED_KEY,
   EXTERNAL_AUTH_PATH_ENV,
   PROVIDER_ID,
   PLUGIN_ID,
@@ -27,6 +29,7 @@ import {
   catalogInput,
   createCatalogFixture,
   startCatalogBuild,
+  writeFixturePlugin,
 } from "./prepared-model-catalog-worker.test-support.js";
 import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
@@ -58,6 +61,94 @@ it("rediscovers an inline-key provider outside the default model on restart", as
   retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
   const catalog = await build.snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
   expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+});
+
+it("discovers a companion provider that shares another provider's credential", async () => {
+  const fixture = await createCatalogFixture(
+    makeTempDir,
+    0,
+    { [EXTERNAL_AUTH_PATH_ENV]: "" },
+    { companionAuthAlias: true },
+  );
+  withEnv(fixture.env, () =>
+    saveAuthProfileStore(
+      authStore({ [`${PROVIDER_ID}:shared`]: apiKey(PROVIDER_ID, COMPANION_SHARED_KEY) }),
+      fixture.agentDir,
+    ),
+  );
+  const input = catalogInput(fixture, {
+    config: {
+      ...fixture.config,
+      agents: { defaults: { model: "other/selected" } },
+      models: {
+        providers: {
+          [COMPANION_AUTH_ALIAS_PROVIDER_ID]: {
+            api: "openai-completions",
+            baseUrl: "https://worker-catalog.invalid/v1",
+            models: [],
+          },
+        },
+      },
+    },
+  });
+  // Each build is a fresh process state: a new worker without the previous inventory.
+  const start = async () => {
+    const retirement = new AbortController();
+    retireAfterTest(() => retirement.abort());
+    const build = (
+      await startCatalogBuild(input, retirement, { provenance: "standalone" }).pending
+    )[0]!;
+    retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
+    return { snapshot: build.snapshot, retirement };
+  };
+
+  const first = await start();
+  const catalog = await first.snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
+  // The companion row only exists when the fixture plugin resolved the shared
+  // credential through the companion's own apiKey lookup (via the auth alias).
+  expect(catalog.entries).toContainEqual(
+    expect.objectContaining({
+      provider: COMPANION_AUTH_ALIAS_PROVIDER_ID,
+      id: "companion-learned",
+      name: `Companion via ${COMPANION_SHARED_KEY}`,
+    }),
+  );
+  // Ordinary discovery persists the companion's learned rows on the writable host.
+  const [persisted] = await loadPersistedPluginModelCatalogs(
+    fixture.agentDir,
+    [PLUGIN_ID],
+    fixture.env,
+  );
+  expect(persisted?.contents).toContain("companion-learned");
+  first.retirement.abort();
+
+  // Restart with an updated plugin version: the companion's second, newly added
+  // model is picked up by ordinary unscoped discovery — no provider-scoped refresh.
+  writeFixturePlugin({
+    root: fixture.root,
+    spinMs: 0,
+    pluginVersion: "v2",
+    companionAuthAlias: true,
+  });
+  const restarted = await start();
+  const secondCatalog = await restarted.snapshot.loadFullModelCatalog!({
+    changedOnly: true,
+    wait: true,
+  });
+  expect(secondCatalog.entries).toContainEqual(
+    expect.objectContaining({
+      provider: COMPANION_AUTH_ALIAS_PROVIDER_ID,
+      id: "companion-learned",
+      name: `Companion via ${COMPANION_SHARED_KEY}`,
+    }),
+  );
+  expect(secondCatalog.entries).toContainEqual(
+    expect.objectContaining({
+      provider: COMPANION_AUTH_ALIAS_PROVIDER_ID,
+      id: "companion-learned-restart",
+      name: `Companion restart via ${COMPANION_SHARED_KEY}`,
+    }),
+  );
 });
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {

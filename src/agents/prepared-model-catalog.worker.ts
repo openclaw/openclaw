@@ -243,11 +243,38 @@ async function runCatalogRequest(
       await import("./prepared-model-runtime.configured.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
     const { AuthStorage } = await import("./sessions/auth-storage.core.js");
+    const { collectConfiguredAuthAliasCredentialProviderIds } =
+      await import("./provider-auth-aliases.js");
+    const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
     const credentialIds =
       request.providerIds || config.models?.mode === "replace"
         ? Object.keys(credentials)
-        : collectPreparedModelRuntimeProviderIds(config, credentials, true, []);
+        : (() => {
+            // Single source of truth for "holds a usable discovery credential":
+            // the worker's existing direct credential selector.
+            const directCredentialProviderIds = collectPreparedModelRuntimeProviderIds(
+              config,
+              credentials,
+              true,
+              [],
+            );
+            return [
+              ...directCredentialProviderIds,
+              // A configured companion provider can authenticate through another
+              // provider's credential; unscoped cold discovery must still reach it.
+              ...collectConfiguredAuthAliasCredentialProviderIds({
+                config,
+                directCredentialProviderIds,
+                lookup: {
+                  config,
+                  env,
+                  metadataSnapshot: pluginMetadataSnapshot,
+                  ...(value.input.workspaceDir ? { workspaceDir: value.input.workspaceDir } : {}),
+                },
+              }),
+            ];
+          })();
     const discoveryIds = [...value.providerIds, ...credentialIds, ...(request.providerIds ?? [])];
     const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
@@ -260,7 +287,6 @@ async function runCatalogRequest(
       credentials,
       providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
-    const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
       config: value.input.config,
       env: value.input.env,

@@ -53,6 +53,8 @@ export const EXTERNAL_AUTH_PROFILE_ID = `${PROVIDER_ID}:external`;
 export const EXTERNAL_AUTH_PATH_ENV = "OPENCLAW_WORKER_EXTERNAL_AUTH_PATH";
 export const UNRELATED_PLUGIN_ID = "worker-catalog-unrelated";
 export const UNRELATED_PLUGIN_WORKER_MARKER_ENV = "OPENCLAW_WORKER_UNRELATED_PLUGIN_MARKER";
+export const COMPANION_AUTH_ALIAS_PROVIDER_ID = `${PROVIDER_ID}-companion`;
+export const COMPANION_SHARED_KEY = "shared-worker-key-not-real";
 
 export function catalogEntry(
   id: string,
@@ -169,6 +171,7 @@ export function writeFixturePlugin(params: {
   asyncSyntheticAuth?: boolean;
   syntheticAuthAvailable?: boolean;
   catalogControl?: boolean;
+  companionAuthAlias?: boolean;
 }): string {
   const pluginDir = path.join(params.root, "plugin");
   fs.mkdirSync(pluginDir, { recursive: true });
@@ -266,18 +269,43 @@ module.exports = {
           const durableAuth = context.resolveProviderApiKey(${JSON.stringify(DURABLE_AUTH_PROVIDER_ID)}).apiKey;
           const hasRefOnlyApi = refOnlyApi === ${JSON.stringify(REF_ONLY_API_ENV)} || refOnlyApi === process.env[${JSON.stringify(REF_ONLY_API_ENV)}];
           const hasRefOnlyToken = refOnlyToken === ${JSON.stringify(REF_ONLY_TOKEN_ENV)} || refOnlyToken === process.env[${JSON.stringify(REF_ONLY_TOKEN_ENV)}];
-          return { provider: {
-            ...route,
-            models: [
-              ${params.catalogControl ? "...legacyModels," : ""}
-              model("sqlite-model", "SQLite model"),
-              model(${JSON.stringify(`plugin-generation-${params.pluginVersion ?? "v1"}`)}, "Plugin generation proof"),
-              model(\`ref-proof-api-\${hasRefOnlyApi}-token-\${hasRefOnlyToken}\`, "Ref-only worker proof"),
-              ...(durableAuth === ${JSON.stringify(DURABLE_AUTH_KEY)}
-                ? [model("post-startup-auth-model", "Post-startup auth model")]
+          const models = [
+            ${params.catalogControl ? "...legacyModels," : ""}
+            model("sqlite-model", "SQLite model"),
+            model(${JSON.stringify(`plugin-generation-${params.pluginVersion ?? "v1"}`)}, "Plugin generation proof"),
+            model(\`ref-proof-api-\${hasRefOnlyApi}-token-\${hasRefOnlyToken}\`, "Ref-only worker proof"),
+            ...(durableAuth === ${JSON.stringify(DURABLE_AUTH_KEY)}
+              ? [model("post-startup-auth-model", "Post-startup auth model")]
+              : []),
+          ];
+          return ${
+            params.companionAuthAlias
+              ? `(() => {
+            // Companion rows prove the shared credential resolved through the alias:
+            // they only exist when the companion's own apiKey lookup returns the key
+            // stored for the primary provider.
+            const companionAuth = context.resolveProviderApiKey(${JSON.stringify(
+              COMPANION_AUTH_ALIAS_PROVIDER_ID,
+            )}).apiKey;
+            const companionResolved = companionAuth === ${JSON.stringify(COMPANION_SHARED_KEY)};
+            const companionModels = [
+              ...(companionResolved
+                ? [model("companion-learned", \`Companion via \${companionAuth}\`)]
                 : []),
-            ],
-          } };
+              ...(companionResolved && ${JSON.stringify((params.pluginVersion ?? "v1") === "v2")}
+                ? [model("companion-learned-restart", \`Companion restart via \${companionAuth}\`)]
+                : []),
+            ];
+            return { providers: {
+              [${JSON.stringify(PROVIDER_ID)}]: { ...route, models },
+              [${JSON.stringify(COMPANION_AUTH_ALIAS_PROVIDER_ID)}]: {
+                ...route,
+                models: companionModels,
+              },
+            } };
+          })()`
+              : `{ provider: { ...route, models } }`
+          };
         },
       },
       async augmentModelCatalog(context) {
@@ -353,7 +381,15 @@ module.exports = {
         DISCOVERED_HARNESS_ID,
         MISSING_AUTH_HARNESS_ID,
         ...(params.catalogControl ? [CATALOG_ALIAS_ID] : []),
+        ...(params.companionAuthAlias ? [COMPANION_AUTH_ALIAS_PROVIDER_ID] : []),
       ],
+      ...(params.companionAuthAlias
+        ? {
+            providerAuthAliases: {
+              [COMPANION_AUTH_ALIAS_PROVIDER_ID]: PROVIDER_ID,
+            },
+          }
+        : {}),
       cliBackends: harnessIds,
       syntheticAuthRefs: harnessIds,
       providerCatalogEntry: params.builtPluginVersion
@@ -362,7 +398,10 @@ module.exports = {
       configSchema: { type: "object", additionalProperties: false, properties: {} },
       contracts: { externalAuthProviders: [PROVIDER_ID] },
       modelCatalog: {
-        discovery: { [PROVIDER_ID]: "runtime" },
+        discovery: {
+          [PROVIDER_ID]: "runtime",
+          ...(params.companionAuthAlias ? { [COMPANION_AUTH_ALIAS_PROVIDER_ID]: "runtime" } : {}),
+        },
         runtimeAugment: true,
         ...(params.catalogControl
           ? { aliases: { [CATALOG_ALIAS_ID]: { provider: PROVIDER_ID } } }
