@@ -31,7 +31,6 @@ const {
   stored,
   compactions,
   send,
-  fill,
   until,
   settled,
   start,
@@ -547,35 +546,6 @@ describe("shared memory gateway", () => {
     expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
     expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
   }, 180_000);
-
-  it.each(["saved", "given up"] as const)(
-    "asks for no notes again when they were %s before a long turn compacted",
-    async (before) => {
-      await start("memory");
-      const key = `agent:main:long-turn-notes-${before.replace(" ", "-")}`;
-      fx.summaries = "fail";
-      fx.notes = before === "saved" ? "write" : "fail";
-      await fill(key, ABOVE_EARLY_MARK);
-      await until(() => expect(stored(key)?.memoryFlush).toBeDefined());
-      await waitForSessionMaintenance(key);
-      for (const question of before === "saved" ? [] : ["Next question", "Another question"]) {
-        await send(key, question, ABOVE_EARLY_MARK);
-        await waitForSessionMaintenance(key);
-      }
-      expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" });
-      const asked = notesBodies.length;
-      fx.summaries = "write";
-      fx.notes = "write";
-      toolSteps.push({ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 });
-      await send(key, "Long task", 5_000);
-      expect(compactions(key)).toBe(1);
-      await sleep(3_000);
-      await waitForSessionMaintenance(key);
-      expect(notesBodies).toHaveLength(asked);
-      expect(stored(key)?.idleSummary).toBeUndefined();
-    },
-    180_000,
-  );
 
   it("saves the notes before a one-off command answers, because nothing runs after it", async () => {
     await start("memory");

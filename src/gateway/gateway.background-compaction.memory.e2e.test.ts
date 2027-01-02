@@ -171,6 +171,25 @@ describe("shared memory gateway (200k)", () => {
     lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
     requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
+    await sleep(3_000);
+    await waitForSessionMaintenance(key);
+    expect(requests).toEqual(["summary", "answer"]);
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
+  it("asks for no notes again when a reply over the limit already saved them", async () => {
+    await start("memory");
+    const key = "agent:main:notes-before-compacting";
+    fx.summaries = "fail";
+    await fill(key, ABOVE_TRIGGER);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" }));
+    await settled();
+    await waitForSessionMaintenance(key);
+    fx.summaries = "write";
+    requests.length = 0;
+    await send(key, "Asked at the trigger", 5_000);
+    await sleep(3_000);
+    await waitForSessionMaintenance(key);
     expect(requests).toEqual(["summary", "answer"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
