@@ -1567,6 +1567,32 @@ describe("deliverOutboundPayloads", () => {
     expect(JSON.stringify(events)).not.toContain("secret-session-key");
   });
 
+  it.each([
+    { auditTextOnlyChannelDataAsText: true, deliveryKind: "text" },
+    { auditTextOnlyChannelDataAsText: undefined, deliveryKind: "other" },
+  ])(
+    "audits a marked text send as $deliveryKind when the channel opt-in is $auditTextOnlyChannelDataAsText",
+    async ({ auditTextOnlyChannelDataAsText, deliveryKind }) => {
+      setMatrixMessageAdapter({
+        id: "matrix",
+        durableFinal: {
+          capabilities: { text: true },
+          isTextOnlyChannelData: (channelData) => "marker" in channelData,
+          auditTextOnlyChannelDataAsText,
+        },
+        send: { text: async () => createMatrixMessageSendResult("marked") },
+      });
+      const events: TrustedMessageAuditEvent[] = [];
+      const unsubscribe = onTrustedMessageAuditEvent((event) => events.push(event));
+      try {
+        await deliverMatrix({ payloads: [{ text: "Orders", channelData: { marker: {} } }] });
+      } finally {
+        unsubscribe();
+      }
+      expect(events.at(-1)).toMatchObject({ outcome: "sent", deliveryKind });
+    },
+  );
+
   it("uses the base policy key for isolated heartbeat group media read denies", async () => {
     const resolveMediaAccessSpy = vi.spyOn(
       mediaCapabilityModule,

@@ -437,7 +437,11 @@ export async function deliverOutboundPayloadsCore(
       );
       payloadSummary = effectivePayloadSummary;
       const deliveryHandler = await getDeliveryHandler(payloadSummary.mediaUrls);
-      effectiveDeliveryKind = deliveryKindForPayload(effectivePayload, payloadSummary);
+      effectiveDeliveryKind = deliveryKindForPayload(
+        effectivePayload,
+        payloadSummary,
+        deliveryHandler.isTextOnlyChannelData,
+      );
       startDeliveryDiagnostics(effectiveDeliveryKind);
 
       params.onPayload?.(payloadSummary);

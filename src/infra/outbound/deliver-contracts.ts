@@ -1,6 +1,10 @@
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
-import type { OutboundReplyFacts, RenderedMessageBatchPlan } from "../../channels/message/types.js";
+import type {
+  ChannelMessageDurableFinalAdapter,
+  OutboundReplyFacts,
+  RenderedMessageBatchPlan,
+} from "../../channels/message/types.js";
 import type {
   ChannelDeliveryCapabilities,
   ChannelOutboundAdapter,
@@ -96,6 +100,7 @@ export type ChannelHandler = {
     payloads: NormalizedPayloadForChannelDelivery[],
   ) => NormalizedPayloadForChannelDelivery[];
   sendTextOnlyErrorPayloads?: boolean;
+  isTextOnlyChannelData?: ChannelMessageDurableFinalAdapter["isTextOnlyChannelData"];
   renderPresentation?: (
     payload: ReplyPayload,
     sourcePresentation?: MessagePresentation,

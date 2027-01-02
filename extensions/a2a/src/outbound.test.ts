@@ -7,6 +7,14 @@ import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { withEnv, withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { sendA2aChannelText } from "./outbound.js";
+import {
+  a2aPeerScope,
+  currentReceiptGeneration,
+  getTaskReceipt,
+  issueTaskReadId,
+  startTaskReceipts,
+  stopTaskReceipts,
+} from "./task-receipts.js";
 import type { A2aCoreConfig, A2aPeerConfig } from "./types.js";
 
 function expectPermanentPreDispatchRejection(failure: unknown, message: RegExp | string) {
@@ -29,8 +37,8 @@ const send = (
   cfg: A2aCoreConfig = createA2aOutboundConfig(),
   assertDirectAdapterHandoff?: () => void,
 ) => sendA2aChannelText({ cfg, to: "hermes", text: "hello", assertDirectAdapterHandoff });
-const rpcError = (code = -32601, message = "Method not found") =>
-  Response.json({ jsonrpc: "2.0", error: { code, message } });
+const rpcError = (code = -32601, message = "Method not found", id?: unknown) =>
+  Response.json({ jsonrpc: "2.0", id, error: { code, message } });
 const rpcTask = (id: string) => Response.json({ jsonrpc: "2.0", result: { task: { id } } });
 let fetchMock: Mock<typeof fetch>;
 
@@ -63,6 +71,8 @@ async function trackGuardedFetch(params: Parameters<typeof guardedFetch>[0]) {
 }
 
 beforeEach(() => {
+  stopTaskReceipts();
+  startTaskReceipts();
   fetchMock = vi.spyOn(globalThis, "fetch");
   releases.length = 0;
   completedReleases = 0;
@@ -107,8 +117,9 @@ describe("A2A outbound channel delivery", () => {
     await expect(send(undefined, handoff)).resolves.toMatchObject({ messageId: "legacy-task-1" });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const methods = fetchMock.mock.calls.map(([, init]) => parseA2aRequestBody(init?.body).method);
-    expect(methods).toEqual(["SendMessage", "message/send"]);
+    const [first, retry] = fetchMock.mock.calls.map(([, init]) => parseA2aRequestBody(init?.body));
+    expect(first?.method).toBe("SendMessage");
+    expect(retry).toEqual({ ...first, method: "message/send" });
     expect(handoff).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
   });
@@ -142,6 +153,136 @@ describe("A2A outbound channel delivery", () => {
     fetchMock.mockImplementation(async () => rpcError(code, message));
     await expect(send()).rejects.toThrow(message);
     expect(fetchMock).toHaveBeenCalledTimes(attempts);
+  });
+
+  it.each([undefined, null])(
+    "delivers to a legacy peer whose method rejection has request ID %s",
+    async (id) => {
+      fetchMock
+        .mockResolvedValueOnce(rpcError(-32601, "Method not found", id))
+        .mockResolvedValueOnce(rpcTask("legacy-task-1"));
+      await expect(send()).resolves.toMatchObject({ messageId: "legacy-task-1" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ["another request ID", { id: "another-request" }],
+    ["a contradictory result", { result: { task: { id: "accepted" } } }],
+  ])("does not repeat a send after a method rejection with %s", async (_name, fields) => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: -32601, message: "Method not found" }, ...fields }),
+    );
+    await expect(send()).rejects.toThrow("Method not found");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not repeat a send whose response was lost", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("connection reset after dispatch"));
+    await expect(send()).rejects.toThrow("connection reset after dispatch");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("redacts bearer credentials reflected in a JSON-RPC error", async () => {
+    const token = "fixture-outbound-secret";
+    fetchMock.mockResolvedValueOnce(rpcError(-32000, `Peer refused Bearer ${token}`));
+    const failure = await send(createA2aOutboundConfig({ outboundToken: token })).catch(
+      (error: unknown) => error,
+    );
+    expect(String(failure)).toContain("Peer refused");
+    expect(String(failure)).not.toContain(token);
+  });
+
+  it.each([
+    ["missing request ID", undefined, "ctx"],
+    ["another request ID", "another-request", "ctx"],
+    ["malformed context", "matching", 42],
+  ])("keeps an accepted 0.3 task but revokes its old receipt (%s)", async (_name, id, context) => {
+    const peerScope = a2aPeerScope({
+      accountId: "default",
+      peerName: "hermes",
+      url: "https://hermes.example/a2a/v1",
+      outboundToken: undefined,
+    });
+    const readId = issueTaskReadId({
+      peerScope,
+      taskId: "shared",
+      contextId: "ctx",
+      generation: currentReceiptGeneration(),
+    })!;
+    expect(getTaskReceipt(readId)).toBeDefined();
+    fetchMock.mockImplementationOnce(async (_url, init) =>
+      Response.json({
+        jsonrpc: "2.0",
+        id: id === "matching" ? parseA2aRequestBody(init?.body).id : id,
+        result: { kind: "task", id: "shared", contextId: context },
+      }),
+    );
+
+    const sent = await sendA2aChannelText({
+      cfg: createA2aOutboundConfig(),
+      to: "hermes",
+      text: "hello",
+    });
+    expect(sent.messageId).toBe("shared");
+    expect(sent.readId).toBeUndefined();
+    expect(getTaskReceipt(readId)).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["an error", { error: { code: -32000, message: "Peer refused" } }],
+    ["a method rejection", { error: { code: -32601, message: "Method not found" } }],
+    ["a malformed error", { error: { code: "invalid" } }],
+  ])("revokes the read ID of a task reported alongside %s", async (_name, fields) => {
+    const { url } = createA2aOutboundConfig().channels!.a2a!.peers!.hermes!;
+    const peerScope = a2aPeerScope({
+      accountId: "default",
+      peerName: "hermes",
+      url: url!,
+      outboundToken: undefined,
+    });
+    const [reassigned, untouched] = ["reassigned", "untouched"].map((taskId) =>
+      issueTaskReadId({
+        peerScope,
+        taskId,
+        contextId: "ctx",
+        generation: currentReceiptGeneration(),
+      }),
+    );
+    fetchMock.mockImplementationOnce(async (_url, init) =>
+      Response.json({
+        jsonrpc: "2.0",
+        id: parseA2aRequestBody(init?.body).id,
+        result: { task: { id: "reassigned", contextId: "ctx" } },
+        ...fields,
+      }),
+    );
+
+    await expect(send()).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(getTaskReceipt(reassigned!)).toBeUndefined();
+    expect(getTaskReceipt(untouched!)).toBeDefined();
+  });
+
+  it("reports a proxy's HTTP failure without waiting for its stalled page", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("<html>")),
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(stalled, { status: 502, headers: { "content-type": "text/html" } }),
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await expect(send()).rejects.toThrow("HTTP 502");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(completedReleases).toBe(0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(completedReleases).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns its generated message ID when the peer omits a task ID", async () => {

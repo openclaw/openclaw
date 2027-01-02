@@ -23,7 +23,11 @@ import {
   readAccountStatusSnapshot,
   resolveEnabledConfiguredAccountId,
 } from "openclaw/plugin-sdk/status-helpers";
-import { filterStringEntries, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  filterStringEntries,
+  isRecord,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   isRequestBodyLimitError,
@@ -37,6 +41,7 @@ import {
 import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
 import { A2A_CHANNEL_ID, a2aChannelSetupPlugin } from "./channel-base.js";
 import { dispatchA2aInbound } from "./inbound.js";
+import { a2aMessageActions } from "./message-actions.js";
 import { sendA2aChannelText } from "./outbound.js";
 import {
   A2aProtocolError,
@@ -46,8 +51,14 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
-import { filterA2aReplyPayload } from "./reply-payload.js";
+import { dropSendIdWithoutContent, filterA2aReplyPayload, isSendIdOnly } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
+import {
+  claimTaskReceipts,
+  startTaskReceipts,
+  stopTaskReceipts,
+  withUnclaimedReadId,
+} from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -133,26 +144,34 @@ function normalizeA2aChannelTarget(raw: string): string | undefined {
   return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(target) ? target : undefined;
 }
 
+async function sendA2aMessage(params: Parameters<typeof sendA2aChannelText>[0]) {
+  const result = await sendA2aChannelText(params);
+  return {
+    messageId: result.messageId,
+    meta: withUnclaimedReadId(
+      {
+        taskId: result.taskId,
+        ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
+      },
+      result.readId,
+    ),
+    receipt: createMessageReceiptFromOutboundResults({
+      results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
+      kind: "text",
+    }),
+  };
+}
+
 const a2aChannelMessageAdapter = defineChannelMessageAdapter({
   id: A2A_CHANNEL_ID,
-  durableFinal: { capabilities: { text: true } },
+  durableFinal: {
+    capabilities: { text: true },
+    isTextOnlyChannelData: isSendIdOnly,
+    auditTextOnlyChannelDataAsText: true,
+  },
   send: {
-    text: async (ctx) => {
-      const result = await sendA2aChannelText({
-        cfg: ctx.cfg,
-        accountId: ctx.accountId,
-        to: ctx.to,
-        text: ctx.text,
-        assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-      });
-      return {
-        messageId: result.messageId,
-        receipt: createMessageReceiptFromOutboundResults({
-          results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
-          kind: "text",
-        }),
-      };
-    },
+    text: ({ cfg, accountId, to, text, assertDirectAdapterHandoff }) =>
+      sendA2aMessage({ cfg, accountId, to, text, assertDirectAdapterHandoff }),
   },
 });
 
@@ -237,6 +256,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         },
       }),
     }),
+    actions: a2aMessageActions,
     gateway: {
       startAccount: async (ctx) => {
         const { account } = ctx;
@@ -573,9 +593,11 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             );
           }
 
+          startTaskReceipts();
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
+          stopTaskReceipts();
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }
@@ -587,10 +609,21 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
     message: a2aChannelMessageAdapter,
   },
   outbound: {
-    base: { deliveryMode: "direct" },
+    base: {
+      deliveryMode: "direct",
+      normalizePayload: ({ payload }) => dropSendIdWithoutContent(payload),
+      afterDeliverPayload: ({ payload, results }) =>
+        claimTaskReceipts(
+          asOptionalRecord(payload.channelData?.a2a)?.sendId,
+          results.map(({ meta }) => meta),
+        ),
+    },
     attachedResults: {
       channel: A2A_CHANNEL_ID,
-      sendText: sendA2aChannelText,
+      sendText: async (params) => {
+        const { readId: _unclaimed, ...sent } = await sendA2aChannelText(params);
+        return sent;
+      },
     },
   },
 });

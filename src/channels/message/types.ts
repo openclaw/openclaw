@@ -332,6 +332,8 @@ export type ChannelMessageDurableFinalAdapter = {
    */
   replayAmbiguousFinalText?: boolean;
   isTextOnlyChannelData?: (channelData: NonNullable<ReplyPayload["channelData"]>) => boolean;
+  /** Reports sends accepted by `isTextOnlyChannelData` as `text` in audit and diagnostics. */
+  auditTextOnlyChannelDataAsText?: boolean;
   admitDeferredDelivery?: (
     ctx: ChannelMessageDeferredDeliveryAdmissionContext,
   ) => ChannelMessageDeferredDeliveryAdmissionResult;
