@@ -6,7 +6,11 @@ import { createReplyOperation } from "../../sessions/session-controller.operatio
 import { testing as sessionTesting } from "../../sessions/session-controller.test-support.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
-import { createCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
+import {
+  createCodeModeHarness,
+  observeCodeModeBridgeWait,
+  resetCodeModeTestState,
+} from "../code-mode.test-support.js";
 import type { PreparedSubagentRunsRead } from "../subagents/registry/subagent-registry-read-snapshot.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { createAgentsWaitTool, waitForCollectorCompletion } from "./agents-wait-tool.js";
@@ -131,6 +135,7 @@ export async function startParentWait({
       return selectRuns(records, ids);
     }),
   );
+  const bridge = codeMode ? observeCodeModeBridgeWait() : undefined;
   const tool = createMainSessionWaitTool();
   applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, tool] });
   const result = withGatewayToolCallerIdentity(
@@ -155,6 +160,7 @@ export async function startParentWait({
     endTool();
     operation.complete();
     admission.close();
+    bridge?.[Symbol.dispose]();
     await resetCodeModeTestState();
     sessionTesting.resetSessionControllerForTest();
     resetDiagnosticEventsForTest();
@@ -168,8 +174,9 @@ export async function startParentWait({
     entry,
     result,
     read: read.promise,
-    advancePastQuietToolDeadline() {
-      return vi.advanceTimersByTimeAsync(16 * 60_000);
+    async advancePastQuietToolDeadline() {
+      await bridge?.waitBefore(result, "Code Mode settled before it waited for the bridge");
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
     },
   };
 }
