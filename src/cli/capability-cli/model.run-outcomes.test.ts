@@ -350,23 +350,46 @@ it("rejects --file before sending it to a text-only local model", async () =>
     );
   }));
 
-it.each([undefined, "vllm/Qwen/Qwen3-32B"])(
-  "leaves validation of a remote-only agent to the Gateway with model %s",
-  async (model) =>
+it.each([
+  [undefined, undefined],
+  ["vllm/Qwen/Qwen3-32B", "Qwen/Qwen3-32B"],
+  ["vllm/DEMO", "demo"],
+] as const)(
+  "uses the remote agent and its Gateway catalog for model %s",
+  async (model, expectedModel) =>
     withOpenClawTestState({}, async (state) => {
       await state.writeConfig({
         agents: { entries: { main: {} } },
         gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
       });
+      if (model) {
+        mocks.callGateway.mockResolvedValueOnce({
+          models: ["demo", "qwen/qwen3-32b", "Qwen/Qwen3-32B"].map((id) => ({
+            provider: "vllm",
+            id,
+            name: id,
+          })),
+        });
+      }
       mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
       await runModel("--gateway", "--agent", "Work", ...(model ? ["--model", model] : []));
-      expect(mocks.callGateway).toHaveBeenCalledWith(
+      expect(mocks.callGateway).toHaveBeenCalledTimes(model ? 2 : 1);
+      if (model) {
+        expect(mocks.callGateway).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            method: "models.list",
+            params: expect.objectContaining({ agentId: "work" }),
+          }),
+        );
+      }
+      expect(mocks.callGateway).toHaveBeenLastCalledWith(
         expect.objectContaining({
           method: "agent",
           params: expect.objectContaining({
             agentId: "work",
             sessionKey: expect.stringMatching(/^agent:work:/),
-            ...(model ? { provider: "vllm", model: "Qwen/Qwen3-32B" } : {}),
+            ...(model ? { provider: "vllm", model: expectedModel } : {}),
           }),
         }),
       );
@@ -375,7 +398,7 @@ it.each([undefined, "vllm/Qwen/Qwen3-32B"])(
 );
 
 it("still rejects unknown agents on an implicit local Gateway", async () =>
-  withOpenClawTestState({}, async (state) => {
+  withOpenClawTestState({ env: { OPENCLAW_GATEWAY_URL: undefined } }, async (state) => {
     await state.writeConfig({ agents: { entries: { main: {} } }, gateway: { mode: "local" } });
     await expect(runModel("--gateway", "--agent", "work")).rejects.toThrow("exit 1");
     expect(mocks.runtime.error).toHaveBeenCalledWith(
