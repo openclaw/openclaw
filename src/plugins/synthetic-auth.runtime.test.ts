@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import type { PluginRegistrySnapshotDiagnostic } from "./plugin-registry-snapshot.types.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 
@@ -6,7 +7,7 @@ const getPluginRegistryState = vi.hoisted(() => vi.fn());
 type Snapshot = {
   source: "persisted" | "derived";
   snapshot: { plugins: Array<{ syntheticAuthRefs: string[] }> };
-  diagnostics: [];
+  diagnostics: Pick<PluginRegistrySnapshotDiagnostic, "code">[];
 };
 const loadSnapshot = vi.hoisted(() => vi.fn<() => Snapshot>());
 
@@ -36,8 +37,12 @@ function authProvider(id: string) {
   };
 }
 
-function setSnapshot(source: Snapshot["source"], plugins: Snapshot["snapshot"]["plugins"]) {
-  loadSnapshot.mockReturnValue({ source, snapshot: { plugins }, diagnostics: [] });
+function setSnapshot(
+  source: Snapshot["source"],
+  plugins: Snapshot["snapshot"]["plugins"],
+  diagnostics: Snapshot["diagnostics"] = [],
+) {
+  loadSnapshot.mockReturnValue({ source, snapshot: { plugins }, diagnostics });
 }
 
 it("keeps captured generation auth separate from the ambient registry", () => {
@@ -61,17 +66,26 @@ beforeEach(() => {
   setSnapshot("persisted", []);
 });
 
+const currentRefs = ["local-provider", "local-cli", "remote-provider"];
+
 it.each([
-  ["persisted", ["local-provider", "local-cli", "remote-provider"], true],
-  ["derived", [], false],
-] as const)(
-  "resolves %s metadata using the current scope without deriving a registry",
-  (source, refs, complete) => {
-    setSnapshot(source, [
-      { syntheticAuthRefs: [" local-provider ", "local-provider", "local-cli"] },
-      { syntheticAuthRefs: ["remote-provider"] },
-      { syntheticAuthRefs: [] },
-    ]);
+  ["persisted", [], currentRefs, true],
+  ["derived", [], [], false],
+  ["derived", [{ code: "persisted-registry-missing" }], [], false],
+  ["derived", [{ code: "persisted-registry-stale-policy" }], currentRefs, true],
+  ["derived", [{ code: "persisted-registry-stale-source" }], currentRefs, true],
+] satisfies [Snapshot["source"], Snapshot["diagnostics"], string[], boolean][])(
+  "resolves %s metadata with diagnostics %j using the current scope",
+  (source, diagnostics, refs, complete) => {
+    setSnapshot(
+      source,
+      [
+        { syntheticAuthRefs: [" local-provider ", "local-provider", "local-cli"] },
+        { syntheticAuthRefs: ["remote-provider"] },
+        { syntheticAuthRefs: [] },
+      ],
+      diagnostics,
+    );
 
     const params = {
       config: { plugins: { allow: ["local-provider"] } },
@@ -83,7 +97,7 @@ it.each([
   },
 );
 
-it("does not treat a provided index with registry diagnostics as validated synthetic auth", () => {
+it("does not treat a provided index as validated synthetic auth when none was saved", () => {
   expect(
     resolveRuntimeSyntheticAuthProviderRefs({
       index: { plugins: [{ syntheticAuthRefs: ["local-provider"] }] } as unknown as NonNullable<

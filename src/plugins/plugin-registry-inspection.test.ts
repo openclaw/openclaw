@@ -19,6 +19,7 @@ import {
   inspectPluginRegistry,
   loadPluginRegistrySnapshotWithMetadata,
 } from "./plugin-registry.js";
+import { resolveManifestSyntheticAuthProviderRefState } from "./synthetic-auth.runtime.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   createInstalledPluginIndex,
@@ -141,7 +142,7 @@ function listedPluginsFixture() {
   const addPlugin = (pluginId: string, rootDir = makeTempDir()) => {
     fs.mkdirSync(rootDir, { recursive: true });
     createPackagedCandidate(rootDir);
-    writeManifest(rootDir, { id: pluginId });
+    writeManifest(rootDir, { id: pluginId, syntheticAuthRefs: [`${pluginId}-auth`] });
     return { pluginId, rootDir, source: path.join(rootDir, "index.ts") };
   };
   const listInConfigFile = (
@@ -233,6 +234,27 @@ describe("plugin registry inspection", () => {
     }
   });
 
+  it("keeps the synthetic auth of the other plugins after a load path is removed", async () => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
+    const [first, second] = [addPlugin("first"), addPlugin("second")];
+    await refresh({ ...caller, config: listInConfigFile([first.rootDir, second.rootDir]) });
+
+    for (const listed of [[second], []]) {
+      const config = listInConfigFile(listed.map(({ rootDir }) => rootDir));
+      const refs = [...listed.map(({ pluginId }) => `${pluginId}-auth`), "installed-auth"];
+      for (const params of [caller, { ...caller, config }]) {
+        const { snapshot: index, diagnostics } = loadPluginRegistrySnapshotWithMetadata(params);
+        for (const provided of [{}, { index, registryDiagnostics: diagnostics }]) {
+          expect(resolveManifestSyntheticAuthProviderRefState({ ...params, ...provided })).toEqual({
+            refs,
+            complete: true,
+          });
+        }
+      }
+    }
+  });
+
   it("drops only the removed ones of several load paths in the same folder", async () => {
     const { caller, listInConfigFile } = listedPluginsFixture();
     const folder = makeTempDir();
@@ -259,9 +281,11 @@ describe("plugin registry inspection", () => {
   it.each([
     ["is missing", undefined],
     ["cannot be parsed", "{"],
+    ["is not an object", "[]"],
     ["has a plugins section that is not an object", '{ "plugins": true }'],
     ["has a load section that is not an object", '{ "plugins": { "load": ["/plugin"] } }'],
     ["has load paths that are not a list", '{ "plugins": { "load": { "paths": "/plugin" } } }'],
+    ["has a load path that is not text", '{ "plugins": { "load": { "paths": [false] } } }'],
     ["uses an unset variable", '{ "plugins": { "load": { "paths": ["${LOCAL}"] } } }'],
   ])("keeps a listed plugin while the config file %s", async (_state, content) => {
     const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();

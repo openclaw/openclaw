@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
 import { resolveConfigPath } from "../config/paths.js";
-import { hasUnresolvedConfigPathInSubtree } from "../config/resolution-facts.js";
+import {
+  getConfigResolutionFacts,
+  hasUnresolvedConfigPathInSubtree,
+} from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryReadJsonSync } from "../infra/json-files.js";
 import { resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -338,14 +341,17 @@ function readPluginsConfig(params: LoadPluginRegistryParams): OpenClawConfig["pl
   const env = cloneEnvWithPlatformSemantics(params.env ?? process.env);
   try {
     const configPath = resolveConfigPath(env, params.stateDir);
-    const config = fs.existsSync(configPath) && readGatewayDispatchConfig({ configPath, env });
-    if (!config || hasUnresolvedConfigPathInSubtree(config, "plugins.load.paths")) {
-      return undefined;
-    }
+    const config = readGatewayDispatchConfig({ configPath, env });
     const { plugins = {} } = config;
     const { load = {} } = plugins;
     const { paths = [] } = load;
-    return isRecord(plugins) && isRecord(load) && Array.isArray(paths) ? plugins : undefined;
+    const hasConfigObject = getConfigResolutionFacts(config) !== null;
+    const hasValidPaths = isRecord(plugins) && isRecord(load) && isStringArray(paths);
+    return hasConfigObject &&
+      hasValidPaths &&
+      !hasUnresolvedConfigPathInSubtree(config, "plugins.load.paths")
+      ? plugins
+      : undefined;
   } catch {
     return undefined;
   }
