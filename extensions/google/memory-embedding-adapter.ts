@@ -21,7 +21,7 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "google",
   autoSelectPriority: 30,
-  mediaModalities: ({ model }) => (isGeminiEmbedding2Model(model) ? ["image", "audio"] : []),
+  mediaModalities: ({ model }) => (isGeminiEmbedding2Model(model) ? ["image", "audio", "pdf"] : []),
   create: async (options) => {
     const { taskType } = options;
     const { provider, client } = await createGeminiEmbeddingProvider({

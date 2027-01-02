@@ -34,7 +34,7 @@ export type EmbeddingProviderCreateResult = {
   runtime?: EmbeddingProviderRuntime;
 };
 
-export type EmbeddingMediaModality = "image" | "audio";
+export type EmbeddingMediaModality = "image" | "audio" | "pdf";
 
 export type EmbeddingProviderAdapter = {
   id: string;
