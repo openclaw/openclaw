@@ -18,12 +18,17 @@ function declaresAnotherTrigger(record: PluginManifestRecord): boolean {
     [
       record.channels,
       record.providers,
+      record.providerEndpoints,
       record.cliBackends,
+      record.cliCommands,
+      record.commandAliases,
       record.contextEngineIds,
       record.autoEnableWhenConfiguredProviders,
       ...Object.values(record.activation ?? {}),
-      ...Object.values(record.contracts ?? {}),
-    ].some((declared) => Array.isArray(declared) && declared.length > 0)
+    ].some((declared) => Array.isArray(declared) && declared.length > 0) ||
+    Object.entries(record.contracts ?? {}).some(
+      ([key, values]) => key !== "conversationAccess" && Array.isArray(values) && values.length > 0,
+    )
   );
 }
 

@@ -61,6 +61,11 @@ describe("standalone plugin file startup warning", () => {
     { name: "a load path only", manifest: {}, plugins: {}, warns: false },
     { name: "its directory as load path", manifest: {}, directory: true, warns: false },
     {
+      name: "only conversation read permission for hooks",
+      manifest: { contracts: { conversationAccess: ["read"] } },
+      warns: true,
+    },
+    {
       name: "a hook policy in its entry, which starts it",
       manifest: {},
       plugins: { entries: { [id]: { enabled: true, hooks: { allowConversationAccess: true } } } },
@@ -117,6 +122,9 @@ describe("standalone plugin file startup warning", () => {
       { channels: ["policy-chat"] },
       { providers: ["policy-provider"] },
       { cliBackends: ["policy-cli"] },
+      { cliCommands: [{ name: "policy", description: "Check policy", hasSubcommands: false }] },
+      { commandAliases: [{ name: "policy" }] },
+      { providerEndpoints: [{ endpointClass: "policy", hosts: ["policy.example.test"] }] },
       { contracts: { tools: ["policy_check"] } },
       { contracts: { workerProviders: ["policy-worker"] } },
       { activation: { onCapabilities: ["hook"] } },
