@@ -21,7 +21,7 @@ import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-captu
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
-  callGateway: vi.fn(async ({ params }: { params: { publicUrl: string } }) => ({
+  callGateway: vi.fn(async ({ params }: { params: { publicUrl: string } }): Promise<unknown> => ({
     setupCode: encodePairingSetupCode({
       url: params.publicUrl,
       bootstrapToken: "issued-by-target",
@@ -476,6 +476,86 @@ describe("registerQrCli", () => {
     });
     expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
     expect(runtime.writeJson).not.toHaveBeenCalled();
+  });
+
+  const validRemoteSetupReply = () => ({
+    setupCode: encodePairingSetupCode({
+      url: "wss://phone.example.test",
+      bootstrapToken: "issued-by-target",
+    }),
+    auth: "token",
+    urlSource: "request.publicUrl",
+    access: "full",
+  });
+
+  const malformedRemoteSetupReplies: Array<[string, unknown]> = [
+    ["undefined reply", undefined],
+    ["null reply", null],
+    ["empty object", {}],
+    ["array reply", []],
+    ["numeric setupCode", { ...validRemoteSetupReply(), setupCode: 123 }],
+    ["blank setupCode", { ...validRemoteSetupReply(), setupCode: " " }],
+    ["missing auth", { ...validRemoteSetupReply(), auth: undefined }],
+    ["unknown auth", { ...validRemoteSetupReply(), auth: "none" }],
+    ["missing urlSource", { ...validRemoteSetupReply(), urlSource: undefined }],
+    ["blank urlSource", { ...validRemoteSetupReply(), urlSource: " " }],
+    ["unknown access", { ...validRemoteSetupReply(), access: "admin" }],
+    ["non-boolean accessDowngraded", { ...validRemoteSetupReply(), accessDowngraded: "yes" }],
+  ];
+
+  it.each(malformedRemoteSetupReplies)(
+    "rejects a remote setup code reply with %s before rendering",
+    async (_name, reply) => {
+      loadConfig.mockReturnValue(createRemoteQrConfig());
+      mocks.callGateway.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply);
+      const message =
+        "The remote Gateway returned an invalid setup code response. Check that it is running a matching version, then try again.";
+
+      await expect(runQr(["--remote", "--url", "wss://phone.example.test"])).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+      await expect(
+        runQr(["--remote", "--json", "--url", "wss://phone.example.test"]),
+      ).rejects.toMatchObject({ message, humanOutput: message, machineOutput: message });
+      expect(mocks.callGateway.mock.lastCall?.[0]).toMatchObject({
+        method: "device.pair.setupCode",
+        params: { publicUrl: "wss://phone.example.test" },
+      });
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+      expect(runtime.writeStdout).not.toHaveBeenCalled();
+      expect(runtime.log).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports an unreadable remote setup code payload as an expected CLI error", async () => {
+    loadConfig.mockReturnValue(createRemoteQrConfig());
+    mocks.callGateway.mockResolvedValueOnce({
+      ...validRemoteSetupReply(),
+      setupCode: "not-a-setup-code",
+    });
+    const message = "Invalid pairing setup code or URL.";
+
+    await expect(
+      runQr(["--remote", "--json", "--url", "wss://phone.example.test"]),
+    ).rejects.toMatchObject({ message, humanOutput: message, machineOutput: message });
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+  });
+
+  it("accepts a valid remote setup code reply", async () => {
+    loadConfig.mockReturnValue(createRemoteQrConfig());
+
+    await runQr(["--remote", "--json", "--url", "wss://phone.example.test"]);
+
+    expect(runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gatewayUrl: "wss://phone.example.test",
+        auth: "token",
+        urlSource: "request.publicUrl",
+        access: "full",
+      }),
+    );
   });
 
   it("logs remote secret diagnostics in non-json output mode", async () => {
