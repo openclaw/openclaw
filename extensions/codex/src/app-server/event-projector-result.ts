@@ -31,6 +31,7 @@ import { CodexUsageProjection } from "./event-projector-usage.js";
 import { readCodexProviderRefusal, type CodexProviderRefusal } from "./event-projector-values.js";
 import type { CodexTurn, JsonValue } from "./protocol.js";
 import { CodexTranscriptCheckpoint } from "./transcript-checkpoint.js";
+import { readMirroredAssistantText } from "./transcript-mirror-write.js";
 import {
   attachCodexAssistantItemIds,
   takeCodexAssistantItemIds,
@@ -269,6 +270,14 @@ export abstract class CodexTurnProjection {
       steering,
       later,
     )) {
+      const preview = this.settlement.params.prepareAssistantTranscriptMessage?.(
+        { ...message, stopReason: "stop", endTurn: false },
+        readMirroredAssistantText(message),
+      );
+      if (!steering && preview?.display === false) {
+        release();
+        continue;
+      }
       const identity = `${this.turnId}:assistant:${itemId}`;
       const row = attachCodexMirrorIdentity(message, identity);
       this.transcriptCheckpoint.enqueue({

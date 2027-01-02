@@ -29,7 +29,6 @@ export async function runTalkRelayCloseHistory(input: {
   spokenReplacement: boolean;
   pendingFollowUp: boolean;
   unknownAppendOutcome?: "before" | "after";
-  savedEarly?: "part" | "whole";
   scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string };
   sessionKey: string;
   connectionId: string;
@@ -51,7 +50,6 @@ export async function runTalkRelayCloseHistory(input: {
   const spokenAnswer = "SPOKEN_DETACH_171310: The requested note is saved.";
   const followUpAnswer = "FOLLOWUP_DETACH_171310: The next requested note is saved.";
   const workText = "WORK_DETACH_171310: Let me look at the note.";
-  const partText = "PART_DETACH_171310: The first half of the answer.";
   let modelCalls = 0;
   runEmbeddedAgent.mockImplementation(async (params) => {
     const modelAnswer = modelCalls++ === 0 ? answer : followUpAnswer;
@@ -62,31 +60,10 @@ export async function runTalkRelayCloseHistory(input: {
     expect(
       params.prepareAssistantTranscriptMessage?.({ ...work, endTurn: false }, workText),
     ).toMatchObject({ display: false });
-    if (input.savedEarly) {
-      const part = {
-        ...makeAgentAssistantMessage({ content: [{ type: "text", text: partText }] }),
-        phase: "final_answer",
-        endTurn: false,
-        idempotencyKey: "saved-part",
-      };
-      for (let attempt = 0; attempt < 2; attempt++) {
-        expect(params.prepareAssistantTranscriptMessage?.(part, partText)).toMatchObject({
-          display: false,
-        });
-      }
-    }
     modelStarted.resolve();
     await releaseModel.promise;
     params.abortSignal?.throwIfAborted();
-    const assistant = makeAgentAssistantMessage({
-      content: [
-        ...(input.savedEarly === "whole" ? [{ type: "text" as const, text: partText }] : []),
-        { type: "text", text: modelAnswer },
-      ],
-    });
-    if (input.savedEarly === "whole") {
-      Object.assign(assistant, { openclawDisplayContent: [], excludeFromContext: true });
-    }
+    const assistant = makeAgentAssistantMessage({ content: [{ type: "text", text: modelAnswer }] });
     assistant.usage = { ...assistant.usage, input: 10, totalTokens: 10 };
     guardSessionManager(SessionManager.open(scope()), {
       agentId: params.agentId,
@@ -201,13 +178,6 @@ export async function runTalkRelayCloseHistory(input: {
     releaseModel.resolve();
     await waitForDispatchEnd();
     await input.drainPublications();
-    if (input.savedEarly) {
-      const shown = JSON.stringify(await input.historyMessages());
-      expect(shown.match(/(?:PART|WORK)_DETACH_171310/g)).toEqual(["PART_DETACH_171310"]);
-      expect(shown.split(answer)).toHaveLength(2);
-      expect(shown.indexOf(partText)).toBeLessThan(shown.indexOf(answer));
-      return;
-    }
     const expectedAnswers = [
       ...(input.spokenReplacement ? [spokenAnswer] : []),
       ...(detached ? [answer] : []),

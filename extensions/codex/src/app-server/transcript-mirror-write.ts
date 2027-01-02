@@ -301,20 +301,10 @@ function prepareMirrorMessage(
     ownsRun && isSavedAnswerIdentity(mirrorIdentity, params.runMirrorIdentityPrefix)
       ? prepare &&
         ((answer, sourceText) => ({
-          ...prepare(
-            {
-              ...answer,
-              stopReason: "stop",
-              endTurn: false,
-              ...(mirrorIdentity?.startsWith(`${params.runMirrorIdentityPrefix}assistant:answer:`)
-                ? { phase: "final_answer" }
-                : {}),
-            },
-            sourceText,
-          ),
-          phase: undefined,
+          ...prepare({ ...answer, stopReason: "stop", endTurn: false }, sourceText),
           stopReason: answer.stopReason,
           endTurn: answer.endTurn,
+          display: answer.display,
         }))
       : undefined;
   const withRunOwnership = (candidate: AgentMessage) =>

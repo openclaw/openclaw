@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { TalkClientCreateResult } from "../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import type { AssistantMessage } from "../../../llm/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
@@ -367,7 +366,6 @@ export type RelayAgentRun = {
   runId: string;
   sessionKey: string;
   detached?: boolean;
-  savedAnswers?: Map<unknown, AssistantMessage["content"]>;
   standalone?: RelayAgentRunRegistration;
   releaseVoice?: () => void;
 };

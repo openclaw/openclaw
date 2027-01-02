@@ -393,9 +393,7 @@ export class CodexAssistantProjection {
       message.timestamp = segment.split
         ? this.nextTranscriptTimestamp()
         : (this.assistantTimestampByItem.get(itemId) ?? message.timestamp);
-      const phase = this.assistantPhaseByItem.get(itemId);
-      const isAnswer = phase === "partial_answer" || phase === "final_answer";
-      const saved = { itemId: `${isAnswer ? "answer:" : ""}${segment.itemId}`, message };
+      const saved = { itemId: segment.itemId, message };
       this.savedMessages.push(saved);
       const release = () => {
         const released = segment.release();

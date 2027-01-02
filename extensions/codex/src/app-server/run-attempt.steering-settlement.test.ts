@@ -472,7 +472,7 @@ it.each([
   { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." },
   nativeCommandItem("next-command", "completed", 1),
 ])(
-  "hides an answer saved before the next step when the chat hides answers: $type",
+  "saves a hidden answer only once, when the turn ends, when the chat hides answers: $type",
   async (next) => {
     f.hideAnswers();
     await f.item(next);
@@ -480,12 +480,11 @@ it.each([
     await f.run;
     const messages = await f.readMessages();
     const answers = messages.filter((message) => messageText(message) === prefixText);
-    expect(answers[0]).toMatchObject({ stopReason: "toolUse", display: false });
-    expect(answers[0]).not.toHaveProperty("endTurn");
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({ stopReason: "stop", display: false });
     const early = f.preparedAnswers[0];
     expect(early && messageText(early)).toBe(prefixText);
     expect(early).toMatchObject({ stopReason: "stop", endTurn: false });
-    expect(answers.every((message) => message.display === false)).toBe(true);
     const others = messages.filter(
       (message) => message.role !== "user" && messageText(message) !== prefixText,
     );
@@ -493,6 +492,36 @@ it.each([
     expect(others.every((message) => message.display !== false)).toBe(true);
   },
 );
+
+it("shows an answer part before a steer that the final reply leaves out", async () => {
+  f.hideAnswers();
+  await f.item(command);
+  expect(f.queue()).toBe(true);
+  await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
+  await f.item({ id: "steered-user", type: "userMessage", clientId: nativeSteer().clientId });
+  await f.item(lastAnswer);
+  await f.complete([prefix, command, lastAnswer]);
+  expect((await f.run).assistantTexts).toEqual([codaText]);
+  const messages = await f.readMessages();
+  const shown = messages.filter((message) => message.display !== false).map(messageText);
+  expect(shown.filter((text) => text.includes(prefixText))).toEqual([prefixText]);
+  expect(shown.indexOf(prefixText)).toBeLessThan(shown.indexOf(steerText));
+  expect(shown).not.toContain(codaText);
+});
+
+it("keeps both parts of a hidden answer together in the closing message", async () => {
+  f.hideAnswers();
+  const part = { ...prefix, id: "part", phase: "partial_answer", text: "First half." };
+  await f.item(part);
+  await f.item(command);
+  await f.item(lastAnswer);
+  await f.complete([prefix, part, command, lastAnswer]);
+  await f.run;
+  const closing = f.preparedAnswers.at(-1);
+  expect(closing && messageText(closing)).toContain(part.text);
+  expect(closing && messageText(closing)).toContain(codaText);
+  expect(closing).not.toMatchObject({ endTurn: false });
+});
 
 describe("when nobody sees the reply", () => {
   beforeAll(() => {

@@ -9,7 +9,6 @@ import {
   getRpcSourceLifecycleGeneration,
   getRpcSourceProjectSessionActive,
 } from "../../../sessions/session-controller.rpc-sources.js";
-import { resolveAssistantMessagePhase } from "../../../shared/chat-message-content.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../../talk/client-voice-session.js";
@@ -184,23 +183,12 @@ export function createRelayAgentRunRegistration(
         if (run.detached) {
           return message;
         }
-        const early = Reflect.get(message, "endTurn") === false;
         if (
           transcriptSession &&
           isTalkAgentConsultFinalMessage(message) &&
-          (!early || resolveAssistantMessagePhase(message) === "final_answer")
+          Reflect.get(message, "endTurn") !== false
         ) {
           const answer = structuredClone(message);
-          const savedAnswers = (run.savedAnswers ??= new Map());
-          if (early) {
-            savedAnswers.set(Reflect.get(message, "idempotencyKey"), answer.content);
-          }
-          const display = Reflect.get(message, "openclawDisplayContent");
-          const isWhole = Array.isArray(display) && display.length === 0;
-          const content = [
-            ...(isWhole ? [] : [...savedAnswers.values()].flat()),
-            ...(early ? [] : answer.content),
-          ];
           session.unspokenAnswers ??= new Map();
           const admitted = transcriptSession;
           session.unspokenAnswers.set(params.runId, async (writer) => {
@@ -233,10 +221,6 @@ export function createRelayAgentRunRegistration(
                   eventId,
                   message: {
                     ...answer,
-                    content,
-                    ...(isWhole ? { openclawDisplayContent: undefined } : {}),
-                    phase: undefined,
-                    endTurn: undefined,
                     usage: undefined,
                     idempotencyKey: eventId,
                     excludeFromContext: true,
