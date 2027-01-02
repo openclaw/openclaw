@@ -156,8 +156,9 @@ export function applyJobResult(
     dueAtMs !== null && isOwnerAccessMissing(new Error(error));
   const clearedByTakeover = job.state.lastRunStatus === "error" && !job.state.lastError;
   const waitedForAccess =
+    dueAtMs !== null &&
     (clearedByTakeover || accessMissing(job.state.lastError)) &&
-    (dueAtMs ?? 0) <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
+    dueAtMs <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
   job.state.lastRunAtMs = result.startedAt;
   recordNoticeRefusal(job.state, result);
   job.state.lastRunStatus = result.status;

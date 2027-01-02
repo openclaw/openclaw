@@ -1382,6 +1382,14 @@ it("keeps a future occurrence out of History when an early manual run is permane
   expect(job.state.oneShotEnded).toBeUndefined();
 });
 
+it("keeps counting failures of a recurring automation whose last error has no text", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    state: { consecutiveErrors: 3, lastRunStatus: "error", nextRunAtMs: startedAt },
+  });
+  apply({ status: "error", error: "fourth failure" });
+  expect(job.state.consecutiveErrors).toBe(4);
+});
+
 it.each([
   { name: "stale", options: { scheduleOwnership: "stale" } },
   { name: "forced", options: { scheduleMode: "preserve" } },
