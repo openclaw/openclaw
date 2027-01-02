@@ -155,6 +155,7 @@ describe("xai stream wrappers", () => {
   });
 
   it.each([
+    ["grok-5-beta", "max", { effort: "max", summary: "auto" }],
     ["grok-4.7", "xhigh", { effort: "xhigh", summary: "auto" }],
     ["grok-4.3", "off", { effort: "none" }],
     ["grok-4.20-0309-reasoning", "off", undefined],

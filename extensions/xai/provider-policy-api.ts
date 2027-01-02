@@ -6,9 +6,7 @@ import type { ProviderFastModePolicyContext } from "openclaw/plugin-sdk/provider
 import { resolveXaiFastModelId } from "./fast-mode.js";
 import { resolveXaiCatalogEntry } from "./model-definitions.js";
 import {
-  isXaiFrontierModelId,
   isXaiGrok43ModelId,
-  isXaiXhighModelId,
   normalizeXaiModelId,
   normalizeXaiReasoningEfforts,
   resolveXaiIdReasoningEfforts,
@@ -29,37 +27,25 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile {
   const modelId = normalizeXaiModelId(ctx.modelId.trim().toLowerCase());
   const isGrok43 = isXaiGrok43ModelId(modelId);
-  const isFrontier = isXaiFrontierModelId(modelId);
-  const catalog =
-    isGrok43 || isFrontier || ctx.reasoning === undefined
-      ? resolveXaiCatalogEntry(modelId)
-      : undefined;
+  const catalog = resolveXaiCatalogEntry(modelId);
   const reasoning = ctx.reasoning ?? catalog?.reasoning ?? isGrok43;
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
   const listedEfforts = normalizeXaiReasoningEfforts(ctx.compat?.supportedReasoningEfforts ?? []);
-  if (
-    listedEfforts.length > 0 &&
-    listedEfforts.join(",") !== resolveXaiIdReasoningEfforts(modelId).join(",")
-  ) {
-    const levels: ProviderThinkingProfile["levels"] = listedEfforts.map((effort) => ({
-      id: effort === "none" ? "off" : effort,
-    }));
-    return {
-      levels,
-      defaultLevel: listedEfforts.includes("high") ? "high" : levels.at(-1)?.id,
-    };
-  }
-  if (!isGrok43 && !isFrontier) {
+  const bundled = resolveXaiIdReasoningEfforts(modelId);
+  const efforts = listedEfforts.length ? listedEfforts : bundled;
+  if (!efforts.length) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  const levels: ProviderThinkingProfile["levels"] = isGrok43
-    ? [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }]
-    : isXaiXhighModelId(modelId)
-      ? [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }]
-      : [{ id: "low" }, { id: "medium" }, { id: "high" }];
-  const catalogDefault = catalog?.compat?.defaultThinkingLevel;
+  const levels: ProviderThinkingProfile["levels"] =
+    isGrok43 && efforts.join(",") === bundled.join(",")
+      ? [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }]
+      : efforts.map((effort) => ({ id: effort === "none" ? "off" : effort }));
+  const catalogDefault = catalog?.compat?.defaultThinkingLevel ?? (isGrok43 ? "low" : "high");
   const defaultLevel = levels.find(({ id }) => id === catalogDefault)?.id;
-  return { levels, defaultLevel: defaultLevel ?? (isGrok43 ? "low" : "high") };
+  return {
+    levels,
+    defaultLevel: defaultLevel ?? (efforts.includes("high") ? "high" : levels.at(-1)?.id),
+  };
 }

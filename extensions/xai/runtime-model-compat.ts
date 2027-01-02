@@ -13,9 +13,7 @@ type XaiRuntimeModelCompat = Pick<ProviderRuntimeModel, "id" | "reasoning"> &
   Partial<Pick<ProviderRuntimeModel, "api" | "baseUrl" | "compat">> & {
     thinkingLevelMap?: XaiThinkingLevelMap;
   };
-type XaiThinkingLevelMap = Partial<
-  Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", string | null>
->;
+type XaiThinkingLevelMap = Partial<Record<"off" | XaiActiveReasoningEffort, string | null>>;
 
 type XaiActiveReasoningEffort = Exclude<XaiReasoningEffort, "none">;
 
@@ -47,6 +45,7 @@ function buildReasoningEffortMap(efforts: readonly XaiReasoningEffort[]) {
     medium: nearest("medium"),
     high: nearest("high"),
     xhigh: nearest("xhigh"),
+    ...(efforts.includes("max") ? { max: "max" } : {}),
   } satisfies NonNullable<XaiRuntimeModelCompat["thinkingLevelMap"]>;
 }
 

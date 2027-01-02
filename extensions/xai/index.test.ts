@@ -434,6 +434,33 @@ describe("xai provider plugin", () => {
     },
   );
 
+  it.each([
+    { window: 256000, efforts: ["low", "medium", "high"] },
+    { window: 576000, efforts: ["low", "medium", "high", "max"] },
+  ])(
+    "respects the subscription's Grok 5 Beta window ($window) and listed efforts",
+    async ({ window, efforts }) => {
+      mockXaiRuntimeOAuth();
+      stubXaiModels({
+        id: "grok-5-beta",
+        api_backend: "responses",
+        context_window: window,
+        supports_reasoning_effort: true,
+        reasoning_efforts: efforts,
+      });
+      const { result } = await runXaiCatalog();
+      expect(result.models).toMatchObject([
+        {
+          id: "grok-5-beta",
+          contextWindow: window,
+          maxTokens: 128000,
+          compat: { supportedReasoningEfforts: efforts },
+        },
+      ]);
+      expect(result.models[0]?.compat).not.toHaveProperty("thinkingLevels");
+    },
+  );
+
   it("lets a known subscription model's listed efforts replace its bundled profile", async () => {
     mockXaiRuntimeOAuth();
     stubXaiModels({
@@ -721,6 +748,23 @@ describe("xai provider plugin", () => {
     });
   });
 
+  it("resolves the beta's multimodal Responses limits and introductory rates", () => {
+    expect(resolveModel("grok-5-beta")).toMatchObject({
+      id: "grok-5-beta",
+      api: "openai-responses",
+      input: ["text", "image"],
+      contextWindow: 576000,
+      maxTokens: 128000,
+      cost: {
+        tieredPricing: [
+          { range: [0, 256000], input: 1, output: 3, cacheRead: 0.1 },
+          { range: [256000], input: 2, output: 6, cacheRead: 0.2 },
+        ],
+      },
+      compat: { supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    });
+  });
+
   it("refuses the unsupported multi-agent endpoint ids", () => {
     expect(resolveModel("grok-4.20-multi-agent-experimental-beta-0304")).toBeUndefined();
   });
@@ -728,7 +772,7 @@ describe("xai provider plugin", () => {
   it("marks modern Grok refs without accepting multi-agent ids", () => {
     const modern = (modelId: string) =>
       registeredProvider.isModernModelRef?.({ provider: "xai", modelId } as never);
-    expect(["grok-4.6", "grok-4.3"].map(modern)).toEqual([true, true]);
+    expect(["grok-5-beta", "grok-4.6", "grok-4.3"].map(modern)).toEqual([true, true, true]);
     expect(
       ["grok-4.20-multi-agent-experimental-beta-0304", "grok-3-mini-fast"].map(modern),
     ).toEqual([false, false]);

@@ -7,7 +7,8 @@ function resolveHostname(value: string): string | undefined {
 }
 
 function isXaiNativeEndpoint(baseUrl: unknown): boolean {
-  return typeof baseUrl === "string" && resolveHostname(baseUrl) === "api.x.ai";
+  const host = typeof baseUrl === "string" ? resolveHostname(baseUrl) : undefined;
+  return host === "api.x.ai" || host === "api.grok.com";
 }
 
 export function supportsXaiPromptCacheKey(params: { api?: unknown; baseUrl?: unknown }): boolean {

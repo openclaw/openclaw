@@ -23,7 +23,15 @@ export function isXaiFrontierModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 5]);
 }
 
-export const XAI_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export const XAI_REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 export type XaiReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
 
 export function normalizeXaiReasoningEfforts(values: readonly unknown[]): XaiReasoningEffort[] {
@@ -35,16 +43,18 @@ export function isXaiGrok43ModelId(id: string): boolean {
 }
 
 export function resolveXaiIdReasoningEfforts(id: string): XaiReasoningEffort[] {
-  if (!isXaiGrok43ModelId(id) && !isXaiFrontierModelId(id)) {
+  if (isXaiGrok43ModelId(id)) {
+    return ["none", "low", "medium", "high"];
+  }
+  const normalized = normalizeXaiModelId(id);
+  const entry = manifest.modelCatalog.providers.xai.models.find((row) => row.id === normalized);
+  if (entry?.compat?.thinkingLevels) {
+    return normalizeXaiReasoningEfforts(entry.compat.thinkingLevels);
+  }
+  if (!isXaiFrontierModelId(id)) {
     return [];
   }
-  return [
-    ...(isXaiGrok43ModelId(id) ? (["none"] as const) : []),
-    "low",
-    "medium",
-    "high",
-    ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : []),
-  ];
+  return ["low", "medium", "high", ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : [])];
 }
 
 const XAI_MODEL_ALIASES = new Map<string, string>([

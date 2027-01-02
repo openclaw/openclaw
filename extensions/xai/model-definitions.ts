@@ -1,3 +1,4 @@
+import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asOptionalRecord,
@@ -23,18 +24,10 @@ export const XAI_UNKNOWN_MODEL_COST = {
   cacheWrite: 0,
 } satisfies ModelDefinitionConfig["cost"];
 
-type XaiModelInput = ModelDefinitionConfig["input"][number];
-
-function isXaiModelInput(value: string): value is XaiModelInput {
-  return value === "text" || value === "image" || value === "video" || value === "audio";
-}
-
-function toXaiModelDefinition(model: (typeof manifest.modelCatalog.providers.xai.models)[number]) {
-  return { ...model, input: model.input.filter(isXaiModelInput) } satisfies ModelDefinitionConfig;
-}
-
-const XAI_MODEL_CATALOG: ModelDefinitionConfig[] =
-  manifest.modelCatalog.providers.xai.models.map(toXaiModelDefinition);
+const XAI_MODEL_CATALOG = buildManifestModelProviderConfig({
+  providerId: "xai",
+  catalog: manifest.modelCatalog.providers.xai,
+}).models;
 
 export function resolveXaiCatalogEntry(modelId: string): ModelDefinitionConfig | undefined {
   const normalized = normalizeXaiCatalogModelId(modelId);

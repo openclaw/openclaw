@@ -104,6 +104,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",
   },
+  "xai/grok-5-beta": { levels: ["low", "medium", "high", "max"], defaultLevel: "medium" },
   "xai/grok-4.7": { levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high" },
   "xai/grok-4.6": { levels: ["low", "medium", "high", "xhigh"], defaultLevel: "high" },
   "xai/grok-4.5": { levels: ["low", "medium", "high"], defaultLevel: "high" },
