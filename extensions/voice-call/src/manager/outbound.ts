@@ -83,7 +83,7 @@ export async function initiateCall(
   to: string,
   sessionKey?: string,
   opts: OutboundCallOptions = {},
-): Promise<{ callId: CallId; success: boolean; error?: string }> {
+): Promise<{ callId: CallId; success: boolean; error?: string; pendingRecovery?: true }> {
   const initialMessage = opts.message;
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
@@ -251,6 +251,12 @@ export async function initiateCall(
         : {}),
     });
 
+    if (
+      opts.requesterConsult &&
+      (typeof result?.providerCallId !== "string" || !result.providerCallId.trim())
+    ) {
+      throw new Error("Carrier did not return a usable call ID");
+    }
     acceptedId = result.providerCallId;
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
@@ -301,6 +307,7 @@ export async function initiateCall(
       return {
         callId,
         success: false,
+        pendingRecovery: true,
         error:
           "Carrier acceptance is unknown. Do not redial. Check voicecall.status and verify the call with the carrier.",
       };

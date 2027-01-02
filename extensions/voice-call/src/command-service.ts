@@ -102,6 +102,9 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         ...(params.agentId ? { agentId: params.agentId } : {}),
         ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
       });
+      if (result.pendingRecovery) {
+        return { callId: result.callId, pendingRecovery: true, error: result.error };
+      }
       requireSuccess(result, "initiate failed");
       return { callId: result.callId, initiated: true };
     },

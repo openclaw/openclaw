@@ -155,25 +155,35 @@ it("retains and retries a returned carrier ID after a failed write without redia
   expect(initiateProviderCall).toHaveBeenCalledOnce();
 });
 
-it("holds a requester dial after losing the carrier response", async () => {
-  const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
-  initiateProviderCall.mockRejectedValueOnce(new Error("connection reset"));
-  const result = await place({
-    requesterConsult: {
-      sessionId: "original",
-      sessionKey: "agent:main:project",
-      lifecycleRevision: null,
-      bindCall: vi.fn(),
-      run: vi.fn(),
-    },
-  });
-  expect(result.success).toBe(false);
-  expect(result.error).toContain("Do not redial");
-  expect(ctx.activeCalls.size).toBe(0);
-  expect(ctx.pendingCallAdmissions.get(result.callId)?.state).toBe("initiated");
-  expect((await place()).success).toBe(false);
-  expect(initiateProviderCall).toHaveBeenCalledOnce();
-});
+it.each(["lost", "blank", "empty"])(
+  "holds a requester dial with a %s carrier ID",
+  async (scenario) => {
+    const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
+    if (scenario === "lost") {
+      initiateProviderCall.mockRejectedValueOnce(new Error("connection reset"));
+    } else {
+      initiateProviderCall.mockResolvedValueOnce({
+        providerCallId: scenario === "blank" ? "  " : "",
+      });
+    }
+    const result = await place({
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall: vi.fn(),
+        run: vi.fn(),
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(result.pendingRecovery).toBe(true);
+    expect(result.error).toContain("Do not redial");
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(ctx.pendingCallAdmissions.get(result.callId)?.state).toBe("initiated");
+    expect((await place()).success).toBe(false);
+    expect(initiateProviderCall).toHaveBeenCalledOnce();
+  },
+);
 
 it("binds requester access to one active call in a running manager", async () => {
   const { ctx, place } = dial({});

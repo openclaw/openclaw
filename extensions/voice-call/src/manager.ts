@@ -557,7 +557,7 @@ export class CallManager {
     to: string,
     sessionKey?: string,
     options?: OutboundCallOptions,
-  ): Promise<{ callId: CallId; success: boolean; error?: string }> {
+  ): Promise<{ callId: CallId; success: boolean; error?: string; pendingRecovery?: true }> {
     return this.runOperation(async () => {
       if (this.provider && this.retrySettlement.size) {
         const retry = [...this.retrySettlement.values()];
