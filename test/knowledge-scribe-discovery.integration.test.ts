@@ -73,9 +73,9 @@ async function replay(
   } else if (source !== "empty") {
     store[dm] = { sessionId: "telegram", ...telegram, ...(source === "linked" ? linked : {}) };
   }
-  f.context.toolBindings = toolBindings;
   if (source === "mixed") {
     store[dashboard] = { sessionId: "dashboard", updatedAt, ...linked };
+    f.context.toolBindings = { knowledge_scribe: "conversations" };
     expect(
       await f.tool("knowledge_finish_conversation", {
         sessionKey: dashboard,
@@ -84,6 +84,7 @@ async function replay(
       }),
     ).toMatchObject({ state: "published" });
   }
+  f.context.toolBindings = toolBindings;
   const request = vi
     .spyOn(gateway, "callAgentToolGatewayRequest")
     .mockImplementation(async ({ method, params }) => {

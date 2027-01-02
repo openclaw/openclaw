@@ -154,12 +154,16 @@ export class ConversationScribeWork {
     }
     const scopeLine =
       /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/;
-    const settingsHeader = /^Settings:[ \t]*$/m.exec(prompt);
+    const settingsHeader = /^[ \t]*Settings:[ \t]*$/m.exec(prompt);
     let settings: RegExpExecArray | null;
     if (settingsHeader) {
       settings = null;
       const block = prompt.slice(settingsHeader.index + settingsHeader[0].length).split("\n");
-      for (const line of block.slice(1)) {
+      for (const raw of block.slice(1)) {
+        const line = raw.replace(/\r$/, "");
+        if (/^[ \t]*$/.test(line)) {
+          continue;
+        }
         if (!/^[ \t]*- /.test(line)) {
           break;
         }

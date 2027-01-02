@@ -535,7 +535,7 @@ it("recognizes a declared conversation Scribe from its binding and tolerates sur
   ).toBeUndefined();
 });
 
-it("keeps the saved Settings scope when an indented example precedes it", () => {
+it("keeps the saved Settings scope across blank lines, Windows line endings, and indentation", () => {
   const key = "agent:main:scribe";
   const now = 1_800_000_000_000;
   const cutoff = now - 30 * 86_400_000 - 1;
@@ -558,6 +558,23 @@ it("keeps the saved Settings scope when an indented example precedes it", () => 
       `${example}\n\nSettings:\n- Each run: learn up to 2 pending conversations.\n\n${steps}`,
     ),
   ).toBeUndefined();
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const eachRun = "- Each run: learn up to 2 pending conversations.";
+  const blankLine = `Settings:\n\n${scope}\n${eachRun}\n\n${steps}`;
+  expect(declared(blankLine)?.requiredAfter()).toBe(cutoff);
+  expect(declared(blankLine)?.batch).toBe(2);
+  const crlfSteps = steps.replaceAll("\n", "\r\n");
+  const crlf = `Settings:\r\n${scope}\r\n${eachRun}\r\n\r\n${crlfSteps}`;
+  expect(declared(crlf)?.requiredAfter()).toBe(cutoff);
+  expect(declared(crlf)?.batch).toBe(2);
+  const indented = `${example}\n\n  Settings:\n${scope}\n${eachRun}\n\n${steps}`;
+  expect(declared(indented)?.requiredAfter()).toBe(cutoff);
+  expect(declared(indented)?.batch).toBe(2);
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`Settings:\n\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\r\n${unreadable}\r\n\r\n${crlfSteps}`)).toBeUndefined();
+  expect(declared(`  Settings:\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n\n${eachRun}\n\n${steps}`)).toBeUndefined();
 });
 
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
