@@ -43,16 +43,18 @@ export function appendPastedTextToDraft(draft: string, text: string): string {
 export function foldPastedTextAttachments<T extends ChatAttachment>(
   message: string,
   attachments: readonly T[],
-): { text: string; attachments: T[] } {
+): { text: string; attachments: T[]; pastedText?: T[] } {
   let text = message;
   const remaining: T[] = [];
+  let pastedText: T[] | undefined;
   for (const attachment of attachments) {
     const pasted = isPastedTextAttachment(attachment) ? readPastedText(attachment) : null;
     if (pasted === null) {
       remaining.push(attachment);
     } else {
+      (pastedText ??= []).push(attachment);
       text = appendPastedTextToDraft(text, pasted);
     }
   }
-  return { text, attachments: remaining };
+  return { text, attachments: remaining, pastedText };
 }

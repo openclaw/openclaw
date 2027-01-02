@@ -578,13 +578,8 @@ async function submitChat(
           if (!queued) {
             return;
           }
-          if (fromComposer && key === "reset" && resetMode !== false && !keepsDraftInput) {
-            const pastedText = (draftPolicy?.foldedAttachments ?? attachmentsToSend).filter(
-              (attachment) => !draft.attachments.includes(attachment),
-            );
-            if (pastedText.length) {
-              queued.resetDraftAttachments = pastedText;
-            }
+          if (fromComposer && key === "reset" && resetMode !== false && draft.pastedText) {
+            queued.resetDraftAttachments = draft.pastedText;
           }
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);

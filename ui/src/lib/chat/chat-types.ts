@@ -218,7 +218,7 @@ export type ChatQueueItem = {
   attachmentPayload?: { key: string; recoveryScope: string; tabId: string };
   attachmentStorageError?: "capacity" | "unavailable" | "missing";
   attachments?: ChatAttachment[];
-  resetDraftAttachments?: ChatAttachment[];
+  resetDraftAttachments?: unknown[];
   refreshSessions?: boolean;
   replyToId?: string;
   localCommandArgs?: string;

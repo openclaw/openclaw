@@ -4,6 +4,7 @@ import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-co
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { normalizeChatAttachment } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -394,7 +395,13 @@ export async function executeQueuedChatCommand(
       if (!isChatCommandTargetCurrent(host, resetTarget)) {
         return "stop";
       }
-      const pastedText = item.resetDraftAttachments?.filter(isPastedTextAttachment) ?? [];
+      const pastedText =
+        item.resetDraftAttachments
+          ?.map(normalizeChatAttachment)
+          .filter(
+            (attachment): attachment is ChatAttachment =>
+              attachment !== null && isPastedTextAttachment(attachment),
+          ) ?? [];
       const composer = composerOwner ? composerOwner.resolveOwner() : host;
       if (pastedText.length && !composer) {
         return "blocked";

@@ -21,6 +21,7 @@ import {
 } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
@@ -304,6 +305,14 @@ it.each(["before", "after", "cancel", "cancel during restore"] as const)(
       requestHandlers: {},
     });
     await handleSendChat(source);
+    updateQueuedMessage(source, source.chatQueue[0]!.id, (item) => ({
+      ...item,
+      resetDraftAttachments: [
+        ...(item.resetDraftAttachments ?? []),
+        null,
+        { id: "incomplete-recovery-card" },
+      ],
+    }));
     const stored = captureDurableChatAttachments(source.chatAttachments);
     expect(stored).not.toBeNull();
     const durable = (stored ?? []).map((attachment) => {
