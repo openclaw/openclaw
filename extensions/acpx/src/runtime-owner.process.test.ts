@@ -92,7 +92,7 @@ function withOwner(
   return runPromise;
 }
 
-async function prompt(
+async function promptText(
   manager: Manager,
   target: Target,
   workspaceDir: string,
@@ -100,6 +100,7 @@ async function prompt(
   sessionId: string,
   requestId = text,
   admissionSessionKey = target.sessionKey,
+  chunks: string[] = [],
 ) {
   const admission = await createAdmittedHostCapabilityTestFixture({
     config: target.cfg,
@@ -110,7 +111,6 @@ async function prompt(
     workspaceDir,
     abortSignal: new AbortController().signal,
   });
-  const chunks: string[] = [];
   try {
     await manager.runTurn({
       ...target,
@@ -129,8 +129,11 @@ async function prompt(
     admission.closeHost();
     admission.closeAdmission();
   }
-  return JSON.parse(chunks.join(""));
+  return chunks.join("");
 }
+
+const prompt = async (...args: Parameters<typeof promptText>) =>
+  JSON.parse(await promptText(...args));
 
 it.for([true, false])(
   "runs the first cold oneshot turn (load support: %s)",
@@ -416,3 +419,114 @@ it.for([
     );
   },
 );
+
+const CONSTRUCT =
+  "failed to construct executor: plan model not specified; you must specify a valid model";
+const NOT_FOUND = "NOT_FOUND (code 404): Requested entity was not found.";
+const noticeCases: Array<{
+  name: string;
+  output: string[];
+  failure?: string;
+  answer?: string;
+  agent?: "other";
+}> = [
+  { name: "construct", output: [`\n⚠ ${CONSTRUCT}\n`], failure: CONSTRUCT },
+  {
+    name: "missing entity after progress text",
+    output: ["Checking.", "tool", `\n⚠ ${NOT_FOUND}\n`],
+    failure: NOT_FOUND,
+    answer: "Checking.",
+  },
+  { name: "quoted notice", output: ["```text", `\n⚠ ${NOT_FOUND}\n`, "```"] },
+  { name: "another agent", output: [`\n⚠ ${NOT_FOUND}\n`], agent: "other" },
+];
+
+it.for(noticeCases)(
+  "settles a background Antigravity turn: $name",
+  async ({ output, failure, answer = "", agent }, context) => {
+    await withOwner(
+      context,
+      "acpx-background-notice",
+      async ({ state, cfg, manager }) => {
+        const target = { cfg, sessionKey: "agent:main:acp:notice", agentId: "main" };
+        await initialize(manager, target, "oneshot");
+        const chunks: string[] = [];
+        const run = promptText(
+          manager,
+          target,
+          state.workspaceDir,
+          "Reply with exactly: OK",
+          "notice",
+          "notice",
+          target.sessionKey,
+          chunks,
+        );
+        try {
+          if (failure) {
+            await expect(run).rejects.toMatchObject({
+              code: "ACP_TURN_FAILED",
+              message: expect.stringContaining(failure),
+            });
+            expect(chunks.join("").trim()).toBe(answer);
+          } else {
+            await expect(run).resolves.toBe(output.join(""));
+          }
+        } finally {
+          await discard(manager, target, "test-cleanup", false);
+        }
+      },
+      async () => ({
+        args: [
+          ...(agent === "other" ? [] : ["--antigravity"]),
+          `--output-chunks=${JSON.stringify(output)}`,
+        ],
+      }),
+    );
+  },
+);
+
+it("settles an Antigravity turn while its event reader is paused", async (context) => {
+  await withOwner(
+    context,
+    "acpx-background-paused-reader",
+    async ({ runtime, state }) => {
+      const handle = await runtime.ensureSession({
+        sessionKey: "agent:main:acp:paused",
+        agentId: "main",
+        agent: harness,
+        mode: "persistent",
+        cwd: state.workspaceDir,
+      });
+      const turn = runtime.startTurn({
+        handle,
+        text: "Reply with exactly: OK",
+        mode: "prompt",
+        requestId: "paused",
+      });
+      const events = turn.events[Symbol.asyncIterator]();
+      const seen: string[] = [];
+      let next = await events.next();
+      while (!next.done && next.value.type !== "text_delta") {
+        next = await events.next();
+      }
+      await expect(turn.result).resolves.toMatchObject({
+        status: "failed",
+        error: { code: "ACP_TURN_FAILED", message: NOT_FOUND },
+      });
+      while (!next.done) {
+        if (next.value.type === "text_delta") {
+          seen.push(next.value.text);
+        }
+        next = await events.next();
+      }
+      expect(seen.join("").trim()).toBe("First. Second.");
+      await runtime.close({ handle, reason: "test-cleanup", discardPersistentState: true });
+    },
+    async () => ({
+      args: [
+        "--antigravity",
+        `--output-chunks=${JSON.stringify(["First.", " Second.", `\n⚠ ${NOT_FOUND}\n`])}`,
+      ],
+    }),
+  );
+});

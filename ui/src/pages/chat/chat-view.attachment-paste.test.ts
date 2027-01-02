@@ -211,7 +211,7 @@ describe("chat attachment paste", () => {
   const replacement = "The replacement. ".repeat(70).trim();
   it.each([
     [draft, replacement, 0],
-    ["[TEXT] into French", "Translate ", 1],
+    ["[TEXT] into French", `Translate ${replacement}`, 0],
     ["[TEXT]", `Translate ${replacement} into French`, 0],
     [0, `${replacement}${draft}`, 0],
     [10, `Translate ${replacement}[TEXT] into French`, 0],

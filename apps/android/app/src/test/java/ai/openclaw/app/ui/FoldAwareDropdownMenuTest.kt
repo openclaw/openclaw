@@ -157,10 +157,10 @@ class FoldAwareDropdownMenuTest {
 
   @Test
   fun verticalMenuPaddingRoundsEachEdgeAtFractionalDensity() {
-    val density = Density(2.8125f)
+    val density = Density(2.75f)
     with(density) {
-      assertEquals("PaddingNode sums round(8)+round(8)", 46, 2 * 8.dp.roundToPx())
-      assertEquals("Single 16.dp round disagrees at this density", 45, 16.dp.roundToPx())
+      assertEquals("PaddingNode sums round(6)+round(6)", 34, 2 * 6.dp.roundToPx())
+      assertEquals("Single 12.dp round disagrees at this density", 33, 12.dp.roundToPx())
     }
   }
 
@@ -518,7 +518,7 @@ class FoldAwareDropdownMenuTest {
     open()
     val popup = nativePopup()
     val bounds = screenBounds(popup)
-    assertEquals(Rect(271, 131, 407, 243), bounds)
+    assertEquals(Rect(259, 131, 407, 239), bounds)
     holdKey(popup, KeyEvent.KEYCODE_ENTER)
     composeRule.runOnIdle {
       // No pre-draw/recomposition: the action gate must read the attached host again.

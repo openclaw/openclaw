@@ -5,10 +5,15 @@ import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-sta
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { excludeUnsentRecording } from "../../sessions/user-turn-transcript-updates.js";
+import {
+  bindDeferredUserTurnAdmission,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -238,6 +243,18 @@ it("keeps accepted input outside the active transcript and applies its hook once
   expect(await readForeign()).toEqual(new Map());
 });
 
+it("shields a running turn's input but not a saved one whose resend only awaits the reply", async () => {
+  const running = await stage("resent");
+  await promote(running);
+  const resend = await stage("resent", { awaitsCommittedReply: true });
+  const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope());
+  expect(await readForeign()).toEqual(new Map([[running.inputId, "resent:user"]]));
+  running.finish("interrupted", "failed");
+  await running.settled?.();
+  expect(await resend.validateCommittedReplay?.()).toBe(running.inputId);
+  expect(await readForeign()).toEqual(new Map());
+});
+
 it("keeps requester facts with exact accepted custody through projection edits", async () => {
   const requesterOrigin = {
     sessionKey: "agent:research:telegram:group:requesters",
@@ -372,6 +389,55 @@ it("rolls transcript promotion and custody consumption back together", async () 
   custodyFault.disable();
   expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
   expect(await readPending(receipt.inputId)).toBeUndefined();
+});
+
+async function stageDeferredChat(recordingRevision?: string) {
+  const runId = "deferred-chat";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const recoverySource = {
+    kind: "gateway",
+    snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+  } as const;
+  const recorder = createUserTurnTranscriptRecorder({
+    target: { ...scope(), config: {}, sessionEntry: undefined },
+    message: {
+      ...message(runId, "Original"),
+      ...(recordingRevision ? { __openclaw: { chatSendRuntime: { recordingRevision } } } : {}),
+    },
+    beforeMessageWrite: ({ message: input }) => ({ ...input, content: "Approved" }),
+  });
+  expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
+    true,
+  );
+  const resumeAfterRestart = {
+    sourceRunId: runId,
+    admittedSource: recoverySource,
+    sourcePolicy: { toolsAllow: ["read"], sender: { senderId: "guest" } },
+  };
+  bindDeferredUserTurnAdmission(recorder, { sessionLifecyclePatch: { resumeAfterRestart } });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+  return { recorder, runId, resumeAfterRestart };
+}
+
+it.each([undefined, "clip"])("recovers approved chat (recording: %s)", async (revision) => {
+  const { recorder, runId, resumeAfterRestart } = await stageDeferredChat(revision);
+  const approved = recorder.getPendingInputMessage?.();
+  assert.isDefined(approved);
+  await recorder.withPendingInput?.(() => append(approved));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await submitted(`${runId}:user`)).toMatchObject({ content: "Approved" });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(resumeAfterRestart);
+});
+
+it("keeps an unsent recording excluded without scheduling chat recovery", async () => {
+  const { recorder, runId } = await stageDeferredChat("clip");
+  await excludeUnsentRecording(recorder, "clip", () => {});
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await submitted(`${runId}:user`)).toMatchObject({
+    content: "Approved",
+    excludeFromContext: true,
+  });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
 });
 
 it.each([
