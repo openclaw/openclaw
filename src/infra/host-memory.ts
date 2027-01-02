@@ -63,6 +63,59 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
+export function readLinuxFreeSwapBytes(): number {
+  if (process.platform !== "linux") {
+    return 0;
+  }
+  try {
+    const meminfo = readFileSync("/proc/meminfo", "utf8");
+    const free = /^SwapFree:[ \t]+(\d+)[ \t]+kB$/mu.exec(meminfo);
+    let available = Number(free?.[1] ?? 0) * 1024;
+    if (!available) {
+      return 0;
+    }
+    const groups = readFileSync("/proc/self/cgroup", "utf8");
+    const membership = parseCgroupV2Membership(groups);
+    if (!membership) {
+      const legacy = groups
+        .trimEnd()
+        .split("\n")
+        .every((line) => /^[1-9]\d*:[^:]+:\//u.test(line));
+      return legacy ? available : 0;
+    }
+    const view = readCgroupV2View(membership);
+    if (!view?.verified || !view.leaf || view.directories[0] !== view.leaf) {
+      return 0;
+    }
+    for (const directory of view.directories) {
+      const max = readCgroupV2File(directory, "memory.swap.max", view.overmounts)?.trim();
+      if (max === "max") {
+        continue;
+      }
+      if (
+        max === undefined &&
+        directory === CGROUP_V2_MOUNT &&
+        !view.delegated &&
+        !view.overmounts.has(path.join(directory, "memory.swap.max"))
+      ) {
+        continue;
+      }
+      if (!max || !/^\d+$/u.test(max)) {
+        return 0;
+      }
+      const limit = Number(max);
+      const used = readCgroupV2Number(directory, "memory.swap.current", view.overmounts);
+      if (used === undefined || used >= limit) {
+        return 0;
+      }
+      available = Math.min(available, limit - used);
+    }
+    return available;
+  } catch {
+    return 0;
+  }
+}
+
 let processCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
 
 function readProcessCgroupV2View() {
@@ -145,9 +198,13 @@ export function isMemoryPressureHigh(): boolean {
 
 const CGROUP_V2_MOUNT = "/sys/fs/cgroup";
 
+function parseCgroupV2Membership(groups: string): string | undefined {
+  return /^0::(\/.*)$/mu.exec(groups)?.[1];
+}
+
 function readCgroupV2Membership(): string | undefined {
   try {
-    return /^0::(\/.*)$/mu.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    return parseCgroupV2Membership(readFileSync("/proc/self/cgroup", "utf8"));
   } catch {
     return undefined;
   }

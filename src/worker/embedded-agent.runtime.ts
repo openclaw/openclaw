@@ -23,14 +23,16 @@ import {
   buildOutputLimitNoticeText,
   canContinueSettledTranscript,
   isEmptyLengthStop,
+  isSettledTurnCutOffByLengthLimit,
+  resolveEmptyFinalization,
   resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
-  isSettledTurnCutOffByLengthLimit,
   resolveSettledToolTerminalContinuation,
 } from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
 import {
-  OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
-  resolveIncompleteTurnPayloadText,
+  resolveIncompleteTurnNotice,
+  resolveMissingReplyNotice,
+  type IncompleteTurnNotice,
 } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
@@ -42,11 +44,7 @@ import { EmptySettledTurnFinalizationError } from "../agents/harness/settled-tur
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
-import {
-  MISSING_REPLY_NOTICE_TEXT,
-  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
-  resolveReplyCompletion,
-} from "../agents/reply-completion.js";
+import { resolveReplyCompletion } from "../agents/reply-completion.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import { buildExecutionHostRuntimeFacts } from "../agents/runtime-execution-facts.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
@@ -711,11 +709,11 @@ export async function runWorkerEmbeddedTurn(
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
         const settledAttempt = attempt;
-        const requiredResultMissingText = settledAttempt.replayMetadata.hadPotentialSideEffects
-          ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
-          : MISSING_REPLY_NOTICE_TEXT;
-        const resolveSettledTurnIncompleteText = () =>
-          resolveIncompleteTurnPayloadText({
+        const requiredResultMissing = resolveMissingReplyNotice(
+          settledAttempt.replayMetadata.hadPotentialSideEffects,
+        );
+        const resolveSettledTurnNotice = () =>
+          resolveIncompleteTurnNotice({
             payloadCount,
             aborted: false,
             externalAbort: false,
@@ -724,19 +722,12 @@ export async function runWorkerEmbeddedTurn(
             attempt: settledAttempt,
           });
         // The Gateway presents this turn's unanswered tool failure with its shared warning.
-        const settledIncompleteFailure = (text: string) => {
+        const settledIncompleteFailure = (notice: IncompleteTurnNotice) => {
           toolFailure = settledAttempt.lastToolError
             ? projectWorkerToolFailureEvidence(settledAttempt.lastToolError)
             : undefined;
-          missingAnswer =
-            text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
-              ? "missing-after-side-effects"
-              : text === MISSING_REPLY_NOTICE_TEXT
-                ? "missing"
-                : text === OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT
-                  ? "output-limit"
-                  : undefined;
-          return new Error(text);
+          missingAnswer = notice.missingAnswer;
+          return new Error(notice.text);
         };
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
@@ -754,50 +745,50 @@ export async function runWorkerEmbeddedTurn(
             { triggerTurn: true },
           );
           terminalAssistant = completion.getCurrentAttemptAssistant();
-          let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
           try {
             assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
+            if (settledCutOff) {
+              cutoffOutcome = "summary";
+            }
           } catch (error) {
             // Malformed or failed finalizer results stay distinct from an empty answer.
             if (!(error instanceof EmptySettledTurnFinalizationError)) {
               throw error;
             }
-            emptyFinalization = error;
-          }
-          const silentFinalization =
-            emptyFinalization?.result.preparedTerminalReply.terminalReply.disposition === "silent";
-          if (silentFinalization && silenceRequiresResult) {
-            throw settledIncompleteFailure(requiredResultMissingText);
-          }
-          // Like the local finalizer, a silent recovery answer keeps the settled tool failure.
-          if (emptyFinalization && silentFinalization && settledAttempt.lastToolError) {
-            throw settledIncompleteFailure(emptyFinalization.message);
-          }
-          // An empty finalizer preserves the settled turn's own outcome, as on the Gateway host.
-          if (emptyFinalization && !silentFinalization) {
-            throw settledIncompleteFailure(
-              resolveSettledTurnIncompleteText() ??
-                (answer.silent && silenceRequiresResult
-                  ? requiredResultMissingText
-                  : emptyFinalization.message),
-            );
-          }
-          // A tool-free summary of a turn cut off at the output limit, as on the Gateway host.
-          if (settledCutOff && !silentFinalization) {
-            cutoffOutcome = "summary";
+            const silent =
+              error.result.preparedTerminalReply.terminalReply.disposition === "silent";
+            const decision = resolveEmptyFinalization({
+              acceptableSilence: silent && !silenceRequiresResult,
+              preserveOriginalTerminal: Boolean(settledAttempt.lastToolError),
+              canRetry: false,
+            });
+            if (decision === "preserve-failure") {
+              throw settledIncompleteFailure({ text: error.message });
+            }
+            if (decision === "unanswered") {
+              if (silent) {
+                throw settledIncompleteFailure(requiredResultMissing);
+              }
+              throw settledIncompleteFailure(
+                resolveSettledTurnNotice() ??
+                  (answer.silent && silenceRequiresResult
+                    ? requiredResultMissing
+                    : { text: error.message }),
+              );
+            }
           }
         } else if (settledStop) {
           // Authored silence on a turn that requires a result is its missing answer.
           if (answer.silent && silenceRequiresResult) {
-            throw settledIncompleteFailure(requiredResultMissingText);
+            throw settledIncompleteFailure(requiredResultMissing);
           }
           // Like the local run owner, an optional reply without a tool failure stays quiet.
-          const incompleteTurnText =
+          const notice =
             inputAllowed.replyExpectation === "optional" && !settledAttempt.lastToolError
               ? null
-              : resolveSettledTurnIncompleteText();
-          if (incompleteTurnText) {
-            throw settledIncompleteFailure(incompleteTurnText);
+              : resolveSettledTurnNotice();
+          if (notice?.text) {
+            throw settledIncompleteFailure(notice);
           }
         }
         params.signal?.throwIfAborted();

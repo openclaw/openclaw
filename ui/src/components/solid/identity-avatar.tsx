@@ -5,7 +5,6 @@ import {
   type ThemeBranding,
 } from "../../../../packages/gateway-protocol/src/theme.ts";
 import { isReservedSystemAgentId } from "../../../../src/system-agent/agent-id.js";
-import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
   resolveAgentIdentityAvatarView,
   type AgentIdentity,
@@ -19,7 +18,11 @@ import { PluginThemeArtwork } from "../plugin-theme-artwork.tsx";
 import { ThemeBrandIcon } from "../theme-brand-icon.tsx";
 import { AVATAR_HAT_ARTWORK } from "../theme-flair-artwork.tsx";
 import { Icon } from "./icon.tsx";
-import { IdentityAvatarImage, createIdentityAvatarPresentation } from "./identity-avatar-image.tsx";
+import {
+  IdentityAvatarImage,
+  createClawAvatarSource,
+  createIdentityAvatarPresentation,
+} from "./identity-avatar-image.tsx";
 import { useAvatarGatewayContext, useIdentityAvatarView } from "./identity-avatar-view.ts";
 import "../../styles/identity-avatar.css";
 
@@ -43,6 +46,7 @@ export function AgentIdentityAvatar(props: {
   });
   const presentation = createIdentityAvatarPresentation(view);
   function SystemAgentAvatar(childProps: { branding: ThemeBranding }) {
+    const clawSource = createClawAvatarSource();
     return (
       <Show
         when={childProps.branding.brandIcon !== "claw"}
@@ -50,7 +54,7 @@ export function AgentIdentityAvatar(props: {
           <img
             ref={(element) => props.elementRef?.(element)}
             class={["identity-avatar--agent", props.class]}
-            src={inferControlUiPublicAssetPath("favicon.svg")}
+            src={clawSource()}
             alt={props.agent.name ?? ""}
             aria-hidden={props.agent.name ? undefined : "true"}
             decoding="async"

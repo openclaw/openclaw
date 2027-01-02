@@ -114,6 +114,8 @@ it("drains physical owner work before disposal without awaiting its lifetime aut
   const authority = instance.retainOwnerWork();
   const finish = createDeferredCore();
   const pending = authority.run(() => finish.promise);
+  const cleanupFinish = createDeferredCore();
+  const cleanup = instance.runCleanup(() => cleanupFinish.promise);
   const settled: string[] = [];
   const drain = instance.drain({ signal }).then((result) => {
     settled.push("drain");
@@ -131,6 +133,11 @@ it("drains physical owner work before disposal without awaiting its lifetime aut
     expect(settled).toEqual([]);
     finish.resolve();
     await pending;
+    await nextTurn();
+    expect(instance.ordinaryCallCount).toBe(0);
+    expect(settled).toEqual(["retained"]);
+    cleanupFinish.resolve();
+    await cleanup;
     await expect(Promise.all([drain, retained, idle])).resolves.toEqual([
       { errors: [] },
       undefined,
@@ -139,8 +146,9 @@ it("drains physical owner work before disposal without awaiting its lifetime aut
     expect(authority.run(() => "owner still active")).toBe("owner still active");
   } finally {
     finish.resolve();
+    cleanupFinish.resolve();
     authority.release();
-    await Promise.allSettled([pending, drain, retained, idle, instance.dispose()]);
+    await Promise.allSettled([pending, cleanup, drain, retained, idle, instance.dispose()]);
   }
 });
 

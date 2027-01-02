@@ -498,3 +498,33 @@ it.each(["root", "included"])(
       }
     }),
 );
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the state-schema repair hint",
+  async (extraEnv, expectedCommand) => {
+    await withFixture(async ({ env, sharedPath }) => {
+      exec(sharedPath, "DROP TABLE agent_deletion_journal");
+      const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+      const findings = await stateSchemaHealthCheck.detect({
+        mode: "lint",
+        runtime,
+        cfg: {},
+        env: {
+          ...env,
+          OPENCLAW_PROFILE: undefined,
+          OPENCLAW_CONTAINER_HINT: undefined,
+          ...extraEnv,
+        },
+      });
+      expect(findings.length).toBeGreaterThan(0);
+      for (const finding of findings) {
+        expect(finding.fixHint).toContain(expectedCommand);
+      }
+    });
+  },
+);

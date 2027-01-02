@@ -84,6 +84,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -278,7 +279,6 @@ internal fun SessionActionsHost(
     LaunchedEffect(target) { actions.dismiss() }
     return
   }
-  val scope = rememberCoroutineScope()
   val sessionTitle = sessionPresentationTitle(session) { nativeString("Main chat") }
   val naming = sheet == SessionSheet.Rename || sheet == SessionSheet.NewFolder
   val initialName = if (sheet == SessionSheet.Rename) session.label ?: sessionTitle else ""
@@ -328,7 +328,7 @@ internal fun SessionActionsHost(
               onClick = {
                 val owned = actions.ownsGateway
                 actions.dismiss()
-                if (owned) scope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
+                if (owned) viewModel.viewModelScope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
               },
             )
           }
@@ -658,7 +658,6 @@ private fun SessionWakeField(
     val state = rememberTimePickerState(initial.hour, initial.minute, DateFormat.is24HourFormat(LocalContext.current))
     AppAlertDialog(
       onDismissRequest = { pickedDay = null },
-      containerColor = ClawTheme.colors.surfaceRaised,
       text = { TimePicker(state) },
       confirmButton = {
         ClawTextButton(nativeString("Done"), onClick = {

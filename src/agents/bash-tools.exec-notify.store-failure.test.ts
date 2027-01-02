@@ -37,7 +37,11 @@ const wake = {
   settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
 };
 
-async function finishCommand(sessionKey: string, diagnosticTrace?: DiagnosticTraceContext) {
+async function finishCommand(
+  sessionKey: string,
+  diagnosticTrace?: DiagnosticTraceContext,
+  id = "finished",
+) {
   await withOpenClawTestState({ label: "exec-notify" }, async (state) => {
     setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
     openOpenClawStateDatabase({ env: state.env });
@@ -45,7 +49,7 @@ async function finishCommand(sessionKey: string, diagnosticTrace?: DiagnosticTra
       sessionId: "exec-notify",
       updatedAt: Date.now(),
     });
-    const process = createProcessSessionFixture({ id: "finished", backgrounded: true });
+    const process = createProcessSessionFixture({ id, backgrounded: true });
     process.diagnosticTrace = diagnosticTrace;
     Object.assign(process, {
       agentId: "main",
@@ -66,6 +70,13 @@ async function finishCommand(sessionKey: string, diagnosticTrace?: DiagnosticTra
 }
 
 afterEach(() => enqueue.mockReset());
+
+it("keeps the full process handle in the completion wake header", async () => {
+  const sessionKey = "agent:main:exec-notify-handle-header";
+  enqueue.mockImplementation(() => wake);
+  await finishCommand(sessionKey, undefined, "cool-kelp:8037339be233");
+  expect(enqueue.mock.calls[0]?.[0]).toContain("Exec completed (cool-kelp:8037339be233,");
+});
 
 it("delivers a finished command's result when its owed row cannot be stored", async () => {
   const sessionKey = "agent:main:exec-owe-failure";
