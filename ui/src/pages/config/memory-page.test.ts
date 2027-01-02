@@ -460,6 +460,57 @@ it("mounts the presentation for the Settings agent and keeps it through a same-c
   await waitForSolid(() => expect(settingsViews.at(-1)).not.toBe(current));
 });
 
+it("keeps the configured memory engine view through a same-identity reconnect and retires it on an engine change", async () => {
+  const page = createPage({
+    configObject: { plugins: { slots: { memory: "knowledge" } } },
+    catalog: [engine("memory-core", false), engine("knowledge", true)],
+    routeData: memoryTabRoute("memories"),
+  });
+  const { settingsViews, setPhase, runtimeConfig } = page;
+  await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("knowledge"));
+  const first = settingsViews.at(-1)!;
+  // A disconnect clears the accepted display config in runtime-config-capability.
+  runtimeConfig.state.configForm = null;
+  runtimeConfig.state.configSnapshot = null;
+  setPhase("disconnected");
+  await waitForSolid(() => expect(first.snapshot.connected).toBe(false));
+  expect(settingsViews.at(-1)).toBe(first);
+  expect(first.snapshot.engine).toMatchObject({ kind: "pinned", id: "knowledge" });
+
+  runtimeConfig.state.configSnapshot = configSnapshot({
+    plugins: { slots: { memory: "knowledge" } },
+  });
+  setPhase("connected");
+  await waitForSolid(() => expect(first.snapshot.connected).toBe(true));
+  expect(settingsViews.at(-1)).toBe(first);
+  expect(first.snapshot.engine.id).toBe("knowledge");
+
+  runtimeConfig.state.configSnapshot = configSnapshot({
+    plugins: { slots: { memory: "memory-core" } },
+  });
+  setPhase("disconnected");
+  setPhase("connected");
+  await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.engine.id).toBe("memory-core"));
+  expect(settingsViews.at(-1)).not.toBe(first);
+});
+
+it("keeps the engine picker subscribed to config-only updates", async () => {
+  const page = createPage({
+    configObject: { plugins: { slots: { memory: "knowledge" } } },
+    catalog: [engine("memory-core", true), engine("knowledge", true)],
+    routeData: memoryTabRoute("settings"),
+  });
+  const { element, runtimeConfig, setPhase } = page;
+  await waitForSolid(() => expect(activeEngine(element)).toBe("knowledge"));
+  // A runtime-config publication that does not touch the configObject prop.
+  runtimeConfig.state = {
+    ...runtimeConfig.state,
+    configForm: { plugins: { slots: { memory: "memory-core" } } },
+  };
+  setPhase("connected");
+  await waitForSolid(() => expect(activeEngine(element)).toBe("memory-core"));
+});
+
 it("passes a replaced pinned engine to a new presentation", async () => {
   const { element, settingsViews } = createPage({
     configObject: { plugins: { slots: { memory: "engine-a" } } },

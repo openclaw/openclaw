@@ -17,6 +17,8 @@ const en = {
       results: "{count} results",
       empty: "No memories matched “{query}”.",
       searchFailed: "Couldn’t search memories.",
+      searchRequiresAdmin:
+        "Memory search for this provider requires a Gateway administrator. Ask a Gateway administrator for access.",
       retry: "Retry",
       gatewayUpdateRequired: "Memory search isn’t available on this page.",
       hybridSearch: "hybrid search",
@@ -30,6 +32,16 @@ const en = {
       fileNotFound: "This memory file isn’t available to preview.",
       fileTooLarge: "This memory file is too large to preview.",
       fileUnsupported: "This memory file can’t be shown as text.",
+      recordLoading: "Loading the memory record…",
+      recordOpenFailed: "Couldn’t open this memory record.",
+      recordNotFound: "This memory record is no longer available.",
+      recordChanged: "This memory record changed. Search again to load the current version.",
+      recordMoreAvailable: "More of this record is available.",
+      recordLoadMore: "Load more",
+      recordLoadFailed: "Couldn’t load more of this record.",
+      recordRequiresAdmin:
+        "Reading memory records for this provider requires a Gateway administrator. Ask a Gateway administrator for access.",
+      searchAgain: "Search again",
     },
     overview: {
       hero: {

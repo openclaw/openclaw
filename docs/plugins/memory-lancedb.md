@@ -67,8 +67,9 @@ Gateway methods `memory.status`, `memory.search` with `version: 2`, and
 `memory.get`. Operators and owner-private sessions can read that agent's memories.
 Other sessions receive no stored hits.
 
-The Control UI Memories tab cannot search or open LanceDB memories. Use
-`memory_recall`, `openclaw ltm`, or the Gateway methods instead.
+The Control UI Memories tab searches and opens stored memories through
+`memory.search` with `version: 2` and `memory.get`, using the provider-scoped
+references returned in each hit.
 
 | Status        | Meaning                                                    |
 | ------------- | ---------------------------------------------------------- |

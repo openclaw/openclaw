@@ -12,6 +12,7 @@ import {
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
 import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { DocsLink, SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -512,7 +513,20 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     };
   });
 
-  const engineSelection = () => resolveMemoryEngineSelection(props.configObject);
+  let retainedEngine: { scopeKey: number; selection: MemoryEngineSelection } | undefined;
+  function acceptedEngineSelection(): MemoryEngineSelection {
+    const scopeKey = gatewayPresentationScope(application.gateway).key;
+    const configObject = currentConfigObject(runtime.read().state);
+    if (configObject) {
+      retainedEngine = { scopeKey, selection: resolveMemoryEngineSelection(configObject) };
+      return retainedEngine.selection;
+    }
+    if (retainedEngine?.scopeKey === scopeKey) {
+      return retainedEngine.selection;
+    }
+    return resolveMemoryEngineSelection(props.configObject);
+  }
+  const engineSelection = () => acceptedEngineSelection();
   const displayedEngineSelection = (): MemoryEngineSelection => {
     const next = engineMutation.current();
     return next !== undefined ? { kind: "pinned", pluginId: next } : engineSelection();
@@ -624,9 +638,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     if (!routeData || memoryTabForRoute(routeData, application.basePath) !== panel) {
       return null;
     }
-    const selection = resolveMemoryEngineSelection(
-      currentConfigObject(application.runtimeConfig.state) ?? {},
-    );
+    const selection = acceptedEngineSelection();
     const id = selectedEngineId(selection);
     const acceptedCatalog = catalogState.value;
     const entry = findMemoryPlugin(acceptedCatalog, id);
