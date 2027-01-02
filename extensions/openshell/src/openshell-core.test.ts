@@ -694,7 +694,6 @@ describe("openshell backend manager", () => {
       }),
     ).rejects.toThrow("synthetic staging failure");
 
-    // A warm workspace skips the seed probe. Staging still owns the final session.
     expect(sandboxMocks.prepareSshSandboxExec).toHaveBeenCalledWith(
       expect.objectContaining({ session: sessions.at(-1) }),
     );

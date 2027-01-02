@@ -51,6 +51,17 @@ export type SandboxFsBridgeContext = {
   };
 };
 
+type SandboxSkillCopy = {
+  destination: string;
+  files: readonly {
+    path: string;
+    bytes: Uint8Array;
+    sha256: string;
+    executable: boolean;
+  }[];
+  signal: AbortSignal;
+};
+
 export type SandboxBackendHandle = {
   id: SandboxBackendId;
   runtimeId: string;
@@ -73,16 +84,8 @@ export type SandboxBackendHandle = {
       params: SandboxBackendCommandParams,
       lookupPaths?: readonly string[],
     ) => Promise<SandboxBackendCommandResult>;
-    publish?: (params: {
-      destination: string;
-      files: readonly {
-        path: string;
-        bytes: Uint8Array;
-        sha256: string;
-        executable: boolean;
-      }[];
-      signal: AbortSignal;
-    }) => Promise<"verified" | "occupied">;
+    publish?: (params: SandboxSkillCopy) => Promise<"verified" | "occupied" | { created: string }>;
+    retire?: (params: SandboxSkillCopy & { receipt: string }) => Promise<void>;
   };
   buildExecSpec(params: {
     command: string;

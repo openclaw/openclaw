@@ -99,8 +99,6 @@ export async function collectBundledSandboxSkills(
       const prior = origin === `skills/${record.name}` ? released?.get(origin) : undefined;
       if (prior) {
         record.predecessors = [...prior.revisions];
-        // An older backend seeds the ordinary tree before it can accept a runtime projection.
-        // Approve that exact digest only while every released command ships in the tree.
         if (
           prior.helpers.length &&
           prior.helpers.every((name) => files.some((file) => file.path === name))

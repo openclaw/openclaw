@@ -1015,6 +1015,98 @@ it("leaves unmanaged workspaces alone when selecting a runtime", async () => {
   expectNoRemoteWork();
 });
 
+const remoteSkillFile = (relativePath: string, contents: string, executable = false) => {
+  const bytes = Buffer.from(contents);
+  return {
+    path: relativePath,
+    bytes,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    executable,
+  };
+};
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "retires only the unchanged helper created by this remote %s workspace",
+  async (workspaceAccess) => {
+    const signal = new AbortController().signal;
+    const workspaceDir = await createWorkspace();
+    const guest = await connectProbeGuest();
+    await writeFiles(guest, { "skills/ordinary/keep": "operator" });
+    const open = async (scope = "agent:remote-retire-" + workspaceAccess) => {
+      const backend = await createBackend(scope, workspaceDir, {
+        mode: "remote",
+        workspaceAccess,
+        skillsWorkspaceDir: workspaceDir,
+      });
+      const transport = backend.skillRuntimeTransport!;
+      await transport.prepare();
+      await transport.runCommand({ script: "true" });
+      return { backend, transport };
+    };
+    const first = await open();
+    const second = await open();
+    const files = [
+      remoteSkillFile("SKILL.md", "approved"),
+      remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+    ];
+    const publish = async (destination: string) => {
+      const request = { destination, signal, files };
+      const result = await first.transport.publish!(request);
+      if (typeof result !== "object") {
+        throw new Error("Expected an owned helper");
+      }
+      expect(result.created).toMatch(/^[a-f0-9]{64}$/u);
+      expect(await second.transport.publish!(request)).toBe("verified");
+      return { ...request, receipt: result.created };
+    };
+    const previous = await publish("old");
+    const current = await publish("current");
+    const root = path.join(guest, "skills");
+    const old = path.join(root, previous.destination);
+    const entry = path.join(old, "SKILL.md");
+    await withExec(first.backend, async () => {
+      expect(await fs.readFile(entry, "utf8")).toBe("approved");
+      expect(await fs.readFile(path.join(root, current.destination, "SKILL.md"), "utf8")).toBe(
+        "approved",
+      );
+    });
+    await expect(
+      second.transport.retire!({ ...previous, signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
+    const other = await open("agent:other-runtime-" + workspaceAccess);
+    await other.transport.retire!(previous);
+    await second.transport.retire!({ ...previous, receipt: current.receipt });
+    expect(await fs.readFile(entry, "utf8")).toBe("approved");
+    await second.transport.retire!(previous);
+    await expect(fs.stat(old)).rejects.toMatchObject({ code: "ENOENT" });
+    await second.transport.retire!(previous);
+    expect((await fs.readdir(root)).toSorted()).toEqual(["current", "ordinary"]);
+
+    for (const mutation of ["edited", "extra", "empty-dir", "mode", "replaced"]) {
+      const copy = await publish(mutation);
+      const target = path.join(root, mutation);
+      const doc = path.join(target, "SKILL.md");
+      if (mutation === "edited") {
+        await fs.writeFile(doc, "modified");
+      } else if (mutation === "extra") {
+        await fs.writeFile(path.join(target, "other"), "notes");
+      } else if (mutation === "empty-dir") {
+        await fs.mkdir(path.join(target, "scripts", "other"));
+      } else if (mutation === "mode") {
+        await fs.chmod(doc, 0o644);
+      } else {
+        const moved = path.join(guest, "saved");
+        await fs.rename(target, moved);
+        await fs.cp(moved, target, { recursive: true });
+      }
+      await second.transport.retire!(copy);
+      expect(await fs.readFile(doc, "utf8")).toBe(mutation === "edited" ? "modified" : "approved");
+      await fs.access(path.join(target, files[1]!.path));
+    }
+    expect(await fs.readFile(path.join(root, "ordinary", "keep"), "utf8")).toBe("operator");
+  },
+);
+
 it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
   "delivers only the selected helper after seeding a %s remote workspace",
   async (workspaceAccess) => {
@@ -1040,21 +1132,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     }
     await writeFiles(guest, { "seed.txt": "guest edits", "skills/ordinary/file": "keep" });
     await writeFiles(workspaceDir, { "unrelated.txt": "not part of selection" });
-    const file = (relativePath: string, contents: string, executable = false) => {
-      const bytes = Buffer.from(contents);
-      return {
-        path: relativePath,
-        bytes,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        executable,
-      };
-    };
     const request = {
       destination: "demo-v1",
       signal,
       files: [
-        file("SKILL.md", "approved"),
-        file("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+        remoteSkillFile("SKILL.md", "approved"),
+        remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
       ],
     };
     await Promise.all([f.publish!(request), g.publish!(request)]);
@@ -1179,9 +1262,9 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     const binary = {
       ...request,
       destination: "asset",
-      files: [...request.files, file("icon", "\x00\x01'\\\xff")],
+      files: [...request.files, remoteSkillFile("icon", "\x00\x01'\\\xff")],
     };
-    await expect(g.publish!(binary)).resolves.toBe("verified");
+    await expect(g.publish!(binary)).resolves.toHaveProperty("created");
     expect(await fs.readFile(path.join(guest, "skills/asset/icon"))).toEqual(
       binary.files.at(-1)!.bytes,
     );
@@ -1217,9 +1300,13 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     const minimal = {
       ...request,
       destination: "minimal",
-      files: [...request.files, file("empty", ""), file("sample", "one\\two\n\nthree's $PATH\n\n")],
+      files: [
+        ...request.files,
+        remoteSkillFile("empty", ""),
+        remoteSkillFile("sample", "one\\two\n\nthree's $PATH\n\n"),
+      ],
     };
-    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    await expect(g.publish!(minimal)).resolves.toHaveProperty("created");
     await expect(g.publish!(minimal)).resolves.toBe("verified");
     const sample = path.join(guest, "skills/minimal/sample");
     expect(await fs.readFile(sample, "utf8")).toBe("one\\two\n\nthree's $PATH\n\n");

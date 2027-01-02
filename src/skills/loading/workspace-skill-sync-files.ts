@@ -37,7 +37,7 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
   parseSyncedSkillRuntime,
   planSkillRetirement,
-  skillRuntimeDestinations,
+  obsoleteSkillDestinations,
   type SyncedSkillGeneration,
 } from "./workspace-skill-runtime-generation.js";
 
@@ -226,17 +226,11 @@ export async function runSkillsSyncFilesystem(
       if (!retirement) {
         break;
       }
-      const kept = new Set([
-        ...skillRuntimeDestinations(retirement),
-        ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
-      ]);
+      const obsolete = obsoleteSkillDestinations(runtime, retirement, manifest.destinations);
       const next = { ...manifest, runtime: retirement };
-      const obsolete = skillRuntimeDestinations(runtime);
       try {
         for (const destination of obsolete) {
-          if (!kept.has(destination)) {
-            await removeSyncedSkillPath(target, destination, assertMutationCurrent);
-          }
+          await removeSyncedSkillPath(target, destination, assertMutationCurrent);
         }
         assertMutationCurrent();
         await target.writeJson(MANIFEST, next, { trailingNewline: true, durable: true });

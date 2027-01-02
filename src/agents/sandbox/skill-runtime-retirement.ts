@@ -10,7 +10,10 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
   scopeKey: string;
   materialized: boolean;
-  managedRemote?: Pick<SandboxBackendHandle, "id" | "runtimeId" | "configLabel">;
+  managedRemote?: Pick<
+    SandboxBackendHandle,
+    "id" | "runtimeId" | "configLabel" | "skillRuntimeTransport"
+  >;
   setupUse: () => void;
   qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
@@ -92,6 +95,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     await retireWorkspaceSkillGenerations({
       registeredConsumers: entries.map((current) => current.containerName),
       qualified: params.qualified,
+      retireGuest: remote?.skillRuntimeTransport?.retire,
       targetWorkspaceDir: params.targetWorkspaceDir,
       signal: params.signal,
       stateOwnerPath: params.stateOwnerPath,

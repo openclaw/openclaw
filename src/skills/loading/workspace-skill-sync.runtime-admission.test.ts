@@ -930,6 +930,110 @@ it("keeps a released remote helper until the guest can run the replacement", asy
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
 
+  it.each([true, false])(
+    "defers guest cleanup until the last reader exits (created here: %s)",
+    async (owned) => {
+      const f = await createFixture();
+      const scopeKey = "guest-upgrade";
+      const runtimeId = "remote-helper";
+      const receipt = "c".repeat(64);
+      const publish = vi
+        .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+        .mockResolvedValue("verified");
+      if (owned) {
+        publish.mockResolvedValueOnce({ created: receipt });
+      }
+      const retireGuest = vi
+        .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
+        .mockRejectedValueOnce(new Error("guest disconnected"))
+        .mockResolvedValue(undefined);
+      const backend = {
+        ...guest(runtimeId),
+        id: "managed",
+        configLabel: "fixture",
+        skillRuntimeTransport: {
+          prepare: vi.fn(async () => {}),
+          runCommand: vi.fn(),
+          publish,
+          retire: retireGuest,
+        },
+      };
+      f.selection.backend = backend;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: runtimeId,
+        family: "node",
+        executable: "/bin/node",
+      });
+      await updateRegistry({
+        containerName: runtimeId,
+        backendId: backend.id,
+        sessionKey: scopeKey,
+        workspaceDir: f.target,
+        image: backend.configLabel,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+      });
+      vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+      using use = await acquireSandboxRuntimeUse({ workspaceDir: f.target, scopeKey });
+      using lifetime = new DisposableStack();
+      const setupUse = lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) =>
+        release(),
+      );
+      const retire = async () => {
+        const qualified = await f.qualify();
+        expect(qualified).toHaveLength(1);
+        await retireUnusedSandboxSkillGenerations({
+          workspaceDir: f.target,
+          targetWorkspaceDir: f.target,
+          scopeKey,
+          materialized: false,
+          managedRemote: backend,
+          qualified,
+          setupUse,
+          assertCurrent: () => {},
+          retire: async (run) => {
+            await use.retireUnused(run);
+          },
+        });
+      };
+      const [prior] = await f.sync();
+      const original = publish.mock.calls[0]![0];
+      expect(await f.sync()).toEqual([prior]);
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new");\n');
+      await f.publish();
+      const [current] = await f.sync();
+      expect(current!.readPath).not.toBe(prior!.readPath);
+      const release = retainSandboxContainerUsage(scopeKey);
+      try {
+        await retire();
+        expect(retireGuest).not.toHaveBeenCalled();
+        await fs.access(prior!.readPath);
+      } finally {
+        release();
+      }
+      if (owned) {
+        await retire();
+        expect(retireGuest).toHaveBeenCalledOnce();
+        await fs.access(prior!.readPath);
+      }
+      await retire();
+      if (owned) {
+        expect(retireGuest).toHaveBeenCalledTimes(2);
+        expect(retireGuest.mock.calls[1]![0]).toMatchObject({
+          destination: original.destination,
+          receipt,
+        });
+        expect(retireGuest.mock.calls[1]![0].files).toEqual(original.files);
+      } else {
+        expect(retireGuest).not.toHaveBeenCalled();
+      }
+      await expect(fs.access(prior!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await fs.access(current!.readPath);
+      expect(await f.qualify()).toEqual([]);
+    },
+  );
+
   it.for([
     "upgrade",
     "removed",

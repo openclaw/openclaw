@@ -278,7 +278,6 @@ export async function ensureSandboxWorkspaceLayout(
               if (!syncedSkills.skillsPending) {
                 return syncedSkills;
               }
-              // A probe can trigger the first upload. Finish the ordinary workspace first.
               const seeded = !writableSkills
                 ? await syncSandboxSkillsToWorkspace({ seedReleased: true })
                 : syncedSkills;

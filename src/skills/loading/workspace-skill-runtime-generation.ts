@@ -25,6 +25,7 @@ export type SyncedSkillGeneration = {
   sourceRevision: string;
   skillName: string;
   runtime: SandboxSkillRuntimeInvocation;
+  guestReceipt?: string;
 };
 
 type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity" | "skillName"> & {
@@ -81,6 +82,9 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
       (generation) =>
         !validSelection(generation) ||
         generation.destination === null ||
+        (generation.guestReceipt !== undefined &&
+          (typeof generation.guestReceipt !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(generation.guestReceipt))) ||
         typeof generation.origin !== "string" ||
         !/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(generation.origin) ||
         typeof generation.revision !== "string" ||
@@ -119,6 +123,25 @@ export function skillRuntimeDestinations(runtime?: SyncedSkillRuntime): Set<stri
     }
   }
   return paths;
+}
+
+export function obsoleteSkillDestinations(
+  runtime: SyncedSkillRuntime,
+  retirement: SyncedSkillRuntime,
+  destinations: unknown,
+) {
+  const obsolete = skillRuntimeDestinations(runtime);
+  for (const name of skillRuntimeDestinations(retirement)) {
+    obsolete.delete(name);
+  }
+  if (isRecord(destinations)) {
+    for (const name of Object.values(destinations)) {
+      if (typeof name === "string") {
+        obsolete.delete(name);
+      }
+    }
+  }
+  return obsolete;
 }
 
 export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {

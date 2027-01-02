@@ -66,7 +66,6 @@ const report = {
 };
 
 describe("bundled model-usage helper", () => {
-  // Compatibility runs supply an absolute PYTHON path. The default suite needs no interpreter.
   const python = process.env.PYTHON;
   it.runIf(python && path.isAbsolute(python))(
     "runs a saved Python report without JavaScript on PATH",
