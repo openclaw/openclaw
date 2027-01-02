@@ -2225,7 +2225,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
             admittedSource: { kind: "gateway" },
           });
-          expect(beforeShutdown?.resumeAfterRestart?.sourceRunId).toBe(
+          expect(asRecord(beforeShutdown?.resumeAfterRestart).sourceRunId).toBe(
             beforeShutdown?.lifecycleRunId,
           );
           expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
