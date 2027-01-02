@@ -37,6 +37,7 @@ export type DeliveryTargetResolution =
       threadId?: string | number;
       mode: "explicit" | "implicit";
       sessionRoute?: OutboundSessionRoute;
+      ownerPeerId?: string;
     }
   | {
       ok: false;
@@ -254,6 +255,7 @@ export async function resolveDeliveryTarget(
           ok: true,
           channel: resolved.channel,
           to,
+          ownerPeerId: resolved.directPeerId,
           accountId: resolved.accountId,
           threadId: resolved.threadId,
           mode: "explicit",

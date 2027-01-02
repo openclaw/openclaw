@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as channels from "../channels/plugins/registry-loaded.js";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
@@ -6,6 +7,7 @@ import {
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
@@ -110,12 +112,84 @@ describe("sendCronAnnouncePayloadStrict", () => {
     );
   });
 
+  const directRoute = {
+    sessionKey: "agent:main:main",
+    baseSessionKey: "agent:main:main",
+    chatType: "direct",
+    peer: { kind: "direct", id: "123" },
+    from: "123",
+    to: "123",
+  } as const;
+
+  it("sends an unrouted alert once without a link or another route lookup", async () => {
+    const resolveOutboundSessionRoute = vi.fn().mockResolvedValue(null);
+    vi.spyOn(channels, "getLoadedChannelPluginForRead").mockReturnValue({
+      ...createChannelTestPluginBase({ id: "slack" }),
+      messaging: { resolveOutboundSessionRoute },
+    });
+    const result = await send({
+      target: { channel: "slack", to: "channel:D12345678" },
+      inspectionUrl: "https://control.example.test/automations",
+    });
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+    expect(resolveOutboundSessionRoute).not.toHaveBeenCalled();
+  });
+
+  it("delivers the report even if owner lookup fails", async () => {
+    const result = await send({
+      cfg: {
+        commands: {
+          get ownerAllowFrom(): string[] {
+            throw new Error("owner lookup failed");
+          },
+        },
+      },
+      target: { channel: "telegram", to: "123" },
+      transcriptRoute: directRoute,
+      inspectionUrl: "https://control.example.invalid/automations",
+    });
+    expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+  });
+
+  it("sends the report without a link for a Telegram owner handle guessed to be a DM", async () => {
+    const id = "@newsfeed";
+    const result = await send({
+      cfg: { commands: { ownerAllowFrom: [`telegram:${id}`] } },
+      target: { channel: "telegram", to: id },
+      transcriptRoute: {
+        ...directRoute,
+        peer: { kind: "direct", id },
+        to: `telegram:${id}`,
+        recipientSessionExact: false,
+      },
+      inspectionUrl: "https://control.example.test/automations",
+    });
+    expect(result).toMatchObject({ status: "sent", payloads: [{ text: "Automation failed" }] });
+  });
+
+  it("links a workspace-qualified Slack DM to the plain user owner", async () => {
+    const id = "team:T12345678:user:U12345678";
+    const inspectionUrl = "https://control.example.test/automations";
+    const result = await send({
+      cfg: { commands: { ownerAllowFrom: ["slack:U12345678"] } },
+      target: { channel: "slack", to: id },
+      transcriptRoute: { ...directRoute, peer: { kind: "direct", id }, to: id },
+      inspectionUrl,
+    });
+    expect(result).toMatchObject({
+      payloads: [{ text: `Automation failed\nInspect: ${inspectionUrl}` }],
+    });
+  });
+
   it.each(["telegram", "discord", "signal"])(
     "formats the inspection link for %s",
     async (channel) => {
       const inspectionUrl = "https://control.example/chat/main/cron/job-1/run/run-1";
       await send({
+        cfg: { commands: { ownerAllowFrom: ["123"] } },
         target: { channel, to: "123" },
+        transcriptRoute: directRoute,
         inspectionUrl,
         payload: [{ text: "First update" }, { text: "Automation finished" }],
       });

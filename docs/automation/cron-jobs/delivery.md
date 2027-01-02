@@ -44,7 +44,7 @@ Main-chat reminders can still reply to the last chat saved for that session even
 
 ### Chat results
 
-When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an **Inspect** link to the run or its session.
+With `gateway.publicOrigin` set and the Control UI enabled, only direct messages matching `commands.ownerAllowFrom` include **Inspect**. Otherwise, open the run in [Automations](/automation/cron-jobs).
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
