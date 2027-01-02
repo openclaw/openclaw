@@ -59,6 +59,7 @@ fun ShellScreen(
     var conversationScreenWasActive by rememberSaveable { mutableStateOf(false) }
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
     val gatewayAddition by viewModel.gatewayAdditionRequest.collectAsState()
+    val shareAwaitingChat by viewModel.shareAwaitingChat.collectAsState()
     FoldAwareContent(
       features = features,
       modifier = modifier.background(ClawTheme.colors.canvas),
@@ -243,7 +244,7 @@ fun ShellScreen(
             features = features,
             showSidebarButton = !permanentSidebar,
             chatUnobscured = {
-              !commandOpen && pendingTrust == null && gatewayAddition == null &&
+              !commandOpen && pendingTrust == null && gatewayAddition == null && shareAwaitingChat == null &&
                 (permanentSidebar || (sidebarDrawerState.currentValue == DrawerValue.Closed && sidebarDrawerState.targetValue == DrawerValue.Closed))
             },
             onOpenSidebar = openSidebar,
@@ -285,6 +286,13 @@ fun ShellScreen(
         }
 
         SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
+
+        LaunchedEffect(shareAwaitingChat?.id) {
+          if (shareAwaitingChat != null) commandOpen = false
+        }
+        shareAwaitingChat?.takeIf { pendingTrust == null && gatewayAddition == null }?.let { share ->
+          key(share.id) { ShareChatPickerSheet(viewModel, share) }
+        }
 
         gatewayAddition?.let { request ->
           key(request) { GatewayAdditionDialog(viewModel, request) }

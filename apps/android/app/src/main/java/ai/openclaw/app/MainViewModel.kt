@@ -96,11 +96,13 @@ import ai.openclaw.app.ui.chat.ChatExportSource
 import ai.openclaw.app.ui.chat.ChatReplyDrafts
 import ai.openclaw.app.ui.chat.ChatTaskProgressVisibility
 import ai.openclaw.app.ui.chat.PendingAttachment
+import ai.openclaw.app.ui.chat.chatComposerOwnerFromCheckpointValues
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.mergeSharedChatText
 import ai.openclaw.app.ui.chat.sharedAttachmentSource
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
+import ai.openclaw.app.ui.chat.toCheckpointValues
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.ui.savedGatewayAddress
@@ -114,6 +116,8 @@ import ai.openclaw.app.voice.VoiceWakeWordsSave
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.os.Process
 import android.util.Base64
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -137,6 +141,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -210,6 +215,8 @@ data class ChatShareDraft(
 
 internal const val MAX_PENDING_CHAT_SHARES = 16
 private const val INITIAL_SHARE_CHECKPOINT = "chat-initial-share-checkpoint"
+internal const val INITIAL_SHARE_CHOICE = "chat-initial-share-choice"
+internal const val INITIAL_SHARE_PROCESS = "chat-initial-share-process"
 private const val CHAT_COMPOSER_DRAFTS_STATE_KEY = "chat-composer-text-drafts"
 private const val CHAT_COMPOSER_REPLIES_STATE_KEY = "chat-composer-replies"
 
@@ -219,7 +226,7 @@ internal class ChatShareDraftQueue(
 ) {
   private class QueuedDraft(
     val draft: ChatShareDraft,
-    var owner: ChatComposerOwner,
+    var owner: ChatComposerOwner?,
   )
 
   private val lock = Any()
@@ -229,21 +236,52 @@ internal class ChatShareDraftQueue(
   val queued: StateFlow<List<ChatShareDraft>> = _queued.asStateFlow()
   private val _ownerRevision = MutableStateFlow(0L)
   val ownerRevision: StateFlow<Long> = _ownerRevision.asStateFlow()
+  private val _awaitingChat = MutableStateFlow<ChatShareDraft?>(null)
+
+  /** Oldest share whose chat the user has not chosen yet. */
+  val awaitingChat: StateFlow<ChatShareDraft?> = _awaitingChat.asStateFlow()
 
   init {
     require(capacity > 0)
   }
 
+  /**
+   * A null [owner] keeps the share out of every composer until [assignOwner] names its chat.
+   * [laterShares] names shares that arrived after this one but may already be waiting.
+   */
   fun enqueue(
     draft: ChatShareDraft,
-    owner: ChatComposerOwner,
+    owner: ChatComposerOwner?,
+    laterShares: Set<Long> = emptySet(),
   ): Boolean =
     synchronized(lock) {
       if (drafts.size >= capacity) return@synchronized false
-      drafts.addLast(QueuedDraft(draft, owner))
+      val firstLater = drafts.indexOfFirst { it.owner == null && it.draft.id in laterShares }
+      drafts.add(if (firstLater < 0) drafts.size else firstLater, QueuedDraft(draft, owner))
       publishQueueLocked()
       true
     }
+
+  /** The first choice wins, so a late callback cannot move a share that already has a chat. */
+  fun assignOwner(
+    id: Long,
+    owner: ChatComposerOwner,
+  ): Boolean =
+    synchronized(lock) {
+      val waiting = drafts.firstOrNull { it.draft.id == id && it.owner == null } ?: return@synchronized false
+      waiting.owner = owner
+      _ownerRevision.value += 1
+      publishQueueLocked()
+      true
+    }
+
+  fun awaitingChatAmong(ids: Set<Long>): List<ChatShareDraft> = synchronized(lock) { drafts.filter { it.owner == null && it.draft.id in ids }.map { it.draft } }
+
+  fun discardAwaitingChat(id: Long) {
+    synchronized(lock) {
+      if (drafts.removeAll { it.draft.id == id && it.owner == null }) publishQueueLocked()
+    }
+  }
 
   /** Only the active loader may advance the queue; stale effects cannot acknowledge a newer head. */
   fun acknowledgeHead(
@@ -294,7 +332,7 @@ internal class ChatShareDraftQueue(
   suspend fun removeOwners(matches: (ChatComposerOwner) -> Boolean) {
     headLease.withLock {
       synchronized(lock) {
-        if (drafts.removeAll { matches(it.owner) }) publishQueueLocked()
+        if (drafts.removeAll { queued -> queued.owner?.let(matches) == true }) publishQueueLocked()
       }
     }
   }
@@ -307,6 +345,7 @@ internal class ChatShareDraftQueue(
 
   private fun publishQueueLocked() {
     _queued.value = drafts.map { it.draft }
+    _awaitingChat.value = drafts.firstOrNull { it.owner == null }?.draft
   }
 }
 
@@ -349,7 +388,7 @@ internal class CronEditorDraftMemory {
 class MainViewModel internal constructor(
   app: Application,
   private val prefs: SecurePrefs,
-  savedStateHandle: SavedStateHandle,
+  private val savedStateHandle: SavedStateHandle,
   private val resolveShareMimeType: (Uri) -> String? = app.contentResolver::getType,
   shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
 ) : AndroidViewModel(app) {
@@ -388,6 +427,13 @@ class MainViewModel internal constructor(
   private val initialIntentGate = MainActivityInitialIntentGate()
   private val restoredInitialShare = savedStateHandle.get<ArrayList<String>>(INITIAL_SHARE_CHECKPOINT)
   private var initialShareDraftId: Long? = null
+  private var initialShareAwaitingChatId: Long? = null
+
+  // Shares this Activity received while running. Android replays only the launch intent after process death.
+  private val warmShareIds = mutableSetOf<Long>()
+
+  // False while restored shares wait for the replayed launch share, which came first but is parsed again.
+  private val launchShareParked = MutableStateFlow(true)
 
   private val _requestedHomeDestination = MutableStateFlow<HomeDestination?>(null)
   val requestedHomeDestination: StateFlow<HomeDestination?> = _requestedHomeDestination
@@ -437,6 +483,11 @@ class MainViewModel internal constructor(
     chatComposerState.textDrafts.restoreInitialShareText(restoredInitialShare) { checkpoint ->
       savedStateHandle[INITIAL_SHARE_CHECKPOINT] = checkpoint
     }
+    savedStateHandle.get<Bundle>(WAITING_SHARES_STATE_KEY)?.let(::restoreWaitingShares)
+    launchShareParked.value = warmShareIds.isEmpty()
+    savedStateHandle.setSavedStateProvider(WAITING_SHARES_STATE_KEY) {
+      waitingSharesSnapshot(chatShareDraftQueue.awaitingChatAmong(warmShareIds))
+    }
     viewModelScope.launch {
       runtimeRef.flatMapLatest { it?.voiceWakeChatPending ?: flowOf(false) }.collect { pending ->
         if (pending) openPendingVoiceWakeChat()
@@ -463,6 +514,9 @@ class MainViewModel internal constructor(
 
   internal val chatShareDrafts: StateFlow<List<ChatShareDraft>> = chatShareDraftQueue.queued
   internal val chatShareDraftOwnerRevision: StateFlow<Long> = chatShareDraftQueue.ownerRevision
+  internal val shareAwaitingChat: StateFlow<ChatShareDraft?> =
+    combine(chatShareDraftQueue.awaitingChat, launchShareParked) { share, parked -> share.takeIf { parked } }
+      .stateIn(viewModelScope, SharingStarted.Eagerly, null)
   private val shareLaunchOverflowRevisionMutable = MutableStateFlow(0L)
   internal val shareLaunchOverflowRevision: StateFlow<Long> = shareLaunchOverflowRevisionMutable.asStateFlow()
   private val pendingAssistantAutoSendMutable = MutableStateFlow<PendingAssistantAutoSend?>(null)
@@ -510,6 +564,8 @@ class MainViewModel internal constructor(
     removeChatSessionDeletionListener?.invoke()
     removeChatSessionDeletionListener = null
     attachedComposerRuntime = null
+    // The queue outlives this ViewModel, and a restored Activity replays its launch intent.
+    initialShareAwaitingChatId?.let(chatShareDraftQueue::discardAwaitingChat)
   }
 
   internal fun claimInitialIntentRouting(): Boolean = initialIntentGate.claim()
@@ -1274,7 +1330,6 @@ class MainViewModel internal constructor(
       return false
     }
     val retainedIntent = Intent(intent)
-    val owner = captureChatShareOwner()
     viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
       try {
         shareLaunchMutex.withLock {
@@ -1282,13 +1337,20 @@ class MainViewModel internal constructor(
             withContext(Dispatchers.IO) {
               parseShareLaunchIntent(retainedIntent, resolveShareMimeType) { uri -> sharedAttachmentDisplayName(nodeApp.contentResolver, uri) }
             } ?: return@withLock
-          if (!enqueueShareLaunch(request, owner, initial)) reportShareLaunchOverflow()
+          if (!enqueueShareLaunch(request, initial)) reportShareLaunchOverflow()
         }
       } finally {
         shareLaunchSlots.release()
       }
     }
     return true
+  }
+
+  /** Call once the launch intent was routed; admission is serialized, so its share is parked by then. */
+  internal fun offerRestoredShares() {
+    viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+      shareLaunchMutex.withLock { launchShareParked.value = true }
+    }
   }
 
   internal fun reportShareLaunchOverflow(count: Int = 1) {
@@ -1306,15 +1368,41 @@ class MainViewModel internal constructor(
       }
     }
 
-  /** Opens shared content as a fresh composer draft; sending still requires an explicit tap. */
+  /** Asks again for shares whose chat was not chosen before the process died. */
+  private fun restoreWaitingShares(snapshot: Bundle) {
+    val restore = snapshot.isFromEarlierProcess()
+    waitingSharesFromSnapshot(snapshot).forEach { saved ->
+      val share = if (restore) saved.copy(id = chatShareDraftSeq.incrementAndGet()) else saved
+      if (!restore || chatShareDraftQueue.enqueue(share, owner = null)) warmShareIds += share.id
+    }
+  }
+
+  /** Parks shared content until the user picks its chat; sending still requires an explicit tap. */
   private fun enqueueShareLaunch(
     request: ShareLaunchRequest,
-    owner: ChatComposerOwner,
     initial: Boolean,
   ): Boolean {
+    // Android replays the launch intent after process death; the earlier answer still stands.
+    val choice = if (initial) savedStateHandle.get<ArrayList<String>>(INITIAL_SHARE_CHOICE) else null
+    if (choice?.isEmpty() == true) return true
+    // Older versions saved no choice, only the chat that already holds the share's text.
+    val chosenOwner = (choice ?: restoredInitialShare.takeIf { initial })?.let(::chatComposerOwnerFromCheckpointValues)
     val text = request.text.takeUnless { initial && restoredInitialShare != null }
-    if (text == null && request.attachments.isEmpty() && request.skipped.isEmpty()) return true
+    if (text == null && request.attachments.isEmpty() && request.skipped.isEmpty()) {
+      // The text already reached its chat, whose draft restores itself; only the chat is not open.
+      if (chosenOwner != null && reopenChosenChatAfterProcessDeath(chosenOwner)) openSharedChat()
+      return true
+    }
     val id = chatShareDraftSeq.incrementAndGet()
+    val owner =
+      when {
+        chosenOwner != null -> chosenOwner
+
+        // Nothing importable leaves no choice to make; the open chat only explains what was omitted.
+        text == null && request.attachments.isEmpty() -> captureChatShareOwner()
+
+        else -> null
+      }
     val accepted =
       chatShareDraftQueue.enqueue(
         ChatShareDraft(
@@ -1324,13 +1412,84 @@ class MainViewModel internal constructor(
           skipped = request.skipped,
         ),
         owner,
+        // The launch share is replayed only after the shares that followed it were restored.
+        laterShares = if (initial) warmShareIds else emptySet(),
       )
     if (!accepted) return false
     if (initial && text != null) initialShareDraftId = id
-    _requestedHomeDestination.value = HomeDestination.Chat
-    pendingAssistantAutoSendMutable.value = null
+    if (owner != null) {
+      openSharedChat()
+    } else if (initial) {
+      initialShareAwaitingChatId = id
+    } else {
+      warmShareIds += id
+    }
+    if (chosenOwner != null) reopenChosenChatAfterProcessDeath(chosenOwner)
     return true
   }
+
+  /** Chat selection dies with the process; without this the replayed share waits in a chat that is not open. */
+  private fun reopenChosenChatAfterProcessDeath(owner: ChatComposerOwner): Boolean {
+    if (savedStateHandle.get<Long>(INITIAL_SHARE_PROCESS) == Process.getStartElapsedRealtime()) return false
+    savedStateHandle[INITIAL_SHARE_PROCESS] = Process.getStartElapsedRealtime()
+    viewModelScope.launch { runtimeRef.filterNotNull().first().reopenChatSession(owner) }
+    return true
+  }
+
+  private fun assignShareToOpenChat(id: Long) {
+    val owner = captureChatShareOwner()
+    if (!chatShareDraftQueue.assignOwner(id, owner)) return
+    rememberInitialShareChoice(id, ArrayList(owner.toCheckpointValues()))
+    openSharedChat()
+  }
+
+  private fun rememberInitialShareChoice(
+    id: Long,
+    choice: ArrayList<String>,
+  ) {
+    if (id != initialShareAwaitingChatId) return
+    savedStateHandle[INITIAL_SHARE_CHOICE] = choice
+    savedStateHandle[INITIAL_SHARE_PROCESS] = Process.getStartElapsedRealtime()
+  }
+
+  private fun openSharedChat() {
+    _requestedHomeDestination.value = HomeDestination.Chat
+    pendingAssistantAutoSendMutable.value = null
+  }
+
+  internal fun addShareToChat(
+    id: Long,
+    sessionKey: String,
+    ownerAgentId: String?,
+  ) {
+    if (chatShareDraftQueue.awaitingChat.value?.id != id) return
+    switchChatSession(sessionKey, ownerAgentId)
+    assignShareToOpenChat(id)
+  }
+
+  /** Needs no Gateway, so a share still has a destination while no thread list is available. */
+  internal fun addShareToCurrentChat(id: Long) {
+    if (chatShareDraftQueue.awaitingChat.value?.id == id) assignShareToOpenChat(id)
+  }
+
+  /** False means no chat could open; the share keeps waiting, so the user can retry or pick an existing chat. */
+  internal fun addShareToNewChat(id: Long): Boolean {
+    if (chatShareDraftQueue.awaitingChat.value?.id != id) return true
+    if (!startNewChat()) return false
+    assignShareToOpenChat(id)
+    return true
+  }
+
+  internal fun discardShareAwaitingChat(id: Long) {
+    chatShareDraftQueue.discardAwaitingChat(id)
+    rememberInitialShareChoice(id, arrayListOf())
+  }
+
+  internal suspend fun sharedAttachmentName(attachment: SharedAttachment): String? =
+    withContext(Dispatchers.IO) {
+      // The sending app owns this provider; a failed name lookup must not hide the chat list.
+      sharedAttachmentNameOrNull(attachment.uri) { sharedAttachmentDisplayName(nodeApp.contentResolver, it) }
+    }
 
   fun clearRequestedHomeDestination() {
     _requestedHomeDestination.value = null

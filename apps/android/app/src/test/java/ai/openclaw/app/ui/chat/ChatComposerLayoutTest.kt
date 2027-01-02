@@ -5461,6 +5461,7 @@ class ChatComposerLayoutTest {
             .setType("application/octet-stream")
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(uri)))
         composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(intent)) }
+        chooseChatForShare(model, owner)
       }
 
       for (unreadable in listOf(pdf, unnamed, blank)) {
@@ -5577,12 +5578,14 @@ class ChatComposerLayoutTest {
         model.chatComposerState.addAttachments(owner, listOf(existing))
         assertTrue(model.handleShareLaunchIntent(share("*/*", text, pdf)))
       }
+      chooseChatForShare(model, owner)
       val skipped = listOf("Skipped note.txt · Unsupported file type", "Skipped report.pdf · Too large")
       composeRule.waitUntil { skipped.all { composeRule.onAllNodesWithText(it, substring = true).fetchSemanticsNodes().isNotEmpty() } }
       composerEditor().assertTextEquals(caption)
       assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
 
       composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(csvShare)) }
+      chooseChatForShare(model, owner)
       composeRule.waitUntil {
         composeRule.runOnIdle {
           stagedIn(model, owner).run { size == 3 && all { it.preparation == AttachmentPreparation.Ready } }
@@ -6443,6 +6446,7 @@ class ChatComposerLayoutTest {
         .putExtra(Intent.EXTRA_TEXT, "Shared line")
         .putExtra(Intent.EXTRA_STREAM, Uri.parse("content://ai.openclaw.test.missing/archive.zip"))
     composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(shared)) }
+    chooseChatForShare(model, model.captureChatShareOwner())
     composeRule.waitUntil { composeRule.onAllNodesWithText("To ", substring = true).fetchSemanticsNodes().isNotEmpty() }
     composeRule.onNodeWithText("To ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").assertIsDisplayed()
@@ -7137,6 +7141,14 @@ class ChatComposerLayoutTest {
     )
     prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     return showChat(viewportHeight = { 720.dp })
+  }
+
+  private fun chooseChatForShare(
+    model: MainViewModel,
+    owner: ChatComposerOwner,
+  ) {
+    composeRule.waitUntil { composeRule.runOnIdle { model.shareAwaitingChat.value != null } }
+    composeRule.runOnIdle { model.addShareToChat(requireNotNull(model.shareAwaitingChat.value).id, owner.sessionKey, owner.agentId) }
   }
 
   private fun pickComposerDocument(uri: Uri?) {

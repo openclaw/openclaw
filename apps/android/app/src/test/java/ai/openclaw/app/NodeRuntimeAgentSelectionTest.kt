@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatCacheScope
+import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
@@ -2460,6 +2461,39 @@ class NodeRuntimeAgentSelectionTest {
       } finally {
         release.complete(Unit)
         gateway.close()
+      }
+    }
+
+  @Test
+  fun chatChosenBeforeProcessDeathReopensOnceTheGatewayConnects() = assertReopenedChatAfterConnect(userOpensAnotherChat = false)
+
+  @Test
+  fun chatOpenedWhileConnectingIsNotReplacedByTheReopenedOne() = assertReopenedChatAfterConnect(userOpensAnotherChat = true)
+
+  private fun assertReopenedChatAfterConnect(userOpensAnotherChat: Boolean) =
+    runBlocking {
+      val runtime = createTestRuntime()
+      val endpoint = GatewayEndpoint.manual("127.0.0.1", 18789)
+      val chosen = ChatComposerOwner(endpoint.stableId, "main", "agent:main:chosen")
+      val handoff = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionHandoff>>(runtime, "gatewayConnectionHandoffState")
+      try {
+        val reopen = async(start = CoroutineStart.UNDISPATCHED) { runtime.reopenChatSession(chosen) }
+        if (userOpensAnotherChat) runtime.switchChatSession("agent:main:other", "main")
+        // Accepting a gateway resets the selection before its handoff settles.
+        handoff.value = GatewayConnectionHandoff(pending = true)
+        runtime.chat.onGatewayScopeChanging()
+        // The operator session reports a disconnect before its first connection.
+        ReflectionHelpers.callInstanceMethod<Unit>(
+          runtime,
+          "clearOperatorGatewayState",
+          ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
+        )
+        ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
+        handoff.value = GatewayConnectionHandoff(endpoint.stableId)
+        withTimeout(5_000) { reopen.await() }
+        assertEquals(if (userOpensAnotherChat) "main" else chosen.sessionKey, runtime.chat.sessionKey.value)
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
       }
     }
 

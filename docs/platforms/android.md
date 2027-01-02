@@ -170,7 +170,7 @@ openclaw gateway call node.list --params "{}"
 
 ### Attachments and dictation
 
-Tap the microphone to dictate; hold for **Record voice note**. Switching apps stops dictation but keeps the preview in your draft. Attach via **+** (Camera, Gallery, Files, Location) or Android Sharesheet.
+Tap the microphone to dictate; hold for **Record voice note**. Switching apps stops dictation but keeps the preview in your draft. Attach via **+** (Camera, Gallery, Files, Location) or Android Sharesheet. Sharing from another app asks for a thread or a new chat, then adds the content to its draft.
 
 Tap a file to open it. Its download button saves a copy in **Downloads** without overwriting existing files. Hold a photo, video, or audio message for **Save to device** or **Share**. Downloads over 100 MiB are blocked.
 

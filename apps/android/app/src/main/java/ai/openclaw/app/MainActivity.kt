@@ -163,6 +163,7 @@ class MainActivity : AppCompatActivity() {
     pendingIntentRouter.activate { pending, initial ->
       handleLaunchIntent(viewModel = readyViewModel, intent = pending, initial = initial)
     }
+    readyViewModel.offerRestoredShares()
     readyViewModel.reportShareLaunchOverflow(pendingIntentRouter.takeShareOverflowCount())
   }
 

@@ -7,10 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -174,7 +177,6 @@ class MainActivityLifecycleTest {
     val prefs = createPrefs(app)
     val state = SavedStateHandle()
     val viewModel = MainViewModel(app, prefs, state)
-    val expectedOwner = viewModel.captureChatShareOwner()
 
     fun launch(model: MainViewModel) = Robolectric.buildActivity(MainActivity::class.java, shareIntent).create().also { activate(it.get(), model) }
 
@@ -190,7 +192,10 @@ class MainActivityLifecycleTest {
       app.chatShareDraftQueue.queued.value
         .single()
     assertEquals(listOf(sharedUri), draft.attachments.map(SharedAttachment::uri))
-    assertEquals(expectedOwner, app.chatShareDraftQueue.ownerOf(draft.id))
+    assertEquals(draft, viewModel.shareAwaitingChat.value)
+    withNodeRuntimeTestFixture(app, prefs) { viewModel.addShareToChat(draft.id, "agent:main:dashboard:chosen", "main") }
+    val expectedOwner = requireNotNull(app.chatShareDraftQueue.ownerOf(draft.id))
+    assertEquals("agent:main:dashboard:chosen", expectedOwner.sessionKey)
     assertEquals("Meeting notes", draft.text)
     val shares = app.chatShareDraftQueue.queued
     viewModel.chatComposerState.textDrafts[expectedOwner] = "Meeting notes for Friday"
@@ -203,14 +208,239 @@ class MainActivityLifecycleTest {
     val retry = MainViewModel(app, prefs, state)
     val retryActivity = launch(retry)
     assertTrue(waitUntil { shares.value.singleOrNull()?.text == "Meeting notes" })
+    // Replaying the launch intent keeps the chat chosen before process death.
+    assertNull(retry.shareAwaitingChat.value)
+    assertEquals(expectedOwner, app.chatShareDraftQueue.ownerOf(shares.value.single().id))
     retry.chatComposerState.textDrafts[expectedOwner] = "Meeting notes for Friday"
     assertTrue(retry.acknowledgeChatShareDraft(shares.value.single().id, expectedOwner))
     retryActivity.destroy()
 
-    val restored = launch(MainViewModel(app, prefs, state))
-    assertTrue(waitUntil { shares.value.singleOrNull()?.attachments == draft.attachments })
-    assertNull(shares.value.single().text)
-    restored.destroy()
+    withNodeRuntimeTestFixture(app, prefs) {
+      // While the process lives, the user may have moved on to another chat.
+      val recreatedModel = MainViewModel(app, prefs, state)
+      val recreated = launch(recreatedModel)
+      recreatedModel.refreshChatSessions()
+      assertTrue(waitUntil { shares.value.singleOrNull()?.attachments == draft.attachments })
+      shadowOf(Looper.getMainLooper()).idle()
+      assertNotEquals(expectedOwner, recreatedModel.captureChatShareOwner())
+      recreated.destroy()
+      app.chatShareDraftQueue.clear()
+
+      state[INITIAL_SHARE_PROCESS] = -1L
+      val restoredModel = MainViewModel(app, prefs, state)
+      val restored = launch(restoredModel)
+      assertTrue(waitUntil { shares.value.singleOrNull()?.attachments == draft.attachments })
+      assertNull(shares.value.single().text)
+      // The composer shows the replayed share only while its chat is open.
+      restoredModel.refreshChatSessions()
+      assertTrue(waitUntil { restoredModel.captureChatShareOwner() == expectedOwner })
+      restored.destroy()
+    }
+  }
+
+  @Test
+  fun discardedLaunchShareDoesNotAskAgainAfterProcessDeath() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    app.chatShareDraftQueue.clear()
+    val prefs = createPrefs(app)
+    val state = SavedStateHandle()
+    val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Meeting notes")
+    val first = MainViewModel(app, prefs, state)
+    assertTrue(first.handleShareLaunchIntent(share, initial = true))
+    assertTrue(waitUntil { first.shareAwaitingChat.value != null })
+    first.discardShareAwaitingChat(requireNotNull(first.shareAwaitingChat.value).id)
+
+    val restored = MainViewModel(app, prefs, state)
+    assertTrue(restored.handleShareLaunchIntent(share, initial = true))
+    // Admission is serialized, so the later share proves the replayed one was already handled.
+    assertTrue(restored.handleShareLaunchIntent(Intent(share).putExtra(Intent.EXTRA_TEXT, "Later")))
+    assertTrue(waitUntil { restored.chatShareDrafts.value.isNotEmpty() })
+    assertEquals(listOf("Later"), restored.chatShareDrafts.value.map { it.text })
+  }
+
+  @Test
+  fun launchShareStillWaitingForItsChatIsAskedOnceAfterActivityRestoration() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    app.chatShareDraftQueue.clear()
+    val prefs = createPrefs(app)
+    val state = SavedStateHandle()
+    val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Meeting notes")
+    val store = ViewModelStore()
+    val first = MainViewModel(app, prefs, state).also { store.put("share", it) }
+    assertTrue(first.handleShareLaunchIntent(share, initial = true))
+    assertTrue(waitUntil { first.shareAwaitingChat.value != null })
+    store.clear()
+
+    val restored = MainViewModel(app, prefs, state)
+    assertTrue(restored.handleShareLaunchIntent(share, initial = true))
+    assertTrue(waitUntil { restored.shareAwaitingChat.value != null })
+    assertEquals(listOf("Meeting notes"), restored.chatShareDrafts.value.map { it.text })
+  }
+
+  @Test
+  fun importedLaunchTextReopensItsChatAfterProcessDeathWithoutAddingItAgain() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    app.chatShareDraftQueue.clear()
+    val prefs = createPrefs(app)
+    val state = SavedStateHandle()
+    val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Meeting notes")
+    val first = MainViewModel(app, prefs, state)
+    assertTrue(first.handleShareLaunchIntent(share, initial = true))
+    assertTrue(waitUntil { first.shareAwaitingChat.value != null })
+    val id = requireNotNull(first.shareAwaitingChat.value).id
+    withNodeRuntimeTestFixture(app, prefs) { first.addShareToChat(id, "agent:main:dashboard:chosen", "main") }
+    val owner = requireNotNull(app.chatShareDraftQueue.ownerOf(id))
+    first.chatComposerState.textDrafts[owner] = "Meeting notes"
+    assertTrue(first.acknowledgeChatShareDraft(id, owner))
+
+    withNodeRuntimeTestFixture(app, prefs) {
+      state[INITIAL_SHARE_PROCESS] = -1L
+      val restored = MainViewModel(app, prefs, state)
+      assertTrue(restored.handleShareLaunchIntent(share, initial = true))
+      restored.refreshChatSessions()
+      assertTrue(waitUntil { restored.captureChatShareOwner() == owner })
+      assertEquals(HomeDestination.Chat, restored.requestedHomeDestination.value)
+      assertTrue(restored.chatShareDrafts.value.isEmpty())
+      assertEquals("Meeting notes", restored.chatComposerState.textDrafts[owner])
+    }
+  }
+
+  @Test
+  fun shareReceivedWhileRunningAsksAgainOnlyAfterProcessDeath() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    app.chatShareDraftQueue.clear()
+    val prefs = createPrefs(app)
+    val files = arrayListOf(Uri.parse("content://share/report"), Uri.parse("content://share/archive"))
+    val share =
+      Intent(Intent.ACTION_SEND_MULTIPLE)
+        .setType("*/*")
+        .putExtra(Intent.EXTRA_TEXT, "Meeting notes")
+        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, files)
+    val firstState = SavedStateHandle()
+    val store = ViewModelStore()
+    val first =
+      MainViewModel(app, prefs, firstState, resolveShareMimeType = { if (it == files.first()) "application/pdf" else "application/zip" })
+        .also { store.put("share", it) }
+    assertTrue(first.handleShareLaunchIntent(share))
+    assertTrue(waitUntil { first.shareAwaitingChat.value != null })
+    val waiting = requireNotNull(first.shareAwaitingChat.value)
+    assertEquals(listOf(SkippedAttachment(null, SkippedAttachmentReason.UnsupportedType)), waiting.skipped)
+    store.clear()
+
+    // The queue outlives the Activity, so the recreated one must not add the share twice.
+    val recreatedState = restoreState(firstState)
+    val recreated = MainViewModel(app, prefs, recreatedState)
+    assertEquals(listOf(waiting), recreated.chatShareDrafts.value)
+
+    val restoredState = restoreState(recreatedState, processDied = true)
+    app.chatShareDraftQueue.clear()
+    val restored = MainViewModel(app, prefs, restoredState)
+    restored.offerRestoredShares()
+    assertTrue(waitUntil { restored.shareAwaitingChat.value != null })
+    val asked = requireNotNull(restored.shareAwaitingChat.value)
+    assertEquals(waiting, asked.copy(id = waiting.id))
+
+    restored.discardShareAwaitingChat(asked.id)
+    assertTrue(MainViewModel(app, prefs, restoreState(restoredState, processDied = true)).chatShareDrafts.value.isEmpty())
+  }
+
+  @Test
+  fun launchShareIsAskedBeforeLaterSharesAfterRestoration() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val prefs = createPrefs(app)
+    val laterShare = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Second")
+    val launchShare =
+      Intent(Intent.ACTION_SEND)
+        .setType("application/pdf")
+        .putExtra(Intent.EXTRA_TEXT, "First")
+        .putExtra(Intent.EXTRA_STREAM, Uri.parse("content://share/report"))
+
+    for (processDied in listOf(false, true)) {
+      app.chatShareDraftQueue.clear()
+      val state = SavedStateHandle()
+      val store = ViewModelStore()
+      val first = MainViewModel(app, prefs, state, resolveShareMimeType = { "application/pdf" }).also { store.put("share", it) }
+      assertTrue(first.handleShareLaunchIntent(launchShare, initial = true))
+      assertTrue(first.handleShareLaunchIntent(laterShare))
+      assertTrue(waitUntil { first.chatShareDrafts.value.size == 2 })
+      val restoredState = restoreState(state, processDied)
+      store.clear()
+      if (processDied) app.chatShareDraftQueue.clear()
+
+      val fileAnswers = CountDownLatch(1)
+      val restored = MainViewModel(app, prefs, restoredState, resolveShareMimeType = { "application/pdf".also { fileAnswers.await() } })
+      assertTrue(restored.handleShareLaunchIntent(launchShare, initial = true))
+      restored.offerRestoredShares()
+      // The app that shared the first file answers slowly; the later share must not take its turn.
+      assertEquals(listOf("Second"), restored.chatShareDrafts.value.map { it.text })
+      assertNull(restored.shareAwaitingChat.value)
+
+      fileAnswers.countDown()
+      assertTrue(waitUntil { restored.shareAwaitingChat.value != null })
+      assertEquals(listOf("First", "Second"), restored.chatShareDrafts.value.map { it.text })
+      assertEquals("First", restored.shareAwaitingChat.value?.text)
+    }
+  }
+
+  @Test
+  fun replayedFileFollowsTextImportedByAnOlderVersion() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    app.chatShareDraftQueue.clear()
+    val prefs = createPrefs(app)
+    val state = SavedStateHandle()
+    val share =
+      Intent(Intent.ACTION_SEND)
+        .setType("application/pdf")
+        .putExtra(Intent.EXTRA_TEXT, "Meeting notes")
+        .putExtra(Intent.EXTRA_STREAM, Uri.parse("content://share/report"))
+    val first = MainViewModel(app, prefs, state, resolveShareMimeType = { "application/pdf" })
+    assertTrue(first.handleShareLaunchIntent(share, initial = true))
+    assertTrue(waitUntil { first.shareAwaitingChat.value != null })
+    val id = requireNotNull(first.shareAwaitingChat.value).id
+    withNodeRuntimeTestFixture(app, prefs) { first.addShareToChat(id, "agent:main:dashboard:chosen", "main") }
+    val owner = requireNotNull(app.chatShareDraftQueue.ownerOf(id))
+    first.chatComposerState.textDrafts[owner] = "Meeting notes"
+    assertTrue(first.acknowledgeChatShareDraft(id, owner))
+    // Older versions saved only the chat that received the text.
+    state.remove<ArrayList<String>>(INITIAL_SHARE_CHOICE)
+    state.remove<Long>(INITIAL_SHARE_PROCESS)
+
+    withNodeRuntimeTestFixture(app, prefs) {
+      val restored = MainViewModel(app, prefs, state, resolveShareMimeType = { "application/pdf" })
+      assertTrue(restored.handleShareLaunchIntent(share, initial = true))
+      assertTrue(waitUntil { restored.chatShareDrafts.value.size == 1 })
+      assertNull(restored.shareAwaitingChat.value)
+      val replayed = restored.chatShareDrafts.value.single()
+      assertNull(replayed.text)
+      assertEquals(owner, app.chatShareDraftQueue.ownerOf(replayed.id))
+      restored.refreshChatSessions()
+      assertTrue(waitUntil { restored.captureChatShareOwner() == owner })
+      assertEquals("Meeting notes", restored.chatComposerState.textDrafts[owner])
+    }
+  }
+
+  @Test
+  fun waitingSharesTooLargeForSavedStateAreLeftOut() {
+    val large = ChatShareDraft(id = 1, text = "x".repeat(CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS + 1), attachments = emptyList())
+    val small =
+      ChatShareDraft(
+        id = 2,
+        text = "Meeting notes",
+        attachments =
+          listOf(
+            SharedAttachment(Uri.parse("content://share/unnamed"), kind = null, mimeType = "application/pdf"),
+            SharedAttachment(Uri.parse("content://share/report"), SharedAttachmentKind.Document, mimeType = "application/pdf"),
+          ),
+        skipped =
+          listOf(
+            SkippedAttachment("archive.zip", SkippedAttachmentReason.UnsupportedType),
+            SkippedAttachment(null, SkippedAttachmentReason.TooMany),
+          ),
+      )
+
+    val snapshot = waitingSharesSnapshot(listOf(large, small))
+
+    assertEquals(listOf(small), waitingSharesFromSnapshot(snapshot))
   }
 
   @Test
@@ -333,6 +563,17 @@ class MainActivityLifecycleTest {
       .getDeclaredMethod("activateViewModel", MainViewModel::class.java)
       .apply { isAccessible = true }
       .invoke(activity, viewModel)
+  }
+
+  /** Round-trips [state] the way Android saves and restores it. */
+  @Suppress("RestrictedApi")
+  private fun restoreState(
+    state: SavedStateHandle,
+    processDied: Boolean = false,
+  ): SavedStateHandle {
+    val restored = SavedStateHandle.createHandle(state.savedStateProvider().saveState(), null)
+    if (processDied) requireNotNull(restored.get<Bundle>(WAITING_SHARES_STATE_KEY)).putLong(WAITING_SHARES_PROCESS, -1L)
+    return restored
   }
 
   private fun waitUntil(

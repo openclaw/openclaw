@@ -304,8 +304,8 @@ class MainViewModelTest {
   }
 
   @Test
-  fun warmShareIntentsQueueOnceInArrivalOrderWithCapturedOwner() {
-    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/pdf" })
+  fun warmShareIntentsWaitInArrivalOrderUntilAChatIsChosen() {
+    val (viewModel, prefs) = createViewModel(resolveShareMimeType = { "application/pdf" })
     val firstUri = Uri.parse("content://share/first")
     val secondUri = Uri.parse("content://share/second")
     val owner = viewModel.captureChatShareOwner()
@@ -317,7 +317,35 @@ class MainViewModelTest {
     val drafts = viewModel.chatShareDrafts.value
     assertEquals(listOf("first", "second"), drafts.map(ChatShareDraft::text))
     assertEquals(listOf(firstUri, secondUri), drafts.map { draft -> draft.attachments.single().uri })
-    assertTrue(drafts.all { draft -> viewModel.chatShareDraftTargetsOwner(draft.id, owner, owner.sessionKey) })
+    assertFalse(drafts.any { draft -> viewModel.chatShareDraftTargetsOwner(draft.id, owner, owner.sessionKey) })
+    assertNull(viewModel.requestedHomeDestination.value)
+
+    assertEquals(drafts.first(), viewModel.shareAwaitingChat.value)
+    withNodeRuntimeTestFixture(RuntimeEnvironment.getApplication() as NodeApp, prefs) {
+      viewModel.addShareToChat(drafts.first().id, "agent:main:dashboard:chosen", "main")
+      val chosen = viewModel.captureChatShareOwner()
+      assertEquals("agent:main:dashboard:chosen", chosen.sessionKey)
+      assertEquals(drafts.first(), viewModel.chatShareDraftForOwner(chosen, owner.sessionKey))
+    }
+    assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
+
+    assertEquals(drafts.last(), viewModel.shareAwaitingChat.value)
+    viewModel.discardShareAwaitingChat(drafts.last().id)
+    assertNull(viewModel.shareAwaitingChat.value)
+    viewModel.discardShareAwaitingChat(drafts.first().id)
+    assertEquals(listOf(drafts.first()), viewModel.chatShareDrafts.value)
+  }
+
+  @Test
+  fun shareWithNothingImportableExplainsItselfInTheOpenChat() {
+    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/zip" })
+    val owner = viewModel.captureChatShareOwner()
+
+    assertTrue(viewModel.handleShareLaunchIntent(shareIntent(Uri.parse("content://share/archive"), null)))
+
+    assertTrue(waitUntil { viewModel.chatShareDrafts.value.size == 1 })
+    assertNull(viewModel.shareAwaitingChat.value)
+    assertEquals(viewModel.chatShareDrafts.value.single(), viewModel.chatShareDraftForOwner(owner, owner.sessionKey))
   }
 
   @Test
@@ -557,7 +585,7 @@ class MainViewModelTest {
 
   private fun shareIntent(
     uri: Uri,
-    text: String,
+    text: String?,
   ): Intent =
     Intent(Intent.ACTION_SEND)
       .setType("*/*")
