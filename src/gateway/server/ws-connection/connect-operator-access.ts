@@ -3,7 +3,11 @@ import { gatewayOperatorAccessError } from "../../../../packages/gateway-protoco
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { getRuntimeConfig } from "../../../config/io.js";
-import { resolveAuthenticatedDeviceTokenIdentity } from "../../../infra/device-pairing-identity.js";
+import {
+  listApprovedPairedDeviceRoles,
+  resolveAuthenticatedDeviceTokenIdentity,
+  resolveBrowserApprovalKey,
+} from "../../../infra/device-pairing-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../../../infra/device-pairing-store-readonly.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { errorShapeFromError } from "../../error-shape.js";
@@ -133,7 +137,7 @@ export async function prepareGatewayConnectOperatorDeviceSource(
       )
     : deviceToken?.token;
   const paired =
-    device && devicePublicKey && token
+    device && devicePublicKey && (token || state.keepsPersonalDeviceToken)
       ? await loadPairedDevicePairingStoreRecordReadOnly(device.id)
       : null;
   const tokenScopes = paired?.tokens?.operator?.scopes;
@@ -148,8 +152,14 @@ export async function prepareGatewayConnectOperatorDeviceSource(
           token,
           scopes: usesAuthenticatedToken ? scopes : (deviceToken?.scopes ?? scopes),
         })
-      : null;
-  if ((token || usesAuthenticatedToken) && !identity) {
+      : state.keepsPersonalDeviceToken &&
+          paired &&
+          paired.publicKey === devicePublicKey &&
+          listApprovedPairedDeviceRoles(paired).includes("operator") &&
+          !paired.tokens?.operator?.revokedAtMs
+        ? Object.freeze({ deviceId: paired.deviceId, key: resolveBrowserApprovalKey(paired) })
+        : null;
+  if ((token || usesAuthenticatedToken || state.keepsPersonalDeviceToken) && !identity) {
     context.markHandshakeFailure("operator-pairing-generation-changed");
     context.sendHandshakeErrorResponse(
       ErrorCodes.NOT_PAIRED,

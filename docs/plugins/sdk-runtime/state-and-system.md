@@ -81,8 +81,10 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     example the guild or workspace id), `groupParentId` (the parent channel of a
     thread) and `groupChannel` (the channel name). Your `groups.resolveToolPolicy`
     adapter receives them, so the event turn runs under the same group tool policy
-    as a message. Omit them for events outside a group conversation. Older hosts
-    ignore these fields and run the event without the group policy.
+    as a message. If the displayed name differs from the name your rules use, pass
+    the latter as `groupPolicyChannel`. It takes precedence for matching rules;
+    hosts without it use `groupChannel`. Omit these fields for events outside a group
+    conversation. Older hosts ignore them and run the event without the group policy.
 
     **Check host support before enqueueing.** Older hosts, including the
     `2026.12.10` release, can accept the call while ignoring `presentation`
@@ -101,9 +103,8 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     permissions, explicit sends and approvals still apply. Check `settled`.
 
     For [trusted coordinators](/concepts/session-tool#let-one-agent-start-sessions-as-you),
-    pass the completed assignment's run ID as `workerRevisionAsUser`. One
-    `sessions_send` follow-up to that worker with matching `revisionOf` can use
-    the owner's profile before the result expires. Older hosts ignore this option.
+    you can omit `workerRevisionAsUser`. It is deprecated and ignored, because the
+    coordinator can always message its workers as the owner.
 
     Use `createIfMissing` only for new authorized ingress, not for a completion
     tied to an earlier target. The event source is always the plugin.
@@ -279,7 +280,7 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
 
     `lookupMany` and `count` are optional in the public store types. To support older hosts or third-party adapters, use sequential `lookup` or `(await store.entries()).length` only when the method is absent, never after a failed call.
 
-    Use `openKeyedStoreV2<T>(...)` and await its methods. `openSyncKeyedStore<T>(...)` is deprecated through 2026-12-31 and removed in the first January 2027 stable release. See [Synchronous keyed store migration](#synchronous-keyed-store-migration).
+    Use `openKeyedStoreV2<T>(...)` and await its methods. `openSyncKeyedStore<T>(...)` is deprecated, with removal pending. See [Synchronous keyed store migration](#synchronous-keyed-store-migration).
 
     `openBlobStore<TMetadata>(...)` stores binary payloads in the state database. It requires per-entry byte, per-namespace byte, and row limits, copies byte arrays, and lists metadata without loading payloads.
 
@@ -392,8 +393,7 @@ with `hasSqliteWorkerOutcomeUnknown(error)` from
 rereading.
 
 The async store's `update` updater and `deleteIf` predicate are deprecated. They
-are supported through 2026-12-31, with removal in the first January 2027 stable
-release. Until you migrate, do not make their callbacks async, and do not replace
+still work while removal is pending. Until you migrate, do not make their callbacks async, and do not replace
 atomic operations with a separate lookup and write. Returning `undefined` from an
 updater leaves the entry unchanged. They are optional in public store types, so
 check for them on older hosts and third-party adapters.

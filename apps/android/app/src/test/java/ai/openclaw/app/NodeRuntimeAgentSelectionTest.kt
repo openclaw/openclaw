@@ -877,8 +877,8 @@ class NodeRuntimeAgentSelectionTest {
           }
         }
         val talk = ReflectionHelpers.callInstanceMethod<TalkModeManager>(runtime, "getTalkMode")
-        talk.refreshConfig()
-        assertEquals("de", talk.resolveRealtimeLanguageHint("fr"))
+        gateway.whilePumping { talk.refreshConfig() }
+        assertEquals("de", gateway.whilePumping { talk.resolveRealtimeLanguageHint("fr") })
         runtime.selectChatAgent("scout")
         speechLocale.set("en-US")
         reconnectOperator(gateway)
@@ -889,7 +889,7 @@ class NodeRuntimeAgentSelectionTest {
         // Talk can start as soon as hello publishes connection readiness, before metadata returns.
         assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
-        assertEquals("en", talk.resolveRealtimeLanguageHint("fr"))
+        assertEquals("en", gateway.whilePumping { talk.resolveRealtimeLanguageHint("fr") })
 
         releaseList.complete(Unit)
         gateway.await { refresh.isCompleted }
@@ -991,6 +991,7 @@ class NodeRuntimeAgentSelectionTest {
         gateway.await { refresh.isCompleted && history.isCompleted }
         assertTrue(history.await().orEmpty().contains("agent:agent-b:"))
         assertEquals("agent-b", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
+        assertEquals("agent:agent-b:main", runtime.chat.homeSessionKey())
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
         assertFalse(gateway.requests.any { it.params.toString().contains("agent:agent-a:") })
       } finally {
@@ -2057,7 +2058,7 @@ class NodeRuntimeAgentSelectionTest {
         }
         val catalogCreation =
           if (catalogId == null) {
-            runtime.startNewChat()
+            runtime.startNewChat(worktree = true)
             null
           } else {
             async { runtime.createSessionCatalogEntry(catalogId) }
@@ -2163,7 +2164,7 @@ class NodeRuntimeAgentSelectionTest {
 
       val catalogCreation =
         if (catalogId == null) {
-          runtime.startNewChat()
+          runtime.startNewChat(worktree = true)
           null
         } else {
           async { runtime.createSessionCatalogEntry(catalogId) }
@@ -2401,8 +2402,8 @@ class NodeRuntimeAgentSelectionTest {
           }
         }
         val target = runtime.chat.selectedTalkTarget()
-        assertTrue(runtime.shouldStartWebRtcTalk(target))
-        assertTrue(runtime.shouldStartWebRtcTalk(target))
+        assertTrue(gateway.whilePumping { runtime.shouldStartWebRtcTalk(target) })
+        assertTrue(gateway.whilePumping { runtime.shouldStartWebRtcTalk(target) })
         assertEquals(1, reads)
       } finally {
         gateway.close()

@@ -11,6 +11,7 @@ import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { assertSessionSectionCountAlignment } from "../test-helpers/control-ui-session-section-layout.ts";
 import { readTextTone } from "../test-helpers/rendered-colors.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
@@ -18,6 +19,7 @@ import {
   createControlUiE2eSuite,
   waitForSessionCatalog,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Codex native session catalog",
@@ -409,6 +411,61 @@ suite.define(() => {
           collapsedSessionSectionsStorageKey,
         ),
       ).not.toContain("catalog-project:codex:gateway:local:project:/Users/dev/openclaw");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("starts a project's Show more on its session title column", async () => {
+    const page = await suite.browser.newPage({ viewport: { height: 900, width: 1440 } });
+    await installMockGateway(page, {
+      featureMethods: catalogMethods,
+      methodResponses: {
+        "sessions.catalog.list": {
+          catalogs: [
+            makeCatalog("codex", "Codex", [
+              makeHost(
+                "gateway:local",
+                "Local Codex",
+                Array.from({ length: 7 }, (_, index) =>
+                  makeNativeSession(`thread-${index + 1}`, `Project session ${index + 1}`, {
+                    cwd: "/Users/dev/openclaw",
+                  }),
+                ),
+              ),
+            ]),
+          ],
+        },
+      },
+    });
+
+    try {
+      await page.goto(`${suite.server.baseUrl}chat`);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        if (await page.locator(".shell--mobile-nav").count()) {
+          await navigationDrawerToggle(page).click();
+          await waitForMobileSidebarDrawerOpen(page);
+        }
+        await waitForSessionCatalog(page);
+        const project = page
+          .locator("openclaw-app-sidebar:visible .sidebar-session-catalog-project")
+          .first();
+        const showMore = project.locator(".sidebar-session-pagination__button");
+        await showMore.waitFor({ state: "visible" });
+        const { titleLeft, showMoreLeft } = await project.evaluate((element) => {
+          const title = element.querySelector(".sidebar-recent-session__title-row");
+          const button = element.querySelector(".sidebar-session-pagination__button");
+          if (!title || !button) {
+            throw new Error("Expected a session title and Show more button");
+          }
+          return {
+            titleLeft: title.getBoundingClientRect().left,
+            showMoreLeft: button.getBoundingClientRect().left,
+          };
+        });
+        expect(Math.abs(showMoreLeft - titleLeft)).toBeLessThan(0.5);
+      }
     } finally {
       await page.close();
     }

@@ -1,4 +1,6 @@
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -16,6 +18,7 @@ import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
 import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
+import { MatrixUnsentPlaintextError } from "./sdk/send-currentness.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
   resolveMediaMaxBytes,
@@ -105,6 +108,10 @@ export async function sendMessageMatrix(
     partIndex: opts.deliveryPartIndex,
     partCount: opts.deliveryPartCount,
   });
+  const acceptedEvents: MatrixReceiptEvent[] = [];
+  const acceptedContents: string[] = [];
+  const threadId = normalizeThreadId(opts.threadId);
+  let roomId = "";
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -115,10 +122,9 @@ export async function sendMessageMatrix(
       assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
     },
     async (client) => {
-      const roomId = await resolveMatrixRoomId(client, to);
+      roomId = await resolveMatrixRoomId(client, to);
       const wireEventType = await client.prepareRoomForMessageSend(roomId);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix send") as CoreConfig;
-      const threadId = normalizeThreadId(opts.threadId);
       const transactionScopeId = durableIdentity ? await client.getTransactionScopeId() : undefined;
       const storedPlan = durableIdentity
         ? await loadMatrixDeliveryPlan({
@@ -241,17 +247,16 @@ export async function sendMessageMatrix(
       if (opts.mediaUrl) {
         await client.prepareRoomForMessageSend(roomId, plannedEvents[0]?.content);
       }
-      const acceptedEvents: MatrixReceiptEvent[] = [];
-      const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
+        let discardIfUnsent: (() => Promise<boolean>) | undefined;
+        const sending = client.sendMessage(
           roomId,
           planned.content,
           planned.transactionId || undefined,
           durableIdentity
             ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
+                const registration = await persistMatrixDeliveryPlan({
                   identity: durableIdentity,
                   accountId: opts.accountId,
                   roomId,
@@ -260,10 +265,19 @@ export async function sendMessageMatrix(
                   events: plannedEvents,
                   dispatch,
                 });
+                if (!storedPlan) {
+                  discardIfUnsent = registration.discardIfUnsent;
+                }
                 await opts.onPlatformSendDispatch?.();
               }
             : opts.onPlatformSendDispatch,
         );
+        const eventId = await sending.catch(async (error: unknown) => {
+          if (error instanceof MatrixUnsentPlaintextError && (await discardIfUnsent?.())) {
+            throw new PlatformMessageNotDispatchedError(error.message, { cause: error });
+          }
+          throw error;
+        });
         lastMessageId = eventId || lastMessageId;
         if (!eventId) {
           continue;
@@ -302,7 +316,17 @@ export async function sendMessageMatrix(
         content: acceptedContents.join("\n"),
       };
     },
-  );
+  ).catch((error: unknown) => {
+    if (acceptedEvents.length === 0) {
+      throw error;
+    }
+    throw createChannelPartialDeliveryError(error, {
+      messageIds: acceptedEvents.map((event) => event.messageId),
+      receipt: createMatrixSendReceipt({ roomId, events: acceptedEvents, threadId }),
+      content: acceptedContents.join("\n"),
+      visibleReplySent: true,
+    });
+  });
 }
 
 export async function sendPollMatrix(

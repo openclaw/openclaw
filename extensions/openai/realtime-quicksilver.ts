@@ -1,4 +1,7 @@
-import type { RealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice";
+import type {
+  RealtimeVoiceBridgeCreateRequest,
+  RealtimeVoiceProviderCapabilities,
+} from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OPENAI_GPT_LIVE_API_DEFAULTS } from "./model-profiles/gpt-live-api.generated.js";
 import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live-subscription.generated.js";
@@ -49,6 +52,22 @@ const OPENAI_GPT_LIVE_VOICES = [
   "sol",
   "spruce",
   "vale",
+  "aube",
+  "bubbie",
+  "haetsal",
+  "hanul",
+  "himari",
+  "leher",
+  "miko",
+  "neer",
+  "porto",
+  "rindo",
+  "rio",
+  "rivage",
+  "selva",
+  "sonna",
+  "tinta",
+  "viola",
 ] as const;
 const OPENAI_GPT_LIVE_UNLISTED_VOICES = ["marin", "cedar"] as const;
 export type OpenAIGptLiveVoice =
@@ -59,6 +78,20 @@ export type OpenAIGptLiveVoice =
 export function isOpenAIGptLiveApiModel(model: string | undefined): boolean {
   const normalized = model?.trim().toLowerCase();
   return normalized === "gpt-live-1" || normalized === "gpt-live-1.2";
+}
+
+// Public phone audio arrives at the carrier's cadence. Use the same clock
+// for the bridge's pacing signal and the socket worker so callers don't wait twice.
+export function usesOpenAIGptLiveCarrierClock(
+  model: string,
+  format: RealtimeVoiceBridgeCreateRequest["audioFormat"],
+): boolean {
+  return (
+    isOpenAIGptLiveApiModel(model) &&
+    format?.encoding === "g711_ulaw" &&
+    format.sampleRateHz === 8_000 &&
+    format.channels === 1
+  );
 }
 
 export function supportsOpenAIGptLiveVideo(model: string | undefined): boolean {

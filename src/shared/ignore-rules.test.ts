@@ -108,3 +108,22 @@ it("follows a chain of symlinks to the final regular .gitignore", () => {
   fs.symlinkSync(linkB, path.join(tempDir, ".gitignore"));
   expect(scan().ignores("node_modules/foo")).toBe(true);
 });
+
+it.each([
+  ["/", ""],
+  ["/   ", ""],
+  ["!", ""],
+  ["!   ", ""],
+  ["!/", "sub/\n"],
+  ["!/   ", "sub/\n"],
+] as const)("ignores empty pattern %j in root and nested rules", (empty, blockSub) => {
+  const rules = "/dist\n*.md\n!keep.md\n\\ \n #space/\n";
+  const sub = mkdir("sub");
+  write(`${blockSub}${rules}${empty}\n`);
+  write(`${blockSub ? "" : rules}${empty}\n`, ".gitignore", sub);
+  const ig = addIgnoreRules(sub, tempDir, scan());
+  const rootIgnored = ["dist/a", "a.md", " ", " #space/a"];
+  const subIgnored = blockSub ? ["sub/", "sub/a"] : rootIgnored.map((p) => `sub/${p}`);
+  const subVisible = blockSub ? [] : ["sub/", "sub/keep.md", "sub/visible"];
+  expectPaths(ig, [...rootIgnored, ...subIgnored], ["keep.md", "visible", ...subVisible]);
+});

@@ -26,6 +26,7 @@ import {
   stdoutText,
   type TestRuntime,
 } from "./cli.test-support.js";
+import { MAX_TRAVERSAL_DEPTH } from "./oc-path/oc-path.js";
 
 const JSONC_INPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 
@@ -64,12 +65,75 @@ describe("openclaw path CLI", () => {
     expect(isPathMachineOutput({ argv: [...argv, "--human"], stdoutIsTTY: false })).toBe(false);
   });
 
+  it.each(["human", "json"] as const)("ends every %s result with one newline", async (mode) => {
+    const { workspaceDir, filePath } = fileFixture("config.jsonc");
+    writeFileSync(filePath, '{ "items": [{ "id": "a" }, { "id": "b" }] }\n');
+    const options = { cwd: workspaceDir, [mode]: true };
+    const item = "oc://config.jsonc/items/0/id";
+    const runs: ((rt: TestRuntime) => Promise<void>)[] = [
+      (rt) => pathFindCommand("oc://config.jsonc/items/*/id", options, rt),
+      (rt) => pathFindCommand("oc://config.jsonc/missing/*", options, rt),
+      (rt) => pathResolveCommand(item, options, rt),
+      (rt) => pathResolveCommand("oc://config.jsonc/items/9/id", options, rt),
+      (rt) => pathValidateCommand(item, { [mode]: true }, rt),
+      (rt) => pathValidateCommand("config.jsonc", { [mode]: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "z", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", options, rt),
+      (rt) => pathEmitCommand("config.jsonc", options, rt),
+    ];
+    const outputs: string[] = [];
+    for (const run of runs) {
+      const rt = createTestRuntime();
+      await run(rt);
+      outputs.push(stdoutText(rt));
+    }
+    expect(outputs.filter((output) => !/[^\n]\n$/.test(output))).toEqual([]);
+  });
+
   describe("validate", () => {
     it("CLI-V02 rejects a malformed path with code 1", async () => {
       const rt = createTestRuntime();
       await pathValidateCommand("oc://X/a\x00b", { json: true }, rt);
       expect([rt.exitCode, JSON.parse(stdoutText(rt)).valid]).toEqual([1, false]);
     });
+  });
+
+  it("refuses dotted JSONL insertions but edits quoted plus keys", async () => {
+    const { filePath } = fileFixture("events.jsonl");
+    const options = { file: filePath, json: true };
+    const before = '{"+status":"keep"}\n';
+    writeFileSync(filePath, before);
+    const denied = createTestRuntime();
+    await pathSetCommand("oc://events.jsonl/L1.+status", "changed", options, denied);
+    expect(JSON.parse(stdoutText(denied))).toMatchObject({ ok: false, reason: "not-writable" });
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+
+    const literal = createTestRuntime();
+    await pathSetCommand('oc://events.jsonl/L1."+status"', "changed", options, literal);
+    expect(literal.exitCode).toBe(0);
+    expect(readFileSync(filePath, "utf8")).toBe('{"+status":"changed"}\n');
+  });
+
+  it("reads and edits fields dotted onto a JSONL line selector", async () => {
+    const { filePath } = fileFixture("events.jsonl");
+    const options = { file: filePath, json: true };
+    const before = '{"job":{"id":1}}\n{"job":{"id":2},"job.id":3}\n';
+    writeFileSync(filePath, before);
+    const address = "oc://events.jsonl/$last.job/id";
+    const read = createTestRuntime();
+    await pathResolveCommand(address, options, read);
+    expect(JSON.parse(stdoutText(read)).match).toMatchObject({ line: 2, valueText: "2" });
+
+    const write = createTestRuntime();
+    await pathSetCommand(address, "7", options, write);
+    expect(write.exitCode).toBe(0);
+    expect(readFileSync(filePath, "utf8")).toBe(before.replace('"id":2', '"id":7'));
+    const literal = createTestRuntime();
+    await pathResolveCommand('oc://events.jsonl/L2."job.id"', options, literal);
+    expect(JSON.parse(stdoutText(literal)).match).toMatchObject({ valueText: "3" });
   });
 
   it.each(["jsonc", "jsonl", "yaml"])(
@@ -652,7 +716,7 @@ describe("openclaw path CLI", () => {
       expect(rt.exitCode).toBe(1);
       expect(stderrText(rt)).toBe("");
       if (human) {
-        expect(stdoutText(rt)).toBe(testCase.expected);
+        expect(stdoutText(rt).split("\n")).toEqual([testCase.expected, ""]);
       } else {
         expect(JSON.parse(stdoutText(rt))).toEqual(testCase.expected);
       }
@@ -660,6 +724,38 @@ describe("openclaw path CLI", () => {
     });
 
     describe.each(["\n", "\r\n"])("Markdown source preservation with %j", (ending) => {
+      it.each([
+        ["title:\n  # Keep this note\n  old", "title:\n  # Keep this note\n  new"],
+        ["title: # Keep this note\n  old", "title: # Keep this note\n  new"],
+        [
+          "title: # Keep this note\n  &shared\ncopy: *shared",
+          "title: # Keep this note\n  &shared new\ncopy: *shared",
+        ],
+        ["title: # Keep this note\n  !!str", "title: # Keep this note\n  new"],
+        [
+          "title: &shared\n  # Keep this note\n  old\ncopy: *shared",
+          "title: &shared\n  # Keep this note\n  new\ncopy: *shared",
+        ],
+        ["title: # Keep this note\n  !!int 42", "title: # Keep this note\n  new"],
+        ["title: # Keep this note\n- old", "title: # Keep this note\n  new"],
+        ["title: |  # Keep this note\n  old", "title: new  # Keep this note"],
+        ["title: >- # Keep\n  old\n  # part of the value", "title: new # Keep"],
+      ])("keeps comments on a frontmatter field in %s", async (input, expected) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const document = (field: string) =>
+          ["---", field, "keep: yes", "---", "Body"].join("\n").replaceAll("\n", ending);
+        writeFileSync(filePath, document(input));
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/title",
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode, stderrText(rt)).toBe(0);
+        expect(readFileSync(filePath, "utf8")).toBe(document(expected));
+      });
+
       const frontmatter =
         '\uFEFF---\n# Keep the authored metadata.\nname: &shared "example"\ncopy: *shared\nempty: &empty # Keep empty anchor.\nempty_copy: *empty\nvacant: # Keep empty value.\n\ndescription: |\n  First line.\n  Second line.\n# Keep the next-line comment.\nmetadata:\n  openclaw:\n    requires:\n      bins: [gh]\n---\n';
       const body = '\n# Title\n\n## Tools ##\n- command: old\n\n## Other\n* untouched: "quoted"';
@@ -753,6 +849,42 @@ describe("openclaw path CLI", () => {
         },
       );
     });
+    it("explains how to preserve an ID after a precision refusal", async () => {
+      const { filePath } = fileFixture("scores.json");
+      writeFileSync(filePath, '{"id":1}\n');
+      const address = "oc://scores.json/id";
+      const rt = createTestRuntime();
+      await pathSetCommand(address, "9007199254740993", { file: filePath, json: true }, rt);
+      const { detail } = JSON.parse(stdoutText(rt));
+      expect(detail).toContain("--value-json");
+      expect(detail).toContain("editor");
+
+      const retry = createTestRuntime();
+      await pathSetCommand(
+        address,
+        '"9007199254740993"',
+        { file: filePath, valueJson: true, json: true },
+        retry,
+      );
+      expect(retry.exitCode, stderrText(retry)).toBe(0);
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ id: "9007199254740993" });
+    });
+
+    it.each([
+      ["scores.json", "id", "9007199254740993"],
+      ["events.jsonl", "+", '{"id":9007199254740993}'],
+    ])("leaves %s unchanged when an incoming ID would round", async (name, target, value) => {
+      const { filePath } = fileFixture(name);
+      const before = '{"id":1}\r\n';
+      writeFileSync(filePath, before);
+      const rt = createTestRuntime();
+      await pathSetCommand(`oc://${name}/${target}`, value, { file: filePath, json: true }, rt);
+
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: false, reason: "parse-error" });
+      expect(readFileSync(filePath, "utf8")).toBe(before);
+    });
+
     it.each(["\n", "\r\n", "mixed"])(
       "preserves JSONL bytes outside a leaf and across append with %j separators",
       async (ending) => {
@@ -1110,6 +1242,41 @@ describe("openclaw path CLI", () => {
       }
       expect(readFileSync(join(options.cwd, filename), "utf-8")).toBe(before);
     });
+
+    async function findInNestedYaml(depth: number, mode: "json" | "human") {
+      const { filePath } = fileFixture("deep.yaml");
+      writeFileSync(filePath, "[".repeat(depth) + "1" + "]".repeat(depth));
+      const rt = createTestRuntime();
+      await pathFindCommand("oc://deep.yaml/**/missing", { file: filePath, [mode]: true }, rt);
+      return rt;
+    }
+
+    it("completes a recursive search at the depth limit", async () => {
+      const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH, "json");
+      expect(rt.exitCode).toBe(1);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ count: 0, matches: [] });
+    });
+
+    it.each(["json", "human"] as const)(
+      "reports recursive find depth errors in %s mode",
+      async (mode) => {
+        const rt = await findInNestedYaml(MAX_TRAVERSAL_DEPTH + 1, mode);
+        expect(rt.exitCode).toBe(2);
+        if (mode === "json") {
+          expect(JSON.parse(stdoutText(rt))).toMatchObject({
+            ok: false,
+            error: {
+              type: "cli_error",
+              code: "OC_PATH_DEPTH_EXCEEDED",
+              message: expect.any(String),
+            },
+          });
+        } else {
+          expect(stdoutText(rt)).toBe("");
+          expect(stderrText(rt)).toContain("OC_PATH_DEPTH_EXCEEDED");
+        }
+      },
+    );
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
       const workspaceDir = tempDirs.make("oc-path-cli-");

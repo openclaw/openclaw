@@ -100,6 +100,7 @@ function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T):
 }
 
 export function normalizeResolvedModel(params: {
+  configuredCompat?: ProviderRuntimeModel["compat"];
   provider: string;
   model: Model;
   cfg?: OpenClawConfig;
@@ -147,9 +148,22 @@ export function normalizeResolvedModel(params: {
     modelId: normalizedInputModel.id,
     model: normalizedInputModel,
   };
+  const compat = params.configuredCompat;
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
     ...hookParams,
-    context: { ...modelContext, phase: "configured" },
+    context: {
+      ...modelContext,
+      phase: "configured",
+      ...(compat
+        ? {
+            configuredCompat: {
+              supportsUsageInStreaming: compat.supportsUsageInStreaming,
+              supportsPromptCacheKey: compat.supportsPromptCacheKey,
+              supportsLongCacheRetention: compat.supportsLongCacheRetention,
+            },
+          }
+        : {}),
+    },
   }) as Model | undefined;
   const pluginModel = pluginNormalized ?? normalizedInputModel;
   let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({

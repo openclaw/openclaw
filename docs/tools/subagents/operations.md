@@ -27,16 +27,44 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If a result cannot be delivered, OpenClaw keeps it and does not block new work.
-The Gateway logs a warning when 25 or more deliveries are suspended. Automatic
-delivery ends after seven days, and required completions then post a failure
-notice in the requester conversation.
+If the model runtime changes during initial preparation of a native child or a parent continuation,
+OpenClaw can make up to three preparation attempts. These attempts keep the
+original timeout and respect Stop. They do not repeat a turn that has started.
 
-Use `/subagents info <runId>` to see the captured result, delivery status, and
-original error. `cleanup: "delete"` and session cleanup can still remove the run
-or its transcript.
+If delivery still fails, OpenClaw saves the result in the requester conversation
+when possible instead of scheduling more delivery retries. New work is not blocked.
+
+Use `/subagents info <runId>` to check the result and any error.
+`Completion handling: settled` means OpenClaw finished handling the child’s
+result. `Parent input: marked consumed` means the parent recorded the input.
+Neither tells you whether a reply reached the chat. `cleanup: "delete"` and
+session cleanup can remove the run or its transcript.
 
 ## Liveness and recovery
+
+In the original chat, open **Panels** → **Subagents** and select the helper.
+OpenClaw checks the selected run before offering an action. For a local native
+helper, you may see:
+
+- **Resume** continues in the same conversation from the recorded pause. It does
+  not send the original task again or grant any missing approval.
+- **Retry** is available once if the model runtime changed repeatedly before a
+  continuation started. It can also start a retained quiet task if the runtime
+  changed before the first model request and the original input is still unread.
+  A timeout alone never enables Retry.
+- **Parent takeover** returns the helper's saved progress to the parent as
+  unfinished work without running the helper again.
+
+**Resume** and **Retry** use the original model and runtime. If that model fails,
+OpenClaw doesn’t send the recovered task to a fallback model.
+
+If no action is available, inspect the transcript before deciding what to do
+next. A stopped run, an older run without a verified checkpoint, or a run whose
+access, model, or execution location changed can’t be restarted from this panel.
+If a reply is lost, use **Check again** to check earlier requests without
+repeating them. You can do this even after the helper pauses again or finishes.
+If the helper is still finishing a failed run, **Check again** checks whether
+**Retry** is available. It doesn’t start the helper.
 
 A run that never reports an end stops counting as active after 2 hours, or after
 its run timeout plus a short grace period if that is longer.
@@ -45,16 +73,17 @@ When a hidden sub-agent ends, OpenClaw stops the processes it started, including
 `background: true` services. To keep a service running, start it from the parent
 session. Visible sessions keep their processes until reset, delete, or archive.
 
-Archiving a session also archives its sub-agents. Sessions opened with
-`sessions_create` are not included. Restoring a session restores only that
-session.
+Archiving a session also archives its hidden sub-agents. Visible child sessions
+stay active, including those in other sidebar groups. Choose **Archive all** to
+include nested sessions. Restoring a session restores only that session and the
+[side chats](/web/control-ui/chat#side-chat) archived with it.
 
 ### Gateway restart
 
-| What happened      | Result for running children                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Graceful shutdown  | They resume at startup and report to the parent as usual. If a resume is refused or fails, the parent is told they were interrupted. |
-| Crash or `SIGKILL` | They are not resumed. A saved final answer is delivered. Otherwise the parent gets an interruption notice.                           |
+After a graceful restart, a crash, or `SIGKILL`, a running sub-agent can resume
+and report back to its parent. If it cannot resume, the parent gets the saved
+result or an interruption notice. ACP and external harnesses follow their own
+restart rules.
 
 An interruption notice shows `status=interrupted; execution=unknown`. For a
 collector, `agents_wait` returns `interrupted`. Ordinary background commands are
@@ -99,6 +128,8 @@ collectors, including queued ones. It does not stop visible child chats
 After a Stop:
 
 - Children keep the text they already produced, but do not report back. The parent sees which ones were cancelled on its next turn.
+- Results from sub-agents that had already finished, but were not yet added to the chat, are not added. The agent usually learns how many there were on its next turn. If the parent was waiting with `sessions_yield`, the number can be too low or missing. Open a sub-agent's chat to read its result.
+- Finished sub-agents whose results were not added, and that would normally be deleted after reporting back, are kept for `agents.defaults.subagents.archiveAfterMinutes` after the Stop, or until you delete the parent chat. A `cleanup: "delete"` sub-agent that finished while its parent was waiting with `sessions_yield` may already have been deleted before the Stop.
 - A tool call without a result may or may not have taken effect. Check before repeating it.
 - The child's commands are stopped, including `background: true` services.
 
@@ -106,6 +137,10 @@ After a Stop:
 could not be cancelled, list them with `subagents` and retry. A response with
 `found: true` and `killed: false` means OpenClaw left the child alone because it
 could not confirm that the child belongs to this session.
+
+Deleting, archiving, or resetting a chat also drops results that are still
+waiting to be added. If one is being saved at that moment, the action waits for
+that save before it finishes.
 
 Children keep running when their parent finishes, yields, or times out.
 

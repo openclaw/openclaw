@@ -227,7 +227,7 @@ export function planKeywordSearch(params: {
   const tokens = tokenizeFtsQuery(
     params.query,
     params.ftsTokenizer === "trigram" && params.includeLeadingMarks,
-  );
+  ).filter((token) => params.ftsTokenizer === "trigram" || !/^_+$/.test(token));
   if (params.matchAny) {
     const key = (term: string) => Array.from(term.normalize("NFC"), simpleCaseFold).join("");
     const seen = new Set(tokens.map(key));

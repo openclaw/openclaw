@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { waitForAbortSignal as waitForAbort } from "../../infra/abort-signal.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { markPluginRegistryActive } from "../../plugins/registry-lifecycle.js";
@@ -48,7 +49,11 @@ describe("channel ingress monitor", () => {
   it("reports a direct delivery as active before a synchronous transport failure", async () => {
     await withQueue(async (queue) => {
       const activity: boolean[] = [];
-      const monitor = createMonitor(queue, vi.fn(), (active) => activity.push(active));
+      const monitor = createMonitor(
+        queue,
+        () => undefined,
+        (active) => activity.push(active),
+      );
       const failure = new Error("direct dispatch failed");
       let activeAtDispatch: boolean | undefined;
       await expect(
@@ -65,7 +70,7 @@ describe("channel ingress monitor", () => {
 
   it("keeps an acknowledged direct delivery running after its transport request closes", async () => {
     await withQueue(async (queue) => {
-      const monitor = createMonitor(queue, vi.fn());
+      const monitor = createMonitor(queue, () => undefined);
       const request = new AsyncWorkScope();
       const requestClosed = createDeferredCore();
       const delivery = request.run(() =>
@@ -111,7 +116,7 @@ describe("channel ingress monitor", () => {
       await withQueue(async (queue) => {
         let currentTime = CHANNEL_INGRESS_RETENTION_DEFAULTS.pruneIntervalMs;
         const prune = vi.spyOn(queue, "prune");
-        const monitor = createMonitor(queue, vi.fn(), {
+        const monitor = createMonitor(queue, () => undefined, {
           retention,
           now: () => currentTime,
         });
@@ -140,7 +145,7 @@ describe("channel ingress monitor", () => {
     await withQueue(async (queue) => {
       const prune = vi.spyOn(queue, "prune");
       const enqueue = vi.spyOn(queue, mode === "single" ? "enqueue" : "enqueueBatch");
-      const monitor = createMonitor(queue, vi.fn(), {
+      const monitor = createMonitor(queue, () => undefined, {
         inspect: (raw) =>
           raw.id === "ignored" ? null : { eventId: raw.id, laneKey: `lane:${raw.lane}` },
         retention: { pruneIntervalMs: 0, completedMaxEntries: 10 },
@@ -180,7 +185,7 @@ describe("channel ingress monitor", () => {
 
   it("recovers the entire committed batch after an acknowledgment fails", async () => {
     await withQueue(async (queue) => {
-      const monitor = createMonitor(queue, vi.fn(), {
+      const monitor = createMonitor(queue, () => undefined, {
         onDurableAdmission: () => {
           throw new Error("lost acknowledgment");
         },
@@ -376,12 +381,10 @@ describe("channel ingress monitor", () => {
       } satisfies RawEvent;
       const storedEvent: StoredEvent = { version: 1, rawEvent: JSON.stringify(event) };
       const drainErrors: unknown[] = [];
-      const { promise: deliveryStarted, resolve: markDeliveryStarted } = createDeferred();
-      const { promise: deliveryGate, resolve: releaseDelivery } = createDeferred();
+      const delivery = createEnteredGate();
       const oldDeliver = vi.fn(
         async (_raw: RawEvent, lifecycle: ChannelIngressMonitorLifecycle) => {
-          markDeliveryStarted();
-          await deliveryGate;
+          await delivery.hold();
           try {
             await runWithGatewayIndependentRootWorkAdmission(async () => {
               await lifecycle.onAdopted();
@@ -409,9 +412,9 @@ describe("channel ingress monitor", () => {
 
         await queue.enqueue(event.id, storedEvent, { laneKey: "lane:a" });
         oldMonitor.requestDrain();
-        await deliveryStarted;
+        await delivery.entered;
         markGatewayRestartDraining();
-        releaseDelivery();
+        delivery.release();
         await vi.waitFor(() => expect(drainErrors.length).toBeGreaterThan(0));
 
         for (let cycle = 0; cycle < 8; cycle += 1) {
@@ -447,7 +450,7 @@ describe("channel ingress monitor", () => {
           queue.enqueue(event.id, { version: 1, rawEvent: "duplicate" }),
         ).resolves.toMatchObject({ kind: "completed" });
       } finally {
-        releaseDelivery();
+        delivery.release();
         await successorMonitor?.stop();
         await oldMonitor.stop();
         resetGatewayWorkAdmission();
@@ -485,25 +488,21 @@ describe("channel ingress monitor", () => {
     "keeps delivery admissible after its %s pump root closes",
     async (mode) => {
       await withQueue(async (queue) => {
-        const entered = createDeferredCore();
-        const deliverGate = createDeferredCore();
-        const scanStarted = createDeferredCore();
-        const scanGate = createDeferredCore();
+        const delivery = createEnteredGate();
+        const scan = mode === "released" ? createEnteredGate() : undefined;
         let admissionClosedDuringDelivery: boolean | undefined;
         const deliver = vi.fn(async (_raw: RawEvent, lifecycle: ChannelIngressMonitorLifecycle) => {
-          entered.resolve();
-          await deliverGate.promise;
+          await delivery.hold();
           admissionClosedDuringDelivery = isGatewaySubordinateWorkAdmissionClosed();
           await lifecycle.onAdopted();
         });
-        if (mode === "released") {
+        if (scan) {
           const listUnsettled = queue.listUnsettled!.bind(queue);
           let gateNextScan = true;
           queue.listUnsettled = async (...args) => {
             if (gateNextScan) {
               gateNextScan = false;
-              scanStarted.resolve();
-              await scanGate.promise;
+              await scan.hold();
             }
             return await listUnsettled(...args);
           };
@@ -516,22 +515,22 @@ describe("channel ingress monitor", () => {
         try {
           await runWithGatewayIndependentRootWorkAdmission(async () => {
             await monitor.admit({ id: "event-root", lane: "a", text: "hello" });
-            if (mode === "released") {
-              await scanStarted.promise;
+            if (scan) {
+              await scan.entered;
             }
           });
-          scanGate.resolve();
-          await entered.promise;
+          scan?.release();
+          await delivery.entered;
           expect(deliver).toHaveBeenCalledOnce();
           await monitor.waitForPumpIdle();
-          deliverGate.resolve();
+          delivery.release();
           await monitor.waitForIdle();
           expect(admissionClosedDuringDelivery).toBe(false);
           expect(await queue.listPending()).toEqual([]);
           expect(await queue.listClaims()).toEqual([]);
         } finally {
-          deliverGate.resolve();
-          scanGate.resolve();
+          delivery.release();
+          scan?.release();
           await monitor.stop();
         }
       });
@@ -575,22 +574,20 @@ describe("channel ingress monitor", () => {
 
   it("clears a queued drain request when abort wins an active pump", async () => {
     await withQueue(async (queue) => {
-      const { promise: pruneStarted, resolve: markPruneStarted } = createDeferred();
-      const { promise: pruneGate, resolve: releasePrune } = createDeferred();
+      const pruneGate = createEnteredGate();
       const prune = queue.prune.bind(queue);
       queue.prune = async (...args) => {
-        markPruneStarted();
-        await pruneGate;
+        await pruneGate.hold();
         return await prune(...args);
       };
-      const abortController = new AbortController();
-      const monitor = createMonitor(queue, vi.fn(), undefined, undefined, abortController.signal);
+      const abort = new AbortController();
+      const monitor = createMonitor(queue, () => undefined, undefined, undefined, abort.signal);
       monitor.start();
-      await pruneStarted;
+      await pruneGate.entered;
 
       await monitor.admit({ id: "event-abort-requested", lane: "a", text: "hello" });
-      abortController.abort();
-      releasePrune();
+      abort.abort();
+      pruneGate.release();
 
       await expect(monitor.waitForIdle()).resolves.toBeUndefined();
       await monitor.stop();
@@ -702,7 +699,7 @@ describe("channel ingress monitor", () => {
       throw denial;
     });
     const onError = vi.fn();
-    const monitor = createMonitor(queueFactory, vi.fn(), undefined, onError, undefined, 1);
+    const monitor = createMonitor(queueFactory, () => undefined, undefined, onError, undefined, 1);
 
     vi.useFakeTimers();
     try {
@@ -742,22 +739,17 @@ describe("channel ingress monitor", () => {
 
   it("can defer delivery-idle waiting to a channel-owned shutdown grace", async () => {
     await withQueue(async (queue) => {
-      const deliveryGate = createDeferredCore();
-      const { promise: deliveryStarted, resolve: markDeliveryStarted } = createDeferred();
-      const monitor = createMonitor(
-        queue,
-        async () => {
-          markDeliveryStarted();
-          await deliveryGate.promise;
-        },
-        { waitForDeliveryIdleBeforeRepump: false, waitForDeliveryIdleOnStop: false },
-      );
+      const delivery = createEnteredGate();
+      const monitor = createMonitor(queue, delivery.wait, {
+        waitForDeliveryIdleBeforeRepump: false,
+        waitForDeliveryIdleOnStop: false,
+      });
       monitor.start();
       await monitor.admit({ id: "event-active", lane: "a", text: "hello" });
-      await deliveryStarted;
+      await delivery.entered;
 
       await monitor.stop();
-      deliveryGate.resolve();
+      delivery.release();
       await monitor.waitForIdle();
     });
   });
@@ -773,12 +765,10 @@ describe("channel ingress monitor shutdown", () => {
     async (settlementKind) => {
       await withQueue(async (queue) => {
         const started = createDeferredCore();
-        const writeStarted = createDeferredCore();
-        const commit = createDeferredCore();
+        const writeGate = createEnteredGate();
         const order: string[] = [];
         const pauseWrite = async (write: () => Promise<boolean>) => {
-          writeStarted.resolve();
-          await commit.promise;
+          await writeGate.hold();
           const result = await write();
           order.push("committed");
           return result;
@@ -820,7 +810,7 @@ describe("channel ingress monitor shutdown", () => {
         await monitor.admit({ id: "inline-settlement", lane: "a", text: "hello" });
         await started.promise;
         if (settlementKind === "completed" || settlementKind === "failed") {
-          await writeStarted.promise;
+          await writeGate.entered;
         }
         const stopping = monitor.stop().then(() => order.push("stopped"));
         const successor = createChannelIngressDrain({
@@ -830,10 +820,10 @@ describe("channel ingress monitor shutdown", () => {
           },
         });
         try {
-          await writeStarted.promise;
+          await writeGate.entered;
           await monitor.waitForPumpIdle();
           expect(await successor.drainOnce()).toEqual({ started: 0 });
-          commit.resolve();
+          writeGate.release();
           await Promise.all([settlement, stopping]);
           expect(order).toEqual(["committed", "stopped"]);
           expect(await queue.listClaims()).toEqual([]);
@@ -841,7 +831,7 @@ describe("channel ingress monitor shutdown", () => {
             settlementKind === "cancel" || settlementKind === "failed" ? ["inline-settlement"] : [],
           );
         } finally {
-          commit.resolve();
+          writeGate.release();
           await Promise.allSettled([settlement, stopping]);
           await successor.waitForIdle();
           successor.dispose();
@@ -873,7 +863,7 @@ it.each([
     const openQueue = () => api.runtime.state.openChannelIngressQueue<StoredEvent>({ stateDir });
     const runtimeQueue = openQueue();
     const queue = mode === "inspection" || mode === "late" ? openQueue : runtimeQueue;
-    const refresh = vi.spyOn(runtimeQueue, "refreshClaim");
+    const refresh = mode === "heartbeat" ? vi.spyOn(runtimeQueue, "refreshClaim") : undefined;
     const inspector = createChannelIngressQueue<StoredEvent>({ channelId: "test", stateDir });
     const entered = createDeferredCore();
     const finish = createDeferredCore();
@@ -981,7 +971,7 @@ it.each([
         expect(seen).toEqual(["first", "next"]);
       } else if (mode === "heartbeat") {
         await vi.advanceTimersByTimeAsync(10 * 60_000);
-        expect(refresh).toHaveBeenCalled();
+        assert.isDefined(refresh);
         await expect(Promise.all(refresh.mock.results.map(({ value }) => value))).resolves.toEqual([
           true,
         ]);

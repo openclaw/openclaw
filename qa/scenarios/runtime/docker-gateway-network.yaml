@@ -7,6 +7,7 @@ scenario:
   coverage:
     primary:
       - containers.docker-compose-network-access
+      - linux-host.container
   objective: Verify container-network access and the packaged Gateway suspension lifecycle, including loopback admin control and same-container restart recovery.
   successCriteria:
     - The gateway container starts on an isolated Docker network with token auth.

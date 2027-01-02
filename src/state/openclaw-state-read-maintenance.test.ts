@@ -1,7 +1,10 @@
 import { once } from "node:events";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
+import { afterEach, expect, it, vi } from "vitest";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { errorShapeFromError } from "../gateway/error-shape.js";
 import { formatForLog, formatRequestHandlerErrorForLog } from "../gateway/ws-log.js";
 import {
@@ -11,8 +14,10 @@ import {
 import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import * as readAdmission from "./artifact-preserving-state-reads.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+import * as readPools from "./openclaw-state-read-pool.js";
 import { captureOpenClawStateReadSource } from "./openclaw-state-read-worker.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 
@@ -22,6 +27,57 @@ const directories = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
+
+it("reuses a registry reader abandoned during input preparation", async () => {
+  const root = directories.make("registry-queue-");
+  const options = {
+    path: path.join(root, "state", "openclaw.sqlite"),
+    env: { OPENCLAW_STATE_DIR: root },
+  };
+  openOpenClawStateDatabase(options);
+  await closeOpenClawStateDatabaseAsync();
+  const context = captureOpenClawStateWorkerContext(options);
+  const source = captureOpenClawStateReadSource();
+  const read = async (signal = new AbortController().signal) => {
+    const transport = source.createTransport({ type: "agentDatabaseRegistry.read" });
+    try {
+      return await transport.startRead(
+        { context, location: options.path, checkFreshAdmission: false },
+        { signal, assertCurrent: () => signal.throwIfAborted() },
+      );
+    } finally {
+      await transport.startClose();
+    }
+  };
+  using created = vi.spyOn(readPools, "createStateReadPool");
+  await expect(read()).resolves.toMatchObject({ value: { type: "agentDatabaseRegistry.read" } });
+  const pool = created.mock.results[0];
+  if (pool?.type !== "return") {
+    throw new Error("Registry reader pool was not created");
+  }
+  const controller = new AbortController();
+  const reason = new WorkerTaskQueueAbortError("no readers");
+  const gate = createEnteredGate();
+  using admission = vi
+    .spyOn(readAdmission, "prepareStateReadAdmission")
+    .mockImplementationOnce(() => async () => {
+      await gate.wait();
+      throw reason;
+    });
+  const pending = read(controller.signal);
+  try {
+    await gate.waitForEntry(pending, "registry read never started preparation");
+    controller.abort(reason);
+    await nextEventLoopTurn();
+  } finally {
+    gate.release();
+  }
+  await expect(pending).resolves.toEqual({ error: reason });
+  await expect(read()).resolves.toMatchObject({ value: { type: "agentDatabaseRegistry.read" } });
+  expect(created).toHaveBeenCalledOnce();
+  expect(admission).toHaveBeenCalledTimes(2);
+  expect(pool.value.getSnapshot().workersCreated).toBe(1);
+});
 
 it.each([
   ["schema", StateDatabaseAdmissionPendingError],

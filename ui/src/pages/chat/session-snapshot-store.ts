@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "@openclaw/retry";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import {
   MAX_CHAT_THUMBNAILS,
@@ -53,12 +54,8 @@ import { deleteStoredChatSnapshot } from "./session-snapshot-invalidation.ts";
 import {
   CHAT_SNAPSHOT_PROJECTION_VERSION,
   createSnapshotRecord,
-  metadataRecordsSchema,
-  parseSnapshotRecord,
-  recordSchema,
-  type PreparedSnapshotRecord,
-  type SessionSnapshotMetadata,
-} from "./session-snapshot-record.ts";
+} from "./session-snapshot-projection.ts";
+import type { PreparedSnapshotRecord, SessionSnapshotMetadata } from "./session-snapshot-record.ts";
 const CHAT_SNAPSHOT_WRITE_DELAY_MS = 500;
 const CHAT_SNAPSHOT_IDLE_TIMEOUT_MS = 1000;
 
@@ -69,6 +66,18 @@ type SnapshotReadScope = {
 };
 
 const activeStores = new Set<SessionSnapshotStore>();
+type SnapshotRecordCodec = typeof import("./session-snapshot-record.ts");
+
+async function loadSnapshotRecordCodec(): Promise<SnapshotRecordCodec | null> {
+  try {
+    const { parseSnapshotRecord, metadataRecordsSchema, recordSchema } =
+      await import("./session-snapshot-record.ts");
+    return { parseSnapshotRecord, metadataRecordsSchema, recordSchema };
+  } catch (error) {
+    debugSnapshotStore("snapshot codec could not be loaded", error);
+    return null;
+  }
+}
 
 function readSharedPrewarm(
   entry: PrewarmedSnapshot,
@@ -83,23 +92,20 @@ function readSharedPrewarm(
   return prepared;
 }
 
-export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | undefined {
+export function waitForPrewarmedChatSnapshot(
+  cacheKey: string,
+  joinDetails = true,
+): Promise<void> | undefined {
   const entry = peekPrewarmedChatSnapshot();
   if (entry?.cacheKey !== cacheKey || entry.cancelled) {
     return undefined;
   }
   if (entry.prepared?.snapshot !== undefined) {
-    return entry.prepared.snapshot ? entry.detailsReady : undefined;
+    return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    entry.ready,
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, 100);
-    }),
-  ])
-    .finally(() => clearTimeout(timeout))
-    .then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined));
+  return raceWithTimeout(entry.ready ?? Promise.resolve(), 100, () => undefined).then(() =>
+    joinDetails && entry.prepared?.snapshot ? entry.detailsReady : undefined,
+  );
 }
 
 async function readSnapshotRecord(
@@ -114,7 +120,11 @@ async function readSnapshotRecord(
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
     return null;
   }
-  const record = await parseSnapshotRecord(value, sessionKey);
+  const codec = await loadSnapshotRecordCodec();
+  if (!codec || !isCurrent()) {
+    return null;
+  }
+  const record = await codec.parseSnapshotRecord(value, sessionKey);
   if (!isCurrent()) {
     return null;
   }
@@ -141,6 +151,11 @@ export async function readPrewarmedChatSnapshot(
 }
 
 async function readSnapshotMetadata(): Promise<SessionSnapshotMetadata[] | null> {
+  const codec = await loadSnapshotRecordCodec();
+  if (!codec) {
+    return [];
+  }
+  const { metadataRecordsSchema } = codec;
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return [];
@@ -169,10 +184,13 @@ async function readSnapshotMetadata(): Promise<SessionSnapshotMetadata[] | null>
 async function writeSnapshotRecords(
   records: PreparedSnapshotRecord[],
   generation: number,
+  codec: SnapshotRecordCodec,
+  isCurrent: (sessionKey: string) => boolean,
 ): Promise<string[] | null> {
   if (records.length === 0 || generation !== snapshotStoreGeneration) {
     return null;
   }
+  const { metadataRecordsSchema, recordSchema } = codec;
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return null;
@@ -180,6 +198,10 @@ async function writeSnapshotRecords(
   try {
     if (generation !== snapshotStoreGeneration) {
       return null;
+    }
+    const currentRecords = records.filter(({ record }) => isCurrent(record.sessionKey));
+    if (currentRecords.length === 0) {
+      return [];
     }
     const transaction = database.transaction(
       [CHAT_SNAPSHOT_STORE_NAME, CHAT_SNAPSHOT_METADATA_STORE_NAME],
@@ -194,7 +216,7 @@ async function writeSnapshotRecords(
       throw new Error("IndexedDB metadata shape mismatch");
     }
     const next = new Map(current.map((metadata) => [metadata.sessionKey, metadata]));
-    for (const { record, metadata } of records) {
+    for (const { record, metadata } of currentRecords) {
       next.set(record.sessionKey, metadata);
       snapshotStore.put(record);
       metadataStore.put(metadata);
@@ -381,8 +403,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
-  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
   warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
     if (this.warmed?.sessionKey !== sessionKey) {
       const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
@@ -451,6 +471,15 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   readSavedAt(sessionKey: string): number | null {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
+  }
+
+  markOpened(sessionKey: string): void {
+    const openedAt = Date.now();
+    this.savedAtBySession.set(sessionKey, openedAt);
+    const pending = this.pending.get(sessionKey);
+    if (pending) {
+      pending.savedAt = openedAt;
+    }
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
@@ -527,19 +556,23 @@ export class SessionSnapshotStore implements ChatCacheObserver {
             weight -= records.shift()!.metadata.weight;
           }
         }
+        const codec = await loadSnapshotRecordCodec();
+        if (!codec) {
+          return;
+        }
         const generation = snapshotStoreGeneration;
         this.writeChain = this.writeChain.then(async () => {
-          const currentRecords = records.filter(({ record: { sessionKey } }) =>
+          const evicted = await writeSnapshotRecords(records, generation, codec, (sessionKey) =>
             scopes.get(sessionKey)!.isCurrent(),
           );
-          const evicted = await writeSnapshotRecords(currentRecords, generation);
           if (evicted === null) {
             this.savedAtBySession.clear();
             return;
           }
-          for (const { metadata } of currentRecords) {
+          for (const { metadata } of records) {
             if (scopes.get(metadata.sessionKey)!.isCurrent()) {
-              this.savedAtBySession.set(metadata.sessionKey, metadata.savedAt);
+              const openedAt = this.savedAtBySession.get(metadata.sessionKey) ?? 0;
+              this.savedAtBySession.set(metadata.sessionKey, Math.max(openedAt, metadata.savedAt));
             }
           }
           for (const sessionKey of evicted) {
@@ -557,6 +590,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   forgetScope(prefix: string): void {
     for (const key of new Set([
+      ...(this.warmed ? [this.warmed.sessionKey] : []),
       ...this.readScopes.keys(),
       ...this.pending.keys(),
       ...this.hydratedSnapshots.keys(),
@@ -595,7 +629,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: Date.now(),
+      savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
     };

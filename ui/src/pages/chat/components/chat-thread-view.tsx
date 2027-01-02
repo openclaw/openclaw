@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import {
   merge,
-  For,
   Loading,
   Show,
   lazy,
@@ -59,8 +58,13 @@ import { retainLinkFaviconCache } from "../link-favicon-cache.ts";
 import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
-import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import {
+  CHAT_CONTEXT_BOUNDARY_HEIGHT_PX,
+  CHAT_HISTORY_BOUNDARY_HEIGHT_PX,
+  ChatHistoryBoundary,
+} from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
+import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -190,15 +194,17 @@ export function ChatThread(input: ChatThreadInput) {
           return (
             <>
               {ready() ? (
-                <ChatThreadContent
-                  {...input}
-                  presented={isPresented()}
-                  projectAutomations={projectAutomations()}
-                />
+                <ChatErrorBoundary>
+                  <ChatThreadContent
+                    {...input}
+                    presented={isPresented()}
+                    projectAutomations={projectAutomations()}
+                  />
+                </ChatErrorBoundary>
               ) : (
                 <div
                   class={[
-                    "chat-thread",
+                    "chat-thread chat-thread--from-end",
                     {
                       "chat-thread--annotations": input.props.commentAttachments !== undefined,
                       "chat-thread--direct": resolveTranscriptAvatarPlacement(input.props, [])
@@ -210,7 +216,7 @@ export function ChatThread(input: ChatThreadInput) {
                   {!heldWarmBoot && input.props.selectedSession?.hasMessages === true && (
                     <div class="chat-thread-content">
                       <div class="chat-thread-inner">
-                        <ChatConversationLoading route />
+                        <ChatConversationLoading />
                       </div>
                     </div>
                   )}
@@ -389,7 +395,7 @@ function ChatThreadContent(
         </Show>
       </Show>
       <Show when={localMessages() && !search().read().open}>
-        <div class="chat-history-boundary">
+        <div class="chat-history-boundary chat-history-boundary--context">
           <span class="chat-history-boundary__line" aria-hidden="true" />
           <button
             type="button"
@@ -416,7 +422,7 @@ function ChatThreadContent(
         ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
         : (input.historySupplement?.height ?? 0);
     const contextHeight =
-      localMessages() && !search().read().open ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX : 0;
+      localMessages() && !search().read().open ? CHAT_CONTEXT_BOUNDARY_HEIGHT_PX : 0;
     return height + contextHeight === 0
       ? null
       : { content: headerContent, height: height + contextHeight };
@@ -425,7 +431,7 @@ function ChatThreadContent(
     if (!renderReady()) {
       return (
         <div class="chat-thread-inner">
-          {input.props.selectedSession?.hasMessages === true && <ChatConversationLoading route />}
+          {input.props.selectedSession?.hasMessages === true && <ChatConversationLoading />}
         </div>
       );
     }
@@ -433,7 +439,7 @@ function ChatThreadContent(
     if (routeLoading() && mobile()) {
       return (
         <div class="chat-thread-inner">
-          <ChatConversationLoading route />
+          <ChatConversationLoading />
         </div>
       );
     }
@@ -443,7 +449,7 @@ function ChatThreadContent(
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
             mobile() ? (
-              <ChatConversationLoading route={false} />
+              <ChatConversationLoading />
             ) : routeLoading() ? (
               <LoadingState messagesOnly />
             ) : (
@@ -507,6 +513,7 @@ function ChatThreadContent(
           "chat-thread",
           {
             "chat-thread--direct": current().projection.isDirectThread,
+            "chat-thread--from-end": !(mobile() && routeLoading()),
             "chat-thread--route-loading": mobile() && routeLoading(),
             "chat-thread--comment-pins": commentPins(),
             "chat-thread--annotations": input.props.commentAttachments !== undefined,
@@ -621,17 +628,6 @@ function ChatThreadContent(
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
           </Show>
-        </span>
-        <span
-          class="chat-delivery-announcement sr-only"
-          role="status"
-          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
-          aria-atomic="false"
-          aria-relevant="additions"
-        >
-          <For each={current().projection.pendingDeliveryKeys}>
-            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
-          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

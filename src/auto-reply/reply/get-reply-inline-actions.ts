@@ -11,6 +11,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureToken } from "../../infra/secure-random.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandBundleCommandPromptTemplate,
@@ -38,7 +39,6 @@ import {
   shouldSkipMessageByAbortCutoff,
 } from "./abort-cutoff.js";
 import { getAbortMemory, isAbortRequestText } from "./abort-primitives.js";
-import { isBangCommandInput } from "./bash-command-input.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { matchSlashCommandToken, resolveSlashCommandName } from "./commands-slash-parse.js";
 import type { CommandDispatchParams } from "./commands-types.js";
@@ -115,6 +115,7 @@ export async function handleInlineActions(
     | "resolvedElevatedLevel"
   > & {
     sessionCtx: TemplateContext;
+    sideQuestionSelection?: Pick<CommandDispatchParams, "sessionEntry" | "sessionStore">;
     sessionScope: Parameters<typeof buildStatusReply>[0]["sessionScope"];
     typing: TypingController;
     allowTextCommands: boolean;
@@ -419,6 +420,7 @@ export async function handleInlineActions(
       const rewrittenBody = expandBundleCommandPromptTemplate(
         skillInvocation.command.promptTemplate,
         skillInvocation.args,
+        skillInvocation.command.bundleFormat,
       );
       updateAgentBody(rewrittenBody);
     }
@@ -515,7 +517,7 @@ export async function handleInlineActions(
         allowed: elevatedAllowed,
         failures: elevatedFailures,
       },
-      sessionEntry: targetSessionEntry,
+      ...(params.sideQuestionSelection ?? { sessionEntry: targetSessionEntry }),
       defaultGroupActivation: defaultActivation,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       skillCommands,

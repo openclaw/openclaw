@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { beforeEach, expect, it } from "vitest";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
@@ -15,7 +15,6 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import {
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
@@ -26,11 +25,11 @@ import { createLegacyDatabaseFixture } from "./state-migrations.media-persistenc
 import { createLegacyStateMigrationStepReceipt } from "./state-migrations.messages.js";
 import { migrateHistoricalTranscriptDirectives } from "./state-migrations.transcript-directives.js";
 
-const tempDirs: string[] = [];
+const tempDirs = useAgentDatabaseDirectories();
 const PREVIOUS_VERSION = 16;
 let stateDir: string;
 let env: NodeJS.ProcessEnv;
-const tempDir = () => fs.realpathSync.native(makeTempDir(tempDirs, "media-targets-"));
+const tempDir = () => fs.realpathSync.native(tempDirs.make("media-targets-"));
 const registrations = (includeIncompatibleSchemaVersions = false) =>
   listOpenClawRegisteredAgentDatabases({ env, includeIncompatibleSchemaVersions });
 const ready = (configuredAgentDatabaseTargets: { agentId: string; path: string }[] = []) =>
@@ -71,11 +70,6 @@ function expectMigrated(databasePath: string, agentId: string) {
 beforeEach(() => {
   stateDir = tempDir();
   env = { OPENCLAW_STATE_DIR: stateDir };
-});
-afterEach(() => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
 });
 
 it("migrates surviving owners beside retained hardlinks", async () => {

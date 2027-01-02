@@ -109,6 +109,26 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("sends the wrong provider address to the live chat and history", async () => {
+    const { ctx, onAgentEvent } = errorContext(
+      "200: proofsrv/proof-model: OpenAI-compatible streamed responses must be text/event-stream or JSON; got text/html.",
+      {
+        provider: "proofsrv",
+        model: "proof-model",
+        errorCode: "invalid_provider_content_type",
+      },
+    );
+    await handleAgentEnd(ctx);
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: expect.stringContaining("Check the provider's base URL."),
+      livenessState: "blocked",
+      errorObservation: expect.objectContaining({
+        providerErrorCode: "invalid_provider_content_type",
+      }),
+    });
+  });
+
   it("omits raw HTML auth bodies from console diagnostics", async () => {
     const { ctx, onAgentEvent } = errorContext(
       "403 <!DOCTYPE html><html><body>Access denied</body></html>",
@@ -185,6 +205,26 @@ describe("embedded lifecycle", () => {
             providerErrorCode: "api_key_rejected",
             httpStatus: 401,
           }),
+        }),
+      }),
+    );
+  });
+
+  it("reports a credential gateway's missing key to the live chat after its body was clipped", async () => {
+    const { ctx, onAgentEvent } = errorContext("401 status code (no body)", {
+      provider: "fixture",
+      model: "test-model",
+      errorCode: "gateway_credential_missing",
+    });
+    await handleAgentEnd(ctx);
+    expectEvent(
+      onAgentEvent,
+      expect.objectContaining({
+        error:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        errorObservation: expect.objectContaining({
+          failoverReason: "auth",
+          providerErrorCode: "gateway_credential_missing",
         }),
       }),
     );

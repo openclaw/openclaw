@@ -128,7 +128,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
     private let helloMethods: [String]
     private let helloCapabilities: [String]
     private let helloSessionDefaults: [String: Any]?
-    private let helloControlUiBasePath: String?
+    private let helloControlUi: [String: String]
     private let helloDelayNanoseconds: UInt64
     private let challenge: (delayNanoseconds: UInt64, nonce: String)
     private let challengeCapabilities: [String]
@@ -154,7 +154,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         helloMethods: [String] = [],
         helloCapabilities: [String] = [],
         helloSessionDefaults: [String: Any]? = nil,
-        helloControlUiBasePath: String? = nil,
+        helloControlUi: [String: String] = [:],
         helloDelayNanoseconds: UInt64 = 0,
         challenge: (delayNanoseconds: UInt64, nonce: String) = (0, "nonce-1"),
         challengeCapabilities: [String] = [],
@@ -165,7 +165,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         self.helloMethods = helloMethods
         self.helloCapabilities = helloCapabilities
         self.helloSessionDefaults = helloSessionDefaults
-        self.helloControlUiBasePath = helloControlUiBasePath
+        self.helloControlUi = helloControlUi
         self.helloDelayNanoseconds = helloDelayNanoseconds
         self.challenge = challenge
         self.challengeCapabilities = challengeCapabilities
@@ -347,7 +347,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
                     methods: self.helloMethods,
                     capabilities: self.helloCapabilities,
                     sessionDefaults: self.helloSessionDefaults,
-                    controlUiBasePath: self.helloControlUiBasePath))
+                    controlUi: self.helloControlUi))
             }
             try await Task.sleep(nanoseconds: 1_000_000)
         }
@@ -360,7 +360,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
             methods: self.helloMethods,
             capabilities: self.helloCapabilities,
             sessionDefaults: self.helloSessionDefaults,
-            controlUiBasePath: self.helloControlUiBasePath))
+            controlUi: self.helloControlUi))
     }
 
     func receive(
@@ -467,7 +467,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         methods: [String] = [],
         capabilities: [String] = [],
         sessionDefaults: [String: Any]? = nil,
-        controlUiBasePath: String? = nil) -> Data
+        controlUi: [String: String] = [:]) -> Data
     {
         var payload: [String: Any] = [
             "type": "hello-ok",
@@ -500,9 +500,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         if let auth {
             payload["auth"] = auth
         }
-        if let controlUiBasePath {
-            payload["controlUiBasePath"] = controlUiBasePath
-        }
+        payload.merge(controlUi) { _, new in new }
         if let sessionDefaults {
             payload["snapshot"] = [
                 "presence": [["ts": 1]],
@@ -566,7 +564,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
     private let helloMethods: [String]
     private let helloCapabilities: [String]
     private let helloSessionDefaults: [String: Any]?
-    private let helloControlUiBasePath: String?
+    private let helloControlUi: [String: String]
     private let helloDelayNanoseconds: UInt64
     private var challenge: (delayNanoseconds: UInt64, nonce: String)
     private let challengeCapabilities: [String]
@@ -583,7 +581,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
         helloMethods: [String] = [],
         helloCapabilities: [String] = [],
         helloSessionDefaults: [String: Any]? = nil,
-        helloControlUiBasePath: String? = nil,
+        helloControlUi: [String: String] = [:],
         helloDelayNanoseconds: UInt64 = 0,
         challenge: (delayNanoseconds: UInt64, nonce: String) = (0, "nonce-1"),
         challengeCapabilities: [String] = [],
@@ -595,7 +593,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
         self.helloMethods = helloMethods
         self.helloCapabilities = helloCapabilities
         self.helloSessionDefaults = helloSessionDefaults
-        self.helloControlUiBasePath = helloControlUiBasePath
+        self.helloControlUi = helloControlUi
         self.helloDelayNanoseconds = helloDelayNanoseconds
         self.challenge = challenge
         self.challengeCapabilities = challengeCapabilities
@@ -646,7 +644,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
                 helloMethods: self.helloMethods,
                 helloCapabilities: self.helloCapabilities,
                 helloSessionDefaults: self.helloSessionDefaults,
-                helloControlUiBasePath: self.helloControlUiBasePath,
+                helloControlUi: self.helloControlUi,
                 helloDelayNanoseconds: self.helloDelayNanoseconds,
                 challenge: self.challenge,
                 challengeCapabilities: self.challengeCapabilities,
@@ -1580,6 +1578,18 @@ struct GatewayNodeSessionTests {
         for _ in 0..<20 {
             try await WebSocketTaskBox(task: task).sendPing(timeout: .seconds(5))
         }
+        let held = FakeGatewayWebSocketTask()
+        held.holdPongs()
+        let socket = WebSocketTaskBox(task: held)
+        try await socket.sendPing(timeout: .zero) {
+            await held.waitForPings(count: 1)
+            task.sendPing { _ in held.finishPongs() }
+            return true
+        }
+        #expect(held.snapshotPingCount() == 1)
+        await #expect(throws: URLError(.timedOut)) {
+            try await WebSocketTaskBox(task: PingWebSocketTask(.omitted)).sendPing(timeout: .zero) { false }
+        }
     }
 
     @Test
@@ -1599,6 +1609,34 @@ struct GatewayNodeSessionTests {
         } catch let error as URLError {
             #expect(error.code == firstError.code)
         }
+    }
+
+    @Test
+    func `a login outlives a pause but not a disconnect or another Gateway`() async throws {
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = nodeConnectOptions()
+        let first = try testURL("ws://first.example.invalid")
+        try await gateway.connectForTest(first, options: options, session: session)
+        let route = try #require(await gateway.currentRoute())
+        await gateway.pause()
+        #expect(await gateway.currentRoute() == nil)
+        #expect(await gateway.currentRemoteAddress() == nil)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        try await gateway.connectForTest(first, options: options, session: session)
+        let resumed = try #require(await gateway.currentRoute())
+        #expect(resumed != route)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        await gateway.pause()
+        try await gateway.connectForTest(
+            testURL("ws://second.example.invalid"), options: options, session: session)
+        let second = try #require(await gateway.currentRoute())
+        #expect(await !(gateway.hasSameLogin(as: route)))
+        #expect(await gateway.hasSameLogin(as: second))
+
+        await gateway.disconnect()
+        #expect(await !(gateway.hasSameLogin(as: second)))
     }
 
     @Test
@@ -4457,7 +4495,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `control UI base path follows the current hello route`() async throws {
-        let session = FakeGatewayWebSocketSession(helloControlUiBasePath: " /gateway ")
+        let session = FakeGatewayWebSocketSession(helloControlUi: ["controlUiBasePath": " /gateway "])
         let gateway = GatewayNodeSession()
 
         try await gateway.connectForTest(
@@ -4470,6 +4508,27 @@ struct GatewayNodeSessionTests {
 
         await gateway.disconnect()
         #expect(await gateway.currentControlUiBasePath(ifCurrentRoute: route) == nil)
+    }
+
+    @Test(arguments: [
+        (["controlUiUrl": "https://gateway.example/ui"], "https://gateway.example/ui"),
+        (
+            ["controlUiUrl": "https://gateway.example/ui", "controlUiClawUrl": "https://claw.example/ui"],
+            "https://claw.example/ui"),
+    ])
+    func `shared links use the address the gateway advertises`(hello: [String: String], expected: String) async throws {
+        let session = FakeGatewayWebSocketSession(helloControlUi: hello)
+        let gateway = GatewayNodeSession()
+        try await gateway.connectForTest(
+            testURL("ws://example.invalid"),
+            options: operatorConnectOptions(),
+            session: session)
+
+        let route = try #require(await gateway.currentRoute())
+        #expect(await gateway.currentControlUiLinkURL(ifCurrentRoute: route)?.absoluteString == expected)
+
+        await gateway.disconnect()
+        #expect(await gateway.currentControlUiLinkURL(ifCurrentRoute: route) == nil)
     }
 
     @Test

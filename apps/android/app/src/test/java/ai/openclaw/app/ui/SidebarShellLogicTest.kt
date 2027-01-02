@@ -1,9 +1,7 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.ui.design.clawColorsForTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,99 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SidebarShellLogicTest {
-  @Test
-  fun sidebarPaletteUsesEveryActiveThemeAndAccentToken() {
-    AppearanceThemeFamily.entries.forEach { family ->
-      listOf(false, true).forEach { dark ->
-        val colors =
-          clawColorsForTheme(
-            dark = dark,
-            family = family,
-            accentArgb = 0xFF2563EBL,
-          )
-        val palette = sidebarPalette(colors)
-
-        assertEquals(colors.canvas, palette.background)
-        assertEquals(colors.surfaceRaised, palette.elevated)
-        assertEquals(colors.accentSoft, palette.selection)
-        assertEquals(colors.text, palette.text)
-        assertEquals(colors.textMuted, palette.muted)
-        assertEquals(colors.border, palette.hairline)
-      }
-    }
-  }
-
-  @Test
-  fun storedSidebarOrderAppendsMissingDestinationsInCanonicalOrder() {
-    val destinations = orderedSidebarDestinations(listOf("threads", "home", "threads", "unknown"))
-    assertEquals(
-      listOf(
-        SidebarDestination.Threads,
-        SidebarDestination.Home,
-        SidebarDestination.Skills,
-        SidebarDestination.Work,
-        SidebarDestination.Agents,
-      ),
-      destinations.take(5),
-    )
-    assertTrue(SidebarDestination.Usage in destinations.drop(5))
-    assertEquals(destinations.size, destinations.distinct().size)
-  }
-
-  @Test
-  fun reorderMovesOnePositionAndKeepsCanonicalDestinations() {
-    val initial = orderedSidebarDestinations(listOf("agents", "work", "home", "skills", "threads")).map(SidebarDestination::stableId)
-
-    assertEquals(
-      listOf("work", "agents") + initial.drop(2),
-      moveSidebarDestination(initial, destinationId = "work", direction = -1),
-    )
-    assertEquals(
-      listOf("agents", "home", "work") + initial.drop(3),
-      moveSidebarDestination(initial, destinationId = "work", direction = 1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "agents", direction = -1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "missing", direction = 1),
-    )
-  }
-
-  @Test
-  fun sessionDragMutatesOnlyTowardARealSidebarDestination() {
-    assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = -1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = 1))
-    assertEquals(false, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = 1, currentlyPinned = true))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = -1, currentlyPinned = true))
-    assertEquals(false, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Pinned, direction = 1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Pinned, direction = -1))
-    assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = -1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = 1))
-  }
-
-  @Test
-  fun pinnedItemVisibilityKeepsCanonicalOrderAndAtLeastOnePage() {
-    assertEquals(
-      listOf("work", "home", "threads"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("threads", "home"),
-        destination = SidebarDestination.Work,
-        visible = true,
-      ),
-    )
-    assertEquals(
-      listOf("home"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("home"),
-        destination = SidebarDestination.Home,
-        visible = false,
-      ),
-    )
-  }
-
   @Test
   fun agentPickerExcludesSystemAgentsDeduplicatesAndKeepsTheSelection() {
     val state =
@@ -271,8 +176,8 @@ class SidebarShellLogicTest {
   @Test
   fun sessionActivityUsesCurrentFailureQueueRunAndUnreadPriority() {
     assertEquals(
-      SidebarSessionActivity.Failed,
-      sidebarSessionActivity(
+      SessionSignal.Failed,
+      sessionSignal(
         status = "running",
         lastRunError = "boom",
         hasActiveRun = true,
@@ -280,8 +185,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Queued,
-      sidebarSessionActivity(
+      SessionSignal.Queued,
+      sessionSignal(
         status = "queued",
         lastRunError = null,
         hasActiveRun = true,
@@ -289,8 +194,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Running,
-      sidebarSessionActivity(
+      SessionSignal.Working,
+      sessionSignal(
         status = null,
         lastRunError = null,
         hasActiveRun = true,
@@ -298,8 +203,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Unread,
-      sidebarSessionActivity(
+      SessionSignal.Unread,
+      sessionSignal(
         status = "idle",
         lastRunError = null,
         hasActiveRun = false,
@@ -307,7 +212,7 @@ class SidebarShellLogicTest {
       ),
     )
     assertNull(
-      sidebarSessionActivity(
+      sessionSignal(
         status = "idle",
         lastRunError = null,
         hasActiveRun = false,
@@ -320,8 +225,8 @@ class SidebarShellLogicTest {
   fun terminalCatalogStatusesRemainFailuresWithoutALiveSession() {
     listOf("failed", "timeout", "killed", "error").forEach { status ->
       assertEquals(
-        SidebarSessionActivity.Failed,
-        sidebarSessionActivity(status, lastRunError = null, hasActiveRun = false, unread = false),
+        SessionSignal.Failed,
+        sessionSignal(status, lastRunError = null, hasActiveRun = false, unread = false),
       )
     }
   }
@@ -346,15 +251,15 @@ class SidebarShellLogicTest {
       "Telegram",
       sessionListSubtitle(session.copy(hasActiveRun = false, status = "running"), fallback = sessionSourceLabel(session.key), activeRunLabel = "Working", nowMs = 1_000),
     )
-    assertNull(sidebarSessionActivity("running", lastRunError = null, hasActiveRun = false, unread = false))
-    assertNull(sidebarSessionActivity("done", lastRunError = null, hasActiveRun = true, unread = false))
-    assertEquals(SidebarSessionActivity.Running, sidebarSessionActivity("done", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Failed, sidebarSessionActivity("failed", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Running, sidebarSessionActivity("queued", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Queued, sidebarSessionActivity("queued", null, true, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Queued, sidebarSessionActivity("queued", null, null, false))
-    assertNull(sidebarSessionActivity("queued", null, false, false))
-    assertEquals(SidebarSessionActivity.Unread, sidebarSessionActivity("queued", null, false, true))
+    assertNull(sessionSignal("running", lastRunError = null, hasActiveRun = false, unread = false))
+    assertNull(sessionSignal("done", lastRunError = null, hasActiveRun = true, unread = false))
+    assertEquals(SessionSignal.Working, sessionSignal("done", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Failed, sessionSignal("failed", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Working, sessionSignal("queued", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Queued, sessionSignal("queued", null, true, false, continuing = true))
+    assertEquals(SessionSignal.Queued, sessionSignal("queued", null, null, false))
+    assertNull(sessionSignal("queued", null, false, false))
+    assertEquals(SessionSignal.Unread, sessionSignal("queued", null, false, true))
   }
 
   @Test
@@ -412,7 +317,7 @@ class SidebarShellLogicTest {
   }
 
   @Test
-  fun homeChildrenStayTopLevelConversations() {
+  fun homeStaysOutOfTheListAndItsChildrenStayTopLevel() {
     val home = session("agent:main:main", 10)
     val conversation = session("agent:main:dashboard:work", 20).copy(parentSessionKey = home.key)
     val legacyHome = session("main", 5)
@@ -424,7 +329,7 @@ class SidebarShellLogicTest {
 
     assertTrue(presentation.parentByKey.isEmpty())
     assertEquals(
-      listOf(customChild.key, conversation.key, legacyChild.key, home.key, legacyHome.key, customHome.key),
+      listOf(customChild.key, conversation.key, legacyChild.key),
       presentation.recent.map { it.key },
     )
   }
@@ -442,28 +347,14 @@ class SidebarShellLogicTest {
   }
 
   @Test
-  fun aCollapsedSectionOpensForAnOpenChildOfOneOfItsSessions() {
-    val pinnedParent = session("agent:main:dashboard:pinned", 30, pinned = true)
-    val child = session("agent:main:subagent:child", 20).copy(parentSessionKey = pinnedParent.key)
-    val other = session("agent:main:dashboard:other", 10)
-    val presentation = sidebarSessionPresentation(listOf(pinnedParent, child, other), emptyList())
-
-    assertEquals(listOf(pinnedParent.key), presentation.pinned.map { it.key })
-    assertTrue(presentation.holdsNestedSession(presentation.pinned, activeSessionKey = child.key))
-    assertFalse(presentation.holdsNestedSession(presentation.pinned, activeSessionKey = pinnedParent.key))
-    assertFalse(presentation.holdsNestedSession(presentation.recent, activeSessionKey = child.key))
-    assertFalse(presentation.holdsNestedSession(presentation.pinned, activeSessionKey = other.key))
-  }
-
-  @Test
   fun aCollapsedSectionReportsWorkInItsSessionsHiddenChildren() {
     val pinnedParent = session("agent:main:dashboard:pinned", 30, pinned = true)
     val runningChild = session("agent:main:subagent:child", 20).copy(parentSessionKey = pinnedParent.key, status = "running")
     val other = session("agent:main:dashboard:other", 10)
     val presentation = sidebarSessionPresentation(listOf(pinnedParent, runningChild, other), emptyList())
 
-    assertEquals(SidebarSessionActivity.Running, presentation.collapsedSectionChildActivity(presentation.pinned))
-    assertNull(presentation.collapsedSectionChildActivity(presentation.recent))
+    assertEquals(SessionSignal.Working, presentation.hiddenSectionSignal(presentation.pinned))
+    assertNull(presentation.hiddenSectionSignal(presentation.recent))
   }
 
   @Test
@@ -492,10 +383,10 @@ class SidebarShellLogicTest {
 
   @Test
   fun collapsedParentsShowHiddenWorkAndUnreadChildrenButNotFailures() {
-    fun activityFor(vararg children: ChatSessionEntry): SidebarSessionActivity? {
+    fun activityFor(vararg children: ChatSessionEntry): SessionSignal? {
       val parent = session("parent", 100)
       val rows = listOf(parent) + children.map { it.copy(parentSessionKey = parent.key) }
-      return sidebarSessionPresentation(rows, emptyList()).collapsedChildActivity(parent.key)
+      return sidebarSessionPresentation(rows, emptyList()).hiddenChildSignal(parent.key)
     }
     val idle = session("agent:main:subagent:idle", 10)
 
@@ -503,11 +394,11 @@ class SidebarShellLogicTest {
     assertNull(activityFor(idle.copy(status = "failed", lastRunError = "boom")))
     // A failed child shows its failure on its own row, so its unread flag does not fold up either.
     assertNull(activityFor(idle.copy(status = "failed", unread = true)))
-    assertEquals(SidebarSessionActivity.Unread, activityFor(idle.copy(unread = true)))
+    assertEquals(SessionSignal.Unread, activityFor(idle.copy(unread = true)))
     val queued = session("agent:main:subagent:queued", 30).copy(status = "queued", hasActiveRun = true)
-    assertEquals(SidebarSessionActivity.Queued, activityFor(idle.copy(unread = true), queued))
+    assertEquals(SessionSignal.Queued, activityFor(idle.copy(unread = true), queued))
     assertEquals(
-      SidebarSessionActivity.Running,
+      SessionSignal.Working,
       activityFor(queued, session("agent:main:subagent:busy", 20).copy(status = "running")),
     )
   }

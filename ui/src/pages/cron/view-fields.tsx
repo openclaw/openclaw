@@ -31,6 +31,7 @@ const CRON_FIELD_LABEL_KEYS: Record<CronFieldKey, string> = {
   payloadModel: "cron.form.model",
   payloadThinking: "cron.form.thinking",
   timeoutSeconds: "cron.form.timeoutSeconds",
+  tokenBudget: "cron.form.tokenBudget",
   deliveryMode: "cron.form.deliveryModeLabel",
   deliveryDirectPolicy: "cron.form.directPolicy",
   deliveryTo: "cron.form.to",

@@ -91,7 +91,7 @@ Or use one of these flags. `edit` accepts the same flags.
 | `--on-exit <shell>`       | Once, when this command exits. Option: `--on-exit-cwd <path>`.                                                                                                                                                 |
 | `--stream-command <json>` | Each time this long-running command prints output. Options: `--stream-cwd`, `--stream-mode line\|match`, `--stream-match <regex>`, `--stream-batch-ms`, `--stream-max-batch-bytes`.                            |
 
-See [Automation schedules](/automation/cron-jobs/schedules#schedule-types) for time zones and streams. To run a job only when a condition is met, add `--trigger-script <path>` (`-` reads stdin). Add `--trigger-once` to disable the job after the first successful run. `edit --clear-trigger` removes the condition.
+See [Automation schedules](/automation/cron-jobs/schedules#schedule-types) for time zones, streams, and catch-up after downtime. To run a job only when a condition is met, add `--trigger-script <path>` (`-` reads stdin). Add `--trigger-once` to disable the job after the first successful run. `edit --clear-trigger` removes the condition.
 
 ### Monitoring policies
 
@@ -114,7 +114,7 @@ The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clea
 | `main`         | The agent's main session.                                             |
 | `session:<id>` | One fixed session.                                                    |
 
-`--light-context` runs an isolated agent job without the workspace bootstrap files.
+`--light-context` runs an isolated agent job without the workspace bootstrap files. On `add` or `create`, pass a message with `--message` or as a positional argument; `--light-context` is rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
 
 ### Binding older jobs to their conversation
 
@@ -140,6 +140,8 @@ Removing a job cancels its active run. Run history is kept. If session cleanup f
 | `--delivery-target owner`        | Send to the owner's direct messages. Not with `--to`, `--thread-id`, or `--webhook`.                    |
 | `--direct-policy <allow\|block>` | Allow direct messages. Default: `allow`.                                                                |
 | `--best-effort-deliver`          | Do not fail the job when delivery fails. `--no-best-effort-deliver` turns this off.                     |
+
+A main-chat reminder (`--system-event`) can still reply to the last chat saved for that session, even with `--webhook`. To skip automatic chat replies, use `--message` with `--session isolated` and `--no-deliver`.
 
 If you do not set a destination, the result goes to the conversation that created the job. A job created in a terminal needs a chat, a webhook, or `--no-deliver`. If that conversation is deleted, delivery fails; set a destination or create the job again.
 
@@ -194,19 +196,29 @@ openclaw automations runs --all --status error --limit 20
 ```
 
 - `list` shows enabled jobs of all agents. `--all` adds disabled jobs. `--query` searches IDs, names, descriptions, and agents, but not prompts.
-- `show` accepts a job ID or exact name and prints a readable view. `get` prints the stored job as JSON.
+- `show` accepts a job ID, an exact job name, or the full display name from `list`. Name matching ignores case. IDs take precedence. If several jobs match, retry with one of the listed IDs.
+- `show` prints a readable view. `get` prints the stored job as JSON.
 - `list`, `show`, and `scratch` need `--json` for JSON. Most other commands always print JSON.
 
 ### Manual runs
 
-`run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
+`run` requests an immediate run and returns a `runId`. Running a disabled job leaves its schedule disabled. Interrupting the CLI does not stop the run.
 
-| Flag                         | Effect                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.                             |
-| `--wait-timeout <duration>`  | Default: `10m`.                                                                                      |
-| `--poll-interval <duration>` | Default: `2s`.                                                                                       |
-| `--due`                      | Run only if the job is due, and check its condition trigger. Without this, the condition is skipped. |
+Manual runs still check the job's trigger. If the condition is false, OpenClaw records the run as `skipped` without starting the job.
+
+If you used an always-false trigger only to prevent scheduled runs, disable the schedule and remove that trigger in one edit. You can then run the job on demand with the same ID.
+
+```bash
+openclaw automations edit <job-id> --disable --clear-trigger
+openclaw automations run <job-id> --wait
+```
+
+| Flag                         | Effect                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`. |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                          |
+| `--poll-interval <duration>` | Default: `2s`.                                                           |
+| `--due`                      | Run only if the job is due.                                              |
 
 ### Run history
 
@@ -239,7 +251,7 @@ If a job is skipped because it has no owner, run `openclaw doctor --fix`, set `a
 - A repeated job that fails waits longer before each new try: 30s, 1m, 5m, 15m, then 60m. After a success it returns to its schedule. Temporary provider errors are first retried after 30s, 1m, and 5m, without an alert.
 - An `--at` job is deleted after it succeeds. Use `--keep-after-run` to keep it. If the run or a required delivery fails, it stays disabled.
 - An `--on-exit` job is not retried after an error.
-- If a local model server is not reachable, the run is skipped. Start the server and run the job.
+- If a supported local provider is unreachable, [preflight](/automation/cron-jobs/payloads#local-endpoint-preflight) considers configured fallbacks before skipping the run. Start the server and run the job.
 
 Run history is kept for 7 days, up to 2,000 runs per job. Sessions of isolated runs are deleted after `cron.sessionRetention` (default `24h`; `false` keeps them).
 
@@ -277,7 +289,7 @@ The limit is 256 KiB. **Do not store secrets in it**, because it is sent to the 
 openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
 openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
 
-# Send to a webhook, or stop sending
+# Send an agent job to a webhook or turn off automatic delivery
 openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
 openclaw automations edit <job-id> --no-deliver
 

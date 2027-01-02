@@ -1,9 +1,14 @@
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import { resolveStateDir } from "../config/paths.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createQuickstartNotePrompter } from "../system-agent/setup-apply.js";
 import { t } from "../wizard/i18n/index.js";
 import { resolveGatewayStartupTiming } from "./gateway-startup-timing.js";
@@ -37,6 +42,7 @@ export async function runQuickstartForegroundGateway(params: {
       modeOverride: "local",
     });
     const authMode = config.gateway?.auth?.mode ?? (credentials.password ? "password" : "token");
+    await closeOpenClawAgentDatabasesAsync(resolveStateDir());
     const gateway = await startOnboardingGatewayProcess();
     const readiness = new AbortController();
     let failed = false;
@@ -95,7 +101,7 @@ export async function runQuickstartForegroundGateway(params: {
       runtime.log(t("wizard.guided.quickstartForeground"));
       runtime.log(
         t("wizard.guided.quickstartBackground", {
-          command: await formatUserCliCommand("gateway install"),
+          command: await formatUserRecoveryCliCommand("gateway install"),
         }),
       );
       runtime.log(

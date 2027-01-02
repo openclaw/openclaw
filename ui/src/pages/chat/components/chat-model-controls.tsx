@@ -335,6 +335,14 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const activeModelOption = modelOptions.find((option) =>
       isModelPickerOptionSelected(option, pickerValue, selectedAgentRuntime),
     );
+    if (
+      activeModelOption?.isDefault &&
+      policy?.restricted &&
+      rawCurrentOverride &&
+      !currentOverride
+    ) {
+      activeModelOption.resetsHiddenModel = true;
+    }
     const activeSessionModel = catalog.entry(sessionModelValue);
     const activeOptionModel = activeModelOption
       ? catalog.entry(activeModelOption.value)
@@ -387,6 +395,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      rowLabel,
       triggerBrandedLabel:
         brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
           ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
@@ -461,6 +470,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      rowLabel,
       triggerBrandedLabel,
     } = selection();
     const catalogState = props.modelCatalogState;
@@ -606,6 +616,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         sessionKey: props.sessionKey,
         triggerModelLabel:
           props.initialDefaultsPending &&
+          !rowLabel &&
           !currentOverride &&
           !defaultModel &&
           !props.modelSelectionLocked
@@ -664,7 +675,9 @@ export function ChatModelControls(props: ModelControlsViewProps) {
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
       data-model-pending={
-        !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
+        !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) ||
+        (props.initialDefaultsPending && controls().effort.reserved && !props.modelPickerOpen) ||
+        undefined
       }
     >
       <ChatModelPicker {...controls().model} />

@@ -100,6 +100,7 @@ export function createTranscriptActions(
       Boolean(props.onOpenSubagent),
       Boolean(props.onOpenSubagents),
       Boolean(props.onRewindMessage),
+      Boolean(props.onSteerNow),
       Boolean(props.onFocusComposer),
     ],
   };
@@ -125,6 +126,7 @@ export function createTranscriptMessageOptions(
 ): StreamGroupOptions {
   return {
     ...presentation,
+    channelAvatar: props.channelAvatar,
 
     onReply: props.onSetReply ? (target) => context.onSetReply?.(target) : undefined,
     onOpenReply: (replyToId: string) => context.onOpenReply?.(replyToId),
@@ -155,6 +157,7 @@ export function createTranscriptMessageOptions(
     canvasPluginSurfaceUrl: props.canvasPluginSurfaceUrl,
     embedSandboxMode: props.embedSandboxMode ?? "scripts",
     allowExternalEmbedUrls: props.allowExternalEmbedUrls ?? false,
+    linkFavicons: props.linkFavicons,
     fetchLinkFavicon: props.fetchLinkFavicon,
     pluginToolIcons: props.pluginToolIcons,
   };

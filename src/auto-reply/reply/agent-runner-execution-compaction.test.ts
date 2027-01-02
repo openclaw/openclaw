@@ -57,20 +57,43 @@ function expectNotices(reply: ReturnType<typeof vi.fn>, texts: string[], address
 }
 
 describe("executeAgentTurn: compaction events", () => {
-  it("warns about omitted seed history without claiming a compaction", async () => {
-    const onCompactionNoticePayload = vi.fn();
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
-      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
-      return { payloads: [{ text: "final" }], meta: {} };
-    });
-    const result = await executeTestTurn(undefined, { onCompactionNoticePayload });
-    expect(result.kind).toBe("success");
-    expect(onCompactionNoticePayload).toHaveBeenCalledOnce();
-    expectBlockReplyCall(onCompactionNoticePayload, 0, {
-      text: expect.stringContaining("Full history remains saved"),
-      isCompactionNotice: true,
-    });
-  });
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, false],
+    [undefined, true],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "sends one bounded-history notice only on opt-in (notifyUser=%s, queued=%s)",
+    async (notifyUser, queued) => {
+      const onBlockReply = vi.fn();
+      const onCompactionNoticePayload = vi.fn();
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
+        }
+        return { payloads: [{ text: "final" }], meta: {} };
+      });
+      const followupRun = createFollowupRun({
+        config:
+          notifyUser === undefined ? {} : { agents: { defaults: { compaction: { notifyUser } } } },
+      });
+      const result = await executeTestTurn(
+        { followupRun, opts: queued ? {} : { onBlockReply } },
+        { onCompactionNoticePayload },
+      );
+      expect(result.kind).toBe("success");
+      expect(onBlockReply).toHaveBeenCalledTimes(notifyUser && !queued ? 1 : 0);
+      expect(onCompactionNoticePayload).toHaveBeenCalledTimes(notifyUser && queued ? 1 : 0);
+      if (notifyUser) {
+        expectBlockReplyCall(queued ? onCompactionNoticePayload : onBlockReply, 0, {
+          text: expect.stringContaining("Full history remains saved"),
+          isCompactionNotice: true,
+        });
+      }
+    },
+  );
   it.each([
     { summaryRefused: undefined, text: "/new or a larger model" },
     { summaryRefused: true, text: "Context trimmed because the summarizer refused" },

@@ -1,14 +1,18 @@
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   replaceSessionEntry,
   loadSessionEntry,
+  readActiveTranscriptEntryAnchor,
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -108,7 +112,12 @@ it("admits session-only artifact readers with current session visibility and pre
     const granted = await request("artifacts.download", { artifactId, transport: "http" });
     expect(granted[0]).toBe(true);
     const download = granted[1] as { url: string };
-    expect(download.url).toMatch(/^\/api\/artifacts\/download\//);
+    const parsedDownloadUrl = new URL(download.url, "http://localhost");
+    expect(parsedDownloadUrl.search).toBe("");
+    expect(parsedDownloadUrl.pathname).toMatch(
+      /^\/api\/artifacts\/download\/[^/]+\/[A-Za-z0-9_-]+$/,
+    );
+    expect("hint" in download).toBe(false);
     const fetched = await fetchSessionFileDownload(client, download.url);
     expect(fetched.response.statusCode).toBe(200);
     expect(fetched.body).toEqual(new Uint8Array(Buffer.from(data, "base64")));
@@ -174,6 +183,23 @@ it("admits session-only artifact readers with current session visibility and pre
       }
     }
     expect(prepare).toHaveBeenCalledTimes(3 * rounds);
+    await appendTranscriptMessage(scope, {
+      eventId: "prompt",
+      parentId: "artifact",
+      message: { role: "user", content: "next" },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    const prompt = expectDefined(
+      readActiveTranscriptEntryAnchor({ ...scope, entryId: "prompt" }),
+      "prompt",
+    );
+    const rewritten = await rewritePreparedTranscriptMessageAtAnchor(prompt, () => ({
+      role: "user",
+      content: "rewritten",
+    }));
+    expect(rewritten?.generation).not.toBe(prompt.generation);
+    expect(rewritten).toBeTruthy();
+    expect((await request("artifacts.list"))[1]).toMatchObject({ artifacts: [{ id: artifactId }] });
     const readArtifacts = artifactReads.readSessionArtifacts;
     vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementationOnce(async (...args) => {
       const result = await readArtifacts(...args);

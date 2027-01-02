@@ -3,7 +3,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { MsgContext } from "../auto-reply/templating.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { GroupKeyResolution, SessionEntry } from "../config/sessions/types.js";
 import type { ChannelModelByChannelConfig } from "../config/types.channels.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -144,13 +144,16 @@ export function resolveSessionChannelModelOverride(params: {
   sessionEntry: SessionEntry;
   sessionKey?: string;
   ctx?: MsgContext;
+  groupResolution?: GroupKeyResolution;
   channel?: string;
 }) {
   const { cfg, ctx, sessionEntry: entry } = params;
   const route = params.sessionKey ? parseSessionDeliveryRoute(params.sessionKey) : undefined;
   const saved = sessionDeliveryChannel(entry);
   const live = params.channel ?? ctx?.OriginatingChannel ?? ctx?.Provider ?? ctx?.Surface;
-  const channel = ctx?.CommandTurn?.kind === "native" ? live : (saved ?? route?.channel ?? live);
+  const channel =
+    params.groupResolution?.channel ??
+    (ctx?.CommandTurn?.kind === "native" ? live : (saved ?? route?.channel ?? live));
   const origin =
     saved && normalizeMessageChannel(saved) === normalizeMessageChannel(channel)
       ? sessionDeliveryOrigin(entry)
@@ -158,7 +161,7 @@ export function resolveSessionChannelModelOverride(params: {
   return resolveChannelModelOverride({
     cfg,
     channel,
-    groupId: entry.groupId ?? route?.peerId,
+    groupId: params.groupResolution?.id ?? entry.groupId ?? route?.peerId,
     groupChatType: entry.chatType ?? ctx?.ChatType ?? route?.peerKind,
     groupChannel: entry.groupChannel ?? ctx?.GroupChannel,
     groupSubject: entry.subject ?? ctx?.GroupSubject,
@@ -208,6 +211,9 @@ export function resolveChannelModelOverride(
       : null;
   };
 
+  if (providerEntries["*"] && Object.keys(providerEntries).length === 1) {
+    return resolveMatch([]);
+  }
   if (normalizeChatType(params.groupChatType ?? undefined) === "direct") {
     const directKeys = buildChannelKeyCandidates(
       params.groupId,

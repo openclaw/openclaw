@@ -429,6 +429,7 @@ it.each(
         ? undefined
         : expect.objectContaining({
             winnerProvider: "claude-cli",
+            cliBackendId: "claude-cli",
             attempts: [expect.objectContaining({ provider: "claude-cli" })],
           }),
     ]);
@@ -610,7 +611,9 @@ it.each([
   { channel: "webchat", finalMedia: true, toolMedia: false },
   { channel: "webchat", finalMedia: false, toolMedia: true },
   { channel: "telegram", finalMedia: false, toolMedia: false },
-])("keeps CLI note media with its delivery owner (%j)", ({ channel, finalMedia, toolMedia }) => {
+  { channel: "telegram", finalMedia: false, toolMedia: true, finalOnly: true },
+])("keeps CLI media with its delivery owner (%j)", (scenario) => {
+  const { channel, finalMedia, toolMedia, finalOnly } = scenario;
   const image = "https://example.test/preview.png";
   const toolImage = "https://example.test/result.png";
   const note = "Checking the preview.\nMEDIA:" + image;
@@ -638,6 +641,7 @@ it.each([
   parser.finish();
   const context = replyContext();
   context.params.messageChannel = channel;
+  context.params.finalAnswerOnly = finalOnly;
   const output = parser.getOutput()!;
   const result = testRunResult({
     context,
@@ -650,16 +654,79 @@ it.each([
     (payload) => normalizeReplyPayloadDirectives({ payload, parseMode: "always" }).payload,
   );
   expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
-    ...(channel === "telegram" || finalMedia ? [image] : []),
-    ...(toolMedia ? [toolImage] : []),
+    ...((channel === "telegram" && !finalOnly) || finalMedia ? [image] : []),
+    ...(toolMedia && !finalOnly ? [toolImage] : []),
   ]);
   expect(delivered.map((payload) => payload.text).join("\n")).toContain("The preview is ready.");
-  if (channel === "telegram") {
+  if (finalOnly) {
+    expect(delivered.map((payload) => payload.text)).toEqual(["The preview is ready."]);
+  } else if (channel === "telegram") {
     expect(delivered.map((payload) => payload.text).join("\n")).toContain("Checking the preview.");
   }
 });
 
+it("drops an earlier exact silent result before a visible Claude reply on Telegram", async () => {
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      claudeMessageStart(),
+      claudeTextDelta("NO_REPLY"),
+      claudeMessageStop(),
+      { type: "result", subtype: "success", result: "NO_REPLY", openclaw_interim_result: true },
+      claudeMessageStart(),
+      claudeTextDelta("Answer."),
+      claudeMessageStop(),
+      { type: "result", subtype: "success", result: "Answer." },
+      "",
+    ),
+  );
+  parser.finish();
+  const context = replyContext();
+  context.params.messageChannel = "telegram";
+  const result = testRunResult({ context, output: parser.getOutput()! });
+  expect(result.payloads).toEqual([{ text: "Answer." }]);
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantMessageIndex).toBe(1);
+  expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: "Answer." });
+});
+
 it.each([
+  {
+    name: "a padded silent result between visible answers keeps their indexes",
+    output: {
+      text: "First.\n no_reply \nLast.",
+      textParts: ["First.", " no_reply ", "Last."],
+      answerTextParts: [0],
+      rawFinalText: "Last.",
+    },
+    delivered: [
+      ["First.", 0],
+      ["Last.", 2],
+    ],
+  },
+  {
+    name: "literal mentions and near matches remain visible across empty parts",
+    output: {
+      text: "Use NO_REPLY here.\n\nNO_REPLY_2\nLast.",
+      textParts: ["Use NO_REPLY here.", "", "NO_REPLY_2", "Last."],
+      rawFinalText: "Last.",
+    },
+    delivered: [
+      ["Use NO_REPLY here.", 0],
+      ["NO_REPLY_2", 2],
+      ["Last.", 3],
+    ],
+  },
+  {
+    name: "a final-only visible reply keeps its original index",
+    finalOnly: true,
+    output: {
+      text: "First.\nNO_REPLY\nLast.",
+      textParts: ["First.", "NO_REPLY", "Last."],
+      rawFinalText: "Last.",
+    },
+    delivered: [["Last.", 2]],
+  },
   {
     name: "a later NO_REPLY result keeps the completed answers",
     output: {
@@ -701,13 +768,26 @@ it.each([
     delivered: [["Build green.", 0]],
   },
   {
+    name: "a final-only turn keeps earlier answers internal after NO_REPLY",
+    expectation: "result-required" as const,
+    finalOnly: true,
+    output: {
+      text: "Internal check.\nMEDIA:https://example.test/private.png\nNO_REPLY",
+      textParts: ["Internal check.\nMEDIA:https://example.test/private.png", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [],
+  },
+  {
     name: "narration in the NO_REPLY result stays silent",
     expectation: "optional" as const,
     output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
     delivered: [],
   },
-])("$name", async ({ expectation, output, delivered }) => {
+])("$name", async ({ expectation, finalOnly, output, delivered }) => {
   const context = replyContext(expectation);
+  context.params.finalAnswerOnly = finalOnly;
   context.params.messageChannel = "webchat";
   const result = testRunResult({
     context,
@@ -723,7 +803,9 @@ it.each([
       getReplyPayloadMetadata(payload)?.assistantMessageIndex,
     ]),
   ).toEqual(delivered);
-  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+  expect(result.meta.terminalReply?.disposition).toBe(
+    delivered.length ? "visible" : finalOnly ? "empty" : "silent",
+  );
 });
 
 it.each([
