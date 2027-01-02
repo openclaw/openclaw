@@ -50,7 +50,7 @@ import {
   type PreparedAgentCommandRuntimeContext,
 } from "./command/prepare.js";
 import { runEmbeddedAgentAttempt } from "./command/run-embedded-attempt.js";
-import { resolveAgentCommandDeps } from "./command/runtime-loaders.js";
+import { loadDeliveryRuntime, resolveAgentCommandDeps } from "./command/runtime-loaders.js";
 import { prepareCurrentRunDelivery } from "./command/session-helpers.js";
 import {
   prepareCommandSessionDiffBaseline,
@@ -65,6 +65,7 @@ import {
   hasRunEntryGoalUsage,
   type RunEntryGoalUsage,
 } from "./embedded-agent-runner/run-entry-goal-usage.js";
+import { SILENT_MODEL_WAIT_TEXT } from "./embedded-agent-runner/run/retry-limit.js";
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
 import {
   isAgentRunDirectAbortReason,
@@ -545,6 +546,35 @@ async function agentCommandInternalOwned(
             }
           }
         },
+        ...(opts.deliver === true
+          ? {
+              onTellPersonWaiting: async () => {
+                try {
+                  const { deliverAgentCommandResult } = await loadDeliveryRuntime();
+                  await deliverAgentCommandResult({
+                    cfg,
+                    deps: resolvedDeps,
+                    runtime,
+                    opts: { ...opts, bestEffortDeliver: true },
+                    outboundSession: attemptPrepared.outboundSession,
+                    sessionEntry,
+                    result: { meta: { durationMs: 0 } },
+                    payloads: [{ text: SILENT_MODEL_WAIT_TEXT, isStatusNotice: true }],
+                    assertDeliveryCurrent: composeSessionSourceAssertion(
+                      [admission.assertSourceCurrent],
+                      (assertSources) => {
+                        opts.abortSignal?.throwIfAborted();
+                        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                        assertSources();
+                      },
+                    ),
+                  });
+                } catch (error) {
+                  log.warn(`Could not send the silent model notice: ${formatErrorMessage(error)}`);
+                }
+              },
+            }
+          : {}),
         suppressVisibleSessionEffects,
         preserveUserFacingSessionModelState,
         modelSelection,
