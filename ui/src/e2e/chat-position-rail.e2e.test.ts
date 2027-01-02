@@ -617,8 +617,13 @@ suite.define(() => {
         const start = thread.getByRole("button", { name: "Jump to start of conversation" });
         await browserExpect(thread.getByText("Checkpoint 89", { exact: true })).toBeInViewport();
         if (input === "keyboard") {
+          await gateway.deferNext("chat.history");
           await thread.focus();
           await press(page.keyboard, "Tab", "Home", "Enter");
+          await gateway.waitForRequest("chat.history");
+          await page.keyboard.press("Tab");
+          expect(await thread.locator(".chat-position-rail:focus-within").count()).toBe(0);
+          await gateway.resolveDeferred("chat.history");
         } else {
           await start.click();
         }
@@ -628,12 +633,11 @@ suite.define(() => {
           { params: { cursor: "before-5" } },
         ]);
         if (input === "keyboard") {
-          await page.keyboard.press("ArrowDown");
+          await thread.focus();
+          await press(page.keyboard, "Tab", "Home");
           await browserExpect(thread.locator('[data-position-marker-id="entry-0"]')).toBeFocused();
           await page.keyboard.press("ArrowUp");
           await browserExpect(start).toBeFocused();
-          await page.keyboard.press("Tab");
-          expect(await thread.locator(".chat-position-rail:focus-within").count()).toBe(0);
         }
       });
     },

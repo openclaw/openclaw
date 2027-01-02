@@ -552,7 +552,7 @@ export function createPositionRail(props: PositionRailParams) {
 
   function readView(params: PositionRailParams): PositionRailViewParams | undefined {
     const { positions, transcript, assistant, onJumpToStart } = params;
-    if (!onJumpToStart && focusedStart) {
+    if (!onJumpToStart) {
       startJump?.abort();
       focusedStart = undefined;
     }
@@ -654,9 +654,6 @@ export function createPositionRail(props: PositionRailParams) {
         : undefined,
       onStartFocus: (button) => {
         focusedStart = button;
-        if (!button) {
-          startJump?.abort();
-        }
         refreshWindow();
         syncTabStop();
       },
@@ -708,7 +705,10 @@ export function createPositionRail(props: PositionRailParams) {
           event.stopPropagation();
         }
       },
-      onMarkerSelect: (anchorId) => transcript.revealMessage(anchorId),
+      onMarkerSelect: (anchorId) => {
+        startJump?.abort();
+        transcript.revealMessage(anchorId);
+      },
     };
   }
 

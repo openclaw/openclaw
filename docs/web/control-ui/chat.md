@@ -194,7 +194,7 @@ GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser n
 ### History and loading
 
 Scroll up or select **Show earlier**. For the first message, click the arrow above the
-left rail or press **Home**, then **Enter** on a marker. While history loads, you can
+left rail or focus a marker and press **Home**, then **Enter**. While history loads, you can
 send messages, `/stop`, and `/approve`. Most other commands wait.
 
 Large messages may show `[chat.history omitted: message too large]`. Choose **Show full output**
