@@ -81,13 +81,13 @@ function findEnvironmentFile(
 }
 
 export function mayLoadGeminiCliSandboxEnv(
-  cwd: string,
+  workspace: string,
   env: Environment = (name) => process.env[name],
 ): boolean {
   if (env("GEMINI_SANDBOX") !== undefined || env("SANDBOX")) {
     return false;
   }
-  cwd = canonicalPath(cwd, cwd);
+  const cwd = canonicalPath(workspace, workspace);
   const home = path.resolve(cwd, env("GEMINI_CLI_HOME") || os.homedir());
   if (!mayTrustSingleUseWorkspace(cwd, home, env)) {
     return false;
