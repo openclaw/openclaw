@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
@@ -167,10 +168,12 @@ export async function prepareModelsListResult({
     await params.yieldToPendingRequests?.();
     await withCurrentReadAuthority(authority, () => {});
   }
-  const ownerSnapshot =
+  const readPublished = () =>
     source.kind === "gateway" && !usedPreloadedCatalog
-      ? await readModelsListCatalog(source.context, initialAgentId, authority)
+      ? readModelsListCatalog(source.context, initialAgentId, authority)
       : undefined;
+  const reading = readPublished();
+  const ownerSnapshot = reading && (await reading);
   await withCurrentReadAuthority(authority, () => {});
   if (!publishedOwner && !usedPreloadedCatalog && !ownerSnapshot) {
     throw new PreparedModelRuntimeOwnerNotPublishedError(
@@ -190,10 +193,8 @@ export async function prepareModelsListResult({
   if (!snapshot) {
     throw new Error("Model catalog omitted its published snapshot");
   }
-  const isPublished = async () =>
-    source.kind === "gateway" &&
-    (await readModelsListCatalog(source.context, initialAgentId, authority))?.entries ===
-      snapshot.entries;
+  const facts = (c?: typeof snapshot) => [c?.entries, c?.pendingProviders, c?.refreshFailures];
+  const isPublished = async () => isDeepStrictEqual(facts(await readPublished()), facts(snapshot));
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;

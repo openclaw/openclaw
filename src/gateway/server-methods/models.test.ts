@@ -656,18 +656,22 @@ describe("models.list", () => {
     expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
   });
 
+  const entries = [{ ...EXPECTED_DEMO_IDENTITY, id: "new" }];
+  const status = { pendingProviders: ["demo-provider"] };
+  const listed = { models: [{ id: "new" }] };
   it.each([
-    { stop: "first", change: "owner" },
-    { stop: "second", change: "owner" },
-    { stop: "second", change: "rows" },
+    { stop: "first", change: "owner", published: {}, reply: listed },
+    { stop: "second", change: "owner", published: {}, reply: listed },
+    { stop: "second", change: "rows", published: { entries }, reply: listed },
+    { stop: "second", change: "status", published: status, reply: status },
   ])("lists the $change published at the $stop stop and discovers once", async (testCase) => {
     let config: OpenClawConfig = {};
-    let publishedRows: (typeof EXPECTED_DEMO_IDENTITY)[] | undefined;
+    let published: typeof testCase.published | undefined;
     const publishAt = (stop: string) =>
       setImmediate(() => {
         if (stop === testCase.stop) {
           config = testCase.change === "owner" ? {} : config;
-          publishedRows = [{ ...EXPECTED_DEMO_IDENTITY, id: "new" }];
+          published = testCase.published;
         }
       });
     const { createModelVisibilityPolicy } = visibilityPolicy;
@@ -681,7 +685,7 @@ describe("models.list", () => {
       view: "all",
       refresh: true,
       getRuntimeConfig: () => config,
-      readPublishedRows: () => publishedRows,
+      readPublished: () => published,
       loadGatewayModelCatalog: async (params) => {
         if (params?.readOnly === false) {
           discover();
@@ -689,7 +693,7 @@ describe("models.list", () => {
         return [{ ...EXPECTED_DEMO_IDENTITY, id: params?.readOnly ? "new" : "old" }];
       },
     });
-    expect(respond.mock.calls[0]).toMatchObject([true, { models: [{ id: "new" }] }, undefined]);
+    expect(respond.mock.calls[0]).toMatchObject([true, testCase.reply, undefined]);
     expect(discover).toHaveBeenCalledOnce();
   });
 

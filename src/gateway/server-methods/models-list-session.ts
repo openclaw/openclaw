@@ -16,11 +16,10 @@ import { buildModelsListResult } from "./models-list-result.js";
 import { recordingDecision } from "./recording-decision.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-async function yieldToPendingRequests() {
-  await nextTurn();
-  await nextTurn();
-  await nextTurn();
-}
+const yieldToPendingRequests = () =>
+  nextTurn()
+    .then(() => nextTurn())
+    .then(() => nextTurn());
 
 export async function prepareSessionModelsList({
   context,
