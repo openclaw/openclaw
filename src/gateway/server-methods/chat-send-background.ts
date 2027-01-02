@@ -7,6 +7,7 @@ import {
   stripReplyMediaFailureFallback,
   stripReplyPayloadResponsePrefix,
 } from "../../auto-reply/reply-payload.js";
+import { getStandaloneSlashCommandName } from "../../auto-reply/reply/reply-inline.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
@@ -165,7 +166,7 @@ export function scheduleChatDashboardSessionTitle(
   const followUp =
     params.cfg.session?.refineTitles === true &&
     Boolean(inputAnchor?.activeMessagePosition) &&
-    !params.request.rawMessage.trim().startsWith("/");
+    !getStandaloneSlashCommandName(params.request.rawMessage);
   if (!needsTitle && !followUp) {
     return;
   }

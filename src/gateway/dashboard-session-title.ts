@@ -12,6 +12,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { getStandaloneSlashCommandName } from "../auto-reply/reply/reply-inline.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
@@ -35,6 +36,7 @@ import {
   SESSION_TITLE_OPENING_MAX_CHARS,
   SESSION_TITLE_SOURCE_MAX_CHARS,
   resolveSessionTitleSource,
+  resolveTaskTitleSource,
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -633,16 +635,22 @@ export async function maybeRefineSessionTitle(
   if (!admitted) {
     return false;
   }
+  const recent = await readRecentSessionConversationTextAsync(
+    { ...scope, sessionId },
+    { role: "user", limit: 20 },
+  );
+  const messages = recent.flatMap(({ text }) =>
+    getStandaloneSlashCommandName(stripInboundMetadata(text))
+      ? []
+      : (resolveTaskTitleSource(text) ?? []),
+  );
+  if (messages.length < SESSION_TITLE_REVIEW_AT_MESSAGE) {
+    return false;
+  }
   return await sessionTitleRequests.run(
     { ...scope, sessionId },
     async () => {
-      const recent = await readRecentSessionConversationTextAsync(
-        { ...scope, sessionId },
-        { role: "user", limit: 20 },
-      );
-      const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
-      const entry =
-        messages.length < SESSION_TITLE_REVIEW_AT_MESSAGE ? undefined : await readPending(admitted);
+      const entry = await readPending(admitted);
       if (!entry) {
         return false;
       }
@@ -655,6 +663,7 @@ export async function maybeRefineSessionTitle(
               agentId: params.agentId,
               entry,
               prompt: SESSION_TITLE_REFINE_PROMPT,
+              utilityOnly: true,
               operatorAuthority,
               abortSignal: signal,
               sourceText: [

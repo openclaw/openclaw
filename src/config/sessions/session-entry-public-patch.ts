@@ -122,6 +122,10 @@ export function preserveGenerationPrivateFields(
           ? { lifecycleRevision: persistedEntry.lifecycleRevision }
           : {}),
         ...privateFields,
+        ...(Object.hasOwn(publicPatch, "displayName") &&
+        publicPatch.displayName !== persistedEntry.displayName
+          ? { $titleReviewPending: undefined }
+          : {}),
       }
     : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
 }

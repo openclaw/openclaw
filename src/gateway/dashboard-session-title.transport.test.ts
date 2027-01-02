@@ -675,7 +675,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", 2],
     ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", 2],
     ["the user renamed the chat", "Plan an offsite", true, "My chat", "Invoice follow-up", 1],
-    ["both title models return nothing", "", true, undefined, "Invoice follow-up", 3],
+    ["the title model returns nothing", "", true, undefined, "Invoice follow-up", 2],
     ["the setting is off", "Plan an offsite", false, undefined, "Invoice follow-up", 1],
   ] as const)(
     "reviews an automatic title once after six follow-ups: %s",
@@ -693,9 +693,10 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               { ...scope, sessionId },
               { role: "user", content, timestamp: 1 },
             );
+          const review = () => maybeRefineSessionTitle({ ...scope, cfg, sessionId });
           const followUp = async (content: string) => {
             await say(content);
-            return await maybeRefineSessionTitle({ ...scope, cfg, sessionId });
+            return await review();
           };
           await say("Fix invoice");
           await maybeGenerateDashboardSessionTitle({
@@ -708,7 +709,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           if (label) {
             await replaceSessionEntry(scope, { ...loadSessionEntry(scope)!, label });
           }
-          for (const text of ["Offsite 1", "hi", "Offsite 3"]) {
+          for (const text of ["Offsite 1", "hi", "/srv/offsite/plan.md needs a date"]) {
             await expect(followUp(text)).resolves.toBe(false);
           }
           await say("Steered 4");
@@ -716,7 +717,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           await expect(followUp("Offsite 5")).resolves.toBe(false);
           expect(requests).toHaveLength(1);
 
-          await expect(followUp("Offsite 6")).resolves.toBe(expected !== "Invoice follow-up");
+          const overlapping = review();
+          const reviewed = await Promise.all([followUp("Offsite 6"), overlapping]);
+          expect(reviewed.includes(true)).toBe(expected !== "Invoice follow-up");
           expect(requests).toHaveLength(requestCount);
           await expect(followUp("Offsite 7")).resolves.toBe(false);
           expect(requests).toHaveLength(requestCount);

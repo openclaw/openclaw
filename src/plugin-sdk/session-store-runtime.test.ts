@@ -259,6 +259,27 @@ describe("session-store-runtime", () => {
     expect(loadInternalSessionEntry({ sessionKey, storePath })?.model).toBeUndefined();
   });
 
+  it("ends the automatic title review when a public mutation saves another name", async () => {
+    const sessionKey = "agent:main:dashboard:named-by-plugin";
+    const scope = { sessionKey, storePath };
+    const automatic = { sessionId: "named", updatedAt: 10, displayName: "Invoice follow-up" };
+    const reviewPending = () => loadInternalSessionEntry(scope)?.$titleReviewPending;
+    const mutations = [
+      (patch: Partial<SessionEntry>) => patchSessionEntry({ ...scope, update: () => patch }),
+      (patch: Partial<SessionEntry>) => updateSessionStoreEntry({ ...scope, update: () => patch }),
+      (patch: Partial<SessionEntry>) =>
+        upsertSessionEntry({ ...scope, entry: { ...automatic, ...patch } }),
+    ];
+    for (const mutate of mutations) {
+      await upsertSessionEntry({ ...scope, entry: automatic });
+      await patchInternalSessionEntry(scope, () => ({ $titleReviewPending: true }));
+      await mutate({ model: "gpt-5.6", displayName: automatic.displayName });
+      expect(reviewPending()).toBe(true);
+      await mutate({ displayName: "My invoice notes" });
+      expect(reviewPending()).toBeUndefined();
+    }
+  });
+
   it("clears the shutdown resume marker when public replacements change session identity", async () => {
     const patchKey = "agent:main:telegram:direct:patch-rotation";
     const upsertKey = "agent:main:telegram:direct:upsert-rotation";
