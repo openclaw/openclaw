@@ -138,54 +138,69 @@ it.each(["forward", "cycle", "side"] as const)(
     }),
 );
 
-it.each(["missing", "untyped"] as const)(
-  "keeps an interior reset with a %s identity on a reselected sibling",
-  (mode) =>
-    withSessionState(`rewrite-reset-${mode}`, async ({ scope }) => {
-      const message = (id: string, parent: string | null) =>
-        messageEvent(id, parent, makeUserMessage(id, 1));
-      await replaceTranscriptEvents(scope, [
-        { type: "session", id: scope.sessionId, version: 3 },
-        message("root", null),
-        { type: "reset", id: "reset", parentId: "root", reason: "new" },
-        message("chosen", "root"),
-        message("alternative", "reset"),
-      ]);
-      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
-      const db = getSessionKysely(database.db);
-      const changed =
-        mode === "missing"
-          ? executeSqliteQuerySync(
-              database.db,
-              db
-                .deleteFrom("transcript_event_identities")
-                .where("session_id", "=", scope.sessionId)
-                .where("event_id", "=", "reset")
-                .returning("seq"),
-            )
-          : executeSqliteQuerySync(
-              database.db,
-              db
-                .updateTable("transcript_event_identities")
-                .set({ event_type: null })
-                .where("session_id", "=", scope.sessionId)
-                .where("event_id", "=", "reset")
-                .returning("seq"),
-            );
-      expect(changed.rows).toEqual([{ seq: 2 }]);
-      const { version } = readSessionTranscriptMaintenance(database, scope, {
-        operation: "version",
-      });
-      assert(version);
-      const page = readSessionTranscriptMaintenance(database, scope, {
-        operation: "rewrite",
-        version,
-        entryId: "chosen",
-        pendingLeafId: "chosen",
-        retainedIds: ["chosen"],
-      });
-      expect(page.rewrite).toEqual({ parentId: "reset", order: ["chosen"], keptTargets: [] });
-    }),
+it.each([
+  ["missing", "reset", 2],
+  ["untyped", "reset", 2],
+  ["blank", "reset", 2],
+  ["missing", "alternative", 4],
+  ["missing", "kept", 5],
+  ["untyped", "kept", 5],
+  ["blank", "kept", 5],
+] as const)("preserves the selected branch with a %s identity for %s", (mode, damagedId, seq) =>
+  withSessionState(`rewrite-reset-${mode}-${damagedId}`, async ({ scope }) => {
+    const message = (id: string, parent: string | null) =>
+      messageEvent(id, parent, makeUserMessage(id, 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      message("root", null),
+      { type: "reset", id: "reset", parentId: "root", reason: "new" },
+      message("chosen", "root"),
+      message("alternative", "reset"),
+      { type: "leaf", id: "kept", parentId: "alternative", targetId: "root" },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = getSessionKysely(database.db);
+    const changed =
+      mode === "missing"
+        ? executeSqliteQuerySync(
+            database.db,
+            db
+              .deleteFrom("transcript_event_identities")
+              .where("session_id", "=", scope.sessionId)
+              .where("event_id", "=", damagedId)
+              .returning("seq"),
+          )
+        : executeSqliteQuerySync(
+            database.db,
+            db
+              .updateTable("transcript_event_identities")
+              .set({ event_type: mode === "blank" ? "" : null })
+              .where("session_id", "=", scope.sessionId)
+              .where("event_id", "=", damagedId)
+              .returning("seq"),
+          );
+    expect(changed.rows).toEqual([{ seq }]);
+    const { version } = readSessionTranscriptMaintenance(database, scope, {
+      operation: "version",
+    });
+    assert(version);
+    const page = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      version,
+      entryId: "chosen",
+      pendingLeafId: "chosen",
+      retainedIds: ["chosen"],
+    });
+    expect(page.rewrite).toEqual({ parentId: "reset", order: ["chosen"], keptTargets: [] });
+    const active = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      version,
+      entryId: "alternative",
+      retainedIds: ["alternative"],
+      firstKeptIds: ["kept"],
+    });
+    expect(active.rewrite?.keptTargets).toEqual([["kept", "alternative"]]);
+  }),
 );
 
 it("pages selected rewrite gaps without loading retained bodies or abandoned branches", () =>

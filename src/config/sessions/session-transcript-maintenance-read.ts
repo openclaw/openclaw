@@ -44,6 +44,7 @@ import {
   resolveTranscriptMessageAppendParent,
   createKeptControlReader,
   findUnindexedNavigationEntry,
+  hasTypedNavigationRange,
   selectTranscriptNavigationRows,
 } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
@@ -138,30 +139,10 @@ function readLocalBranchPage(
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
   const readIndexedAncestry = () => {
-    if (projection.hasUnindexedPrefix) {
+    if (!hasTypedNavigationRange(projection, throughSeq, ["leaf", "reset"])) {
       return;
     }
     const db = getSessionKysely(database.db);
-    const identities = db
-      .selectFrom("transcript_event_identities")
-      .where("session_id", "=", sessionId)
-      .where("seq", ">=", 0)
-      .where("seq", "<=", throughSeq);
-    const byType = identities.select("seq");
-    const controls = byType
-      .where("event_type", "is", null)
-      .unionAll(byType.where("event_type", "in", ["leaf", "reset"]))
-      .limit(1);
-    if (executeSqliteQueryTakeFirstSync(database.db, controls)) {
-      return;
-    }
-    const coverage = executeSqliteQueryTakeFirstSync(
-      database.db,
-      identities.select((eb) => eb.fn.count("seq").distinct().as("known")),
-    );
-    if (Number(coverage?.known) !== throughSeq + 1) {
-      return;
-    }
     const ancestors = db
       .withRecursive("rewrite_path", (query) =>
         query
@@ -245,7 +226,11 @@ function readRewritePage(projection: CurrentTranscriptProjection, request: Rewri
         .select("active.active_position")
         .where("identity.session_id", "=", resolved.sessionId)
         .where("identity.event_id", "=", id),
-    ) ?? findUnindexedActiveTranscriptEntry(projection, id);
+    ) ??
+    (!projection.hasUnindexedPrefix &&
+    readTranscriptIdentityByEventId(database, resolved.sessionId, id)
+      ? undefined
+      : findUnindexedActiveTranscriptEntry(projection, id));
   const leaf = request.pendingLeafId;
   const tip = leaf && !request.branchWindow ? lookup(leaf) : undefined;
   if (leaf && !tip) {
@@ -273,13 +258,11 @@ function readRewritePage(projection: CurrentTranscriptProjection, request: Rewri
       .orderBy("active.active_position", "asc")
       .limit(limit),
   ).rows;
-  if (projection.hasUnindexedPrefix && rows.some((row) => row.id === null)) {
+  if (rows.some((row) => row.id === null)) {
     for (const prior of iterateUnindexedActiveTranscriptNavigation(projection, {
+      fromActivePosition: offset,
       beforeActivePosition: offset + limit,
     })) {
-      if (prior.active_position < offset) {
-        break;
-      }
       const row = rows[prior.active_position - offset];
       if (row?.event_seq === prior.event_seq && typeof prior.event.id === "string") {
         row.id ??= prior.event.id;

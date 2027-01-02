@@ -537,6 +537,39 @@ export function resolveSqliteKeptId(
   return resolveCanonicalParentId(id, createKeptControlReader(projection, beforeSeq));
 }
 
+export function hasTypedNavigationRange(
+  projection: CurrentTranscriptProjection,
+  throughSeq: number,
+  excludedTypes: readonly string[] = [],
+) {
+  if (projection.hasUnindexedPrefix) {
+    return false;
+  }
+  const {
+    database,
+    resolved: { sessionId },
+  } = projection;
+  const db = getSessionKysely(database.db);
+  const identities = db
+    .selectFrom("transcript_event_identities")
+    .where("session_id", "=", sessionId)
+    .where("seq", ">=", 0)
+    .where("seq", "<=", throughSeq);
+  const byType = identities.select("seq");
+  const unusable = byType
+    .where("event_type", "is", null)
+    .unionAll(byType.where("event_type", "in", ["", ...excludedTypes]))
+    .limit(1);
+  if (executeSqliteQueryTakeFirstSync(database.db, unusable)) {
+    return false;
+  }
+  const coverage = executeSqliteQueryTakeFirstSync(
+    database.db,
+    identities.select((eb) => eb.fn.count("seq").distinct().as("known")),
+  );
+  return Number(coverage?.known) === throughSeq + 1;
+}
+
 export function createKeptControlReader(
   projection: CurrentTranscriptProjection,
   beforeSeq?: number,
@@ -564,11 +597,12 @@ export function createKeptControlReader(
     const leaf = read(
       navigation
         .where("ti.event_id", "=", id)
-        .$if(!projection.hasUnindexedPrefix, (q) => q.where("ti.event_type", "=", "leaf"))
         .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
     );
     if (leaf && leaf.event_type !== "leaf") {
-      return undefined;
+      return !leaf.event_type && isSessionTranscriptLeafControl(JSON.parse(leaf.event_json))
+        ? fromNavigation(id, leaf.seq)
+        : undefined;
     }
     if (!leaf) {
       const row = findUnindexedNavigationEntry(projection, id, beforeSeq);
@@ -580,7 +614,7 @@ export function createKeptControlReader(
     if (control?.id !== id || control.leafId === undefined) {
       throw new Error("Invalid transcript retention selection");
     }
-    if (projection.hasUnindexedPrefix) {
+    if (!hasTypedNavigationRange(projection, leaf.seq)) {
       return fromNavigation(id, leaf.seq);
     }
     const prior = navigation.where("ti.seq", "<", leaf.seq);

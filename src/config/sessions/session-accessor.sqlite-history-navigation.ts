@@ -126,7 +126,7 @@ export function* iterateUnindexedTranscriptNavigation(
     controlsOnly?: boolean;
   } = {},
 ): IterableIterator<UnindexedTranscriptNavigation> {
-  if (!projection.hasUnindexedPrefix || options.eventIds?.length === 0) {
+  if ((!projection.hasUnindexedPrefix && !options.eventIds) || options.eventIds?.length === 0) {
     return;
   }
   const query = unindexedNavigationQuery(projection, options.eventIds)
@@ -173,13 +173,17 @@ export function* iterateUnindexedTranscriptNavigation(
 export function* iterateUnindexedActiveTranscriptNavigation(
   projection: CurrentTranscriptProjection,
   options: {
+    fromActivePosition?: number;
     beforeActivePosition?: number;
     maxRawSeq?: number;
     first?: boolean;
     eventIds?: readonly string[];
   } = {},
 ): IterableIterator<UnindexedActiveTranscriptNavigation> {
-  if (!projection.hasUnindexedPrefix || options.eventIds?.length === 0) {
+  if (
+    (!projection.hasUnindexedPrefix && options.fromActivePosition === undefined) ||
+    options.eventIds?.length === 0
+  ) {
     return;
   }
   const query = unindexedNavigationQuery(projection, options.eventIds)
@@ -190,6 +194,9 @@ export function* iterateUnindexedActiveTranscriptNavigation(
     )
     .select(["active.active_position", "active.message_position"])
     .where("active.event_seq", "<=", options.maxRawSeq ?? projection.state.indexedSeq)
+    .$if(options.fromActivePosition !== undefined, (filtered) =>
+      filtered.where("active.active_position", ">=", options.fromActivePosition!),
+    )
     .$if(options.beforeActivePosition !== undefined, (filtered) =>
       filtered.where("active.active_position", "<", options.beforeActivePosition!),
     )
@@ -213,6 +220,7 @@ export function findUnindexedActiveTranscriptEntry(
   eventId: string,
 ): UnindexedActiveTranscriptNavigation | undefined {
   for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
+    fromActivePosition: 0,
     eventIds: [eventId],
   })) {
     if (typeof row.event.id === "string" && row.event.id.trim() === eventId) {
