@@ -676,6 +676,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     registerTurnInterrupt(this: void, interrupt: CliBackendTurnInterrupt | undefined) {
       turnInterrupt.register(interrupt);
     },
+    completeYieldTurn: yieldTurnEnd.completeNatively,
+    isNativeSourceReply: yieldTurnEnd.isNativeSourceReply,
     async waitForTurnInterrupt(this: void) {
       await turnInterrupt.wait();
     },

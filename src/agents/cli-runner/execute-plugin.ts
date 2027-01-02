@@ -326,6 +326,8 @@ export async function executePluginOwnedProcess(params: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
+    completeYieldTurn?: () => boolean;
+    isNativeSourceReply?: () => boolean;
     waitForTurnInterrupt?: () => Promise<void>;
     onInputSubmitted?: (
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
@@ -613,6 +615,11 @@ export async function executePluginOwnedProcess(params: {
           },
         });
       }),
+      completeYieldTurn: params.mcpCapture?.completeYieldTurn
+        ? AsyncLocalStorage.bind(
+            () => !signal.aborted && params.mcpCapture?.completeYieldTurn?.() === true,
+          )
+        : undefined,
       ...(detachReplyBackend
         ? {
             registerMessageInjection: AsyncLocalStorage.bind(
@@ -653,7 +660,13 @@ export async function executePluginOwnedProcess(params: {
         reportOutstandingWork();
       }
       const before = params.parsedTerminalCount?.();
-      params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const record =
+        next.value.type === "result" &&
+        next.value.openclaw_interim_result !== true &&
+        params.mcpCapture?.isNativeSourceReply?.()
+          ? { ...next.value, openclaw_source_reply: true }
+          : next.value;
+      params.consumeStdout(`${JSON.stringify(record)}\n`);
       const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
       if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
         terminalResult =

@@ -47,6 +47,7 @@ type ClaudeCliTurn = {
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  yieldStopped: boolean;
   promptIds: Set<string>;
   childLaunches: Map<string, string>;
   childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
@@ -162,7 +163,7 @@ async function handleRequest(
   session: ClaudeCliSession,
   request: Record<string, unknown>,
   signal: AbortSignal,
-): Promise<unknown> {
+): Promise<Record<string, unknown> | (() => Record<string, unknown>)> {
   if (request.subtype === "can_use_tool") {
     return { ...(await authorizeTool(session, request, signal)), toolUseID: request.tool_use_id };
   }
@@ -171,6 +172,19 @@ async function handleRequest(
   }
   const input = request.input;
   const turn = activeTurn(session);
+  if (request.callback_id === "PostToolUse" && input.hook_event_name === "PostToolUse") {
+    return () => {
+      if (
+        turn &&
+        input.tool_name === "mcp__openclaw__sessions_yield" &&
+        turn.context.completeYieldTurn?.()
+      ) {
+        turn.yieldStopped = true;
+        return { continue: false, suppressOutput: true };
+      }
+      return {};
+    };
+  }
   if (request.callback_id === "WorktreeCreate" && input.hook_event_name === "WorktreeCreate") {
     if (
       !turn ||
@@ -298,7 +312,12 @@ function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
 }
 
 function canInjectInput(session: ClaudeCliSession, turn: ClaudeCliTurn): boolean {
-  return session.hasInputLifecycle && turn.promptSubmitted && activeTurn(session) === turn;
+  return (
+    !turn.yieldStopped &&
+    session.hasInputLifecycle &&
+    turn.promptSubmitted &&
+    activeTurn(session) === turn
+  );
 }
 
 async function injectInput(
@@ -627,6 +646,10 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
+    const stoppedYield = turn.yieldStopped && message.terminal_reason === "hook_stopped" && !failed;
+    if (stoppedYield) {
+      projectedMessage = { ...projectedMessage, terminal_reason: undefined };
+    }
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification";
     const answersSubmittedInput = [
@@ -646,7 +669,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       answersSubmittedInput ||
       (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
     if (taskNotification) {
-      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+      projectedMessage = { ...projectedMessage, openclaw_current_input_task: currentInputTask };
     }
     priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
@@ -669,8 +692,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
         }
       }
       turn.sawTerminalResult = true;
-      completesTurn = (turn.pendingBackgroundTaskIds.size === 0 && !queuedContinuation) || failed;
-      holdsForInput = completesTurn && !failed && turn.injectedInputs.size > 0;
+      completesTurn =
+        stoppedYield || (turn.pendingBackgroundTaskIds.size === 0 && !queuedContinuation) || failed;
+      holdsForInput = completesTurn && !stoppedYield && !failed && turn.injectedInputs.size > 0;
     }
   }
   if (holdsForInput) {
@@ -741,7 +765,7 @@ function sessionTransportHandlers(
       const response = await handleRequest(session, request, signal);
       return () => {
         if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-          return response;
+          return typeof response === "function" ? response() : response;
         }
         const message = "The OpenClaw run is no longer active.";
         if (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove") {
@@ -785,6 +809,9 @@ function startSessionTransport(
         hooks: {
           UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
           PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+          PostToolUse: [
+            { matcher: "^mcp__openclaw__sessions_yield$", hookCallbackIds: ["PostToolUse"] },
+          ],
           WorktreeCreate: [{ hookCallbackIds: ["WorktreeCreate"] }],
           WorktreeRemove: [{ hookCallbackIds: ["WorktreeRemove"] }],
         },
@@ -868,6 +895,7 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    yieldStopped: false,
     promptIds: new Set(),
     childLaunches: new Map(),
     childRuns: new Map(),

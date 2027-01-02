@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import { visitClaudeCliSessionMessages } from "../../gateway/cli-session-history.claude-snapshot.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
@@ -19,15 +20,21 @@ import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 afterEach(closePluginTestAdmissions);
 
-function message(role: "assistant" | "user", content: Record<string, unknown>[]) {
-  return { type: role, message: { role, content } };
+function message(
+  role: "assistant" | "user",
+  content: Record<string, unknown>[],
+  fields: Record<string, unknown> = {},
+) {
+  return { type: role, message: { role, content, ...fields } };
 }
 
 it.each([
-  [true, "Late duplicate reply"],
-  [false, "Late duplicate reply"],
-  [false, "HEARTBEAT_OK"],
-] as const)("settles yield after receipt (%s, %s)", async (interruptible, lateReply) => {
+  [true, "Late duplicate reply", false],
+  [true, "Late duplicate reply", true],
+  [true, "Late duplicate reply", "receipt-first"],
+  [false, "Late duplicate reply", false],
+  [false, "HEARTBEAT_OK", false],
+] as const)("settles yield (%s, %s, %s)", async (interruptible, lateReply, native) => {
   const order: string[] = [];
   const interrupt = async (reason: string) => {
     order.push(reason);
@@ -69,8 +76,14 @@ it.each([
     mcp.markMcpLoopbackToolCallFinished(call);
     mcp.markMcpLoopbackRequestFinished(request);
     order.push("answered");
+    if (native === true) {
+      expect(execution.completeYieldTurn?.()).toBe(true);
+    }
     const receipt = message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...result }]);
     yield receipt;
+    if (native === "receipt-first") {
+      expect(execution.completeYieldTurn?.() ?? false).toBe(false);
+    }
     yield receipt;
     yield message("assistant", [{ type: "text", text: lateReply }]);
     yield { ...SUCCESS_RESULT, result: lateReply };
@@ -106,7 +119,7 @@ it.each([
     },
     classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
   });
-  expect(order).toEqual(interruptible ? ["answered", "yield"] : ["answered"]);
+  expect(order).toEqual(interruptible && native !== true ? ["answered", "yield"] : ["answered"]);
   expect(attempts).toEqual(["primary"]);
   expect(outcome.attempts).toEqual([]);
   if (interruptible) {
@@ -269,10 +282,15 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "ends a turn whose reply was already sent when its yield is already pending (sent %s)",
-  async (sentReply) => {
+it.each([
+  { sentReply: true, native: false },
+  { sentReply: true, native: true },
+  { sentReply: false, native: true },
+])(
+  "ends an already-pending yield only after a reply (sent $sentReply, native $native)",
+  async ({ sentReply, native }) => {
     const order: string[] = [];
+    let sourceReply = false;
     const { context } = await createExecution();
     context.mcpDeliveryCapture = true;
     context.params.messageChannel = "webchat";
@@ -281,6 +299,7 @@ it.each([true, false])(
       execution.registerTurnInterrupt?.({
         interrupt: async (reason) => {
           order.push(reason);
+          sourceReply = reason === "source_reply";
         },
       });
       yield { type: "system", subtype: "init", session_id: "sdk-session" };
@@ -307,9 +326,15 @@ it.each([true, false])(
       };
       if (sentReply) {
         const args = { action: "send", message: "Here is the chart.", final: false };
-        yield message("assistant", [
-          { type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args },
-        ]);
+        yield message(
+          "assistant",
+          [{ type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args }],
+          {
+            id: "send-call",
+            stop_reason: "tool_use",
+            usage: { input_tokens: 10, output_tokens: 2 },
+          },
+        );
         const sent = {
           content: [{ type: "text", text: "sent" }],
           details: {
@@ -327,9 +352,12 @@ it.each([true, false])(
         loopback("message", args, sent);
         yield message("user", [{ type: "tool_result", tool_use_id: "send-1", ...sent }]);
       }
-      yield message("assistant", [
-        { type: "tool_use", id: "yield-1", name: "mcp__openclaw__sessions_yield", input: {} },
-      ]);
+      const yieldUsage = { id: "yield-call", usage: { input_tokens: 8, output_tokens: 1 } };
+      yield message(
+        "assistant",
+        [{ type: "tool_use", id: "yield-1", name: "mcp__openclaw__sessions_yield", input: {} }],
+        { ...yieldUsage, stop_reason: "tool_use" },
+      );
       const pending = {
         content: [{ type: "text", text: '{"status":"already_pending"}' }],
         details: {
@@ -345,14 +373,26 @@ it.each([true, false])(
         },
       };
       loopback("sessions_yield", {}, pending);
+      if (native) {
+        expect(execution.completeYieldTurn?.()).toBe(sentReply);
+      }
       yield message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...pending }]);
       order.push("yield-receipt");
-      yield message("assistant", [{ type: "text", text: narration }]);
-      yield { ...SUCCESS_RESULT, result: narration };
+      yield message("assistant", [{ type: "text", text: narration }], yieldUsage);
+      yield {
+        ...SUCCESS_RESULT,
+        result: sentReply ? "" : narration,
+        ...(sourceReply ? { openclaw_source_reply: true } : {}),
+      };
     };
     context.executionTarget = { kind: "plugin", execute };
     const output = await executePreparedCliRun(context);
-    expect(order).toEqual(sentReply ? ["yield-receipt", "source_reply"] : ["yield-receipt"]);
+    expect(order).toEqual(
+      sentReply && !native ? ["yield-receipt", "source_reply"] : ["yield-receipt"],
+    );
     expect(output.text).toBe(sentReply ? "" : narration);
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage ?? output.usage)).toBe(
+      sentReply ? 21 : undefined,
+    );
   },
 );

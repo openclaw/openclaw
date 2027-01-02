@@ -232,6 +232,7 @@ export type CliBackendExecuteContext = {
   liveSession?: CliBackendLiveSessionCapability;
   registerMessageInjection?: (injection: CliBackendMessageInjection) => void;
   registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt) => void;
+  completeYieldTurn?: () => boolean;
   registerTurnStatus?: (status: CliBackendTurnStatus) => void;
   requestToolPermission: (
     request: CliBackendToolPermissionRequest,
