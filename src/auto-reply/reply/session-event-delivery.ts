@@ -89,6 +89,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     answerConfirmed?: boolean;
+    answerMayArrive?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -113,14 +114,15 @@ export function createSessionEventReplyDelivery(params: {
       }
       let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
-      const terminalAnswer =
-        kind === "final" &&
+      const answer =
+        kind !== "tool" &&
         isReplyPayloadTerminalContent(payload) &&
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
+      const terminalAnswer = kind === "final" && answer;
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
@@ -232,6 +234,10 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      if (answer) {
+        state.answerMayArrive ||=
+          result.delivered || result.ambiguous === true || result.queueCustody === "held";
+      }
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
         state.answerConfirmed = state.answerConfirmed !== false && confirmed;

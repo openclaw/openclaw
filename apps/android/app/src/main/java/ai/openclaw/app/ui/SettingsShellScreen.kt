@@ -89,6 +89,7 @@ internal fun SettingsShellScreen(
     SettingsColumns {
       SettingsGroup(nativeString("This phone")) {
         Page(SettingsRoute.Appearance, R.drawable.ic_symbol_palette, value = appearanceThemeSummary(themeMode))
+        Page(SettingsRoute.Chat, R.drawable.ic_symbol_chat_bubble)
         Page(SettingsRoute.Notifications, R.drawable.ic_symbol_notifications)
         Page(SettingsRoute.Voice, R.drawable.ic_symbol_graphic_eq)
         Page(SettingsRoute.PhoneCapabilities, R.drawable.ic_symbol_verified_user)
@@ -122,6 +123,7 @@ internal fun SettingsShellScreen(
       }
       SettingsGroup(nativeString("Tools")) {
         Page(SettingsRoute.Skills, R.drawable.ic_symbol_bolt)
+        Page(SettingsRoute.Plugins, R.drawable.ic_symbol_extension)
       }
       SettingsGroup(nativeString("Configuration")) {
         Page(SettingsRoute.ProvidersModels, R.drawable.ic_symbol_view_in_ar)
@@ -132,7 +134,7 @@ internal fun SettingsShellScreen(
           title = nativeString("Sign out"),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout),
           detail = nativeString("Return to setup"),
-          onClick = viewModel::returnToGatewaySetup,
+          onClick = { onRouteChange(SettingsRoute.SignOut) },
         )
       }
       SettingsGroup {

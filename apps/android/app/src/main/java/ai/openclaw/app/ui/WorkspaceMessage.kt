@@ -1,10 +1,13 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -36,18 +39,11 @@ internal fun WorkspaceMessage(
   detail: String? = null,
   iconSize: Dp = 36.dp,
   iconTint: Color = ClawTheme.colors.textMuted,
+  inSheet: Boolean = false,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   actions: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-  Column(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .verticalScroll(rememberScrollState())
-        .padding(24.dp)
-        .semantics { liveRegion = LiveRegionMode.Polite },
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-  ) {
+  WorkspaceBlank(modifier, inSheet, verticalAlignment) {
     Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = iconTint)
     Text(
       text = title,
@@ -56,15 +52,60 @@ internal fun WorkspaceMessage(
       color = ClawTheme.colors.text,
       textAlign = TextAlign.Center,
     )
-    detail?.let {
-      Text(
-        text = it,
-        modifier = Modifier.widthIn(max = 306.dp),
-        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp),
-        color = ClawTheme.colors.textMuted,
-        textAlign = TextAlign.Center,
+    detail?.let { WorkspaceDetail(it) }
+    actions?.let {
+      Column(
+        modifier = if (inSheet) Modifier else Modifier.padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        content = it,
       )
     }
-    actions?.let { Column(Modifier.padding(top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp), content = it) }
   }
+}
+
+/** Says what a page is waiting for while there is nothing older to keep on screen. */
+@Composable
+internal fun WorkspacePending(
+  text: String,
+  modifier: Modifier = Modifier,
+  inSheet: Boolean = false,
+  action: (@Composable () -> Unit)? = null,
+) {
+  WorkspaceBlank(modifier, inSheet) {
+    ClawSpinner(contentDescription = null)
+    WorkspaceDetail(text)
+    action?.invoke()
+  }
+}
+
+@Composable
+private fun WorkspaceBlank(
+  modifier: Modifier,
+  inSheet: Boolean,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  Column(
+    modifier =
+      modifier
+        .then(if (inSheet) Modifier.fillMaxWidth().heightIn(min = 260.dp) else Modifier.fillMaxSize())
+        .verticalScroll(rememberScrollState())
+        .padding(if (inSheet) 28.dp else 24.dp)
+        .semantics { liveRegion = LiveRegionMode.Polite },
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(if (inSheet) 16.dp else 12.dp, verticalAlignment),
+    content = content,
+  )
+}
+
+@Composable
+private fun WorkspaceDetail(text: String) {
+  Text(
+    text = text,
+    modifier = Modifier.widthIn(max = 306.dp),
+    style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp),
+    color = ClawTheme.colors.textMuted,
+    textAlign = TextAlign.Center,
+  )
 }

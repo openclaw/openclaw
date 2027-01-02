@@ -34,15 +34,21 @@ export function readReplacedPendingInput(
   return row;
 }
 
-export function withdrawnPendingInput(row: SessionPendingInputRow): SessionPendingInputRow {
-  const message = parseSessionPendingInputMessage(row.message_json);
+export function pendingInputWithdrawal(
+  message: PersistedUserTurnMessage,
+  endCause: SessionPendingInputEndCause,
+) {
   return {
-    ...row,
     state: "cancelled",
-    end_cause: "delete",
+    end_cause: endCause,
     origin_source_json: null,
     message_json: withoutPolicy(JSON.stringify({ ...message, display: false })),
-  };
+  } as const;
+}
+
+export function withdrawnPendingInput(row: SessionPendingInputRow): SessionPendingInputRow {
+  const message = parseSessionPendingInputMessage(row.message_json);
+  return { ...row, ...pendingInputWithdrawal(message, "delete") };
 }
 
 export function parseSessionPendingInputMessage(

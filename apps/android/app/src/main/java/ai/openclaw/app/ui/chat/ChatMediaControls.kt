@@ -10,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawSheetHeader
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,7 +58,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
-private val VideoStage = Color(0xFF121315)
+internal val ChatMediaStage = Color(0xFF121315)
 
 private val WAVE_HEIGHTS = intArrayOf(6, 10, 18, 24, 16, 10, 6, 12, 19, 26, 18, 9, 6, 14, 17, 9, 6, 4, 12, 24, 18, 8, 6, 12, 18, 10, 6, 4, 8, 12, 6)
 
@@ -98,7 +102,7 @@ internal fun ChatVideoPlayer(
   expanded: Boolean,
   onExpandedChange: (Boolean) -> Unit,
 ) {
-  Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = VideoStage, contentColor = Color.White) {
+  Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = ChatMediaStage, contentColor = Color.White) {
     Column {
       ChatVideoFrame(title, player.takeUnless { expanded }, poster, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
       ChatVideoControls(state, expanded = false) { onExpandedChange(true) }
@@ -107,7 +111,6 @@ internal fun ChatVideoPlayer(
   if (expanded) ChatVideoFullScreen(state, title, player, poster) { onExpandedChange(false) }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatVideoFullScreen(
   state: ChatMediaControlsState,
@@ -116,6 +119,23 @@ private fun ChatVideoFullScreen(
   poster: ChatVideoPoster?,
   onDismiss: () -> Unit,
 ) {
+  ChatMediaSheet(title, onDismiss) {
+    Column(Modifier.fillMaxWidth().weight(1f).background(ChatMediaStage)) {
+      ChatVideoFrame(title, player, poster, Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp))
+      ChatVideoControls(state, expanded = true, onToggleExpanded = onDismiss)
+    }
+  }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatMediaSheet(
+  title: String,
+  onDismiss: () -> Unit,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val focusManager = LocalFocusManager.current
+  LaunchedEffect(focusManager) { focusManager.clearFocus() }
   AppModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -125,16 +145,7 @@ private fun ChatVideoFullScreen(
     dragHandle = { ClawSheetHandle() },
   ) {
     ClawSheetHeader(title, onClose = onDismiss, onBack = onDismiss)
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .weight(1f)
-        .padding(bottom = 12.dp)
-        .background(VideoStage),
-    ) {
-      ChatVideoFrame(title, player, poster, Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp))
-      ChatVideoControls(state, expanded = true, onToggleExpanded = onDismiss)
-    }
+    Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 12.dp), content = content)
   }
 }
 
@@ -212,12 +223,14 @@ private fun ChatMediaTime(
   state: ChatMediaControlsState,
   color: Color,
 ) {
+  // The Gateway does not always know the length, and 0:00 would look like an empty clip.
+  if (state.durationMs <= 0L && state.positionMs <= 0L) return
   val shownMs = if (state.durationMs > 0L) (state.durationMs - state.positionMs).coerceAtLeast(0L) + 999L else state.positionMs
   val base = if (state.kind == GatewayMediaKind.Audio) ClawTheme.type.captionSmall else ClawTheme.type.caption.copy(fontSize = ClawTheme.type.label.fontSize, lineHeight = ClawTheme.type.label.lineHeight)
   Text(
     text = formatVoiceNoteDuration(shownMs),
     modifier = Modifier.padding(horizontal = 3.dp),
-    style = base.copy(fontFeatureSettings = "tnum"),
+    style = base.copy(fontFeatureSettings = TABULAR_TEXT_FEATURES),
     color = color,
     maxLines = 1,
   )

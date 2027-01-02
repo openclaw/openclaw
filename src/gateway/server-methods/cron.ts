@@ -20,7 +20,7 @@ import {
 } from "../../cron/config-revision.js";
 import { usesLastCronChannel } from "../../cron/delivery-plan.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { clearCronOwnerAccountPins, cronRunsHostCommand } from "../../cron/human-owner.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
@@ -447,9 +447,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
-      if (jobToUpdate.ownerProfileId !== nextJob.ownerProfileId) {
-        clearCronOwnerAccountPins(nextJob);
-      }
       await assertHumanCronTargetAccess(
         client,
         human,
@@ -680,9 +677,6 @@ export const cronHandlers: GatewayRequestHandlers = {
               return {
                 async readDelivery(onChannelResolved) {
                   const nextJob = await validateUpdate(lockedJob);
-                  if (updateOptions.sourceConversation) {
-                    nextJob.sourceConversation = updateOptions.sourceConversation;
-                  }
                   deliveryPreview = await resolveCronDeliveryFailurePreview({
                     cfg,
                     defaultAgentId: context.cron.getDefaultAgentId(),

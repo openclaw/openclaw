@@ -958,8 +958,13 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
+            const shellRoute = unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const originalRoute =
-              unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
+              shellRoute ?? (marker.route?.channel && marker.route.to ? marker.route : undefined);
+            const local =
+              browser ||
+              marker.route?.channel === INTERNAL_MESSAGE_CHANNEL ||
+              Boolean(marker.route && !originalRoute);
             const showProgress =
               !childResume &&
               !memoryImport &&
@@ -1010,12 +1015,11 @@ async function resumeRestartStore(
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
-                    ...(unresolved &&
-                      !browser &&
+                    ...(!local &&
                       !memoryImport &&
                       (originalRoute
                         ? {
-                            restartReplyToId: originalRoute.replyToId,
+                            restartReplyToId: shellRoute?.replyToId,
                             deliveryContext: {
                               channel: originalRoute.channel,
                               to: originalRoute.to,
@@ -1023,8 +1027,8 @@ async function resumeRestartStore(
                               threadId: originalRoute.threadId,
                             },
                           }
-                        : { deliver: false })),
-                    ...((memoryImport || browser) && {
+                        : unresolved && { deliver: false })),
+                    ...((memoryImport || local) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),

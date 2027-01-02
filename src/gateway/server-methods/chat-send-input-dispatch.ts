@@ -2,6 +2,10 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import {
+  resolveEffectiveReplyRoute,
+  resolveReplyRecoveryRoute,
+} from "../../auto-reply/reply/effective-reply-route.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
@@ -158,9 +162,13 @@ export async function handleChatSendWithStorage(
         sessionKey,
         sessionId: admittedSessionId,
         storePath,
+      }).catch((error: unknown) => {
+        clearAgentRunContext(clientRunId, lifecycleGeneration);
+        throw error;
       })
     : undefined;
   if (replacesQueued && !replaced) {
+    clearAgentRunContext(clientRunId, lifecycleGeneration);
     return;
   }
   const phase = diagnostics.scope("attachments");
@@ -503,8 +511,10 @@ export async function handleChatSendWithStorage(
                   sessionKey,
                   entry: recoveryEntry,
                   authority: admission.operatorAuthority,
-                  inputProvenance: systemInputProvenance,
-                  originatingChannel: ctx.OriginatingChannel,
+                  route: resolveReplyRecoveryRoute(
+                    ctx,
+                    resolveEffectiveReplyRoute({ ctx, entry: recoveryEntry }),
+                  ),
                   sourcePolicy: captureSourcePolicy(
                     {
                       settings: {
