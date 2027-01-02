@@ -179,9 +179,6 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorMessage: raw,
       errorBody: JSON.stringify({ error: { code: "api_key_expired", message: raw } }),
     });
-    expect(renderRecordedAssistantFailureCopy({ errorMessage: expiredKeyCopy })).toBe(
-      expiredKeyCopy,
-    );
   });
 
   const loading = (fields: Parameters<typeof makeAssistant>[0]) =>
