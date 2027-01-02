@@ -14,11 +14,12 @@ const OWNER_BOOTSTRAP = { bootstrapToken: "owner-bootstrap", bootstrapProfile: "
 const PAGE_URL = "https://gateway.example/operator/chat/research?draft=hello#section";
 let store: ReturnType<typeof createStore>;
 let dispose: (() => void) | undefined;
+const onSettled = vi.fn<(connecting: boolean) => void>();
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
 function startRecovery(gatewayUrl = "wss://gateway.example/operator", basePath = "/operator") {
   store = createStore({ settings: { ...loadSettings(), gatewayUrl } });
-  dispose = startBrowserBootstrapRecovery(store.gateway, basePath);
+  dispose = startBrowserBootstrapRecovery(store.gateway, basePath, onSettled);
   store.gateway.start();
 }
 
@@ -41,6 +42,7 @@ async function settleFetch() {
 }
 
 beforeEach(() => {
+  onSettled.mockClear();
   stubGatewayStoreTestGlobals();
   const location = new URL(PAGE_URL);
   vi.stubGlobal("location", location);
@@ -75,6 +77,7 @@ describe("same-origin browser bootstrap recovery", () => {
         cache: "no-store",
       }),
     );
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(true);
     expect(store.current().testOptions).toMatchObject(OWNER_BOOTSTRAP);
     expect(store.gateway.connection.token).toBe("");
     expect(globalThis.location.href).toBe(PAGE_URL);
@@ -114,7 +117,7 @@ describe("same-origin browser bootstrap recovery", () => {
       settings: { ...loadSettings(), gatewayUrl: "wss://gateway.example/operator" },
     });
     store.gateway.connect(credentials);
-    dispose = startBrowserBootstrapRecovery(store.gateway, "/operator");
+    dispose = startBrowserBootstrapRecovery(store.gateway, "/operator", onSettled);
     rejectConnect();
     await settleFetch();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -183,6 +186,7 @@ describe("same-origin browser bootstrap recovery", () => {
 
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(store.clients).toHaveLength(1);
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
     expect(store.gateway.snapshot.lastErrorCode).toBe(ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
     expect(store.gateway.connection.bootstrapToken).toBe("");
   });
@@ -228,6 +232,7 @@ describe("same-origin browser bootstrap recovery", () => {
       deliver(Response.json(OWNER_BOOTSTRAP));
       await settleFetch();
 
+      expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
       expect(signal?.aborted).toBe(true);
       expect(store.clients).toHaveLength(clientCount);
       expect(store.gateway.connection.bootstrapToken).toBe("");
@@ -252,10 +257,12 @@ describe("same-origin browser bootstrap recovery", () => {
     startRecovery();
     rejectConnect();
     const signal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(onSettled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(45_000);
 
     expect(signal?.aborted).toBe(true);
     expect(store.clients).toHaveLength(1);
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(false);
     expect(store.gateway.snapshot.lastErrorCode).toBe(ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
     rejectConnect();
     expect(fetchMock).toHaveBeenCalledOnce();

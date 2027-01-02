@@ -10,7 +10,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI browser bootstrap" });
 
 suite.define(() => {
-  it("recovers a bare HTTPS deep link and reuses the paired browser credential on reload", async () => {
+  it.each(["auto", "manual"])("HTTPS deep link with %s sign-in", async (mode) => {
     const handoff = createDeferred();
     const pendingRoutes = new Set<Promise<void>>();
     const trackRoute = (handle: (route: Route) => Promise<void>) => async (route: Route) => {
@@ -91,16 +91,40 @@ suite.define(() => {
           message: "The Gateway needs a matching token or password.",
           details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISSING },
         });
-        await page.getByText("This Gateway expects its token", { exact: true }).waitFor();
         await expect.poll(() => helperCalls).toBe(1);
 
+        const expectSigningIn = async () => {
+          await expect
+            .poll(() => page.getByText("Signing in…", { exact: true }).isVisible())
+            .toBe(true);
+          expect(
+            await page.getByText("This Gateway expects its token", { exact: true }).count(),
+          ).toBe(0);
+          expect(await page.getByLabel("Gateway secret", { exact: true }).count()).toBe(0);
+        };
+        await expectSigningIn();
         await gateway.deferNext("connect");
+        const manual = page.getByRole("button", { name: "Sign in manually" });
+        if (mode === "manual") {
+          await manual.click();
+          await page.getByLabel("Gateway secret", { exact: true }).fill("existing-secret");
+          await page.getByRole("button", { name: "Connect", exact: true }).click();
+          const request = await gateway.waitForRequest("connect", { after: 1 });
+          expect(request.params).toMatchObject({ auth: { token: "existing-secret" } });
+          await gateway.resolveDeferred("connect");
+          await expectConnected();
+          handoff.resolve();
+          return;
+        }
+        expect(await manual.isVisible()).toBe(true);
         handoff.resolve();
         const recoveredConnect = await gateway.waitForRequest("connect", { after: 1 });
         expect(recoveredConnect.params).toMatchObject({
           auth: { bootstrapToken },
           device: { id: expect.any(String), signature: expect.any(String) },
         });
+        await expectSigningIn();
+        expect(await manual.isVisible()).toBe(false);
         await gateway.resolveDeferred("connect");
         await expectConnected();
 
