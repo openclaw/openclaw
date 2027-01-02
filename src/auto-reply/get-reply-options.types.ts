@@ -129,6 +129,7 @@ export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
   queuedMessage?: {
     original: string;
+    readonly deleted?: boolean;
     read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   originatingLeafEntryId?: string | null;

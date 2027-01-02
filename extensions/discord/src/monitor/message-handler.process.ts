@@ -30,6 +30,7 @@ import { chunkDiscordTextWithMode } from "../chunk.js";
 import { createDiscordRestClient } from "../client.js";
 import { getChannelMessage } from "../internal/api.messages.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { isUnknownDiscordMessageError } from "../internal/rest-errors.js";
 import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
@@ -98,6 +99,7 @@ async function processDiscordMessageWithHistory(
   historyEdits?: DiscordHistoryEditWindow,
 ) {
   const dispatchStartedAt = Date.now();
+  let queuedMessageDeleted = false;
   const {
     cfg,
     accountId,
@@ -697,6 +699,9 @@ async function processDiscordMessageWithHistory(
                   (ctx.sourceMessageIds?.length ?? 1) === 1
                     ? {
                         original: text.trim(),
+                        get deleted() {
+                          return queuedMessageDeleted;
+                        },
                         read: async (signal) => {
                           const { rest } = createDiscordRestClient({
                             cfg,
@@ -708,8 +713,15 @@ async function processDiscordMessageWithHistory(
                             rest,
                             messageChannelId,
                             message.id,
-                          );
+                          ).catch((error: unknown) => {
+                            if (isUnknownDiscordMessageError(error) && !signal.aborted) {
+                              queuedMessageDeleted = true;
+                              return undefined;
+                            }
+                            throw error;
+                          });
                           if (
+                            !latest ||
                             latest.id !== message.id ||
                             latest.channel_id !== messageChannelId ||
                             latest.author?.id !== message.author?.id ||

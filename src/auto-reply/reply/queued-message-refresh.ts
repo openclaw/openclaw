@@ -31,7 +31,8 @@ export function bindQueuedMessageRefresh(
   if (lifecycle?.admission !== "exclusive" || !message || !recorder) {
     return;
   }
-  recorder.prepareQueuedMessage = async (signal, batchStartedAt = performance.now()) => {
+  recorder.prepareQueuedMessage = async (signal, batchStartedAt, kind) => {
+    const startedAt = batchStartedAt ?? performance.now();
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
@@ -71,16 +72,21 @@ export function bindQueuedMessageRefresh(
         ? prompt
         : source.transcriptPrompt && normalizeInboundTextNewlines(source.transcriptPrompt);
     const emptyTranscript = !rendered && transcript === prefix.trimEnd();
-    if (
-      !body.startsWith(original) ||
-      !prompt.endsWith(body) ||
-      (transcript !== undefined &&
-        !emptyTranscript &&
-        !transcript.startsWith(prefix + transcriptOriginal))
-    ) {
+    const canRefresh =
+      body.startsWith(original) &&
+      prompt.endsWith(body) &&
+      (transcript === undefined ||
+        emptyTranscript ||
+        transcript.startsWith(prefix + transcriptOriginal));
+    if (!canRefresh && (kind !== "queued_followup" || message.deleted === undefined)) {
       return undefined;
     }
-    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
+    const finishRead = (accepted: boolean) => {
+      if (!accepted) {
+        retryChildSessionPublication(source.run);
+      }
+    };
+    const remaining = Math.floor(3_000 - (performance.now() - startedAt));
     let latest: string | undefined;
     if (remaining > 0) {
       const abort = resolveFollowupAbortSignal(source);
@@ -89,11 +95,17 @@ export function bindQueuedMessageRefresh(
       latest = await racePromiseWithAbortSignal(async () => {
         await prepareChildSessionPublication(source.run);
         readSignal.throwIfAborted();
-        return await message.read(readSignal);
+        return message.deleted ? undefined : await message.read(readSignal);
       }, readSignal).catch(() => undefined);
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
-      return undefined;
+      return { finish: finishRead };
+    }
+    if (kind === "queued_followup" && message.deleted) {
+      return { deleted: true, finish: finishRead };
+    }
+    if (!canRefresh) {
+      return { finish: finishRead };
     }
     const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();
     const previous = recorder.message?.content;
@@ -166,9 +178,7 @@ export function bindQueuedMessageRefresh(
     return {
       edited: refreshed,
       finish: (accepted: boolean) => {
-        if (!accepted) {
-          retryChildSessionPublication(source.run);
-        }
+        finishRead(accepted);
         if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
           Object.assign(source, refreshed);
           recorder.prepareQueuedMessage = undefined;

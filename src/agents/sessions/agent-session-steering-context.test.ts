@@ -618,7 +618,11 @@ it("continues with a steered message saved while the transcript index is rebuild
   });
 });
 
-function editableSteer(text: string, read: (signal: AbortSignal) => Promise<string | undefined>) {
+function editableSteer(
+  text: string,
+  read: (signal: AbortSignal) => Promise<string | undefined>,
+  source?: { original: string; deleted: boolean },
+) {
   const recorder = createUserTurnTranscriptRecorder({
     input: { text },
     target: createTestUserTurnTranscriptTarget(),
@@ -632,7 +636,7 @@ function editableSteer(text: string, read: (signal: AbortSignal) => Promise<stri
       turnAdoptionLifecycle: {
         admission: "exclusive",
         onAdopted() {},
-        queuedMessage: { original: text.trim(), read },
+        queuedMessage: { original: text.trim(), read, ...source },
       },
     }),
     {},
@@ -683,44 +687,60 @@ it.each(["accepted", "declined", "stale"] as const)(
   },
 );
 
-it.each(["live", "checkpoint"])("shares the lookup budget for a %s batch", async (route) => {
-  const { session } = await createTestSession();
-  session.agent.steeringMode = "all";
-  const held = holdInitialRequest("Done");
-  const submitted = createDeferredCore<Context["messages"]>();
-  const reads: string[] = [];
-  using clock = vi.spyOn(performance, "now").mockReturnValue(100);
-  await withHeldPrompt(session, held, async (queue) => {
-    for (const text of ["first", "second"]) {
-      await queue(text, {
-        userTurnTranscriptRecorder: editableSteer(text, async () => {
-          reads.push(text);
-          clock.mockReturnValue(3_100);
-          return undefined;
-        }),
-      });
-    }
-    if (route === "live") {
-      const options = streamMocks.streamSimple.mock.calls[0]?.[2];
-      expect(options?.onActiveResponse).toBeDefined();
-      options?.onActiveResponse?.({
-        steer: async (messages) => {
-          submitted.resolve(structuredClone([...messages]));
-          return true;
-        },
-        needsContinuation: () => true,
-      });
-      await submitted.promise;
-    }
-  });
-  expect(reads).toEqual(["first"]);
-  const delivered =
-    route === "live" ? await submitted.promise : held.requests[1]?.messages.slice(-2);
-  expect(delivered).toMatchObject([
-    { content: [textBlock("first")] },
-    { content: [textBlock("second")] },
-  ]);
-});
+it.each(
+  ["live", "checkpoint"].flatMap((route) =>
+    [false, true].map((unmatchedFirst) => ({ route, unmatchedFirst })),
+  ),
+)(
+  "shares the lookup budget for $route (unmatched first: $unmatchedFirst)",
+  async ({ route, unmatchedFirst }) => {
+    const { session } = await createTestSession();
+    session.agent.steeringMode = "all";
+    const held = holdInitialRequest("Done");
+    const submitted = createDeferredCore<Context["messages"]>();
+    const reads: string[] = [];
+    using clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    await withHeldPrompt(session, held, async (queue) => {
+      for (const text of ["first", "second"]) {
+        const unmatched = unmatchedFirst && text === "first";
+        const prompt = unmatched ? "Prepared first" : text;
+        await queue(prompt, {
+          userTurnTranscriptRecorder: editableSteer(
+            prompt,
+            async () => {
+              reads.push(text);
+              if (text === "first") {
+                clock.mockReturnValue(3_100);
+                return undefined;
+              }
+              return "second edited";
+            },
+            unmatched ? { original: text, deleted: false } : undefined,
+          ),
+        });
+      }
+      if (route === "live") {
+        const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+        expect(options?.onActiveResponse).toBeDefined();
+        options?.onActiveResponse?.({
+          steer: async (messages) => {
+            submitted.resolve(structuredClone([...messages]));
+            return true;
+          },
+          needsContinuation: () => true,
+        });
+        await submitted.promise;
+      }
+    });
+    expect(reads).toEqual(unmatchedFirst ? ["second"] : ["first"]);
+    const delivered =
+      route === "live" ? await submitted.promise : held.requests[1]?.messages.slice(-2);
+    expect(delivered).toMatchObject([
+      { content: [textBlock(unmatchedFirst ? "Prepared first" : "first")] },
+      { content: [textBlock(unmatchedFirst ? "second edited" : "second")] },
+    ]);
+  },
+);
 
 it("stops live edit reads on close and refreshes both steers at the ordinary checkpoint", async () => {
   const { session } = await createTestSession();
