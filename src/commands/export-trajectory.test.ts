@@ -98,7 +98,7 @@ beforeEach(() => {
 it("points missing session key users at the sessions command", async () => {
   await expectTrajectoryFailure(
     { sessionKey: undefined },
-    "--session-key is required. Run openclaw sessions to choose a session.",
+    "--session-key is required. Run openclaw sessions list --all-agents --limit all --status-only --json to choose a session.",
   );
   expectNoSessionLookup();
 });
@@ -190,7 +190,7 @@ it.each([
     name: "missing session",
     options: {},
     setup: () => mocks.loadSessionEntryReadOnly.mockReturnValueOnce(undefined),
-    message: `Session not found: ${sessionKey}. Run openclaw sessions to see available sessions.`,
+    message: `Session not found: ${sessionKey}. Run openclaw sessions list --all-agents --limit all --status-only --json to see available sessions.`,
     blocked: [mocks.resolveSessionTranscriptReadTarget, mocks.exportTrajectoryBundle],
   },
   {

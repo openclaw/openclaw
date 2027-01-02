@@ -14489,20 +14489,61 @@ struct ChatViewModelSessionManagementTests {
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
     }
 
-    @Test @MainActor func `archiving says whether the Gateway accepted it`() async {
-        for refused in [false, true] {
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func `archiving only requests navigation after the current chat is archived`(
+        isCurrent: Bool,
+        refused: Bool) async
+    {
+        for batch in [false, true] {
             let transport = TestChatTransport(
                 historyResponses: [],
-                setSessionArchivedHook: { _, _ in
+                setSessionArchivedHook: { key, archived in
+                    #expect(key == "agent:main:side")
+                    #expect(archived)
                     if refused { throw OpenClawChatTransportSendError.notDispatched }
                 })
-            let model = OpenClawChatViewModel(sessionKey: "agent:main:topic", transport: transport)
+            let originalKey = isCurrent ? "agent:main:side" : "agent:main:topic"
+            let model = OpenClawChatViewModel(sessionKey: originalKey, transport: transport)
             defer { model.detachTransport() }
             let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
             model.sessions = [side]
-            #expect(await model.setSessionArchived(side, archived: true)?.value == !refused)
+            var archivedCount = 0
+            model.onCurrentSessionArchived = { archivedCount += 1 }
+            if batch {
+                let result = await model.performSessionBatch(sessions: [side], action: .archive)
+                #expect(result.succeededKeys == (refused ? [] : [side.key]))
+            } else {
+                #expect(await model.setSessionArchived(side, archived: true)?.value == !refused)
+            }
             #expect(model.sessions.contains { $0.key == side.key } == refused)
+            #expect(archivedCount == (isCurrent && !refused ? 1 : 0))
+            #expect(model.sessionKey == (isCurrent && !refused ? model.resolvedMainSessionKey : originalKey))
         }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `a late archive reply leaves the chat opened after it alone`(isSameAgent: Bool) async {
+        var openedSessions: [String] = []
+        var archivedCount = 0
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:side",
+            transport: TestChatTransport(historyResponses: []),
+            onSessionChanged: { openedSessions.append($0) })
+        defer { model.detachTransport() }
+        model.onCurrentSessionArchived = { archivedCount += 1 }
+        let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
+        model.sessions = [side]
+        let archive = model.setSessionArchived(side, archived: true)
+        if isSameAgent {
+            model.pendingCachedSelection = ("agent:main:next", Task {})
+        } else {
+            model.detachTransport()
+        }
+        #expect(await archive?.value == true)
+        #expect(model.sessionKey == side.key)
+        #expect(model.pendingCachedSelection?.key == (isSameAgent ? "agent:main:next" : nil))
+        #expect(openedSessions.isEmpty)
+        #expect(archivedCount == 0)
     }
 
     @Test @MainActor func `a failed chat rename keeps newer run activity`() async {

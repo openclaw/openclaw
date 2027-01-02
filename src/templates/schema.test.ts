@@ -707,6 +707,79 @@ describe("buildTemplateAddPlan", () => {
     expect(plan.summary.blockedActions).toBe(6);
   });
 
+  it("blocks implicit SOUL.md and uses the overlap reason for configured workspace collisions", async () => {
+    const bootstrapPath = join(source.packageRoot, "BOOTSTRAP.md");
+    await writeFile(bootstrapPath, "# Bootstrap\n", "utf8");
+    const nestedWorkspace = join(workspace, "nested");
+    const plan = await buildPlan({
+      manifest: requireManifest({
+        schemaVersion: 1,
+        agent: { id: "overlap-agent" },
+        workspace: {
+          files: [{ path: "AGENTS.md", source: "workspace/AGENTS.md" }],
+        },
+      }),
+      packageBootstrap: {
+        sourcePath: "BOOTSTRAP.md",
+        realPath: bootstrapPath,
+        byteLength: 12,
+        digest: "sha256:bootstrap",
+      },
+      templateMarkdownBody: Buffer.from("You are Overlap Agent.\n", "utf8"),
+      context: {
+        workspace: nestedWorkspace,
+        existingWorkspacePaths: [workspace],
+      },
+    });
+
+    const expectedReason = `Workspace ${JSON.stringify(plan.agent.workspace)} overlaps an existing agent workspace.`;
+    expect(plan.summary.blockedActions).toBe(4);
+    for (const [kind, id] of [
+      ["workspace", "overlap-agent"],
+      ["bootstrap", "BOOTSTRAP.md"],
+      ["workspaceFile", "SOUL.md"],
+      ["workspaceFile", "AGENTS.md"],
+    ] as const) {
+      expect(plan.actions.find((action) => action.kind === kind && action.id === id)).toMatchObject(
+        {
+          blocked: true,
+          reason: expectedReason,
+        },
+      );
+    }
+  });
+
+  it("preserves file-level workspace source failure reasons when the workspace is also blocked", async () => {
+    await mkdir(workspace, { recursive: true });
+    const plan = await buildPlan({
+      manifest: requireManifest({
+        schemaVersion: 1,
+        agent: { id: "missing-source-agent" },
+        workspace: {
+          files: [
+            { path: "MISSING.md", source: "workspace/MISSING.md" },
+            { path: "AGENTS.md", source: "workspace/AGENTS.md" },
+          ],
+        },
+      }),
+      context: { workspace },
+    });
+
+    const missingAction = plan.actions.find(
+      (action) => action.kind === "workspaceFile" && action.id === "MISSING.md",
+    );
+    const validAction = plan.actions.find(
+      (action) => action.kind === "workspaceFile" && action.id === "AGENTS.md",
+    );
+    expect(missingAction).toMatchObject({ blocked: true });
+    expect(missingAction?.reason).toContain("workspace/MISSING.md");
+    expect(missingAction?.reason).not.toContain("already exists");
+    expect(validAction).toMatchObject({
+      blocked: true,
+      reason: `Workspace ${JSON.stringify(plan.agent.workspace)} already exists.`,
+    });
+  });
+
   it("canonicalizes a missing workspace through an existing aliased parent", async () => {
     const root = tempDirs.make("openclaw-template-workspace-alias-");
     const canonicalParent = join(root, "canonical");
