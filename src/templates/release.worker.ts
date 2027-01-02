@@ -16,11 +16,6 @@ const TEMPLATE_OWNERSHIP_TABLES = [
 ] as const;
 
 export const templateReleaseOperations = {
-  /**
-   * Drop every Template ownership row for one agent, leaving its files, plugins, MCP
-   * servers, and cron jobs as ordinary resources. The reviewed install record must
-   * still be current, so a concurrent change cannot be released unseen.
-   */
   "templateRelease.apply": (
     input: { agentId: string; schemaVersion: string; agentConfigDigest: string },
     context: WorkerWriteOperationContext,

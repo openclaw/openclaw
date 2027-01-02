@@ -5,53 +5,89 @@ import {
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
-import type { SidebarSessionStatusFilter } from "./app-sidebar-session-types.ts";
+import type {
+  SidebarSavedPinTime,
+  SidebarSessionStatusFilter,
+} from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-export function projectSidebarArchiveVisibility(input: {
-  sessionData: Pick<
-    SessionDataOwner,
-    | "childSessionRowsByParent"
-    | "loadedChildSessionKeys"
-    | "loadingChildSessionKeys"
-    | "childSessionErrorsByParent"
-  >;
-  sourceRows: readonly GatewaySessionRow[];
-  selectedAgentId: string;
-  statusFilter: SidebarSessionStatusFilter;
-  showSystem?: boolean;
-  now: number;
-  deletionState: SessionCapability["deletionState"];
-  archiveVisibility: SessionCapability["archiveVisibility"];
-}) {
+const childKeysByWindow = new WeakMap<readonly GatewaySessionRow[], ReadonlySet<string>>();
+
+function childWindowContains(rows: readonly GatewaySessionRow[] | undefined, key: string): boolean {
+  if (!rows?.length) {
+    return false;
+  }
+  let keys = childKeysByWindow.get(rows);
+  if (!keys) {
+    keys = new Set(rows.map((row) => row.key));
+    childKeysByWindow.set(rows, keys);
+  }
+  return keys.has(key);
+}
+
+type SidebarVisibilityHost = {
+  readonly sessionDataContext:
+    | { sessions: Pick<SessionCapability, "deletionState" | "archiveVisibility"> }
+    | undefined;
+  readonly sessionsShowSystem: boolean;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
+};
+
+export function sidebarSessionFilter(
+  host: SidebarVisibilityHost,
+  selectedAgentId: string,
+  statusFilter: SidebarSessionStatusFilter,
+  deletionAgent?: (key: string) => string,
+) {
+  const { sessions } = host.sessionDataContext ?? {};
+  const now = Date.now();
   const isLifecycleHidden = (key: string): boolean => {
-    const visibility = input.archiveVisibility(key);
+    const visibility = sessions?.archiveVisibility(key);
     return (
-      Boolean(input.deletionState(key, input.selectedAgentId)) ||
+      Boolean(sessions?.deletionState(key, deletionAgent?.(key) ?? selectedAgentId)) ||
       visibility === "pending" ||
-      ((input.statusFilter === "active" || input.statusFilter === "snoozed") &&
-        visibility === "archived")
+      ((statusFilter === "active" || statusFilter === "snoozed") && visibility === "archived")
     );
   };
+  const snoozed = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
+    isSessionSnoozed(row, host.gatewayTimeForSavedPin(row) ?? now);
   const isSessionHidden = (
     row: Parameters<typeof isSystemCreatedSessionRow>[0] &
       Pick<GatewaySessionRow, "archived" | "snoozedUntil">,
   ) =>
     isLifecycleHidden(row.key) ||
-    (!input.showSystem && isSystemCreatedSessionRow(row)) ||
-    (input.statusFilter === "archived" && row.archived !== true) ||
-    (input.statusFilter === "active" && isSessionSnoozed(row, input.now)) ||
-    (input.statusFilter === "snoozed" &&
-      (row.archived === true || !isSessionSnoozed(row, input.now)));
-  const sourceRows = input.sourceRows;
+    (!host.sessionsShowSystem && isSystemCreatedSessionRow(row)) ||
+    (statusFilter === "archived" && row.archived !== true) ||
+    (statusFilter === "active" && snoozed(row)) ||
+    (statusFilter === "snoozed" && (row.archived === true || !snoozed(row)));
+  return { isLifecycleHidden, isSessionHidden, snoozed };
+}
+
+export function projectSidebarAgentVisibility(
+  host: SidebarVisibilityHost & {
+    readonly sessionData: SessionDataOwner;
+    readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  },
+  selectedAgentId: string,
+  sourceRows: readonly GatewaySessionRow[],
+  deletionAgent?: (key: string) => string,
+) {
+  const { sessionData } = host;
+  const { isLifecycleHidden, isSessionHidden } = sidebarSessionFilter(
+    host,
+    selectedAgentId,
+    host.sessionsStatusFilter,
+    deletionAgent,
+  );
   const knownRows = new Map(
-    [...Object.values(input.sessionData.childSessionRowsByParent).flat(), ...sourceRows].map(
-      (row) => [row.key, row],
-    ),
+    [...Object.values(sessionData.childSessionRowsByParent).flat(), ...sourceRows].map((row) => [
+      row.key,
+      row,
+    ]),
   );
   const rows = sourceRows.filter((row) => !isSessionHidden(row));
   const childSessionRowsByParent = Object.fromEntries(
-    Object.entries(input.sessionData.childSessionRowsByParent).map(([parentKey, childRows]) => [
+    Object.entries(sessionData.childSessionRowsByParent).map(([parentKey, childRows]) => [
       parentKey,
       childRows.filter((row) => !isSessionHidden(row)),
     ]),
@@ -60,25 +96,27 @@ export function projectSidebarArchiveVisibility(input: {
     const known = row ?? knownRows.get(childKey);
     if (
       known
-        ? isSessionHidden(known)
-        : input.statusFilter === "snoozed" ||
+        ? isSessionHidden(known) ||
+          (host.sessionsStatusFilter === "active" &&
+            known.archived === true &&
+            Boolean(known.category?.trim()))
+        : host.sessionsStatusFilter === "snoozed" ||
           isLifecycleHidden(childKey) ||
-          // Child windows omit publication custody rows, so their reserved key is the only evidence.
-          (!input.showSystem && isReservedGitHubPublicationSessionKey(childKey))
+          (!host.sessionsShowSystem && isReservedGitHubPublicationSessionKey(childKey))
     ) {
       return false;
     }
-    // Raw lineage includes archives. Only a complete active child window can
-    // establish absence; unread and failed windows retain discovery links. A
-    // refresh keeps the settled window's answer until its replacement lands.
     return (
-      (input.statusFilter !== "active" && input.statusFilter !== "snoozed") ||
-      !input.sessionData.loadedChildSessionKeys.has(parentKey) ||
-      input.sessionData.childSessionErrorsByParent.has(parentKey) ||
-      input.sessionData.childSessionRowsByParent[parentKey]?.some(
-        (child) => child.key === childKey,
-      ) === true
+      (host.sessionsStatusFilter !== "active" && host.sessionsStatusFilter !== "snoozed") ||
+      !sessionData.loadedChildSessionKeys.has(parentKey) ||
+      sessionData.childSessionErrorsByParent.has(parentKey) ||
+      childWindowContains(sessionData.childSessionRowsByParent[parentKey], childKey)
     );
   };
-  return { childSessionRowsByParent, isSessionHidden, isChildSessionVisible, rows };
+  return {
+    childSessionRowsByParent,
+    isSessionHidden,
+    isChildSessionVisible,
+    rows,
+  };
 }

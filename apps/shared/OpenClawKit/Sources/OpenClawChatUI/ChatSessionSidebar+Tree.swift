@@ -28,12 +28,6 @@ extension ChatSessionSidebarModel {
         return key == "main" ? "agent:main:main" : key
     }
 
-    static func isSidebarRun(_ key: String) -> Bool {
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let parts = key.split(separator: ":")
-        return key.hasPrefix("subagent:") || (parts.count >= 4 && parts[0] == "agent" && parts[2] == "subagent")
-    }
-
     static func sidebarTree(
         roots: [OpenClawChatSessionEntry],
         rows: [OpenClawChatSessionEntry],
@@ -45,11 +39,13 @@ extension ChatSessionSidebarModel {
         allowedAgentIDs: Set<String>? = nil,
         now: Date = .now) -> [Node]
     {
+        let listedRoots = self.foldingSideChats(roots, from: rows)
+        let rows = self.foldingSideChats(rows, from: rows)
         let (mainKeys, excludesMain) = home
         func inScope(_ row: OpenClawChatSessionEntry) -> Bool {
             allowedAgentIDs.map { Self.sidebarAgentID(row).map($0.contains) == true } ?? true
         }
-        let admittedRoots = roots.filter(inScope)
+        let admittedRoots = listedRoots.filter(inScope)
         func identity(_ row: OpenClawChatSessionEntry) -> String {
             Self.sidebarKey(row.key, agentID: Self.sidebarAgentID(row))
         }
@@ -66,7 +62,8 @@ extension ChatSessionSidebarModel {
         let byKey = Dictionary(rows.map { (identity($0), $0) }, uniquingKeysWith: { _, last in last })
         func independentlyPlaced(_ row: OpenClawChatSessionEntry) -> Bool {
             !Self.isSidebarRun(row.key) &&
-                (row.pinned == true || ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
+                (row.pinned == true || row.sidebarRoot == true ||
+                    ChatPayloadDecoding.trimmedNonEmptyString(row.category) != nil)
         }
         func parent(_ row: OpenClawChatSessionEntry?, listed: String? = nil) -> String? {
             let key = ChatPayloadDecoding.trimmedNonEmptyString(row?.parentSessionKey) ??
@@ -118,12 +115,13 @@ extension ChatSessionSidebarModel {
             }
         }
         var seen = Set<String>()
-        // Web navigation keeps spawned conversations under their parent unless curated or explicitly routed.
-        // ui/src/lib/sessions/navigation.ts:204; a missing parent alone does not admit an ordinary root.
+        // A snoozed roster child must remain reachable when its awake parent is filtered out.
+        // The tree below still nests it when both sessions match.
         candidates = candidates.filter {
             let key = identity($0)
             return seen.insert(key).inserted && !Self.isSidebarRun(key) && !(excludesMain && mains.contains(key)) &&
-                ($0.spawnedBy == nil || independentlyPlaced($0) || promoted.contains(key) ||
+                ($0.spawnedBy == nil || (options.status == .snoozed && rootKeys.contains(key)) ||
+                    independentlyPlaced($0) || promoted.contains(key) ||
                     key == selectedID || $0.key == lineageRootKey)
         }
         let candidateKeys = Set(candidates.map(identity))
@@ -153,7 +151,7 @@ extension ChatSessionSidebarModel {
             let folded = descendants.filter {
                 Self.isSidebarRun($0.id) || (options.ownerID != nil && $0.session.owner?.actor.id != options.ownerID)
             }.flatMap { [$0.session] + $0.foldedSessions }
-            let running = !row.isArchived && ChatSessionSidebarRowFacts.isRunning(row)
+            let running = !row.isArchived && row.isRunStateActive
             let queued = running && row.status == "queued"
             let childRuns = descendants.reduce(0) { $0 + $1.badges.runningCount }
             let childQueued = descendants.reduce(0) { $0 + $1.badges.queuedCount }

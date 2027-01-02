@@ -46,8 +46,6 @@ try {
   process.stderr.write(`${formatCliOperatorError(error)}\n`);
   process.exitCode = 1;
 } finally {
-  // Startup can fail before the worker lifetime adopts its input and IPC channel.
-  // The running worker has already joined its cleanup before returning here.
   releaseProcessStdin();
   if (process.connected) {
     process.disconnect?.();

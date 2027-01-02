@@ -57,9 +57,10 @@ describe("AppSidebar live narration", () => {
     expect(row()?.querySelector(".sidebar-session-tool")).toBeNull();
     expect(row()?.querySelector(".sidebar-recent-session__subtitle")).toBeNull();
     setSessionsShowPreview(sidebar.sessionOrganizer, true);
-    await sidebar.updateComplete;
-    expect(row()?.querySelector(".sidebar-session-tool")?.getAttribute("aria-label")).toBe(
-      "Tool: exec",
+    await waitForFast(() =>
+      expect(row()?.querySelector(".sidebar-session-tool")?.getAttribute("aria-label")).toBe(
+        "Tool: exec",
+      ),
     );
     expect(row()?.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
       "Running focused tests",
@@ -126,9 +127,10 @@ describe("AppSidebar live narration", () => {
         runId: "visible-run",
         text: "Visible work resumed.",
       });
-      await sidebar.updateComplete;
-      expect(sidebar.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
-        "Visible work resumed.",
+      await waitForFast(() =>
+        expect(sidebar.querySelector(".sidebar-recent-session__subtitle")?.textContent).toBe(
+          "Visible work resumed.",
+        ),
       );
     },
   );
@@ -190,8 +192,6 @@ describe("AppSidebar live narration", () => {
     sidebar.connected = true;
     await sidebar.updateComplete;
 
-    // Republish inside the wait: the narration controller chunk loads lazily,
-    // so an event raced before its import resolves is intentionally dropped.
     await waitForFast(() => {
       gateway.publishEvent("chat", {
         sessionKey: key,
@@ -220,7 +220,6 @@ describe("AppSidebar live narration", () => {
 
     const row = sidebar.querySelector(`[data-session-key="${key}"]`);
     const questionAttention = row?.querySelector("[data-session-attention=question]");
-    expect(questionAttention).not.toBeNull();
     expect(questionAttention?.getAttribute("aria-label")).toBe(
       "Waiting for your answer\nContinue?",
     );

@@ -7,7 +7,6 @@ import { agentCommandMock } from "./test-helpers.runtime-state.js";
 
 type AgentCommandCall = Record<string, unknown>;
 
-/** Joins selected Gateway requests, detached execution, and tracked async effects. */
 export async function observeGatewayRunExecution(selection?: { method: "agent"; runId: string }) {
   const executionModule = await import("./agent-turn/agent-run-execution-phase.js");
   const requestModule = await import("./server-methods.js");
@@ -17,7 +16,6 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
   const chatModule = selection
     ? undefined
     : await import("./server-methods/chat-send-dispatch-errors.js");
-  // Vitest reuses spy objects; capture their implementation before a nested observer replaces it.
   const previousExecute = vi.isMockFunction(executionModule.startAgentRunExecution)
     ? vi.mocked(executionModule.startAgentRunExecution).getMockImplementation()
     : undefined;
@@ -83,7 +81,6 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
             if (observeRelease) {
               const released = createDeferred();
               observeRelease(() => released.resolve());
-              // Only cleanup joins final release; dispatch-only waits must stay nonblocking.
               void captureEffect(released.promise);
             }
             return run();
@@ -100,12 +97,10 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
     session: vi.spyOn(sessionWork, "beginSessionEffect").mockImplementation((params) => {
       const pending = beginSessionWork(params);
       if (observedRequest.getStore()) {
-        // Queued custody can finish outside the request frame after dispatch settles.
         void captureEffect(pending.then((lease) => lease.released));
       }
       return pending;
     }),
-    // Observe persistence and retained work without changing their admission or promises.
     asyncWork: vi
       .spyOn(asyncWork, "trackAsyncWork")
       .mockImplementation((run) => captureEffect(trackWork(run))),
@@ -157,7 +152,6 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
                 ...lifecycle,
                 finalize() {
                   const pending = lifecycle.finalize();
-                  // Adopt the original promise without replacing the caller's continuation.
                   completed.resolve(pending);
                   return pending;
                 },
@@ -168,7 +162,6 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
   const settleSelected = async (runId?: string, includeEffects = true) => {
     for (const observed of requests) {
       if (runId === undefined || observed.runId === runId) {
-        // Admission can register detached execution while the request settles.
         await Promise.allSettled([observed.request]);
         await Promise.allSettled(observed.executions);
         if (includeEffects) {
@@ -180,7 +173,6 @@ export async function observeGatewayRunExecution(selection?: { method: "agent"; 
     }
   };
   return {
-    // Queued custody intentionally retains effects until a later execution settles.
     waitForDispatch: (runId: string) => settleSelected(runId, false),
     waitForCompletion: (runId?: string) => settleSelected(runId),
     async restore() {
@@ -250,7 +242,6 @@ export async function waitForAgentCommandCall(runId: string): Promise<AgentComma
   throw new Error(`expected agentCommand to be called for ${runId}`);
 }
 
-/** Reads the latest mocked `agentCommand` call, or waits for a specific run id. */
 export async function readAgentCommandCall(
   params: { runId?: string; fromEnd?: number } = {},
 ): Promise<AgentCommandCall> {

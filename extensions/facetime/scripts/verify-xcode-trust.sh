@@ -45,9 +45,6 @@ check_path_component_trust() {
       reject "Xcode path component is group/world writable: $component"
     fi
     if /usr/bin/find "$component" -prune -perm -020 -print -quit | /usr/bin/grep -q .; then
-      # macOS ships /Applications as root:admin 0775. The approved admin user
-      # already authorizes this root operation, while the Xcode bundle and all
-      # tools below it remain root-owned, sealed, and non-writable.
       if test "$component" != "/Applications" ||
          test "$(/usr/bin/stat -f '%Sg' "$component" 2>/dev/null || echo missing)" != "admin" ||
          test "$(/usr/bin/stat -f '%OLp' "$component" 2>/dev/null || echo missing)" != "775"; then

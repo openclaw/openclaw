@@ -202,7 +202,6 @@ it.each(["current", "lineage-replaced"] as const)(
   "uses worker authority at the originating turn/start wire boundary (%s)",
   async (generation) => {
     const { params, scope, bindingStore } = await generationFixture();
-    // Authority assertions do not spend their attempt budget on worker preparation.
     vi.useFakeTimers({ toFake: ["Date"] });
     const harness = createResumeHarness();
     if (!("writes" in harness)) {
@@ -276,7 +275,6 @@ it("preserves successor continuity after agent_end outlives the recovered genera
       },
     ]),
   );
-  // This case controls generation handoff, including the awaited finalization tail.
   vi.useFakeTimers({ toFake: ["Date"] });
   const harness = createResumeHarness();
   await prepareGenerationAttempt(params);

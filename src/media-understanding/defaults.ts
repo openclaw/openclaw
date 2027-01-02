@@ -16,14 +16,11 @@ import type { MediaUnderstandingProvider } from "./provider-types.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 export { CLI_OUTPUT_MAX_BUFFER } from "./defaults.constants.js";
 
-// Defaults follow the selected immutable manifest generation, including retained
-// owners. Configured model overrides remain outside this projection.
 const registriesByManifest = new WeakMap<
   PluginManifestRegistry,
   Map<string, MediaUnderstandingProvider>
 >();
 
-/** Builds a media provider registry from trusted manifest metadata without loading plugin code. */
 function buildMediaUnderstandingManifestMetadataRegistry(
   cfg?: OpenClawConfig,
   workspaceDir?: string,
@@ -39,7 +36,6 @@ function buildMediaUnderstandingManifestMetadataRegistry(
   }
   const registry = new Map<string, MediaUnderstandingProvider>();
   for (const plugin of snapshot.plugins) {
-    // Metadata only counts when the manifest also declares the provider contract.
     const declaredProviders = new Set(
       (plugin.contracts?.mediaUnderstandingProviders ?? []).map((providerId) =>
         normalizeMediaProviderId(providerId),
@@ -48,8 +44,6 @@ function buildMediaUnderstandingManifestMetadataRegistry(
     for (const [providerId, metadata] of Object.entries(
       plugin.mediaUnderstandingProviderMetadata ?? {},
     )) {
-      // Metadata is trusted only when the plugin also declares the corresponding
-      // provider contract; stray manifest fields must not register providers.
       const normalizedProviderId = normalizeMediaProviderId(providerId);
       if (!normalizedProviderId || !declaredProviders.has(normalizedProviderId)) {
         continue;
@@ -95,7 +89,6 @@ function isExecutionAliasProvider(providerId: string): boolean {
   return normalizeMediaProviderId(providerId) !== providerId;
 }
 
-/** Resolves the default provider model for a media capability from config or manifest metadata. */
 export function resolveDefaultMediaModel(params: {
   providerId: string;
   capability: MediaUnderstandingCapability;
@@ -126,7 +119,6 @@ export function resolveDefaultMediaModel(params: {
   });
 }
 
-/** Resolves auto-discovery provider order for a media capability using manifest priorities. */
 export function resolveAutoMediaKeyProviders(params: {
   capability: MediaUnderstandingCapability;
   cfg?: OpenClawConfig;
@@ -158,7 +150,6 @@ export function resolveAutoMediaKeyProviders(params: {
   return uniqueStrings(prioritized);
 }
 
-/** Returns whether provider metadata declares native PDF document input support. */
 export function providerSupportsNativePdfDocument(params: {
   providerId: string;
   cfg?: OpenClawConfig;
@@ -169,7 +160,6 @@ export function providerSupportsNativePdfDocument(params: {
   return provider?.nativeDocumentInputs?.includes("pdf") ?? false;
 }
 
-/** Resolves provider-specific document model hints, preserving explicit unsupported markers. */
 export function resolveDocumentMediaModel(params: {
   providerId: string;
   mode: "textExtraction" | "image";

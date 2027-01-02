@@ -14,7 +14,7 @@ export type DiscordCommandArgContext = {
   accountId: string;
   sessionPrefix: string;
   threadBindings: ThreadBindingManager;
-  buildContext?: DiscordBuildInboundContext;
+  buildContext: DiscordBuildInboundContext;
   dispatchReplyFromConfig?: DiscordDispatchReplyFromConfig;
   postApplySettleMs?: number;
 };

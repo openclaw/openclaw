@@ -154,6 +154,7 @@ describe("buildQaGatewayConfig", () => {
       primary: "openai/gpt-5.6-sol",
       fallbacks: ["openai/gpt-5.6-luna"],
     });
+    expect(cfg.agents?.defaults?.mediaModels?.image).toEqual({ primary: "openai/gpt-image-2" });
     expect(cfg.plugins?.allow).toContain("openai");
     expect(cfg.plugins?.allow).not.toContain("anthropic");
   });
@@ -199,19 +200,24 @@ describe("buildQaGatewayConfig", () => {
     expect(cfg.plugins?.entries?.openai).toEqual({ enabled: true });
   });
 
-  it("pins configured Codex cells through normal model runtime policy", () => {
-    const cfg = buildConfig({
-      providerMode: "live-frontier",
-      forcedRuntime: "codex",
-      runtimeSelection: "configured",
-      primaryModel: "openai/gpt-5.5",
-      alternateModel: "openai/gpt-5.5",
-    });
+  it.each(["openclaw", "codex"] as const)(
+    "pins configured %s cells through model runtime policy",
+    (runtime) => {
+      const cfg = buildConfig({
+        providerMode: "live-frontier",
+        forcedRuntime: runtime,
+        runtimeSelection: "configured",
+        primaryModel: "openai/gpt-5.5",
+        alternateModel: "openai/gpt-5.5",
+      });
 
-    expect(cfg.agents?.defaults?.models?.["openai/gpt-5.5"]).toEqual({
-      agentRuntime: { id: "codex" },
-    });
-  });
+      const entry = cfg.agents?.defaults?.models?.["openai/gpt-5.5"];
+      expect(entry?.agentRuntime).toEqual({ id: runtime });
+      if (runtime === "codex") {
+        expect(entry?.params).toBeUndefined();
+      }
+    },
+  );
 
   it("merges selected live provider configs into the isolated QA config", () => {
     const cfg = buildConfig({

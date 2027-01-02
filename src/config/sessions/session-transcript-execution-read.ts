@@ -35,13 +35,11 @@ type LockedTranscriptReads = {
   parent?: LockedTranscriptReads;
 };
 
-// Native locks and bundled SDK readers must see the same invocation capability.
 const lockedTranscriptReads = resolveGlobalSingleton(
   Symbol.for("openclaw.lockedSessionTranscriptReads"),
   () => new AsyncLocalStorage<LockedTranscriptReads>(),
 );
 
-/** Borrow the lock's worker and settlement queue, never reacquire its writer reservation. */
 export function withLockedSessionTranscriptReads<T>(
   context: Omit<LockedTranscriptReads, "parent">,
   run: () => T,
@@ -61,7 +59,6 @@ function findLockedTranscriptReads(identity: DatabasePathIdentity) {
   return inherited;
 }
 
-/** Keep a compound read and its synchronous acceptance in the matching lock's FIFO turn. */
 export function runLockedSessionTranscriptRead<T>(
   options: OpenClawAgentDatabaseOptions,
   read: () => Promise<T>,
@@ -94,7 +91,6 @@ export function runLockedSessionTranscriptRead<T>(
   }, signal);
 }
 
-/** Ordinary reads use WAL snapshots; an active transcript lock lends its ordered connection. */
 export function createPreparedSessionTranscriptReads(params: {
   expectedIdentity: DatabasePathIdentity;
   readCustody?: readonly SessionStoreReadCustody[];

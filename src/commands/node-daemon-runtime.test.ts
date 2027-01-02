@@ -108,7 +108,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function install(env: Record<string, string | undefined> = {}, authFromEnv = false) {
+async function install(env: Record<string, string | undefined>, authFromEnv: boolean) {
   await withEnvAsync({ OPENCLAW_NIX_MODE: undefined, OPENCLAW_WRAPPER: undefined, ...env }, () =>
     runNodeDaemonInstall({
       host: "gateway.example",
@@ -152,6 +152,7 @@ describe.skipIf(process.platform === "win32")("node-host runtime install boundar
         explicit ? "unrelated-gateway-password" : undefined,
       );
       expect(plan.programArguments.includes("--auth-from-env")).toBe(explicit);
+      expect(plan.programArguments).toContain("--no-tls");
     },
   );
 });

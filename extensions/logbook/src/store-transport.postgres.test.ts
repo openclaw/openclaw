@@ -86,8 +86,6 @@ describe.skipIf(!connection)("Logbook PostgreSQL worker transport", () => {
         "SELECT pg_backend_pid() AS pid",
       );
       const lockerPid = lockers[0]!.pid;
-      // Observe this operation's actual server wait, then terminate only that client.
-      // Attach both handlers before polling so an early admission failure is still joined.
       pending = store.saveStandup("2026-07-02", "must not be replayed").then(
         () => ({ status: "fulfilled" }),
         (reason: unknown) => ({ status: "rejected", reason }),

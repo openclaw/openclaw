@@ -34,7 +34,10 @@ import {
 import type { SelectionRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionVisibility } from "./session-sharing.js";
+import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
 import { prepareProjectedSessionList, selectSessionEntries } from "./session-utils-list.js";
+import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
+import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 
 const SESSION_FACTS_LIMIT = 40;
 const selectedPrFacts = new WeakMap<SessionRowProjection, Map<string, SelectedPrFacts>>();
@@ -84,9 +87,8 @@ function trustedScope() {
   return scope;
 }
 
-/** The published exact-key API retains its bounded acquisition and response contract. */
 export async function readTrustedPluginSessionFacts(
-  params: { sessionKeys: readonly string[] },
+  params: { sessionKeys: readonly string[]; confirmAbsence?: boolean },
   resolveGatewayContext?: GatewayContextResolver,
 ): Promise<RuntimeSessionFactsResult> {
   if (
@@ -94,7 +96,9 @@ export async function readTrustedPluginSessionFacts(
     params.sessionKeys.length > SESSION_FACTS_LIMIT ||
     params.sessionKeys.some(
       (key) =>
-        typeof key !== "string" || !key.trim() || key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH,
+        typeof key !== "string" ||
+        !key.trim() ||
+        (!params.confirmAbsence && key.length > CHAT_SEND_SESSION_KEY_MAX_LENGTH),
     )
   ) {
     throw new Error(
@@ -104,47 +108,79 @@ export async function readTrustedPluginSessionFacts(
   const keys = [...new Set(params.sessionKeys.map((key) => key.trim()))].filter(
     (key) => !isIncognitoSessionKey(key),
   );
+  const queries = (cfg: Parameters<typeof resolveRequestedSessionAgentId>[0]) =>
+    keys.flatMap((key) => {
+      const requested = resolveRequestedSessionAgentId(cfg, key, undefined, "read");
+      return requested.ok ? [{ key, agentId: requested.agentId }] : [];
+    });
   return withInProcessGatewayRead(
     {
       method: "sessions.list",
       scope: trustedScope(),
       resolveGatewayContext,
-      callerAuthorityError: "Session facts caller authority is no longer active",
+      callerAuthorityError: "Session facts request ended. Start a new request.",
     },
     async (resolved, assertCurrent) => {
       const projection = requireSessionRowProjection(resolved.context);
-      return withReadySessionRows(
-        projection,
-        (cfg) =>
-          keys.flatMap((key) => {
-            const requested = resolveRequestedSessionAgentId(cfg, key);
-            return requested.ok ? [{ key, agentId: requested.agentId }] : [];
-          }),
-        (read) =>
-          withAgentRosterFactsBatch(read.state.cfg, () => {
-            assertCurrent();
-            const facts = prepareFactsRead(resolved, read);
-            const sessions = keys.flatMap((key) => {
-              const requested = resolveRequestedSessionAgentId(read.state.cfg, key);
-              const record = requested.ok
-                ? read.describe({ key, agentId: requested.agentId })
-                : undefined;
-              return (record && facts.read(record)?.facts) ?? [];
-            });
-            facts.finish();
-            return {
-              sessions,
-              ...(sessions.some((row) => row.pullRequestsUnavailable)
-                ? { warnings: ["Pull-request state is unavailable for some sessions."] }
-                : {}),
-            };
-          }),
+      const config = resolved.context.getRuntimeConfig();
+      const {
+        sessions,
+        candidates,
+        cfg: preparedConfig,
+      } = await withReadySessionRows(projection, queries, (read) =>
+        withAgentRosterFactsBatch(read.state.cfg, () => {
+          assertCurrent();
+          const facts = prepareFactsRead(resolved, read);
+          const unresolved: Array<{ key: string; agentId: string }> = [];
+          const selected = queries(read.state.cfg).flatMap((query) => {
+            const record = read.describe(query);
+            if (!record && params.confirmAbsence && facts.canConfirmAbsence) {
+              unresolved.push(query);
+            }
+            return (record && facts.read(record)?.facts) ?? [];
+          });
+          facts.finish();
+          return {
+            sessions: selected,
+            candidates: unresolved,
+            cfg: read.state.cfg,
+          };
+        }),
       );
+      const [first, ...relatedKeys] = candidates;
+      const confirmedAbsentSessionKeys = first
+        ? await withGatewaySessionStoreTarget(
+            { ...first, cfg: preparedConfig, relatedKeys, projection: "list" },
+            (target, _membership, assertSourceCurrent, related) => {
+              assertSourceCurrent();
+              assertCurrent();
+              if (resolved.context.getRuntimeConfig() !== config) {
+                throw new Error("Session facts are unavailable; retry the request.");
+              }
+              return [target, ...related].flatMap(({ store, storeKeys }, index) => {
+                const entry = findCanonicalStoreMatch(store, storeKeys)?.entry;
+                if (!entry) {
+                  return [candidates[index]!.key];
+                }
+                if (!entry.incognito && resolveSessionVisibility(entry) !== "draft") {
+                  throw new Error("Session facts are unavailable; retry the request.");
+                }
+                return [];
+              });
+            },
+          )
+        : undefined;
+      return {
+        sessions,
+        ...(sessions.some((row) => row.pullRequestsUnavailable)
+          ? { warnings: ["Pull-request state is unavailable for some sessions."] }
+          : {}),
+        ...(confirmedAbsentSessionKeys?.length ? { confirmedAbsentSessionKeys } : {}),
+      };
     },
   );
 }
 
-/** Select once through the list owner, then retain caller authority through the plugin consumer. */
 export async function withTrustedPluginSessionFacts<T>(
   select: RuntimeSessionFactsSelection,
   run: (snapshot: RuntimeSessionFactsSelectionResult) => Promise<T>,
@@ -156,7 +192,7 @@ export async function withTrustedPluginSessionFacts<T>(
       method: "sessions.list",
       scope: requestScope,
       resolveGatewayContext,
-      callerAuthorityError: "Session facts caller authority is no longer active",
+      callerAuthorityError: "Session facts request ended. Start a new request.",
     },
     async (resolved, assertCurrent) => {
       const { context } = resolved;
@@ -171,16 +207,8 @@ export async function withTrustedPluginSessionFacts<T>(
       const profiles = readUserProfileVersion();
       const assertAuthority = () => {
         assertCurrent();
-        if (
-          callerKey() !== authorityKey ||
-          getSessionRowProjection(context) !== projection ||
-          context.getRuntimeConfig() !== config ||
-          getRuntimeConfigSnapshotMetadata()?.revision !== configRevision ||
-          context.getCommittedRuntimeConfig?.() !== policy ||
-          readGatewayAccessRevision() !== access ||
-          readUserProfileVersion() !== profiles
-        ) {
-          throw new Error("Session read authority changed; retry the request");
+        if (getSessionRowProjection(context) !== projection) {
+          throw new Error("Session projection replaced. Retry the request.");
         }
       };
       let authority: ReadScope | undefined;
@@ -258,19 +286,25 @@ export async function withTrustedPluginSessionFacts<T>(
           roster.revision !== projectionState.revision ||
           at > (roster.selected.activityExpiresAt ?? Infinity)
         ) {
-          const opts = { ...select, limit: Number.MAX_SAFE_INTEGER };
+          const { sessionKeys, titleContains, ...listOptions } = select;
+          const opts = {
+            ...listOptions,
+            ...(titleContains ? { search: titleContains, searchTitlesOnly: true } : {}),
+            limit: Number.MAX_SAFE_INTEGER,
+          };
           const { prepared, filters, presentation } = prepareProjectedSessionList({
             projection,
             opts,
+            candidateKeys: sessionKeys && new Set(sessionKeys),
             context,
             client: resolved.client,
             now: at,
             metadataPrepared: true,
             visibility: authority?.visibility,
           });
-          const selected = presentation.select(opts, () =>
-            withAgentRosterFactsBatch(prepared.cfg, () => selectSessionEntries(filters)),
-          );
+          const selectEntries = () =>
+            withAgentRosterFactsBatch(prepared.cfg, () => selectSessionEntries(filters));
+          const selected = sessionKeys ? selectEntries() : presentation.select(opts, selectEntries);
           const targets = new Map<string, SelectionRow>();
           const bySessionId = new Map<string, Set<string>>();
           for (const [key] of selected.entries) {
@@ -336,7 +370,6 @@ export async function withTrustedPluginSessionFacts<T>(
                       record?.entry.sessionId === target.entry.sessionId
                         ? facts.read(record)?.selected
                         : undefined;
-                    // Live owners may start after the pre-acquisition inventory.
                     if (current?.run === "active") {
                       transient.add(key);
                     }
@@ -376,7 +409,7 @@ export async function withTrustedPluginSessionFacts<T>(
                 key,
                 sessionId: entry.sessionId,
                 agentId: target.agentId,
-                label: safeText(entry.label, 240),
+                label: safeText(resolveGatewaySessionDisplayName(key, entry), 240),
                 derivedTitle: safeText(entry.autoLabel, 240),
                 run: "idle",
                 pullRequests: [],
@@ -434,7 +467,6 @@ export async function withTrustedPluginSessionFacts<T>(
             ...(missingSessionKeys.length ? { missingSessionKeys } : {}),
           });
         }
-        // Publications during acquisition remain pending for the next read.
         if (
           complete &&
           authority &&

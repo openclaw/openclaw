@@ -141,18 +141,43 @@ it("projects transient model waits and clears them across later model calls", as
 
   expect(onItemEvent.mock.calls.map(([payload]) => payload)).toEqual([
     modelWait("update", "Waiting for the local model to respond"),
-    modelWait("update", "Waiting for a free model slot"),
+    modelWait("update", "Waiting for a model slot. Your request will continue automatically."),
     modelWait("end"),
     modelWait("update", "Waiting for the local model to respond"),
     modelWait("end"),
   ]);
 });
 
-it("shows one neutral model-wait notice for repeated Codex retries", async () => {
+it("tells the person once that the run is still trying", async () => {
+  const onBlockReply = vi.fn();
+  const silent = { phase: "retrying", reason: "silent" };
+  mockEvents(
+    { stream: "run_status", data: silent },
+    { stream: "run_status", data: { ...silent, tellPerson: true } },
+    { stream: "run_status", data: silent },
+  );
+
+  await execute({ onBlockReply });
+
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.text)).toEqual([
+    "The AI service isn't answering right now. I'm still trying.",
+  ]);
+});
+
+it("shows one fixed headline per retry kind and never the raw retry message", async () => {
   const onItemEvent = vi.fn();
   const codexRetry = { phase: "retrying", reason: "codex_retry" };
   mockEvents(
+    {
+      stream: "run_status",
+      data: { phase: "retrying", reason: "timeout", message: "Retrying in 3s (1/3)." },
+    },
+    { stream: "run_status", data: { phase: "retrying", reason: "timeout" } },
+    { stream: "run_status", data: { phase: "starting_model" } },
+    { stream: "run_status", data: { phase: "retrying", reason: "overloaded" } },
     { stream: "run_status", data: { phase: "retrying", reason: "rate_limit" } },
+    { stream: "run_status", data: { phase: "retrying", reason: "offline" } },
+    { stream: "run_status", data: { phase: "retrying", reason: "silent" } },
     {
       stream: "run_status",
       data: { ...codexRetry, message: "Connection interrupted. The provider is retrying." },
@@ -161,12 +186,19 @@ it("shows one neutral model-wait notice for repeated Codex retries", async () =>
       stream: "run_status",
       data: { ...codexRetry, message: "Rate limited. The provider is retrying." },
     },
+    { stream: "run_status", data: { phase: "starting_model" } },
   );
 
   await execute({ onItemEvent });
 
   expect(onItemEvent.mock.calls.map(([payload]) => payload)).toEqual([
+    modelWait("update", "Connection dropped, retrying…"),
+    modelWait("end"),
+    modelWait("update", "Model busy, retrying…"),
+    modelWait("update", "Waiting for network"),
+    modelWait("update", "Waiting for the AI service"),
     modelWait("update", "Still working. Retrying…"),
+    modelWait("end"),
   ]);
 });
 

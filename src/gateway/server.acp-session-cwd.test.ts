@@ -31,7 +31,6 @@ test.each(["fresh", "fresh-reset", "adopt"])(
     const { storePath } = await createSessionStoreDir();
     const { ws } = await openClient({ scopes: ["operator.admin"] });
     const sharedState = openOpenClawStateDatabase();
-    // Ledger cleanup must leave the suite Gateway's shared-state owner alive.
     onTestFinished(() => expect(sharedState.db.isOpen).toBe(true));
     const existingKey = "agent:main:acp-bridge:existing-project";
     try {

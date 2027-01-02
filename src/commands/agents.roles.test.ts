@@ -20,6 +20,13 @@ import { ensureOnboardingAgent } from "./onboard-agent.js";
 
 const specialists = ["researcher", "writer", "reviewer"];
 
+it.each([
+  [{ workspaceRoot: "  " }, "--workspace-root"],
+  [{ prefix: "ops", coordinator: "" }, "--coordinator"],
+] as const)("rejects blank team options %j before creating agents", async (options, flag) => {
+  await expect(agentsTeamCreateCommand(options)).rejects.toThrow(`${flag} must not be blank`);
+});
+
 it.skipIf(process.platform === "win32")(
   "escapes terminal controls in team output without changing workspace directories",
   async () => {
@@ -165,7 +172,6 @@ it("rejects unfinished role adoption without workspace or config changes", async
   const workspace = path.join(root, "editor");
   const seeded = await ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true });
   expect(seeded.bootstrapPending).toBe(true);
-  // Git metadata is completion evidence; keep this fixture unambiguously unfinished.
   await fs.rm(path.join(workspace, ".git"), { recursive: true, force: true });
   await fs.rm(path.join(workspace, "SOUL.md"));
   await fs.rm(path.join(workspace, "IDENTITY.md"));

@@ -1,7 +1,13 @@
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import { createIntersectionObserver, createResizeObserver, observeResize } from "./observers.ts";
+import {
+  createIntersectionObserver,
+  createResizeObserver,
+  observeIntersection,
+  observeResize,
+} from "./observers.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -106,3 +112,29 @@ it("reports subscriber errors without starving independent observation", () => {
   expect(report).toHaveBeenCalledExactlyOnceWith(failure);
   expect(receive).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ["IntersectionObserver", observeIntersection],
+  ["ResizeObserver", observeResize],
+] as const)(
+  "releases a retired pane while the %s pool still has a subscriber",
+  async (name, observe) => {
+    const instances = mockObserver(name);
+    const current = document.createElement("div");
+    const retired = (() => {
+      const pane = document.createElement("section");
+      const image = pane.appendChild(document.createElement("img"));
+      const stop = observe([image], () => pane.toggleAttribute("data-visible"));
+      onTestFinished(observe([current], vi.fn()));
+      stop();
+      return new WeakRef(pane);
+    })();
+
+    const unowned = new WeakRef({});
+    await collectGarbageForTest();
+    expect(unowned.deref()).toBeUndefined();
+
+    expect(instances[0]?.targets).toEqual(new Set([current]));
+    expect(retired.deref()).toBeUndefined();
+  },
+);

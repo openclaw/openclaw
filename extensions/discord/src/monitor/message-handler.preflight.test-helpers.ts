@@ -1,4 +1,5 @@
 import type { APIAttachment, APIMessage, APIUser } from "discord-api-types/v10";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { registerSessionBindingAdapter } from "openclaw/plugin-sdk/conversation-runtime";
 import type { SessionBindingRecord } from "openclaw/plugin-sdk/conversation-runtime";
@@ -35,11 +36,20 @@ export function createGuildTextClient(channelId: string): DiscordClient {
 
 export function createThreadClient(params: {
   threadId: string;
-  parentId: string;
+  parentId?: string;
+  parentName?: string;
   ownerId?: string;
 }): DiscordClient {
   return channelClient({
-    [params.parentId]: { id: params.parentId, type: ChannelType.GuildText, name: "general" },
+    ...(params.parentId
+      ? {
+          [params.parentId]: {
+            id: params.parentId,
+            type: ChannelType.GuildText,
+            name: params.parentName ?? "general",
+          },
+        }
+      : {}),
     [params.threadId]: {
       id: params.threadId,
       type: ChannelType.PublicThread,
@@ -117,6 +127,7 @@ export function createDiscordPreflightArgs(
   }
   return {
     ...params,
+    buildContext: buildChannelInboundEventContext,
     accountId: "default",
     token: "token",
     runtime: {} as import("openclaw/plugin-sdk/runtime-env").RuntimeEnv,

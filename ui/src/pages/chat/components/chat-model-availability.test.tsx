@@ -11,7 +11,7 @@ it.each([
   { alternate: false, pinned: false, all: true },
   { alternate: true, pinned: false, all: false },
   { alternate: false, pinned: true, all: false },
-  { alternate: true, pinned: true, all: true },
+  { alternate: true, pinned: true, all: false },
 ])(
   "shows inert cooldowns without expiry or context controls (alternate=$alternate, pinned=$pinned, all=$all)",
   async ({ alternate, pinned, all }) => {
@@ -117,7 +117,7 @@ it.each([
       ),
     );
     const row = view.container.querySelector<HTMLElement>(
-      '[data-chat-model-option="example/model"]',
+      `[data-chat-model-option="example/model"]${alternate ? '[data-chat-model-runtime="codex"]' : ""}`,
     );
     expect(row?.getAttribute("aria-disabled")).toBe("true");
     expect(row?.getAttribute("aria-label")).toContain("Cooling down");

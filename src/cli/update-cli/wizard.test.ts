@@ -58,6 +58,14 @@ async function runWizard(json = false) {
   }
 }
 
+it("routes the non-TTY refusal to the outer JSON error owner", async () => {
+  tty.set(false);
+  await expect(runWizard(true)).rejects.toThrow("Update wizard requires a TTY");
+  expect(defaultRuntime.error).not.toHaveBeenCalled();
+  expect(defaultRuntime.exit).not.toHaveBeenCalled();
+  expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+});
+
 it.each([0, 1, 23])("preserves an already-reported delegated exit %s", async (code) => {
   const outcome = new ExitError(code);
   vi.mocked(updateCommand).mockRejectedValueOnce(outcome);

@@ -7,10 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginManifestProviderEndpoint } from "./manifest-types.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
   prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 export function hasConfiguredModelProvider(params: {
   provider: string;
@@ -21,7 +21,14 @@ export function hasConfiguredModelProvider(params: {
   );
 }
 
-/** Limits implicit catalogs to declared endpoints or the configured runtime origin. */
+export function resolveConfiguredProviderCatalogBaseUrl(
+  config: OpenClawConfig | undefined,
+  provider: string,
+): string | undefined {
+  const baseUrl = findNormalizedProviderValue(config?.models?.providers, provider)?.baseUrl;
+  return typeof baseUrl === "string" && baseUrl.trim() === "" ? undefined : baseUrl;
+}
+
 export function isProviderCatalogSourceAllowed(params: {
   provider: string;
   config?: OpenClawConfig;
@@ -30,10 +37,7 @@ export function isProviderCatalogSourceAllowed(params: {
     providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   };
 }): boolean {
-  const configuredBaseUrl = findNormalizedProviderValue(
-    params.config?.models?.providers,
-    params.provider,
-  )?.baseUrl;
+  const configuredBaseUrl = resolveConfiguredProviderCatalogBaseUrl(params.config, params.provider);
   if (!params.plugin) {
     return true;
   }
@@ -58,8 +62,6 @@ export function isProviderCatalogSourceAllowed(params: {
       typeof params.sourceBaseUrl === "string"
         ? normalizePluginProviderBaseUrl(params.sourceBaseUrl)
         : undefined;
-    // Removing an override returns runtime discovery to its manifest default.
-    // Static capability rows still use their declared endpoint restrictions below.
     return Boolean(
       configuredUrl && sourceUrl && new URL(configuredUrl).origin === new URL(sourceUrl).origin,
     );
@@ -73,8 +75,6 @@ export function isProviderCatalogSourceAllowed(params: {
     ...(provider?.models ?? []).map((model) => model.baseUrl),
   ].filter((baseUrl): baseUrl is string => Boolean(baseUrl));
   const endpoints = prepareProviderEndpoints(params.plugin.providerEndpoints);
-  // Adapters without native declarations keep their existing discovery contract.
-  // Authored rows do not pass through this implicit-source decision.
   if (baseUrls.length === 0 && endpoints.length === 0) {
     return true;
   }
@@ -91,7 +91,6 @@ export function isProviderCatalogSourceAllowed(params: {
   );
 }
 
-/** Core built-in model API ids that do not imply plugin ownership of a provider config. */
 export const CORE_BUILT_IN_MODEL_APIS = new Set([
   "anthropic-messages",
   "azure-openai-responses",
@@ -104,7 +103,6 @@ export const CORE_BUILT_IN_MODEL_APIS = new Set([
   "openai-responses",
 ]);
 
-/** Returns the plugin API id that owns a provider config when it is not core built-in. */
 export function resolveProviderConfigApiOwnerHint(params: {
   provider: string;
   config?: OpenClawConfig;
@@ -127,7 +125,6 @@ export function resolveProviderConfigApiOwnerHint(params: {
   return api;
 }
 
-/** Resolves model refs used to scope model catalog discovery. */
 export function resolveModelCatalogScope(params: {
   cfg?: OpenClawConfig;
   provider: string;
@@ -141,6 +138,5 @@ export function resolveModelCatalogScope(params: {
     model && providerConfig?.models?.some((candidate) => candidate.id?.trim() === model)
       ? [qualifiedModel]
       : [qualifiedModel, model];
-  // Scope ordering feeds deterministic discovery and prompt/cache inputs.
   return normalizeUniqueSingleOrTrimmedStringList(modelRefs);
 }

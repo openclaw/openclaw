@@ -62,7 +62,6 @@ import type { MigrationMessages } from "./state-migrations.types.js";
 import { Utf8InputError } from "./utf8-input.js";
 
 const MIGRATION_META_KEY = "historical-transcript-directives-v1";
-// Version 2 added masked-provider repair. Unversioned cursors were written by version 1.
 const MIGRATION_CURSOR_VERSION = 2;
 
 type TranscriptDirectiveMigrationDatabase = Pick<
@@ -105,8 +104,6 @@ function parseMigrationCursor(value: string | null | undefined, pathname: string
     throw new Error(`${pathname} has an invalid historical transcript migration cursor`);
   }
   if (parsed.version === undefined) {
-    // A completed version 1 pass reopens once for masked-provider repair alone. An
-    // interrupted one restarts both idempotent transforms so no earlier session is skipped.
     if (parsed.phase === "complete") {
       return { phase: "transcripts", scope: "masked-provider", sessionId: "" };
     }
@@ -203,7 +200,6 @@ function transcriptSessionsNeedMigration(
 
 type ArchiveRepairObservations = {
   directivesChanged: boolean;
-  // Changed archives are streamed twice (inspect, then re-encode); key outcomes by line owner.
   maskedProviderLines: Map<string, "restored" | "unresolved">;
   unrecordedRestoredLines: Set<string>;
 };
@@ -291,7 +287,6 @@ async function migrateTranscriptSessions(params: {
                 eventJson: row.rewrittenEventJson,
                 seq: row.seq,
               })),
-              // A provider is not part of any indexed fact.
               { indexUnchanged: !directivesChanged },
             );
             if (restoredSeqs.length > 0) {
@@ -327,8 +322,6 @@ async function migrateTranscriptSessions(params: {
     }
     rewrittenSessions += rewritten ? 1 : 0;
     if ((index + 1) % TRANSCRIPT_DIRECTIVE_MIGRATION_BATCH_SIZE === 0) {
-      // Keep the caller responsive between bounded batches. The next transaction
-      // revalidates maintenance ownership before mutating state.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -358,8 +351,6 @@ async function migrateAgentDatabase(
   params: { agentId: string; pathname: string; changes: string[] },
   maintenance: OpenClawStateLeaseContext,
 ): Promise<DatabaseMigrationResult> {
-  // Schema maintenance verifies the whole database. A converged current schema needs no
-  // repeat before row rewrites; Doctor's schema steps own that verification.
   if (!readAgentDatabaseSchemaCurrent(params)) {
     await migrateOpenClawAgentDatabaseForMaintenance(params, maintenance);
   }
@@ -393,8 +384,6 @@ async function migrateAgentDatabase(
       unrecordedRestoredLines: new Set(),
     };
     let preserved = false;
-    // Directive edits keep the full pre-repair backup; provider restores are undone from
-    // their recorded rows.
     const backupBeforeDirectiveRewrite = async () => {
       if (!preserved) {
         const backup = await backupDoctorSqliteRepair(params.pathname, "transcript-directives");
@@ -430,7 +419,6 @@ async function migrateAgentDatabase(
                 await backupBeforeDirectiveRewrite();
               }
             },
-            // Runs inside each archive rewrite transaction, after its batch was planned.
             beforeRewrite: () => {
               const lines = [...archiveObservations.unrecordedRestoredLines];
               if (lines.length > 0) {
@@ -488,7 +476,7 @@ function readAgentDatabaseSchemaCurrent(params: { agentId: string; pathname: str
 async function agentDatabaseNeedsTranscriptDirectiveMigration(params: {
   agentId: string;
   env: NodeJS.ProcessEnv;
-  hasActiveWriter: boolean;
+  hasActiveWriter: () => Promise<boolean>;
   pathname: string;
 }): Promise<boolean> {
   const postgres = agentEngineInput() !== undefined;
@@ -514,8 +502,7 @@ async function agentDatabaseNeedsTranscriptDirectiveMigration(params: {
     const needsRepair =
       cursor.phase === "complete"
         ? transcriptDirectiveArchiveRecoveryPending(database)
-        : // Cursor-only completion can wait while any agent holds the global maintenance boundary.
-          (!postgres && !params.hasActiveWriter) ||
+        : (!postgres && !(await params.hasActiveWriter())) ||
           (cursor.phase === "transcripts" &&
             transcriptSessionsNeedMigration(
               database,
@@ -528,7 +515,6 @@ async function agentDatabaseNeedsTranscriptDirectiveMigration(params: {
             cursor.phase === "archives" ? cursor : { generation: "", sessionId: "" },
             createArchiveLineTransform(cursor.scope, resolveMaskedProvider),
           ));
-    // Clean PostgreSQL history needs no file rewrite; real repairs retain their backup refusal.
     if (postgres && needsRepair) {
       requireNativeDatabaseFile("postgres", "repair");
     }
@@ -543,7 +529,29 @@ async function agentDatabaseNeedsTranscriptDirectiveMigration(params: {
   }
 }
 
-/** Doctor normalization of historical inline assistant directives into typed delivery facts. */
+export async function hasHistoricalTranscriptDirectiveWork(params: {
+  targets: readonly AgentDatabaseMigrationTarget[];
+  env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  if (agentEngineInput() !== undefined) {
+    throw new Error("PostgreSQL agent databases are read through their database owner.");
+  }
+  for (const target of params.targets) {
+    assertMigrationTargetPathCurrent(target);
+    if (
+      await agentDatabaseNeedsTranscriptDirectiveMigration({
+        agentId: target.agentId,
+        env: params.env,
+        hasActiveWriter: async () => false,
+        pathname: target.path,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function migrateHistoricalTranscriptDirectives(
   params: {
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
@@ -569,10 +577,13 @@ export async function migrateHistoricalTranscriptDirectives(
           preparedDiscovery: params.preparedDiscovery,
         });
     recoverableWarningCount = discovery.recoverableWarningCount;
-    const hasActiveWriter =
-      discovery.targets.length > 0 &&
-      agentEngineInput() === undefined &&
-      (await hasActiveAgentDatabaseLease(env));
+    let activeWriter: Promise<boolean> | undefined;
+    let leaseFailure: { error: unknown } | undefined;
+    const hasActiveWriter = () =>
+      (activeWriter ??= hasActiveAgentDatabaseLease(env).catch((error: unknown) => {
+        leaseFailure = { error };
+        throw error;
+      }));
     const targets: AgentDatabaseMigrationTarget[] = [];
     for (const target of discovery.targets) {
       try {
@@ -588,7 +599,7 @@ export async function migrateHistoricalTranscriptDirectives(
           targets.push(target);
         }
       } catch (error) {
-        if (signal?.aborted && error === signal.reason) {
+        if ((signal?.aborted && error === signal.reason) || error === leaseFailure?.error) {
           throw error;
         }
         warnings.push(
@@ -598,6 +609,9 @@ export async function migrateHistoricalTranscriptDirectives(
       }
     }
     if (targets.length > 0) {
+      if (agentEngineInput() === undefined) {
+        await hasActiveWriter();
+      }
       await withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
         for (const target of targets.toSorted(
           (a, b) => a.agentId.localeCompare(b.agentId) || a.path.localeCompare(b.path),

@@ -4,7 +4,7 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import type { ModelSetupPageProps } from "../model-setup-owner.ts";
-import { ModelSetupPageBody } from "../model-setup-page.tsx";
+import { ModelSetupPage } from "../model-setup-page.tsx";
 
 type MountedPage = { mount: () => void; unmount: () => void };
 export type TestModelSetupPage = HTMLElement &
@@ -29,7 +29,7 @@ export function createPage(context: ApplicationContext): TestModelSetupPage {
   let dispose: (() => void) | undefined;
   for (const key of [
     "routeData",
-    "embedded",
+    "discoveryOpen",
     "agentLabel",
     "credentialChoices",
     "onClose",
@@ -56,7 +56,7 @@ export function createPage(context: ApplicationContext): TestModelSetupPage {
         return;
       }
       mounted = true;
-      dispose = mountSolid(() => <ModelSetupPageBody {...props} host={root} />, {
+      dispose = mountSolid(() => <ModelSetupPage {...props} />, {
         container: root,
         wrapper: createSolidApplicationContextProvider(context).wrapper,
       }).unmount;

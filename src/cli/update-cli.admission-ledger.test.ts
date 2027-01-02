@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { VERSION } from "../version.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
@@ -68,8 +69,9 @@ describe("update-cli", () => {
         },
       ]);
       await update.invokeUpdateCli({ dryRun: true, restart: false });
-      expect(getLogOutput()).toContain(`Current version: ${installedVersion ?? VERSION}`);
-      expect(getLogOutput()).toContain("Target version: unresolved");
+      const outputText = stripAnsi(getLogOutput());
+      expect(outputText).toContain(`Current version: ${installedVersion ?? VERSION}`);
+      expect(outputText).toContain("Target version: unresolved");
       expectNoMutation(
         update.runDaemonInstall,
         update.runDaemonRestart,
@@ -78,6 +80,22 @@ describe("update-cli", () => {
       expect(packageInstallCommandCall()).toBeUndefined();
     },
   );
+
+  it.each(["", "  "])("rejects a blank tag %j before package dispatch", async (tag) => {
+    f.mockPackageInstallStatus(f.createCaseDir("openclaw-update-blank-tag"));
+    using service = vi
+      .spyOn(await import("../update/cli.js"), "tryRunSystemServicePackageUpdate")
+      .mockResolvedValue(true);
+    const runsBefore = update.listUpdateRuns();
+    await update.invokeUpdateCli({ tag, yes: true });
+    expect(packageInstallCommandCall()).toBeUndefined();
+    expect(update.listUpdateRuns()).toEqual(runsBefore);
+    expect(service).not.toHaveBeenCalled();
+    expect(update.defaultRuntime.error).toHaveBeenCalledWith(
+      expect.stringContaining("--tag must not be blank"),
+    );
+    expect(update.defaultRuntime.exit).toHaveBeenCalledWith(1);
+  });
 
   it.each([
     { name: "update channel", run: () => update.invokeUpdateCli({ channel: "" }) },

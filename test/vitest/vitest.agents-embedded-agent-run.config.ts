@@ -1,4 +1,3 @@
-// Vitest embedded agent run config owns the attempt-runner subtree.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

@@ -1,7 +1,3 @@
-/**
- * Converts plugin manifest metadata into deterministic config UI metadata for docs, validation, and runtime schema.
- * When multiple plugin origins expose the same id/channel, the closest origin owns the surfaced schema.
- */
 import {
   hasSensitiveUrlHintTag,
   SENSITIVE_URL_HINT_TAG,
@@ -14,6 +10,7 @@ import {
   getOfficialExternalPluginCatalogManifest,
   resolveOfficialExternalPluginId,
 } from "../plugins/official-external-plugin-catalog.js";
+import type { PluginPackageChannelDoctorCapabilities } from "../plugins/package-manifest.types.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { collectPluginProviderRequestOwners } from "../plugins/plugin-provider-request-policy.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "../plugins/record-groups.js";
@@ -32,6 +29,8 @@ type ChannelMetadataRecord = ChannelSchemaMetadataWithOwnership & {
 export type ChannelDmPolicyMetadata = {
   id: string;
   dmAllowFromMode?: ChannelDmAllowFromMode;
+  dmAllowFromKey?: string;
+  dmSupportsPairing?: boolean;
   openDmRequiresAllowFromWildcard?: boolean;
 };
 
@@ -61,7 +60,6 @@ function assertChannelConfigSchemaTraversalDepth(
   }
 }
 
-/** Collects plugin config UI metadata with deterministic origin precedence and output ordering. */
 export function collectPluginSchemaMetadataCore(
   registry: PluginManifestRegistry,
 ): PluginUiMetadata[] {
@@ -79,7 +77,6 @@ export function collectPluginSchemaMetadataCore(
   for (const record of registry.plugins) {
     const current = deduped.get(record.id);
     const nextRank = PLUGIN_ORIGIN_PRIORITIES[record.origin]?.explicit ?? Number.MAX_SAFE_INTEGER;
-    // Prefer the closest install origin when the same plugin id appears in multiple registries.
     if (current && current.originRank <= nextRank) {
       continue;
     }
@@ -87,6 +84,7 @@ export function collectPluginSchemaMetadataCore(
       id: record.id,
       name: record.name,
       description: record.description,
+      configArgvPaths: record.configContracts?.argvPaths,
       configSecretInputPaths: record.configContracts?.secretInputs?.paths.map(
         (entry) => entry.path,
       ),
@@ -123,8 +121,6 @@ function prepareChannelConfigSchema(
     if (origin === "bundled") {
       throw error;
     }
-    // Deeply nested external manifests are rejected before validation. Surfacing the raw
-    // schema keeps metadata collection total and leaves the diagnostic to the validation owner.
     return schema;
   }
 }
@@ -143,7 +139,6 @@ function collectSelectedChannelOwners(
       continue;
     }
     for (const channelId of record.channels) {
-      // Runtime keeps the first eligible registration and diagnoses explicit duplicates.
       if (!selectedOwners.has(channelId)) {
         selectedOwners.set(channelId, record.id);
       }
@@ -152,7 +147,6 @@ function collectSelectedChannelOwners(
   return selectedOwners;
 }
 
-/** Collects per-channel config metadata with the plugin that supplied the selected schema. */
 export function collectChannelSchemaMetadataWithOwnership(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -170,8 +164,6 @@ export function collectChannelSchemaMetadataWithOwnership(
         continue;
       }
       const current = byChannelId.get(channelId);
-      // Root channel catalog metadata can fill labels/descriptions before a channel-specific
-      // config block appears, but it must not overwrite a closer-origin channel entry.
       if (!current || originRank <= current.originRank) {
         byChannelId.set(channelId, {
           id: channelId,
@@ -196,8 +188,6 @@ export function collectChannelSchemaMetadataWithOwnership(
         current.originRank < originRank &&
         (current.configSchema !== undefined || current.configUiHints !== undefined)
       ) {
-        // A closer-origin channel config owns schema/UI hints even if a farther plugin also
-        // advertises the same channel id.
         continue;
       }
       const configSchema = prepareChannelConfigSchema(
@@ -227,8 +217,6 @@ export function collectChannelSchemaMetadataWithOwnership(
           hint,
         ]),
       );
-      // Switching owners does not remove the previous owner's credentials.
-      // Keep sensitivity declarations while the selected owner supplies presentation and schema.
       for (const record of registry.plugins) {
         for (const [rawPath, hint] of Object.entries(
           record.channelConfigs?.[entry.id]?.uiHints ?? {},
@@ -255,7 +243,6 @@ export function collectChannelSchemaMetadataWithOwnership(
     });
 }
 
-/** Collects public per-channel config UI metadata without internal schema ownership. */
 export function collectChannelSchemaMetadataCore(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -266,7 +253,6 @@ export function collectChannelSchemaMetadataCore(
   );
 }
 
-/** Collects channel DM policy metadata without importing doctor/runtime command modules. */
 export function collectChannelDmPolicyMetadata(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
@@ -278,8 +264,7 @@ export function collectChannelDmPolicyMetadata(
     channelId: string | undefined,
     originRank: number,
     pluginId: string,
-    dmAllowFromMode?: ChannelDmAllowFromMode,
-    openDmRequiresAllowFromWildcard?: boolean,
+    capabilities?: PluginPackageChannelDoctorCapabilities,
   ): void => {
     const id = channelId?.trim();
     if (!id) {
@@ -293,9 +278,13 @@ export function collectChannelDmPolicyMetadata(
     if (current && current.originRank < originRank) {
       return;
     }
+    const { dmAllowFromMode, openDmRequiresAllowFromWildcard, dmAllowFromKey, dmSupportsPairing } =
+      capabilities ?? {};
     byChannelId.set(id, {
       id,
       ...(dmAllowFromMode ? { dmAllowFromMode } : {}),
+      ...(dmAllowFromKey ? { dmAllowFromKey } : {}),
+      ...(typeof dmSupportsPairing === "boolean" ? { dmSupportsPairing } : {}),
       ...(typeof openDmRequiresAllowFromWildcard === "boolean"
         ? { openDmRequiresAllowFromWildcard }
         : {}),
@@ -319,20 +308,15 @@ export function collectChannelDmPolicyMetadata(
       ...officialCapabilities,
       ...record.packageChannel?.doctorCapabilities,
     };
-    const dmAllowFromMode = doctorCapabilities?.dmAllowFromMode;
-    const openDmRequiresAllowFromWildcard = doctorCapabilities?.openDmRequiresAllowFromWildcard;
     for (const channelId of [
       ...record.channels,
       packageChannelId,
       ...Object.keys(record.channelConfigs ?? {}),
     ]) {
-      put(
-        channelId,
-        originRank,
-        record.id,
-        channelId === packageChannelId ? dmAllowFromMode : undefined,
-        channelId === packageChannelId ? openDmRequiresAllowFromWildcard : undefined,
-      );
+      const isPackageChannel =
+        channelId === packageChannelId ||
+        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
+      put(channelId, originRank, record.id, isPackageChannel ? doctorCapabilities : undefined);
     }
   }
 

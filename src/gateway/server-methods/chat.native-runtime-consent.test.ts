@@ -13,6 +13,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
@@ -59,7 +60,7 @@ function nativeClient(scopes = ["operator.admin"], user?: string): GatewayClient
 
 function sendNative(
   config: OpenClawConfig,
-  client = nativeClient(),
+  client: GatewayClient,
   sessionKey = "agent:main:main",
   isWebchat = true,
 ) {
@@ -183,19 +184,12 @@ it.each([
     (config) => {
       const profile = ensureProfileForEmail("native-creator@example.test");
       if (kind === "creator sandbox") {
-        config.gateway = {
-          roles: {
-            default: "restricted",
-            definitions: {
-              restricted: {
-                agents: "*",
-                scopes: ["operator.admin"],
-                sessions: { others: "write" },
-                sandbox: "required",
-              },
-            },
-          },
-        };
+        config.gateway = gatewayWithRole("restricted", {
+          agents: "*",
+          scopes: ["operator.admin"],
+          sessions: { others: "write" },
+          sandbox: "required",
+        });
       } else if (kind === "execution sandbox" || kind === "remote execution") {
         config.tools = {
           ...config.tools,
@@ -237,3 +231,33 @@ it.each(["authority", "mandatory policy", "competing entry"] as const)(
       });
     }),
 );
+
+it("binds first-send consent for a thread that inherits its parent's native model", () =>
+  withNative(async (config, client) => {
+    const parentKey = "agent:main:dashboard:native-parent";
+    const sessionKey = `${parentKey}:thread:first-send`;
+    config.agents!.defaults!.models!["acp-opencode/inherited"] = {
+      agentRuntime: { id: "acp-opencode" },
+    };
+    await upsertSessionEntry({
+      agentId: "main",
+      sessionKey: parentKey,
+      entry: {
+        sessionId: "native-parent-session",
+        updatedAt: Date.now(),
+        providerOverride: "acp-opencode",
+        modelOverride: "inherited",
+        modelOverrideSource: "user",
+      },
+    });
+    const { respond, send } = sendNative(config, client, sessionKey, false);
+    await send();
+    restricted(respond, "tool-policy");
+    const persisted = expectDefined(
+      entries().find((row) => row.sessionKey === sessionKey)?.entry,
+      "real consent-bound session",
+    );
+    expect(respond.mock.calls[0]?.[2]?.details).toMatchObject({
+      recovery: { sessionId: persisted.sessionId },
+    });
+  }));

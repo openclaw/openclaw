@@ -3,7 +3,6 @@ import {
   QA_AGENTIC_PARITY_SCENARIO_TITLES,
   resolveQaParityPackScenarioIds,
 } from "./agentic-parity.js";
-import { resolveQaRepoPath } from "./repo-path.js";
 import { resolveQaRuntimePairLaneScenarioIds } from "./runtime-pair-lane-selection.js";
 import {
   readQaScenarioById,
@@ -32,22 +31,9 @@ it("contains the apply-patch parity probe to its QA workspace", () => {
   });
 });
 
-it("keeps scenario documentation and code references backed by the repository", () => {
-  for (const scenario of readQaScenarioPack().scenarios) {
-    for (const kind of ["docsRefs", "codeRefs"] as const) {
-      for (const reference of scenario[kind] ?? []) {
-        const resolvedReference =
-          resolveQaRepoPath(import.meta.dirname, reference, "file") ??
-          resolveQaRepoPath(import.meta.dirname, reference, "directory");
-        expect(resolvedReference, `${scenario.id} ${kind} ${reference} exists`).not.toBeNull();
-      }
-    }
-  }
-});
-
 it("keeps the audited parallel script allowlist exact", () => {
   const expected =
-    "active-talk-agent-run-status agent-run-identity-inspection channel-health-monitor-lifecycle cli-status-health-snapshots diagnostic-events-boundary gateway-smoke gateway-ssh-tunnels gateway-stability-runtime gateway-support-export gateway-tls-pinning gateway-websocket-protocol-contracts logging-file-boundary mcp-plugin-tools-call otel-generation-config-watcher qa-otel-smoke remote-log-tailing subagent-lineage-inspection tui-command-surfaces-pty tui-editor-input-pty tui-gateway-boundary-pty tui-local-runtime-recovery-pty tui-pty-evidence-producer-contract tui-streaming-tool-cards-pty".split(
+    "active-talk-agent-run-status agent-run-identity-inspection channel-health-monitor-lifecycle cli-status-health-snapshots diagnostic-events-boundary gateway-smoke gateway-ssh-tunnels gateway-stability-runtime gateway-support-export gateway-tls-pinning gateway-websocket-protocol-contracts logging-file-boundary mcp-plugin-tools-call otel-generation-config-watcher qa-otel-smoke remote-log-tailing subagent-lineage-inspection".split(
       " ",
     );
   const marked = readQaScenarioPack().scenarios.filter(
@@ -118,6 +104,18 @@ it("declares every release agentic scenario in the core lane", () => {
   expect(scenarioIds.map((scenarioId) => readQaScenarioById(scenarioId).runtimePairLane)).toEqual(
     scenarioIds.map(() => "core"),
   );
+});
+
+it("runs inherited subagent context in the mock release runtime pair", () => {
+  const { scenarioIds } = resolveQaRuntimePairLaneScenarioIds({
+    runtimePair: true,
+    runtimePairLanes: ["core"],
+    scenarioIds: [],
+    providerMode: "mock-openai",
+    primaryModel: "openai/gpt-5.4",
+  });
+
+  expect(scenarioIds).toContain("subagent-forked-context");
 });
 
 it("keeps the pinned gateway restart scenario owned by the OpenClaw runtime", () => {

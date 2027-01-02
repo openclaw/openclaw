@@ -1,23 +1,20 @@
-import type {
-  AgentMessage,
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
-import type { CodexAssistantProjection } from "./event-projector-assistant.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 import { promptSnapshot } from "./user-prompt-message.js";
 
 export function buildCodexMessagesSnapshot(params: {
-  runParams: EmbeddedRunAttemptParams;
+  runParams: CodexRunAttemptParams;
   turnId: string;
   upstreamUserText: string | undefined;
   reasoningMessages: readonly AssistantMessage[];
   asyncMessages: ReadonlyArray<{ itemId: string; message: AssistantMessage }>;
   commentaryMessages: ReadonlyArray<{ itemId: string; message: AssistantMessage }>;
-  assistantMessages?: ReadonlyArray<{ itemId: string; message: AssistantMessage }>;
+  assistantMessages: ReadonlyArray<{ itemId: string; message: AssistantMessage }>;
   toolMessages: readonly AgentMessage[];
   steeringMessages?: readonly AgentMessage[];
   lastAssistant: AssistantMessage | undefined;
@@ -37,7 +34,7 @@ export function buildCodexMessagesSnapshot(params: {
     ...params.reasoningMessages,
     ...commentaryMessages,
     ...asyncMessages,
-    ...(params.assistantMessages ?? []).map(({ itemId, message }) =>
+    ...params.assistantMessages.map(({ itemId, message }) =>
       attachCodexMirrorIdentity(message, `${params.turnId}:assistant:${itemId}`),
     ),
     ...params.toolMessages,
@@ -57,40 +54,9 @@ export function buildCodexMessagesSnapshot(params: {
   return messages.map((message) =>
     projectAgentHarnessTranscriptMessageForDisplay({
       hidden: params.runParams.privateCompletion === true || params.runParams.trigger === "memory",
+      privateCompletion: params.runParams.privateCompletion,
       inputProvenance: params.runParams.inputProvenance,
       message: applyCodexTranscriptTaint(message, taint),
     }),
   );
-}
-
-export function buildCodexSteeringMessagesSnapshot(params: {
-  runParams: EmbeddedRunAttemptParams;
-  turnId: string;
-  upstreamUserText: string | undefined;
-  completedItemIds: ReadonlySet<string>;
-  reasoningMessages: readonly AssistantMessage[];
-  assistantProjection: CodexAssistantProjection;
-  toolMessages: readonly AgentMessage[];
-}): AgentMessage[] {
-  const asyncMessages = params.assistantProjection
-    .collectAsyncMessages()
-    .filter(({ itemId }) => params.completedItemIds.has(itemId));
-  const commentaryMessages = params.assistantProjection
-    .collectCommentaryMessages()
-    .filter(({ itemId }) => params.completedItemIds.has(itemId));
-  const assistantMessages = params.assistantProjection.collectSteeringAssistantMessages(
-    params.completedItemIds,
-    { tokenUsage: undefined, aborted: false, promptError: undefined },
-  );
-  return buildCodexMessagesSnapshot({
-    runParams: params.runParams,
-    turnId: params.turnId,
-    upstreamUserText: params.upstreamUserText,
-    reasoningMessages: params.reasoningMessages,
-    asyncMessages,
-    commentaryMessages,
-    assistantMessages,
-    toolMessages: params.toolMessages,
-    lastAssistant: undefined,
-  }).filter((message) => message.role !== "user");
 }

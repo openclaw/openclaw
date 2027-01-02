@@ -1,5 +1,4 @@
 import {
-  createMemo,
   createSignal,
   createUniqueId,
   Errored,
@@ -24,22 +23,15 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import type { KeyboardShortcutCombo } from "../../../lib/keyboard-shortcut-contract.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { ClearCompanion, ExternalPanelLink } from "../chat-panel-header-actions.tsx";
+import { ExternalPanelLink } from "../chat-panel-header-actions.tsx";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import {
-  ensureSidebarConversation,
-  promoteSidebarPanel,
-  setSidebarDock,
-  setSidebarExpanded,
   sidebarActivePanel,
-  sidebarDock,
   sidebarMainPanel,
-  toggleSidebarPanelExpanded,
   type SidebarLayout,
   type SidebarSlotId,
 } from "../sidebar-layout.ts";
-import type { HeaderMenuQuickAction } from "./chat-header-session-menu.ts";
-import type { ChatQuickAction } from "./chat-quick-action.tsx";
+import type { HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { SidebarPanelDefinition } from "./chat-sidebar-region-types.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -71,152 +63,42 @@ export type ChatPaneLayoutMenuProps = {
   onClosePane?: (paneId: string) => void;
 };
 
-export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
-  const layout = props.sidebarLayout;
-  const definitions = props.panelDefinitions ?? [];
-  const side = layout ? sidebarActivePanel(layout) : undefined;
-  const mainSlot = layout ? (sidebarMainPanel(layout)?.slot ?? "conversation") : "conversation";
-  const mainDefinition = definitions.find((definition) => definition.slot === mainSlot);
-  const sideDefinition = definitions.find((definition) => definition.slot === side?.slot);
+export function readChatLayoutControls(input: ChatPaneLayoutMenuProps) {
+  const layout = input.sidebarLayout;
+  const mainSlot = layout && sidebarMainPanel(layout)?.slot;
+  const side = layout && sidebarActivePanel(layout);
+  const main = input.panelDefinitions?.find(
+    (definition) => definition.slot === (mainSlot ?? "conversation"),
+  );
+  const panel = side && input.panelDefinitions?.find((definition) => definition.slot === side.slot);
   const split = layout?.open === true && !layout.expanded;
-  const actions: ChatQuickAction[] = [];
-  if (layout && props.onLayoutChange && (split || layout.expanded)) {
-    actions.push({
-      id: "focus",
-      className: "chat-panel-focus",
-      label: t(layout.expanded ? "chat.sidePanel.restore" : "chat.sidePanel.expand"),
-      icon: layout.expanded ? "minimize" : "maximize",
-      active: layout.expanded === true,
-      onActivate: () =>
-        props.onLayoutChange?.(
-          setSidebarExpanded(ensureSidebarConversation(layout), layout.expanded !== true),
-          { dashboardPresentation: "personal" },
-        ),
-    });
-  }
-  if (layout && props.onLayoutChange && split && side && mainDefinition && sideDefinition) {
-    actions.push({
-      id: "swap",
-      className: "chat-panel-swap",
-      label: t("chat.sidePanel.swap", { main: mainDefinition.label, side: sideDefinition.label }),
-      icon: "arrowLeftRight",
-      onActivate: () => props.onLayoutChange?.(promoteSidebarPanel(layout, side.id)),
-    });
-  }
-  if (
-    layout &&
-    side &&
-    sideDefinition &&
-    !layout.expanded &&
-    !props.narrow &&
-    props.onLayoutChange
-  ) {
-    actions.push({
-      id: "expand-side-panel",
-      className: "side-panel__expand",
-      label: t("chat.sidePanel.expandPanel", { panel: sideDefinition.label }),
-      icon: "maximize",
-      onActivate: () =>
-        props.onLayoutChange?.(toggleSidebarPanelExpanded(layout, side.id), {
-          dashboardPresentation: "personal",
-        }),
-    });
-  }
-  if (side && sideDefinition && props.onCloseSidePanel) {
-    actions.push({
-      id: "close-side-panel",
-      label: t("chat.sidebarColumns.close", { panel: sideDefinition.label }),
-      icon: "x",
-      onActivate: async () => {
-        if (props.mobile === false && side.slot === "companion") {
-          const paneId = props.paneId;
-          const clear = sideDefinition.view?.onClearCompanion;
-          if (
-            !clear ||
-            !(await clear()) ||
-            props.paneId !== paneId ||
-            !props.sidebarLayout ||
-            sidebarActivePanel(props.sidebarLayout)?.id !== side.id
-          ) {
-            return;
-          }
-        }
-        props.onCloseSidePanel?.(side.slot);
-      },
-    });
-  }
-  if (props.onToggleSidePanel) {
-    actions.push({
-      id: "side-panel",
-      className: "chat-side-panel-toggle",
-      label: t(split ? "chat.sidePanel.minimize" : "chat.sidePanel.label"),
-      icon: split ? "panelRightClose" : "panelRightOpen",
-      active: split,
-      onActivate: props.onToggleSidePanel,
-    });
-  }
-  actions.push(...(props.layoutMenuActions ?? []));
-  for (const [id, label, icon, callback] of [
-    ["open-split-view", "chat.splitView.open", "columns2", props.onOpenSplitView],
-    ["split-down", "chat.splitView.splitDown", "panelBottomOpen", props.onSplitDown],
-    ["split-right", "chat.splitView.splitRight", "panelRightOpen", props.onSplitRight],
-    ["close-pane", "chat.splitView.closePane", "x", props.onClosePane],
-  ] as const) {
-    if (callback && (!props.narrow || (id !== "split-down" && id !== "split-right"))) {
-      actions.push({
-        id,
-        label: t(label),
-        className: id === "open-split-view" ? "chat-open-split-view" : `chat-pane__${id}`,
-        icon,
-        disabled: props.actionsDisabled,
-        onActivate: () =>
-          id === "open-split-view" ? props.onOpenSplitView?.() : callback(props.paneId),
-      });
-    }
-  }
-  if (layout && props.onLayoutChange && !props.narrow && split) {
-    for (const [dock, label, icon] of [
-      ["left", "dockLeft", "panelLeftOpen"],
-      ["right", "dockRight", "panelRightOpen"],
-      ["bottom", "dockBottom", "panelBottomOpen"],
-    ] as const) {
-      actions.push({
-        id: `dock-${dock}`,
-        label: t(`chat.sidePanel.${label}`),
-        icon,
-        active: sidebarDock(layout) === dock,
-        onActivate: () =>
-          props.onLayoutChange?.(setSidebarDock(layout, dock), { geometryOnly: true }),
-      });
-    }
-  }
-  const panelActions: ChatQuickAction[] = props.panelMenuActions ?? [];
-  const allActions = [...actions, ...panelActions];
-  return {
-    actions,
-    panelActions,
-    allActions,
-    mainHeaderActionView: mainDefinition?.headerActionView,
-    sideHeaderActionView: sideDefinition?.headerActionView,
-    mainHeaderLink: mainDefinition?.headerLink,
-    sideHeaderLink: sideDefinition?.headerLink,
+  const editable = input.onLayoutChange && layout;
+  const controls = {
+    focus: split || layout?.expanded ? editable : undefined,
+    expand: editable &&
+      !editable.expanded &&
+      !input.narrow &&
+      side &&
+      panel && { layout: editable, side, panel },
+    closeSide: input.onCloseSidePanel && side && panel && { side, panel },
+    toggle: input.onToggleSidePanel,
+    openSplit: input.onOpenSplitView,
+    splitDown: !input.narrow && input.onSplitDown,
+    splitRight: !input.narrow && input.onSplitRight,
+    closePane: input.onClosePane,
   };
+  return { controls, main, panel, side, split };
 }
-/** Renders definition-owned controls without mounting the panel's content/view. */
+
 export function ChatPanelHeaderActions(
-  props: Pick<SidebarPanelDefinition, "headerActionView" | "headerLink"> & {
+  props: Pick<SidebarPanelDefinition, "headerLink"> & {
     controls?: MenuControls;
   },
 ) {
   return (
-    <>
-      <Show when={props.headerActionView}>
-        {(view) => <ClearCompanion {...view()} actionRef={props.controls?.ref()} />}
-      </Show>
-      <Show when={props.headerLink}>
-        {(link) => <ExternalPanelLink {...link()} actionRef={props.controls?.ref()} />}
-      </Show>
-    </>
+    <Show when={props.headerLink}>
+      {(link) => <ExternalPanelLink {...link()} actionRef={props.controls?.ref()} />}
+    </Show>
   );
 }
 
@@ -231,7 +113,6 @@ export type ChatPanelMenuContentProps = {
   onReady: (handlers: ChatPanelMenuHandlers | undefined) => void;
 };
 
-/** Keep registered content and initial focus owned by the same panel menu. */
 function createPanelMenu(
   menuProps: ChatPanelMenuContentProps["menuProps"],
   Content: (props: ChatPanelMenuContentProps) => Element,
@@ -334,7 +215,6 @@ function createPanelMenu(
   };
 }
 
-/** External Dashboard controls reuse the layout and page-widget owners. */
 export function ChatDashboardMenu(
   props: ChatPaneLayoutMenuProps & {
     widgetMenu?: BoardWidgetPageMenu;
@@ -368,44 +248,20 @@ export function ChatDashboardMenu(
   );
 }
 
-export function ChatPaneLayoutHeaderActions(props: {
-  model: ReturnType<typeof chatPaneLayoutModel>;
-  controls?: MenuControls;
-  /** Set only when the corresponding visible panel header supplies these controls. */
-  omitMain?: boolean;
-  omitSide?: boolean;
-}) {
-  return (
-    <>
-      <Show when={!props.omitMain}>
-        <ChatPanelHeaderActions
-          controls={props.controls}
-          headerActionView={props.model.mainHeaderActionView}
-          headerLink={props.model.mainHeaderLink}
-        />
-      </Show>
-      <Show when={!props.omitSide}>
-        <ChatPanelHeaderActions
-          controls={props.controls}
-          headerActionView={props.model.sideHeaderActionView}
-          headerLink={props.model.sideHeaderLink}
-        />
-      </Show>
-    </>
-  );
-}
-
 let nextLayoutId = 0;
 
 export function ChatPaneLayoutMenu(props: ChatPaneLayoutMenuProps) {
   const id = `chat-pane-layout-${++nextLayoutId}`;
   const menu = createPanelMenu(props, LayoutContent, "layout-content");
-  const model = createMemo(() => chatPaneLayoutModel(props));
-
+  const available = () => {
+    if (props.panelMenuActions?.length || props.layoutMenuActions?.length) {
+      return true;
+    }
+    const { controls, main } = readChatLayoutControls(props);
+    return main?.headerLink || Object.values(controls).some(Boolean);
+  };
   return (
-    <Show
-      when={model().allActions.length > 0 || model().mainHeaderActionView || model().mainHeaderLink}
-    >
+    <Show when={available()}>
       <Menu
         controls={menu.controls}
         lazy

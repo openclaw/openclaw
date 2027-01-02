@@ -11,13 +11,11 @@ import { getCoreCliCommandDescriptors } from "./core-command-descriptors.js";
 import { configureProgramHelp, formatProgramHelpOutput } from "./help.js";
 import { getSubCliCommandMetadata } from "./subcli-command-metadata.js";
 
-/** Options for rendering root help without fully registering the live CLI. */
 export type RootHelpRenderOptions = {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
 };
 
-/** Write root help without registering command runtimes. */
 export async function outputRootHelp(renderOptions?: RootHelpRenderOptions): Promise<void> {
   const program = new Command();
   const pluginDescriptors = renderOptions?.config

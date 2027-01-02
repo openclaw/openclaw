@@ -269,8 +269,6 @@ export class ClientVoiceMutationDigestOwner<TContext> {
         this.policy.attemptAbortAfterMs,
       );
       timeout.unref?.();
-      // Abort is cooperative, not a wall-clock completion guarantee. An adapter
-      // that ignores it keeps this exact slot so repeated retries cannot fan out.
       try {
         const run = () => {
           const ownerSignal = getAsyncWorkSignal();
@@ -283,7 +281,6 @@ export class ClientVoiceMutationDigestOwner<TContext> {
         if (complete) {
           this.deleteIntent(key, intent);
         } else {
-          // A live consult is a defer; its completion event owns the next retry.
           this.clearFailureState(intent);
         }
       } catch (error) {
@@ -387,14 +384,12 @@ export function createClientVoiceMutationDigestDeliveryOptions(
           { agentId: context.source.options.agentId, env: context.source.options.env },
           context.config,
         );
-        // Capture configured conversation files before a delivery slot or consult can defer work.
         const preparation = prepareSessionStoreCandidatesInWorker({ storePath });
         void preparation.catch(() => {});
         context.conversation = { storePath, preparation };
       }
       return captureAttempt(context.source.settlementContext);
     },
-    // The same file can reopen under a different shared-state admission.
     matchesRetryContext: (previous, next) =>
       sameMutationDigestSource(previous, next) &&
       previous.source.settlementContext.admission === next.source.settlementContext.admission,
@@ -456,7 +451,6 @@ export function createClientVoiceMutationDigestDeliveryOptions(
         const identities = captureSessionStoreCandidateIdentities(candidates);
         writer.assertCurrent();
         const preparedEntry = prepared?.entry;
-        // A confirmed send survives marker retries without re-entering the sender.
         const deliverClientVoiceMutationDigest = async (): Promise<void> => {
           if (record.digestDeliveredAt) {
             return;
@@ -538,7 +532,6 @@ export function createClientVoiceMutationDigestDeliveryOptions(
               conversation.storePath,
             );
             const captured = identities.get(writer.identity.canonicalPath);
-            // The metadata read already carries delivery facts for its unambiguous canonical conversation.
             if (
               !isIncognitoSessionKey(record.sessionKey) &&
               target.agentId === record.agentId &&

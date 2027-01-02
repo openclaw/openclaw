@@ -1,15 +1,21 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { DevicePairSetupCodeResult } from "../../packages/gateway-protocol/src/index.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { defaultRuntime } from "../runtime.js";
 import { readUnlessAborted } from "./devices-cli-gateway.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
+const MISSING_JOIN_URL_MESSAGE =
+  "Gateway device.pair.setupCode reply did not include a device join URL. Try again, or contact the Gateway admin if the problem persists.";
+const MISSING_JOIN_COMMANDS_MESSAGE =
+  "Gateway device.pair.setupCode reply did not include device join commands. Update the Gateway and try again.";
+
 export async function runDevicesJoinCodeCommand(opts: GatewayRpcOpts): Promise<void> {
-  const result = await readUnlessAborted((signal) =>
-    callGatewayFromCliWithTransport<DevicePairSetupCodeResult>(
+  const result = await readUnlessAborted(async (signal) => {
+    const reply: unknown = await callGatewayFromCliWithTransport(
       "device.pair.setupCode",
       opts,
       { bootstrapProfile: "node", includeQr: false, joinUrl: true },
@@ -20,23 +26,25 @@ export async function runDevicesJoinCodeCommand(opts: GatewayRpcOpts): Promise<v
         sharedStateMode: "read-only",
         signal,
       },
-    ),
-  );
+    );
+    if (!isRecord(reply)) {
+      throwExpectedCliError(MISSING_JOIN_URL_MESSAGE);
+    }
+    return reply;
+  });
   if (!result) {
     return;
   }
   const joinUrl = normalizeOptionalString(result.joinUrl);
   if (!joinUrl) {
-    throw new Error("Gateway did not return a device join URL.");
+    throwExpectedCliError(MISSING_JOIN_URL_MESSAGE);
   }
   const command = normalizeOptionalString(result.command);
   const serviceCommand = normalizeOptionalString(result.serviceCommand);
   const installedCommand = normalizeOptionalString(result.installedCommand);
   const versionNote = normalizeOptionalString(result.versionNote);
   if (!command || !serviceCommand || !installedCommand) {
-    throw new Error(
-      "Gateway did not return device join commands. Update the Gateway and try again.",
-    );
+    throwExpectedCliError(MISSING_JOIN_COMMANDS_MESSAGE);
   }
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -48,12 +56,14 @@ export async function runDevicesJoinCodeCommand(opts: GatewayRpcOpts): Promise<v
     });
     return;
   }
-  defaultRuntime.log(terminalText`${joinUrl}`);
-  defaultRuntime.log(terminalText`${command}`);
-  defaultRuntime.log("Installs a background node service that can run agent sessions.");
-  defaultRuntime.log(terminalText`Command-only node: ${serviceCommand}`);
-  defaultRuntime.log(terminalText`Already have OpenClaw installed? Run: ${installedCommand}`);
+  defaultRuntime.writeStdout(terminalText`${joinUrl}`);
+  defaultRuntime.writeStdout(terminalText`${command}`);
+  defaultRuntime.writeStdout("Installs a background node service that can run agent sessions.");
+  defaultRuntime.writeStdout(terminalText`Command-only node: ${serviceCommand}`);
+  defaultRuntime.writeStdout(
+    terminalText`Already have OpenClaw installed? Run: ${installedCommand}`,
+  );
   if (versionNote) {
-    defaultRuntime.log(terminalText`${versionNote}`);
+    defaultRuntime.writeStdout(terminalText`${versionNote}`);
   }
 }

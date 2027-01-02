@@ -68,8 +68,6 @@ suite.define(() => {
         await sessions.refreshReplacement();
       });
       expect((await gateway.getRequests("sessions.list")).length).toBeGreaterThan(previousReads);
-      // Capture the original missing-spinner failure and the repaired state at
-      // the identical boundary, before an assertion can retire the browser.
       await page.screenshot({ path: path.join(artifactDir, "after-cached-list.png") });
       expect(await spinner.count()).toBe(1);
       expect(

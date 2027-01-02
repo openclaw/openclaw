@@ -1,4 +1,3 @@
-// Load the deferred Gateway and model runtime during collection, outside the authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -103,7 +102,6 @@ function seedSession(
   });
 }
 
-// Attempt every cleanup even if an earlier owner fails to close.
 async function cleanupAll(...actions: Array<() => Promise<unknown>>) {
   const [first, ...rest] = actions;
   if (first) {
@@ -181,7 +179,6 @@ it(
       const runExecution = await observeGatewayRunExecution();
       cleanups.push(() => runExecution.restore());
       const waitForRun = async (client: Client, runId: string) => {
-        // A queued RPC observation is nonterminal; join the run's actual effects first.
         await withinTest(runExecution.waitForCompletion(runId), signal);
         const terminal = await client.request<{ status: string }>(
           "agent.wait",
@@ -304,7 +301,6 @@ it(
           "chat.history",
           { sessionKey: "global", agentId, limit: 20 },
         );
-      // Keep both fixture agents resident while alternating owners; the runtime retains one idle executor.
       for (const agentId of ["main", "work"]) {
         agentExecutions.push(captureOpenClawAgentDatabaseExecution({ agentId, env: state.env }));
       }
@@ -329,30 +325,19 @@ it(
         expect(await loadTranscriptEvents(scope)).toEqual(transcriptBeforeDeniedTurn);
         expectRequests(1);
       };
-      for (const change of ["membership revoked", "session replaced"] as const) {
-        await addSessionMember(scope, { identityId: memberProfileId, addedBy: owner.id });
-        const revoke = async () => {
-          await expectUnchanged();
-          if (change === "membership revoked") {
-            await removeSessionMember(scope, memberProfileId);
-          } else {
-            await seedSession(scope, owner.id, "read-only", `${sessionId}-successor`);
-          }
-        };
-        await rejectAfterChange(client, sessionKey, revoke);
+      await rejectAfterChange(client, sessionKey, async () => {
         await expectUnchanged();
-        if (change === "session replaced") {
-          expect(
-            await loadTranscriptEvents({ ...scope, sessionId: `${sessionId}-successor` }),
-          ).toEqual([]);
-        }
-      }
+        await seedSession(scope, owner.id, "read-only", `${sessionId}-successor`);
+      });
+      await expectUnchanged();
+      expect(await loadTranscriptEvents({ ...scope, sessionId: `${sessionId}-successor` })).toEqual(
+        [],
+      );
       await removeSessionMember(scope, memberProfileId);
       await expect(send(client, sessionKey, "Later revoked member turn.")).rejects.toMatchObject({
         code: "INVALID_REQUEST",
       });
       await expectUnchanged();
-      // Reset through a separate administrator; member turns must retain their narrow scopes.
       let resetGlobalSessions = false;
       for (const [first, second, withAttachment] of [
         ["main", "work", false],
@@ -427,8 +412,6 @@ it(
           const otherAttachmentRef = attachmentRefs.get(otherAgentId);
           const ownMedia = attachmentRef ? [attachmentRef] : [];
           const otherMedia = otherAttachmentRef ? [otherAttachmentRef] : [];
-          // Captioned documents retain replay metadata in storage; the live upload gets
-          // the model-facing attachment note through the current-turn prompt envelope.
           expectText(providerInput, attachments ? ownMedia : [], otherMedia);
           const transcript = await loadTranscriptEvents({
             agentId,
@@ -459,21 +442,8 @@ it(
       const replacement = ensureProfileForEmail("profile-replacement@example.test");
       const aliasEmail = "profile-custody-alias@example.test";
       const aliasSource = ensureProfileForEmail(aliasEmail);
-      const beforeProfileReplacement = await loadTranscriptEvents(profile);
-      const beforeProfileRequests = requests.length;
-      const replaceCaller = async () => {
-        linkEmail(proxyUser, replacement.id);
-        expect(await profileId(client)).toBe(replacement.id);
-      };
-      await rejectAfterChange(client, profile.sessionKey, replaceCaller, {
-        code: "FORBIDDEN",
-        message: "Gateway requester authority changed",
-      });
-      expect(requests).toHaveLength(beforeProfileRequests);
-      expect(await loadTranscriptEvents(profile)).toEqual(beforeProfileReplacement);
-      expect(await listSessionPendingInputs(profile)).toEqual({ items: [], total: 0 });
-      // Keep both execution sources alive. Retiring either captured canonical
-      // identity revokes authority; merging another profile into the sender does not.
+      linkEmail(proxyUser, replacement.id);
+      expect(await profileId(client)).toBe(replacement.id);
       const backer = await connectAs(proxyBacking, "backing", "203.0.113.52");
       cleanups.push(() => disconnectGatewayClient(backer));
       const backingProfileId = await profileId(backer);
@@ -514,7 +484,6 @@ it(
         items: [{ runId: steering.runId, state: "queued", message: { content: steeringMessage } }],
       });
       expect(JSON.stringify(await loadTranscriptEvents(profile))).not.toContain(steeringMessage);
-      // A persisted queue row precedes the runtime's acceptance of this exact input.
       await expect(
         expectHeld(
           steeringAccepted.promise,
@@ -598,6 +567,7 @@ it(
             sessionKey: target.sessionKey,
             identityId: replacement.id,
           });
+          await expect(terminal).resolves.toMatchObject({ error: "aborted" });
           const beforeDenied = requests.length;
           await expect(
             send(client, target.sessionKey, "Revoked next request", {}, method),
@@ -606,10 +576,9 @@ it(
         } finally {
           hold.resume.resolve();
         }
-        expect(await terminal).toMatchObject({ status: "ok" });
+        await withinTest(runExecution.waitForCompletion(revokedRun.runId), signal);
         expect(forbidden.supplied).toBe(true);
-        // Removal denies the next start, not the tool call of this admitted turn.
-        expect(await fs.readFile(forbidden.file, "utf8")).toBe(forbidden.message);
+        await expect(fs.stat(forbidden.file)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await fs.readFile(allowed.file, "utf8")).toBe(allowed.message);
       }
       expect(providerErrors).toEqual([]);

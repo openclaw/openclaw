@@ -128,7 +128,6 @@ export function registerGracefulGatewayShutdownTests(f: UpdateRespawnFixtures): 
             (await f.acquireGatewayLock.mock.results[0]?.value)?.release,
           ).toHaveBeenCalledOnce();
           expectUncalled(f.restartGatewayProcessWithFreshPid, f.respawnGatewayProcessForUpdate);
-          // Settled cleanup still bounds a leaked handle that would outlive the loop.
           expect(f.requestSettledExitWatchdog).toHaveBeenCalledExactlyOnceWith(
             1_000,
             undefined,
@@ -357,8 +356,17 @@ export function registerShutdownCompletionTests(f: UpdateRespawnFixtures): void 
       f.flushLogger.mockRejectedValueOnce(new Error("shutdown cleanup failed"));
       captureSignal("SIGUSR2")();
       await vi.advanceTimersByTimeAsync(0);
-      expectCallCount(1, close, f.armShutdownHardExitWatchdog);
+      expect(close).toHaveBeenCalledOnce();
       await expect(loopPromise).resolves.toBe(1);
+      // The request deadline, then the short bound once state custody is released. A planned
+      // restart still owes its boot completion after the drain, so the bound waits for it.
+      expect(f.armShutdownHardExitWatchdog).toHaveBeenCalledTimes(2);
+      expect(f.armShutdownHardExitWatchdog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ delayMs: 15_000 }),
+      );
+      expect(f.armShutdownHardExitWatchdog.mock.invocationCallOrder[1]).toBeGreaterThan(
+        f.flushLogger.mock.invocationCallOrder.at(-1)!,
+      );
       expect(f.cancelShutdownHardExitWatchdog).toHaveBeenCalledOnce();
       expect(f.requestSettledExitWatchdog).toHaveBeenCalledExactlyOnceWith(
         1_000,

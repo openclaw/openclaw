@@ -23,6 +23,7 @@ assert.notEqual(root, hostRoot, "DooD proof requires different Gateway and daemo
 assert(["none", "ro", "rw"].includes(workspaceAccess));
 const sandboxImage = requireEnv("OPENCLAW_E2E_SANDBOX_IMAGE");
 const browserImage = requireEnv("OPENCLAW_E2E_BROWSER_IMAGE");
+const withObserver = workspaceAccess === "rw";
 const sandboxPrefix = requireEnv("OPENCLAW_E2E_SANDBOX_PREFIX");
 const browserPrefix = requireEnv("OPENCLAW_E2E_BROWSER_PREFIX");
 const browserNetwork = requireEnv("OPENCLAW_E2E_BROWSER_NETWORK");
@@ -40,8 +41,6 @@ const ownedContainerNames = new Set();
 process.env.HOME = path.join(root, "home");
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = configPath;
-// Sandbox state roots are process-stable; initialize them from the fixture's
-// environment before loading the packaged runtime.
 const { resolveSandboxContext } = await import("openclaw/plugin-sdk/agent-harness-runtime");
 
 const config = {
@@ -85,8 +84,8 @@ const config = {
           image: browserImage,
           containerPrefix: browserPrefix,
           network: browserNetwork,
-          headless: true,
-          noVncEnabled: false,
+          headless: !withObserver,
+          noVncEnabled: withObserver,
           autoStart: true,
           autoStartTimeoutMs: 120_000,
         },
@@ -113,7 +112,6 @@ async function fileOwnership(filePath) {
 }
 
 async function listTaskContainers() {
-  // Container names can shorten the configured prefix; the scope label stays exact.
   const { stdout } = await docker([
     "ps",
     "-a",
@@ -151,10 +149,118 @@ function requestJson(baseUrl, requestPath, init = {}) {
   });
 }
 
+async function verifyObserver(params) {
+  const { chromium } = await import("playwright-core");
+  const { stdout: container } = await docker([
+    "run",
+    "-d",
+    "--network",
+    "host",
+    "--read-only",
+    "--tmpfs",
+    "/tmp",
+    "--label",
+    `openclaw.sessionKey=${scopeKey}`,
+    "-e",
+    "HOME=/tmp/observer-home",
+    "--entrypoint",
+    "chromium",
+    browserImage,
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-background-networking",
+    "--no-first-run",
+    "--user-data-dir=/tmp/observer",
+    "--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0",
+    "about:blank",
+  ]);
+  const id = container.trim();
+  try {
+    const { stdout: port } = await docker([
+      "exec",
+      id,
+      "bash",
+      "-ec",
+      "for i in {1..100}; do if [[ -s /tmp/observer/DevToolsActivePort ]]; then head -1 /tmp/observer/DevToolsActivePort; exit; fi; sleep .1; done; exit 1",
+    ]);
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port.trim()}`);
+    try {
+      const page = await browser.contexts()[0].newPage();
+      await page.setViewportSize({ width: 1500, height: 1000 });
+      // Playwright's close event omits the status. Keep the real socket and its
+      // immediate prototype, which noVNC inspects when attaching the channel.
+      await page.addInitScript(() => {
+        window.WebSocket = new Proxy(WebSocket, {
+          construct(target, args) {
+            const socket = Reflect.construct(target, args);
+            socket.addEventListener(
+              "close",
+              ({ wasClean, code }) => {
+                document.documentElement.dataset.viewerClose = `${wasClean}:${code}`;
+              },
+              { once: true },
+            );
+            return socket;
+          },
+        });
+      });
+      const noVncUrl = (await resolveSandboxContext(params))?.browser?.noVncUrl;
+      assert(noVncUrl, "headed sandbox did not issue an observer URL");
+      await page
+        .context()
+        .addCookies([
+          { name: "openclaw_observer_fixture", value: "ui-state", url: new URL(noVncUrl).origin },
+        ]);
+      await page.route(noVncUrl, (route) =>
+        route.continue({
+          headers: { ...route.request().headers(), Authorization: `Bearer ${browserToken}` },
+        }),
+      );
+      await page.goto(noVncUrl);
+      await page.waitForURL((url) => url.pathname === "/vnc.html");
+      const waitForPixel = (rgb) =>
+        page.waitForFunction((expected) => {
+          const canvas = document.querySelector("#noVNC_container canvas");
+          if (!(canvas instanceof HTMLCanvasElement) || canvas.width < 251) {
+            return false;
+          }
+          const pixel = canvas.getContext("2d")?.getImageData(250, 250, 1, 1).data;
+          return pixel && [pixel[0], pixel[1], pixel[2]].join(",") === expected;
+        }, rgb);
+      await waitForPixel("21,129,202");
+      await page.locator("#noVNC_container canvas").click({ position: { x: 250, y: 250 } });
+      await page.keyboard.press("q");
+      await waitForPixel("210,81,34");
+      await page.locator("#noVNC_disconnect_button").evaluate((button) => button.click());
+      await page.waitForFunction(() => document.documentElement.dataset.viewerClose, undefined, {
+        timeout: 10_000,
+      });
+      const closed = await page.locator("html").getAttribute("data-viewer-close");
+      assert(["true:1000", "true:1005"].includes(closed), `unexpected viewer close: ${closed}`);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await docker(["rm", "-f", id]);
+  }
+}
+
 async function startFixtureServer() {
   const server = http.createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><html><body><main><h1>${marker}</h1></main></body></html>`);
+    response.end(`<!doctype html><style>html, body { margin: 0; height: 100%; background: rgb(21,129,202) }</style>
+      <body tabindex="0"><h1>${marker}</h1><output>waiting</output>
+      <script>
+        document.body.onpointerdown = () => { document.body.focus(); document.body.dataset.clicked = "yes"; };
+        document.body.onkeydown = event => {
+          if (document.body.dataset.clicked === "yes") {
+            document.querySelector("output").textContent = "Key " + event.key;
+            document.body.style.background = "rgb(210,81,34)";
+          }
+        };
+      </script></body>`);
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -359,12 +465,33 @@ try {
   });
   assert.equal(typeof opened.targetId, "string", "bridge did not return an opened tab");
 
-  const snapshot = await requestJson(
-    first.browser.bridgeUrl,
-    `/snapshot?format=ai&targetId=${encodeURIComponent(opened.targetId)}`,
-  );
+  const snapshotPath = `/snapshot?format=ai&targetId=${encodeURIComponent(opened.targetId)}`;
+  const snapshot = await requestJson(first.browser.bridgeUrl, snapshotPath);
   assert.equal(snapshot.format, "ai", "bridge returned the wrong snapshot format");
   assert.match(snapshot.snapshot, new RegExp(marker), "snapshot did not contain the HTML marker");
+
+  if (withObserver) {
+    const { stdout: packages } = await docker([
+      "exec",
+      first.browser.containerName,
+      "dpkg-query",
+      "-W",
+      "-f=${binary:Package}\n",
+    ]);
+    assert.doesNotMatch(packages, /^(?:libpython|python[23]|novnc$|websockify$)/m);
+    await docker([
+      "exec",
+      first.browser.containerName,
+      "sh",
+      "-ec",
+      "! command -v python && ! command -v python2 && ! command -v python3 && ! command -v websockify",
+    ]);
+    await verifyObserver(params);
+    const afterInput = await requestJson(first.browser.bridgeUrl, snapshotPath);
+    assert.match(afterInput.snapshot, /Key q/);
+  } else {
+    assert.equal(first.browser.noVncUrl, undefined);
+  }
 
   const { stdout: listStdout } = await run("openclaw", ["sandbox", "list", "--browser", "--json"]);
   const listed = JSON.parse(listStdout);
@@ -407,6 +534,4 @@ try {
   await cleanupTaskResources();
 }
 
-// resolveSandboxContext owns an in-process bridge server that intentionally
-// stays live for agent reuse. This standalone scenario has finished its cleanup.
 process.exit(0);

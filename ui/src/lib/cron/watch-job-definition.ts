@@ -1,30 +1,61 @@
 import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
-import type { CronJob } from "../../api/types.ts";
+import type { CronJob, CronRunResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
-import { canManageCronJob } from "./human-owner.ts";
-import { getCronInventory, isCronInventoryInvalidation } from "./inventory-connection.ts";
+import { canManageCronJob, canExecuteCronJob } from "./human-owner.ts";
+import {
+  getCronInventory,
+  isCronInventoryInvalidation,
+  type CardJob,
+  type Inventory,
+} from "./inventory-connection.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 
-type CardJob = Pick<
-  CronJob,
-  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName"
-> & { schedule?: CronJob["schedule"] };
+function currentCardJobs(inventory: Inventory) {
+  if (inventory.cardJobs?.version !== inventory.version) {
+    inventory.cardJobs = { version: inventory.version, jobs: new Map() };
+  }
+  return inventory.cardJobs.jobs;
+}
+
+function rememberCardJob(jobs: Map<string, CardJob>, job: CronJob) {
+  const { id, name, displayName, enabled, schedule, configRevision, ownerProfileId, updatedAtMs } =
+    job;
+  jobs.set(id, {
+    id,
+    name,
+    displayName,
+    enabled,
+    schedule,
+    configRevision,
+    ownerProfileId,
+    updatedAtMs,
+    payload: { kind: job.payload.kind },
+    streamExecutionHost: job.streamExecutionHost,
+    payloadSource: job.payloadSource && { kind: job.payloadSource.kind },
+  });
+  if (jobs.size > 128) {
+    jobs.delete(jobs.keys().next().value!);
+  }
+}
+
 export type CronJobObservation = {
   job?: CardJob;
   loading: boolean;
   writable: boolean;
+  runnable?: boolean;
   saving?: boolean;
+  running?: boolean;
   error?: string;
   readFailure?: "not-found" | "retryable";
 };
 
-/** A mounted exact-job reader, independent of the Automations page's filters and draft. */
 export function watchCronJobDefinition(
   gateway: ApplicationGateway,
   id: string,
   publish: (state: CronJobObservation) => void,
+  options: { reuseForChat?: boolean } = {},
 ) {
   let state: CronJobObservation = { loading: true, writable: false };
   let generation = 0;
@@ -49,8 +80,11 @@ export function watchCronJobDefinition(
       }),
     );
   function update(next: CronJobObservation) {
-    state = next;
-    publish(next);
+    state = {
+      ...next,
+      runnable: Boolean(next.writable && next.job && canExecuteCronJob(gateway, next.job)),
+    };
+    publish(state);
   }
   async function read(debounced = false) {
     reader?.abort();
@@ -59,6 +93,10 @@ export function watchCronJobDefinition(
       update({ loading: false, writable: false });
       return;
     }
+    const inventory = getCronInventory(source);
+    const jobs =
+      options.reuseForChat && inventory.hello === hello ? currentCardJobs(inventory) : undefined;
+    jobs?.delete(id);
     const request = new AbortController();
     reader = request;
     update({
@@ -67,8 +105,7 @@ export function watchCronJobDefinition(
       writable: !awaitingWriteReconciliation && writable(state.job),
     });
     try {
-      // The connection owner coalesces bursts of definition/visibility invalidations.
-      const debounce = debounced && getCronInventory(source).debounce;
+      const debounce = debounced && inventory.debounce;
       if (debounce) {
         await debounce.promise;
         request.signal.throwIfAborted();
@@ -82,10 +119,16 @@ export function watchCronJobDefinition(
         return;
       }
       awaitingWriteReconciliation = false;
+      if (
+        jobs &&
+        (job.canManage === undefined ||
+          job.canManage === canManageCronJob(gateway, { ownerProfileId: job.ownerProfileId }))
+      ) {
+        rememberCardJob(jobs, job);
+      }
       update({ job, loading: false, writable: writable(job), error: state.error });
     } catch (error) {
       if (!request.signal.aborted) {
-        // An exact miss is final for this view, not proof of deletion for every viewer.
         if (readCronJobNotFoundError(error)?.jobId === id) {
           update({ loading: false, writable: false, readFailure: "not-found" });
         } else {
@@ -114,15 +157,17 @@ export function watchCronJobDefinition(
     }
   });
   const stopEvents = gateway.subscribeEvents((event) => {
-    if (
-      client &&
-      state.saving === undefined &&
-      isCronInventoryInvalidation(event, gateway.snapshot)
-    ) {
+    if (client && state.saving === undefined && isCronInventoryInvalidation(event)) {
       void read(true);
     }
   });
-  void read();
+  const inventory = client && options.reuseForChat && getCronInventory(client);
+  const saved = inventory && inventory.hello === hello && currentCardJobs(inventory).get(id);
+  if (saved) {
+    update({ job: saved, loading: false, writable: writable(saved) });
+  } else {
+    void read();
+  }
   return {
     retry: read,
     setEnabled(enabled: boolean) {
@@ -133,18 +178,18 @@ export function watchCronJobDefinition(
         !client ||
         client !== clientForRead() ||
         !state.writable ||
-        !writable(job)
+        !writable(job) ||
+        (enabled && !state.runnable)
       ) {
         return false;
       }
       const scope = generation;
+      getCronInventory(client).cardJobs?.jobs.delete(id);
       awaitingWriteReconciliation = true;
       reader?.abort();
       update({ job, loading: false, writable: false, saving: enabled });
       const reconcile = (outcome: { job: CronJob } | { error: string }) => {
         if (active && generation === scope) {
-          // Keep a confirmed write visible; a rejection may be a conflict or lost acknowledgement.
-          // Read the current revision in either case, without replaying the write.
           state = { ...state, ...outcome, saving: undefined };
           void read();
         }
@@ -154,6 +199,29 @@ export function watchCronJobDefinition(
         (error: unknown) => reconcile({ error: formatUiError(error) }),
       );
       return true;
+    },
+    run(): Promise<CronRunResult> | undefined {
+      const source = client;
+      if (
+        !active ||
+        !state.job ||
+        !source ||
+        source !== clientForRead() ||
+        !state.runnable ||
+        state.running
+      ) {
+        return undefined;
+      }
+      const scope = generation;
+      update({ ...state, running: true });
+      const settle = () => {
+        if (active && generation === scope) {
+          update({ ...state, running: undefined });
+        }
+      };
+      const request = source.request<CronRunResult>("cron.run", { id, mode: "force" });
+      void request.then(settle, settle);
+      return request;
     },
     dispose() {
       active = false;

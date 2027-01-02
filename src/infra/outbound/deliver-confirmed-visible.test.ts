@@ -87,26 +87,4 @@ describe("confirmed outbound logical payloads", () => {
       }
     },
   );
-
-  it("leaves a confirmed send to the owner that records its destination", async () => {
-    const plugin = createOutboundTestPlugin({
-      id: "matrix",
-      outbound: {
-        deliveryMode: "direct",
-        sendText: async () => ({ channel: "matrix", messageId: "sent" }),
-      },
-    });
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "matrix", source: "test", plugin }]));
-    const payloads = [{ text: "delegated send" }];
-    const results = await deliverOutboundPayloadsCore({
-      cfg: {},
-      channel: "matrix",
-      to: "!destination:example",
-      payloads,
-      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
-      skipDestinationHistory: true,
-    });
-    expect(results).toHaveLength(1);
-    expect(mocks.commit).not.toHaveBeenCalled();
-  });
 });

@@ -7,13 +7,12 @@ import {
   registerSignalExitBarrier,
   waitForSignalExitBarriers,
 } from "../cli/signal-exit-barrier.js";
-import { setLoggerOverride } from "../logging/logger.js";
-import { testApi } from "../logging/logger.test-support.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import {
   captureSqliteDatabaseAdmissions,
-  hasSqliteDatabaseSchemaAdmissionForPath,
+  captureSqliteDatabaseDescriptorCustodyLocations,
 } from "./sqlite-database-admission.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -39,7 +38,7 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
-    await testApi.flushFileLogQueueForTests();
+    await flushLogger();
     setLoggerOverride(null);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -127,9 +126,8 @@ function createDatabase(location: string, sql: string): Buffer {
 function expectSnapshot(location: string, present: boolean) {
   expect([
     fs.existsSync(location),
-    hasSqliteDatabaseSchemaAdmissionForPath(location),
-    captureSqliteDatabaseAdmissions().some((entry) => entry.location === location),
-  ]).toEqual([present, present, present]);
+    [...captureSqliteDatabaseDescriptorCustodyLocations()].includes(location),
+  ]).toEqual([present, present]);
 }
 
 it("shares one awaited image across original-path inspection readers and drains it asynchronously", async () => {
@@ -300,14 +298,13 @@ it("does not throw when the onCleanupFailure callback itself throws", async () =
   const { ownedRoot, prepared } = fixture(false, () => {
     throw new Error("callback exploded");
   });
-  // Mock removal rather than relying on platform-dependent chmod denial.
   vi.spyOn(fs, "rmSync").mockImplementation(() => {
     throw busyError();
   });
   expect(prepared.cleanup()).toBe(false);
   expect([processWarning.mock.calls, consoleWarning.mock.calls]).toEqual([[], []]);
   vi.restoreAllMocks();
-  await testApi.flushFileLogQueueForTests();
+  await flushLogger();
   const records = fs
     .readFileSync(log, "utf8")
     .trim()
@@ -368,7 +365,6 @@ it.each(["rmdir", "lstat"])(
       await (syscall === "rmdir"
         ? expect(read).resolves.toBe("private synthetic snapshot")
         : expect(read).rejects.toThrow(`SQLite snapshot cleanup failed: ${ownedRoot}`));
-      // Either way the failure is reported once and the copy waits for a later sweep.
       expect(report).toHaveBeenCalledOnce();
       expect(fs.existsSync(prepared.location)).toBe(true);
     }
@@ -409,7 +405,6 @@ it.each([false, true])(
     const remove = fs.rmSync;
     const failDataRemoval: typeof fs.rmSync = (target, options) => {
       if (String(target) === ownedRoot) {
-        // A recursive rm may unlink metadata before reaching a busy data file.
         for (const token of tokens) {
           remove(token, { force: true });
         }

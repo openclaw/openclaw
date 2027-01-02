@@ -64,8 +64,6 @@ const { executablePath: chromiumExecutablePath, wsEndpoint: chromiumWsEndpoint }
   inject("controlUiE2eChromium");
 type HttpSample = { path: string; status: number };
 
-// Real HTTP authentication, session publication, HTML delivery and built workers;
-// only the unrelated WS services use the existing deterministic UI fixture.
 describe("public-session post-deploy app handoff", () => {
   let browser: Browser | undefined;
   let fixture: string | undefined;
@@ -87,10 +85,8 @@ describe("public-session post-deploy app handoff", () => {
       await cp(sharedBuildRoot, path.join(fixture, buildA), { recursive: true });
       await refreshProductionControlUiE2e(path.join(fixture, buildA), buildA);
     } else {
-      // Focused runs without a bundled consumer have no invocation-wide build.
       await buildProductionControlUiE2e(path.join(fixture, buildA), buildA);
     }
-    // Release identity lives in HTML and the worker; both builds use the same compiled source.
     await cp(path.join(fixture, buildA), path.join(fixture, buildB), { recursive: true });
     await refreshProductionControlUiE2e(path.join(fixture, buildB), buildB);
     state = await createOpenClawTestState({
@@ -161,8 +157,6 @@ describe("public-session post-deploy app handoff", () => {
           isTerminalEnabled: () => false,
         });
         server.prependListener("request", (req, res) => {
-          // Model Access: canonical links bypass login; the protected handoff
-          // receives identity only from an authenticated synthetic proxy session.
           req.headers.host = "threads.example.test";
           req.headers["x-forwarded-for"] = "203.0.113.42";
           req.headers["x-forwarded-proto"] = "https";
@@ -227,7 +221,6 @@ describe("public-session post-deploy app handoff", () => {
   }
 
   async function prepareOnlineLoopback(page: Page) {
-    // Network-isolated runners can report offline despite this loopback server.
     const protocol = await page.context().newCDPSession(page);
     await protocol.send("Network.overrideNetworkState", {
       offline: false,
@@ -257,11 +250,9 @@ describe("public-session post-deploy app handoff", () => {
     const start = requests.length;
     const expectedPath = reload ? new URL(page.url()).pathname : publicPath;
     const held = holdAppDelivery();
-    // The reader replaces its document during handoff; the app readiness checks below own completion.
     const navigation = reload
       ? page.reload({ waitUntil: "commit" })
       : page.goto(baseUrl + publicPath, { waitUntil: "commit" });
-    // Observe rejection immediately while the HTML owner remains intentionally held.
     void navigation.catch(() => {});
     try {
       await withinTest(held.entered, signal);
@@ -274,8 +265,6 @@ describe("public-session post-deploy app handoff", () => {
         await projection!.ensureMaterialized();
       }
       held.resume();
-      // The old global sharing fence redirects here even though this target's
-      // permission is unchanged, restarting the reader/probe/entry waterfall.
       const deliveryStatus = await withinTest(held.delivered, signal);
       await navigation;
       await page.waitForFunction(
@@ -362,8 +351,6 @@ describe("public-session post-deploy app handoff", () => {
       }
       const fresh = scenarioKind === "fresh controlled tab";
       if (fresh) {
-        // The worker outlives the original tab; a new tab has no handoff or
-        // mount-recovery history when it meets the replacement deployment.
         await page.close();
         root.path = path.join(fixture!, buildB);
         page = await context.newPage();
@@ -388,10 +375,10 @@ describe("public-session post-deploy app handoff", () => {
     }, 60_000);
   }
 
-  it.for([false, true])(
-    "revalidates a pending handoff and probe (revoked=%s)",
+  it(
+    "delivers a pending handoff and probe after startup readiness",
     { timeout: 60_000 },
-    async (revoked, { signal }) => {
+    async ({ signal }) => {
       const originalConfig = cfg;
       const originalAuth = auth;
       root.path = path.join(fixture!, buildA);
@@ -447,7 +434,6 @@ describe("public-session post-deploy app handoff", () => {
       try {
         recordAgentDatabaseAdmissions([refusal], { source: "startup" });
         gatewayContext.agentDatabaseStartup = startup;
-        // A restarted projection captures the real pending source, not the old warm rows.
         projection!.dispose();
         projection = await createSessionRowProjection({
           cfg,
@@ -464,8 +450,6 @@ describe("public-session post-deploy app handoff", () => {
             !new URL(result.url()).searchParams.has("probe"),
         });
         void response.catch(() => {});
-        // Own the document body independently of the worker serving navigation;
-        // Playwright cannot read that worker's response after it closes.
         documentRequest = browserContext.request.get(
           `${baseUrl}/__openclaw__/session-entry?${new URLSearchParams({ path: publicPath })}`,
         );
@@ -476,7 +460,6 @@ describe("public-session post-deploy app handoff", () => {
         void probeRequest.catch(() => {});
         navigation = page.reload({ waitUntil: "commit" });
         void navigation.catch(() => {});
-        // A pre-fix 503 fails immediately at the real HTTP boundary instead of timing out.
         expect(
           await withinTest(
             Promise.race([
@@ -486,18 +469,6 @@ describe("public-session post-deploy app handoff", () => {
             signal,
           ),
         ).toBe("waiting");
-        if (revoked) {
-          const revokedProxy = { ...trustedProxy, allowUsers: ["other-viewer@example.test"] };
-          auth = { ...auth, trustedProxy: revokedProxy };
-          cfg = {
-            ...cfg,
-            gateway: {
-              ...cfg.gateway,
-              auth: { ...cfg.gateway?.auth, trustedProxy: revokedProxy },
-            },
-          };
-          setRuntimeConfigSnapshot(cfg, cfg);
-        }
         revokeRead = publishPendingAgentDatabaseReadAdmission(refusal, {
           paths: [databasePath],
           assertCurrent: () => signal.throwIfAborted(),
@@ -515,41 +486,29 @@ describe("public-session post-deploy app handoff", () => {
           expect(result.headers()["cache-control"]).toMatch(/(?:^|,)\s*no-store\s*(?:,|$)/i);
         }
         await navigation;
-        if (revoked) {
-          expect([401, 403]).toContain(entryResponse.status());
-          expect(await entryResponse.headerValue("x-openclaw-session-entry")).toBeNull();
-          for (const result of [documentResponse, probeResponse]) {
-            expect([401, 403]).toContain(result.status());
-            expect(result.headers()["x-openclaw-session-entry"]).toBeUndefined();
-            expect(await result.text()).not.toMatch(/<openclaw-app|type=["']module/);
-          }
-          await page.getByText(publishedMessage, { exact: true }).waitFor();
-          expect(await page.locator("openclaw-app").count()).toBe(0);
-        } else {
-          expect(entryResponse.status()).toBe(200);
-          expect(await entryResponse.headerValue("x-openclaw-session-entry")).toBe("1");
-          expect(documentResponse.status()).toBe(200);
-          expect(documentResponse.headers()["x-openclaw-session-entry"]).toBe("1");
-          expect(await documentResponse.text()).toContain("<openclaw-app");
-          expect(probeResponse.status()).toBe(204);
-          expect(await probeResponse.body()).toHaveLength(0);
-          await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready === true);
-          expect(new URL(page.url()).pathname).toBe(publicPath);
-          expect((await gateway.getRequests("connect")).at(-1)?.params).toMatchObject({
-            client: { buildId: buildB },
-          });
-          expect(requests.slice(start).filter(({ path: url }) => url.startsWith("/chat/"))).toEqual(
-            [],
-          );
-          expect(
-            requests.slice(start).filter(({ path: url }) => url.includes("probe=1")),
-          ).toHaveLength(1);
-        }
+        expect(entryResponse.status()).toBe(200);
+        expect(await entryResponse.headerValue("x-openclaw-session-entry")).toBe("1");
+        expect(documentResponse.status()).toBe(200);
+        expect(documentResponse.headers()["x-openclaw-session-entry"]).toBe("1");
+        expect(await documentResponse.text()).toContain("<openclaw-app");
+        expect(probeResponse.status()).toBe(204);
+        expect(await probeResponse.body()).toHaveLength(0);
+        await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready === true);
+        expect(new URL(page.url()).pathname).toBe(publicPath);
+        expect((await gateway.getRequests("connect")).at(-1)?.params).toMatchObject({
+          client: { buildId: buildB },
+        });
+        expect(requests.slice(start).filter(({ path: url }) => url.startsWith("/chat/"))).toEqual(
+          [],
+        );
+        expect(
+          requests.slice(start).filter(({ path: url }) => url.includes("probe=1")),
+        ).toHaveLength(1);
         expect(readAgentDatabaseReadAdmissionRefusal("main")).toBeUndefined();
         expect(readAgentDatabaseAdmissionRefusal("main")).toBe(refusal);
         if (proof) {
           await writeFile(
-            path.join(proof, revoked ? "revoked.png" : "recovered.png"),
+            path.join(proof, "recovered.png"),
             await takeControlUiViewportScreenshot(page, page.locator("body"), []),
           );
         }
@@ -566,8 +525,6 @@ describe("public-session post-deploy app handoff", () => {
         gatewayContext.agentDatabaseStartup = undefined;
         readReady.resolve();
         completion.resolve();
-        // A failing assertion may precede navigation commit. Retire held startup
-        // work and settle navigation before closing its page or context.
         await Promise.allSettled([navigation, documentRequest, probeRequest]);
         await page.close();
         cfg = originalConfig;

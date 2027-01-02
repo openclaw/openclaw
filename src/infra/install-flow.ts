@@ -53,6 +53,7 @@ export async function withExtractedArchiveRoot<
   limits?: ArchiveExtractLimits;
   verification?: ExtractedArchiveVerification<TFailure>;
   rootMarkers?: readonly string[];
+  resolveRootDir?: (extractDir: string) => Promise<string>;
   onExtracted: (rootDir: string) => Promise<TResult>;
 }): Promise<TResult | TFailure | { ok: false; error: string }> {
   return await withInstallWorkspace(params.tempDirPrefix, async (tmpDir) => {
@@ -66,7 +67,6 @@ export async function withExtractedArchiveRoot<
           archivePath: params.archivePath,
           destDir: extractDir,
           stripComponents: 0,
-          // fs-safe uses zero for an extraction without an elapsed deadline.
           timeoutMs: resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs) ?? 0,
           logger: params.logger,
           limits: params.verification?.limits ?? params.limits,
@@ -81,7 +81,6 @@ export async function withExtractedArchiveRoot<
       return { ok: false, error: `failed to extract archive: ${String(err)}` };
     }
 
-    // Verify the entire archive before root selection can hide sibling files.
     const verificationFailure = await params.verification?.verify(extractDir);
     if (verificationFailure) {
       return verificationFailure;
@@ -89,9 +88,11 @@ export async function withExtractedArchiveRoot<
 
     let rootDir;
     try {
-      rootDir = await resolvePackedRootDir(extractDir, {
-        rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
-      });
+      rootDir = params.resolveRootDir
+        ? await params.resolveRootDir(extractDir)
+        : await resolvePackedRootDir(extractDir, {
+            rootMarkers: params.rootMarkers ? [...params.rootMarkers] : undefined,
+          });
     } catch (err) {
       return { ok: false, error: String(err) };
     }

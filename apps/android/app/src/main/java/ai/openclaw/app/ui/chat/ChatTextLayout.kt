@@ -6,26 +6,12 @@ import java.util.Locale
 // Bounding the viewport alone does not bound native text measurement allocations.
 private const val CHAT_TEXT_LAYOUT_MAX_CHARS = 16_384
 
-internal fun chatTextLayoutRanges(
-  text: String,
-  maxLines: Int = Int.MAX_VALUE,
-): List<IntRange> {
+internal fun chatTextLayoutRanges(text: String): List<IntRange> {
   val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
   return buildList {
     var start = 0
     do {
       var end = start + minOf(CHAT_TEXT_LAYOUT_MAX_CHARS, text.length - start)
-      if (maxLines != Int.MAX_VALUE) {
-        var cursor = start
-        var lines = 0
-        while (cursor < end && lines < maxLines) {
-          val newline = text.indexOf('\n', cursor)
-          if (newline !in cursor until end) break
-          cursor = newline + 1
-          lines += 1
-        }
-        if (lines == maxLines) end = cursor
-      }
       if (end < text.length) {
         val boundary = boundaries.preceding(end + 1)
         if (boundary > start) {

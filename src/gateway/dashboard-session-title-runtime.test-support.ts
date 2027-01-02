@@ -1,4 +1,3 @@
-// Compile the provider and its callers together so payload deadlines exclude source transforms.
 const currentModuleUrl = import.meta.url;
 
 export const dashboardTitleRuntimeEntrypoints = {

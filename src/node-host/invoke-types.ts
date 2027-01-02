@@ -5,6 +5,7 @@ export type NodeInvokeRequestPayload = {
   id: string;
   nodeId: string;
   command: string;
+  traceparent?: string;
   paramsJSON?: string | null;
   timeoutMs?: number | null;
   idempotencyKey?: string | null;
@@ -18,7 +19,9 @@ export type SystemRunParams = {
   cwd?: string | null;
   env?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
+  pty?: boolean;
   timeoutMs?: number | null;
+  companionInvokeReserveMs?: number;
   needsScreenRecording?: boolean | null;
   agentId?: string | null;
   sessionKey?: string | null;
@@ -30,6 +33,7 @@ export type SystemRunParams = {
 };
 
 export type RunResult = {
+  pty?: true;
   exitCode?: number;
   timedOut: boolean;
   noOutputTimedOut?: boolean;

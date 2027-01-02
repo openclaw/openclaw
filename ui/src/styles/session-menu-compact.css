@@ -1,9 +1,12 @@
-/* Shared by compact sidebar and chat-header menus. */
 .session-menu--compact .session-menu__back {
   z-index: 1;
   position: sticky;
   top: 0;
   background: var(--popover);
+}
+
+.session-menu--compact .session-menu__group-search {
+  top: var(--menu-item-height);
 }
 
 html[dir="rtl"] .session-menu__chevron,

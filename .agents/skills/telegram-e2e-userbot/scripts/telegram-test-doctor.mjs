@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import {
   requestTelegramTestApi,
   runCommand,
@@ -9,7 +8,7 @@ import {
 } from "./run-mock-sut-user-e2e.mjs";
 import { selectChatTarget } from "./scenario.mjs";
 import { currentTelegramRun, withTelegramRun, runTelegramCli } from "./telegram-run-scope.mjs";
-import { telegramPythonArgs } from "./telegram-runtime.mjs";
+import { USER_DRIVER_PATH } from "./telegram-runtime.mjs";
 import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
 import {
   prepareTelegramTestDmTopic,
@@ -17,9 +16,24 @@ import {
   prepareTelegramTestGroup,
 } from "./telegram-test-group.mjs";
 
-const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const USER_DRIVER_PATH = path.join(SKILL_DIR, "scripts", "user-driver.py");
 const MISSING_GROUP_DIAGNOSTIC = "[credential_state_missing_group]";
+
+export function tdlibVersionAtLeast(actual, required) {
+  const parse = (value) =>
+    String(value ?? "")
+      .split(".")
+      .map(Number);
+  const [a, r] = [parse(actual), parse(required)];
+  if ([...a, ...r].some((part) => !Number.isInteger(part))) {
+    return false;
+  }
+  for (let index = 0; index < Math.max(a.length, r.length); index += 1) {
+    if ((a[index] ?? 0) !== (r[index] ?? 0)) {
+      return (a[index] ?? 0) > (r[index] ?? 0);
+    }
+  }
+  return true;
+}
 
 function readinessFailure(message, diagnostic) {
   return Object.assign(new Error(`${message} Diagnostics: ${JSON.stringify(diagnostic)}`), {
@@ -46,8 +60,8 @@ export async function runTelegramTestDoctor({
 export async function checkTelegramTestCredential({
   credential,
   dm = false,
-  chat = "",
-  requireForum = false,
+  chat: selectedTarget = "",
+  requireForum: needsForum = false,
   createForum = false,
   createDmTopic = false,
   fetchImpl = fetch,
@@ -55,22 +69,21 @@ export async function checkTelegramTestCredential({
 }) {
   const scope = currentTelegramRun();
   const lease = scope.health;
-  if (dm && requireForum) throw new Error("Forum-topic proof requires a forum group target.");
+  let chat = selectedTarget;
+  const requireForum = needsForum || createForum;
+  if (dm && requireForum) {
+    throw new Error("Forum-topic proof requires a forum group target.");
+  }
   if (createDmTopic && !dm) {
     throw new Error("DM-topic proof requires --dm.");
   }
   lease.assertHealthy();
   const driverEnv = { ...sanitizeChildEnvironment(), ...credential.driverEnv };
   const requiredChat = dm || chat || createForum ? "" : credential.groupId;
-  const statusArgs = telegramPythonArgs(
-    driverEnv,
-    USER_DRIVER_PATH,
-    "status",
-    "--json",
-    "--timeout-ms",
-    "25000",
-  );
-  if (requiredChat) statusArgs.push("--require-chat", requiredChat);
+  const statusArgs = [USER_DRIVER_PATH, "status", "--json", "--timeout-ms", "25000"];
+  if (requiredChat) {
+    statusArgs.push("--require-chat", requiredChat);
+  }
   const started = performance.now();
   const diagnostic = {
     phase: "tdlib-status",
@@ -84,7 +97,7 @@ export async function checkTelegramTestCredential({
   credential.readinessDiagnostic = diagnostic;
   let status;
   try {
-    status = await runCommandImpl("uv", statusArgs, {
+    status = await runCommandImpl(process.execPath, statusArgs, {
       cwd: process.cwd(),
       env: driverEnv,
       timeoutMs: 30_000,
@@ -104,7 +117,7 @@ export async function checkTelegramTestCredential({
   for (const [name, pattern] of [
     ["permission-denied", /Operation not permitted|Permission denied|EACCES|EPERM/iu],
     ["path-resolution", /realpath/iu],
-    ["launcher-missing", /spawn uv ENOENT/iu],
+    ["launcher-missing", /spawn .+ ENOENT/iu],
     ["configured-group-missing", /\[credential_state_missing_group\]/u],
   ]) {
     if (pattern.test(status.stderr || "")) {
@@ -124,7 +137,7 @@ export async function checkTelegramTestCredential({
   }
   if (status.status !== 0 || status.timedOut) {
     throw readinessFailure(
-      "TDLib readiness failed. Check the existing uv launcher and TDLib runtime before requesting session repair.",
+      "TDLib readiness failed. Check Node and the prepared TDLib runtime before requesting session repair.",
       diagnostic,
     );
   }
@@ -139,7 +152,8 @@ export async function checkTelegramTestCredential({
     driver.ok !== true ||
     driver.authorized !== true ||
     driver.testDc !== true ||
-    driver.tdlibVersion !== credential.tdlibVersion ||
+    // TDLib migrates a session database forward, never back; runs use a scratch copy.
+    !tdlibVersionAtLeast(driver.tdlibVersion, credential.tdlibVersion) ||
     String(driver.user?.id) !== credential.testerUserId
   ) {
     throw new Error("TDLib Test Server user identity does not match the lease.");
@@ -187,14 +201,13 @@ export async function checkTelegramTestCredential({
   if (createForum) {
     // The created forum then passes the same selected-chat readiness below.
     chat = (await prepareTelegramTestForum(credential, { runCommandImpl })).groupId;
-    requireForum = true;
     lease.assertHealthy();
   }
   let selectedChat = chat || credential.groupId;
   if (chat) {
     const resolved = await runCommandImpl(
-      "uv",
-      telegramPythonArgs(driverEnv, USER_DRIVER_PATH, "resolve-chat", "--chat", chat, "--json"),
+      process.execPath,
+      [USER_DRIVER_PATH, "resolve-chat", "--chat", chat, "--json"],
       {
         cwd: process.cwd(),
         env: driverEnv,
@@ -202,16 +215,21 @@ export async function checkTelegramTestCredential({
       },
     );
     lease.assertHealthy();
-    if (resolved.status !== 0 || resolved.timedOut)
+    if (resolved.status !== 0 || resolved.timedOut) {
       throw new Error("The leased user could not resolve the selected Telegram chat.");
+    }
     const selected = JSON.parse(resolved.stdout);
-    if (selected.ok !== true) throw new Error("The selected Telegram chat was not resolved.");
+    if (selected.ok !== true) {
+      throw new Error("The selected Telegram chat was not resolved.");
+    }
     selectedChat = selected.chatId;
-    if (requireForum && selected.isForum !== true)
+    if (requireForum && selected.isForum !== true) {
       throw new Error("The selected Telegram chat is not a forum.");
+    }
     if (selected.type["@type"] === "chatTypePrivate") {
-      if (String(selected.type.user_id) !== credential.sutBotId)
+      if (String(selected.type.user_id) !== credential.sutBotId) {
         throw new Error("The selected private Telegram chat is not the leased SUT.");
+      }
       credential.chatTarget = {
         kind: "dm",
         recorderSelector: selectedChat,
@@ -233,20 +251,24 @@ export async function checkTelegramTestCredential({
       ({ response: chatResponse, payload: selected } = await requestBot("getChat", {
         chat_id: selectedChat,
       }));
-      if (!chatResponse.ok || selected.ok !== true)
+      if (!chatResponse.ok || selected.ok !== true) {
         throw new Error("The selected Telegram group remains unavailable after membership repair.");
+      }
     } else if (chat || selected.error_code !== 400) {
       throw new Error(
         "The selected Telegram group is unavailable; preserve its requested target and repair access.",
       );
     } else {
-      if (requireForum) throw new Error("Select a prepared forum target before forum-topic proof.");
+      if (requireForum) {
+        throw new Error("Select a prepared forum target before forum-topic proof.");
+      }
       await prepareTelegramTestGroup(credential, { runCommandImpl });
     }
   }
   if (selected.ok === true) {
-    if (requireForum && selected.result.is_forum !== true)
+    if (requireForum && selected.result.is_forum !== true) {
       throw new Error("The selected Telegram chat is not a forum.");
+    }
     if (!["group", "supergroup"].includes(selected.result.type)) {
       throw new Error(
         "The selected Telegram chat is not a group; use --dm for the SUT direct chat.",
@@ -282,15 +304,8 @@ export async function checkTelegramTestCredential({
     throw new Error("Telegram Test Server bot is not an active member of the test group.");
   }
   const testerAccess = await runCommandImpl(
-    "uv",
-    telegramPythonArgs(
-      driverEnv,
-      USER_DRIVER_PATH,
-      "status",
-      "--check-chat",
-      credential.groupId,
-      "--json",
-    ),
+    process.execPath,
+    [USER_DRIVER_PATH, "status", "--check-chat", credential.groupId, "--json"],
     { cwd: process.cwd(), env: driverEnv, timeoutMs: 30_000 },
   );
   lease.assertHealthy();
@@ -328,15 +343,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   ) {
     throw new Error("Usage: telegram-test-doctor.mjs [--dm | --chat <selected-group>]");
   }
+  const reportFailure = (error) => {
+    console.error(
+      JSON.stringify({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    process.exitCode ||= 1;
+  };
   runTelegramCli((signal) => runTelegramTestDoctor({ signal, dm: mode !== "--chat", chat }))
     .then((result) => console.log(JSON.stringify(result)))
-    .catch((error) => {
-      console.error(
-        JSON.stringify({
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      process.exitCode ||= 1;
-    });
+    .catch(reportFailure);
 }

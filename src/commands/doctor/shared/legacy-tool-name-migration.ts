@@ -6,7 +6,6 @@ import { isToolPolicyPath } from "./legacy-tool-policy-scopes.js";
 type LegacyToolNameMigration = {
   legacyName: string;
   canonicalName: string;
-  /** The legacy tool still exists: add the canonical name beside it instead of renaming. */
   keepLegacy?: boolean;
 };
 
@@ -20,7 +19,6 @@ export const IMAGE_INSPECTION_TOOL_NAME_MIGRATION = {
   canonicalName: "view_image",
 } as const satisfies LegacyToolNameMigration;
 
-/** Personal-library authoring left `skill_workshop` for its own `skill_library` tool. */
 export const SKILL_LIBRARY_TOOL_SPLIT_MIGRATION = {
   legacyName: "skill_workshop",
   canonicalName: "skill_library",
@@ -130,7 +128,6 @@ export function findLegacyToolNamePaths(
   return matchedPaths;
 }
 
-/** `include` limits repair to the policy lists it accepts, by config path. */
 export function migrateLegacyToolNamePolicies(
   value: unknown,
   migration: LegacyToolNameMigration,

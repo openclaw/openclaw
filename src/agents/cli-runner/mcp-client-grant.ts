@@ -9,17 +9,9 @@ type CliMcpClientGrantParams = Omit<
   Parameters<typeof mintMcpLoopbackClientGrant>[0],
   "memoryAudience"
 > & {
-  /** The turn's own resolution; the turn keeps custody of its leases. */
   turnAudience?: { memoryAudience?: MemoryAudience };
 };
 
-/**
- * Mint the run-bound loopback grant for one admitted CLI turn, carrying that turn's
- * host memory audience. A turn that already resolved its audience passes it as
- * `turnAudience`, so the grant and the turn's hooks share one resolution. Otherwise
- * the grant resolves its own, and the returned cleanup revokes the grant and releases
- * that audience's session leases together; it runs once, at run end or failed preparation.
- */
 export async function mintCliMcpClientGrant(
   run: Parameters<typeof resolveCliMcpMemoryAudience>[0],
   agentId: string,

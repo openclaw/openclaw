@@ -4,7 +4,7 @@ import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentIdStrict, parseAgentSessionKey } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
 import {
@@ -14,7 +14,7 @@ import {
 
 export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsSearchParams) {
   const normalizedRequest =
-    params.agentId === undefined ? null : normalizeAgentIdStrict(params.agentId);
+    params.agentId === undefined ? null : normalizeAgentIdSelectorStrict(params.agentId);
   if (normalizedRequest && !normalizedRequest.ok) {
     return invalidSessionRequest(`Unknown agent id "${params.agentId}"`);
   }
@@ -23,7 +23,6 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   const agentIds = new Set<string>();
   const rosterAgentIds = new Set(listAgentIds(cfg));
   for (const sessionKey of params.sessionKeys ?? []) {
-    // Store ownership, not an ACP-shaped suffix, admits an existing qualified transcript.
     const configuredStoreKey =
       requestedAgentId &&
       !rosterAgentIds.has(requestedAgentId) &&
@@ -47,7 +46,7 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
             !isConfiguredSessionStoreAgentId(cfg, requestedAgentId) &&
             resolvePersistedSessionStoreOwnerForKey(cfg, sessionKey).kind === "none"
           ? ({ ok: true, agentId: requestedAgentId } as const)
-          : resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId);
+          : resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId, "read");
     if (!requestedAgent.ok) {
       return requestedAgent;
     }
@@ -68,7 +67,7 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   }
   let agentId = requestedAgentId ?? agentIds.values().next().value;
   if (!agentId) {
-    const fallbackAgent = resolveRequestedSessionAgentId(cfg, "main");
+    const fallbackAgent = resolveRequestedSessionAgentId(cfg, "main", undefined, "read");
     if (!fallbackAgent.ok) {
       return fallbackAgent;
     }

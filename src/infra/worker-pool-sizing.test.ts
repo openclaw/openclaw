@@ -2,14 +2,26 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DatabaseEngineSelection } from "./database-engine/types.js";
 import { resolveSessionHistoryWorkerCount } from "./worker-pool-sizing.js";
 
-const cpu = vi.hoisted(() => ({ count: 8 }));
+const GIB = 1024 * 1024 * 1024;
+const host = vi.hoisted(() => ({
+  cpus: 8,
+  totalMemoryBytes: 8 * 1024 * 1024 * 1024,
+  limitBytes: 0,
+}));
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
-  availableParallelism: () => cpu.count,
+  availableParallelism: () => host.cpus,
+  totalmem: () => host.totalMemoryBytes,
+}));
+vi.mock("./host-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./host-memory.js")>()),
+  readProcessMemoryLimitBytes: () => host.limitBytes,
 }));
 
 afterEach(() => {
-  cpu.count = 8;
+  host.cpus = 8;
+  host.totalMemoryBytes = 8 * GIB;
+  host.limitBytes = 0;
 });
 
 function selection(agent: "sqlite" | "postgres"): DatabaseEngineSelection {
@@ -31,21 +43,32 @@ function selection(agent: "sqlite" | "postgres"): DatabaseEngineSelection {
 }
 
 it.each([
-  [2, 1],
-  [8, 2],
-  [128, 2],
-])("keeps SQLite history at the reader size on %i CPUs", (cpus, expected) => {
-  cpu.count = cpus;
-  expect(resolveSessionHistoryWorkerCount(undefined)).toBe(expected);
-  expect(resolveSessionHistoryWorkerCount(selection("sqlite"))).toBe(expected);
-});
+  [2, 8 * GIB, 0, 1],
+  [8, 8 * GIB, 0, 2],
+  [128, 8 * GIB, 0, 2],
+  [8, 16 * GIB, 0, 4],
+  [16, 16 * GIB, 0, 4],
+  [16, 64 * GIB, 0, 6],
+  [32, 256 * GIB, 0, 6],
+  [32, 256 * GIB, 8 * GIB, 2],
+  [32, 256 * GIB, 32 * GIB, 4],
+])(
+  "scales SQLite history workers by CPUs and effective memory (%i CPUs, %i bytes, limit %i -> %i)",
+  (cpus, totalMemoryBytes, limitBytes, expected) => {
+    host.cpus = cpus;
+    host.totalMemoryBytes = totalMemoryBytes;
+    host.limitBytes = limitBytes;
+    expect(resolveSessionHistoryWorkerCount(undefined)).toBe(expected);
+    expect(resolveSessionHistoryWorkerCount(selection("sqlite"))).toBe(expected);
+  },
+);
 
 it.each([
   [2, 2],
   [3, 4],
   [128, 4],
 ])("sizes PostgreSQL history for blocking reads on %i CPUs", (cpus, expected) => {
-  cpu.count = cpus;
+  host.cpus = cpus;
   expect(resolveSessionHistoryWorkerCount(selection("postgres"))).toBe(expected);
 });
 

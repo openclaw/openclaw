@@ -14,10 +14,12 @@ import {
 } from "./run-mock-sut-user-e2e.mjs";
 import { parseScenario } from "./scenario.mjs";
 import {
+  bindingCleanupConfirmed,
   judgeBindingUpgrade,
   publicUpgradeReport,
   publicUpgradeFailure,
 } from "./telegram-binding-upgrade-verdict.mjs";
+import { publishState } from "./telegram-recorder.mjs";
 import { withTelegramRun, runTelegramCli } from "./telegram-run-scope.mjs";
 import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
 import { checkTelegramTestCredential } from "./telegram-test-doctor.mjs";
@@ -96,7 +98,6 @@ async function runPublishedUpgrade(options, signal) {
   const temporary = join(proof, "tmp");
   mkdirSync(temporary, { mode: 0o700 });
   process.env.TMPDIR = temporary;
-  process.env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR = join(proof, "tdlib");
   let stage = "preflight";
   try {
     const upgrade = await preparePublishedUpgradeInputs(options, signal);
@@ -145,8 +146,17 @@ async function runPublishedUpgrade(options, signal) {
     async function tdlib(credential, mode) {
       credential.assertLeaseHealthy();
       const result = await runCommand(
-        "python3",
-        [join(prepared, "telegram-binding-forum.py"), mode, source, join(proof, "fixture.json")],
+        process.execPath,
+        [
+          join(prepared, "user-driver.mjs"),
+          "binding-forum",
+          "--mode",
+          mode,
+          "--fixture",
+          join(proof, "fixture.json"),
+          "--timeout-ms",
+          "25000",
+        ],
         {
           cwd: source,
           env: { ...sanitizeChildEnvironment(), ...credential.driverEnv },
@@ -171,7 +181,10 @@ async function runPublishedUpgrade(options, signal) {
       return value;
     }
     async function acquire(leaseOptions) {
-      const credential = await acquireTelegramTestCredential(leaseOptions);
+      const credential = await acquireTelegramTestCredential({
+        ...leaseOptions,
+        publishedUpgradeRunId: runId,
+      });
       const originalRelease = credential.release;
       let releasing;
       credential.release = () =>
@@ -184,7 +197,9 @@ async function runPublishedUpgrade(options, signal) {
                   whenUnhealthy: credential.whenLeaseUnhealthy,
                 },
               });
-              save("cleanup.json", cleanup);
+              if (!bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true })) {
+                throw new Error("RECEIPT_CLEANUP_UNCONFIRMED");
+              }
             } catch {
               save("cleanup.json", {
                 ok: false,
@@ -194,12 +209,17 @@ async function runPublishedUpgrade(options, signal) {
               throw new Error("RECEIPT_CLEANUP_UNCONFIRMED");
             }
           } else {
-            cleanup = { ok: true, deleted: 0, reason: "recorder-never-started" };
-            save("cleanup.json", cleanup);
+            cleanup = {
+              ok: true,
+              deleted: 0,
+              reason: fixture ? "recorder-never-started" : "fixture-never-started",
+            };
           }
+          cleanup = { ...cleanup, runId };
+          publishState(join(proof, "cleanup.json"), cleanup);
           await originalRelease();
           cleanup = { ...cleanup, leaseReleased: true };
-          save("cleanup.json", cleanup);
+          publishState(join(proof, "cleanup.json"), cleanup);
         })());
       return credential;
     }
@@ -244,13 +264,7 @@ async function runPublishedUpgrade(options, signal) {
           if (existing && argv.includes("prepare-group")) {
             throw new Error("SHARED_FIXTURE_MEMBERSHIP_REPAIR_NOT_PERMITTED");
           }
-          return runCommand(
-            command === "uv" ? "python3" : command,
-            // This lane prepares Python itself; retain the interpreter args
-            // after the maintained UV command's interpreter selector.
-            command === "uv" ? argv.slice(argv.indexOf("python") + 1) : argv,
-            commandOptions,
-          );
+          return runCommand(command, argv, commandOptions);
         },
       });
       save("preflight.json", { ...verified, standardReadiness: true, ownedFixture: fixture.owned });

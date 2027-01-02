@@ -45,7 +45,7 @@ export type ChromeMcpOperationOptions = {
 };
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };
 
@@ -53,6 +53,7 @@ export type ChromeMcpTargetOperation = ChromeMcpOperationOptions & {
   profileName: string;
   profile?: ChromeMcpProfileOptions;
   targetId: string;
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
 };
 
 export class ChromeMcpDocumentUnavailableError extends Error {
@@ -112,7 +113,6 @@ export type ChromeMcpSessionLease = {
   release: () => Promise<void>;
 };
 
-/** One OS snapshot row: ancestry and immutable birth identity from the same read. */
 export type ChromeMcpProcessSnapshot = {
   pid: number;
   ppid: number;
@@ -138,6 +138,7 @@ export const CHROME_MCP_HANDSHAKE_TIMEOUT_MS = 30_000;
 export const CHROME_MCP_STDERR_MAX_BYTES = 8 * 1024;
 export const CHROME_MCP_PROCESS_EXIT_GRACE_MS = 250;
 export const DEVTOOLS_ACTIVE_PORT_RE = /\bDevToolsActivePort\b/i;
+export const CHROME_ATTACH_UNAVAILABLE_RE = /^Could not connect to Chrome\b/;
 export const CHROME_CONNECTION_TOOL_ERROR_RE =
   /(?:Could not connect to Chrome|DevToolsActivePort|ECONNREFUSED|ECONNRESET|websocket|timed out)/i;
 export const STALE_SELECTED_PAGE_ERROR =

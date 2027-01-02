@@ -1,11 +1,13 @@
 import { types } from "node:util";
+import {
+  markToolExecutionRefused,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { PluginHostObject } from "./plugin-instance-owned-values.js";
 
 type ToolExecutionBinding = <T extends object>(tool: T) => T;
 
-// Definition views may be rebuilt by host policy; their source edge keeps the
-// exact invocation/registry binding, never a fresh lookup by plugin id.
 const ToolExecutionOwner = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginToolExecutionOwner"),
   () =>
@@ -29,7 +31,15 @@ export function bindPluginToolExecutionSource<T extends object>(target: object, 
 
 const SOURCE_TOOL = Symbol.for("openclaw.beforeToolCallSourceTool");
 
-/** Public tool objects adapt definition data to one captured execution scope. */
+export function preserveToolExecutionRefusal<T extends object>(
+  key: PropertyKey,
+  method: object,
+  bound: T,
+): T {
+  const refusal = key === "execute" ? readToolExecutionRefusal(method) : undefined;
+  return refusal ? markToolExecutionRefused(bound, refusal) : bound;
+}
+
 export function createPluginToolExecutionBinding(context: {
   admit: <T>(run: () => T) => T;
   call: (method: Function, receiver: object, args: unknown[]) => unknown;
@@ -44,7 +54,6 @@ export function createPluginToolExecutionBinding(context: {
       return cached as T;
     }
     for (let source: object | null = tool; source; source = Object.getPrototypeOf(source)) {
-      // Callable tools and Proxy fields require the generic callable/reflective contract.
       if (typeof source === "function" || types.isProxy(source)) {
         const view = context.wrapProxy(tool);
         views.set(tool, view);
@@ -66,9 +75,11 @@ export function createPluginToolExecutionBinding(context: {
       ) {
         return bind(value);
       }
-      return typeof value === "function"
-        ? (...args: unknown[]) => context.call(value, tool, args)
-        : value;
+      if (typeof value !== "function") {
+        return value;
+      }
+      const bound = (...args: unknown[]) => context.call(value, tool, args);
+      return preserveToolExecutionRefusal(key, value, bound);
     };
     for (
       let owner: object | null = tool;
@@ -83,8 +94,6 @@ export function createPluginToolExecutionBinding(context: {
         if (!descriptor) {
           continue;
         }
-        // Accessors remain lazy so an unreadable schema reaches tool quarantine,
-        // and class-backed tools keep their private-field receiver.
         descriptor.configurable = true;
         if ("value" in descriptor) {
           descriptor.writable = true;

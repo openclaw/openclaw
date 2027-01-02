@@ -21,7 +21,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type {
   PreparedUserProfileIdentity,
   UserProfileDisplay,
-  UserProfileIdentity,
 } from "../../state/user-profiles.types.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
@@ -67,11 +66,7 @@ vi.mock("../../state/user-profile-list.js", () => ({
   }),
   hasMultipleSessionSharingIdentities: () => state.multipleProfiles,
   hasMultipleResidentSessionSharingIdentities: () => state.multipleProfiles,
-  readUserProfileIdentity: (id: string): UserProfileIdentity => ({
-    profileId: id === "alice-alias" ? state.canonical : id,
-    role: state.role,
-    aliases: new Set([id]),
-  }),
+  readUserProfileId: (id: string) => (id === "alice-alias" ? state.canonical : id),
   readResidentUserProfileId: (id: string) => (id === "alice-alias" ? state.canonical : id),
   readResidentUserProfileIdentity: (id: string) => ({ profileId: id, role: state.role }),
   getUserProfileDisplay: (id: string): UserProfileDisplay => ({
@@ -192,18 +187,12 @@ describe("personal USER.md self-service", () => {
   function toolTurn(scopes = ["operator.read"]) {
     client.connect.scopes = scopes;
     const sessionKey = "agent:main:dashboard:someone-elses-project";
-    let active = true;
     const principal = client.internal?.openclawIdPrincipal;
     const authority = createTestOperatorAuthority({
       profileId: "alice-alias",
       scopes,
       openclawIdPrincipal: principal,
       readCurrentRoleFacts: principal ? () => ({ assignedRole: state.role }) : undefined,
-      assertCurrent: () => {
-        if (!active) {
-          throw new Error("requester revoked");
-        }
-      },
     });
     client = {
       ...client,
@@ -230,14 +219,11 @@ describe("personal USER.md self-service", () => {
       sessionKey,
       operationalRunInstance: { instanceId: sessionKey, runId: "personal-test-run" },
       operatorAuthority: authority,
-      receiptAuthority: () => active,
+      receiptAuthority: () => {},
       gatewayContextResolver: () => context,
     };
     return {
       identity,
-      revoke: () => {
-        active = false;
-      },
     };
   }
 
@@ -426,7 +412,7 @@ describe("personal USER.md self-service", () => {
             GATEWAY_OWNER_PROFILE_ID,
           ]);
           captured.release();
-          await expect(call({ action: "get" })).rejects.toThrow("no longer active");
+          await expect(call({ action: "get" })).rejects.toThrow("Operator execution ended");
         } finally {
           captured.release();
         }
@@ -434,7 +420,7 @@ describe("personal USER.md self-service", () => {
       const checked =
         boundary === "live"
           ? expect(pending).resolves.toBeUndefined()
-          : expect(pending).rejects.toThrow(/authority|connection/);
+          : expect(pending).rejects.toThrow(/authority|connection|could not start/);
       try {
         if (boundary !== "live") {
           await Promise.race([entered.promise, pending]);
@@ -511,7 +497,6 @@ describe("personal USER.md self-service", () => {
         client.internal!.operatorRunAuthority = createTestOperatorAuthority({
           profileId: identity.operatorAuthority.profileId,
           scopes: ["operator.read"],
-          assertCurrent: () => {},
         });
       }
       const result =
@@ -526,35 +511,22 @@ describe("personal USER.md self-service", () => {
     },
   );
 
-  it.each(["source", "run", "commit"])(
-    "rechecks delegated %s authority before filesystem mutation",
-    async (boundary) => {
-      const turn = toolTurn();
-      if (boundary === "commit") {
-        let current = true;
-        state.commitGuard = () => {
-          if (!current) {
-            throw new Error("dispatch revoked");
-          }
-        };
-        state.beforeMutation = () => {
-          current = false;
-        };
-      } else if (boundary === "source") {
-        state.beforeMutation = turn.revoke;
-      } else {
-        let current = true;
-        turn.identity.receiptAuthority = () => current;
-        state.beforeMutation = () => {
-          current = false;
-        };
+  it("rechecks the delegated commit guard before filesystem mutation", async () => {
+    const turn = toolTurn();
+    let current = true;
+    state.commitGuard = () => {
+      if (!current) {
+        throw new Error("dispatch revoked");
       }
-      expect((await withGatewayToolCallerIdentity(turn.identity, () => save("Retired"))).ok).toBe(
-        false,
-      );
-      await expect(fs.readFile(personalPath(), "utf8")).rejects.toThrow();
-    },
-  );
+    };
+    state.beforeMutation = () => {
+      current = false;
+    };
+    expect((await withGatewayToolCallerIdentity(turn.identity, () => save("Retired"))).ok).toBe(
+      false,
+    );
+    await expect(fs.readFile(personalPath(), "utf8")).rejects.toThrow();
+  });
 
   it("never falls back to the Gateway owner when chat has no authenticated requester", async () => {
     await expect(

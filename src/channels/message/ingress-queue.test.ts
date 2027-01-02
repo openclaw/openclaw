@@ -23,7 +23,6 @@ import {
   listChannelIngressQueueAccountIdsReadOnly,
 } from "./ingress-queue.js";
 import { createTestIngressQueue, useRetainedIngressState } from "./ingress-queue.test-helpers.js";
-import { channelIngressOperations } from "./ingress-queue.worker.js";
 
 type ChannelIngressTestDatabase = Pick<OpenClawStateKyselyDatabase, "channel_ingress_events">;
 
@@ -41,51 +40,52 @@ function openIngressStateDatabase(stateDir: string) {
 }
 
 describe("channel ingress queue", () => {
-  it("reads committed claim states without a transaction for single-statement inspections", async () => {
-    await withTempState(async (stateDir) => {
-      const queue = createTestIngressQueue<{ text: string }>(stateDir);
-      await queue.enqueue("pending", { text: "waiting" });
-      await queue.enqueue("claimed", { text: "active" });
-      await queue.enqueue("failed", { text: "rejected" });
-      await queue.claim("claimed");
-      await queue.fail("failed", { reason: "rejected" });
-      const database = openIngressStateDatabase(stateDir);
-      const context = {
-        open: () => database,
-        stateOptions: () => ({ path: database.path, env: { OPENCLAW_STATE_DIR: stateDir } }),
-      };
-      const queueName = JSON.stringify(["test", "account"]);
-      const transactionSql = vi.spyOn(database.db, "exec");
-      try {
-        for (const [status, ids] of [
-          ["claimed", ["claimed"]],
-          ["failed", ["failed"]],
-          ["unsettled", ["claimed", "pending"]],
-        ] as const) {
-          const rows = channelIngressOperations["channelIngress.list"](
-            { queueName, status, readOnly: false, orderBy: "id" },
-            context,
-          );
-          expect(rows.map((row) => row.event_id)).toEqual(ids);
-        }
-        const snapshot = channelIngressOperations["channelIngress.claimSnapshot"](
-          { queueName, blockedLaneKeys: [], deriveLaneKey: false },
-          context,
-        );
-        expect(snapshot.pending.map((row) => row.event_id)).toEqual(["pending"]);
-        expect(snapshot.claimed).toEqual([]);
-        expect(transactionSql).not.toHaveBeenCalled();
-      } finally {
-        transactionSql.mockRestore();
-      }
-    });
-  });
-
   it("rejects empty claim IDs through its async result", async () => {
     const queue = createChannelIngressQueue({ channelId: "invalid-input" });
     const invalid = { id: " ", claim: { token: "fixture" } };
     const result = queue.refreshClaim!(invalid);
     await expect(result).rejects.toThrow("Channel ingress event id cannot be empty");
+  });
+
+  it("scopes unsettled reads to a persisted lane and preserves unscoped candidates", async () => {
+    await withIsolatedState(async (stateDir) => {
+      const queue = createTestIngressQueue<{ text: string }>(stateDir);
+      await queue.enqueue("target-lane", { text: "target" }, { laneKey: "lane-a" });
+      await queue.enqueue("other-lane", { text: "other" }, { laneKey: "lane-b" });
+      await queue.enqueue("legacy-unscoped", { text: "legacy" });
+
+      const laneOptions = { laneKey: "lane-a", orderBy: "received" as const };
+      const snapshot = await queue.listUnsettled?.(laneOptions);
+
+      expect(snapshot?.pending.map((row) => row.id)).toEqual(["target-lane", "legacy-unscoped"]);
+      expect(snapshot?.claims).toEqual([]);
+    });
+  });
+
+  it("includes explicit persisted lane candidates for reconciliation", async () => {
+    await withIsolatedState(async (stateDir) => {
+      const queue = createTestIngressQueue<{ text: string }>(stateDir);
+      await queue.enqueue("target-lane", { text: "target" }, { laneKey: "lane-a" });
+      await queue.enqueue("legacy-alias", { text: "alias" }, { laneKey: "old-lane" });
+      await queue.enqueue("legacy-prefix", { text: "prefix" }, { laneKey: "lane-a:topic:9" });
+      await queue.enqueue("other-lane", { text: "other" }, { laneKey: "lane-b" });
+      await queue.enqueue("legacy-unscoped", { text: "unscoped" });
+
+      const snapshot = await queue.listUnsettled?.({
+        laneKey: "lane-a",
+        laneKeyAliases: ["old-lane"],
+        laneKeyPrefixes: ["lane-a:topic:"],
+        orderBy: "id",
+      });
+
+      expect(snapshot?.pending.map((row) => row.id).toSorted()).toEqual([
+        "legacy-alias",
+        "legacy-prefix",
+        "legacy-unscoped",
+        "target-lane",
+      ]);
+      expect(snapshot?.claims).toEqual([]);
+    });
   });
 
   it.each(["cold", "warm"] as const)(
@@ -377,7 +377,6 @@ describe("channel ingress queue", () => {
         deriveLaneKey: (record) => {
           if (!inserted) {
             inserted = true;
-            // A competing writer commits after the candidate snapshot was read.
             executeSqliteQuerySync(
               db,
               getNodeSqliteKysely<ChannelIngressTestDatabase>(db)
@@ -474,13 +473,11 @@ describe("channel ingress queue", () => {
       eventId: string,
       overrides: Partial<{
         payload_json: string;
-        metadata_json: string | null;
-        completed_metadata_json: string | null;
+        metadata_json: string;
         status: string;
         claim_token: string;
         claim_owner: string;
         claimed_at: number;
-        completed_at: number;
       }>,
     ) {
       const { db } = openIngressStateDatabase(stateDir);
@@ -497,14 +494,14 @@ describe("channel ingress queue", () => {
           lane_key: null,
           payload_json: overrides.payload_json ?? "null",
           metadata_json: overrides.metadata_json ?? null,
-          completed_metadata_json: overrides.completed_metadata_json ?? null,
+          completed_metadata_json: null,
           received_at: 100,
           updated_at: 200,
           attempts: 0,
           claim_token: claimValue,
           claim_owner: overrides.claim_owner ?? null,
           claimed_at: overrides.claimed_at ?? null,
-          completed_at: overrides.completed_at ?? null,
+          completed_at: null,
         } as Insertable<OpenClawStateKyselyDatabase["channel_ingress_events"]>),
       );
     }
@@ -594,10 +591,8 @@ describe("channel ingress queue", () => {
         insertCorruptRow(stateDir, "bad-direct", {
           payload_json: "{corrupt",
         });
-        // The corrupt row should not be claimable.
         const badClaim = await queue.claim("bad-direct");
         expect(badClaim).toBeNull();
-        // The good row should still be claimable.
         const goodClaim = await queue.claim("good-1");
         expect(goodClaim).not.toBeNull();
         expect(goodClaim!.payload.text).toBe("hello");
@@ -617,7 +612,6 @@ describe("channel ingress queue", () => {
           expect(result.duplicate).toBe(true);
           expect(result.record.reason).toBe("corrupt_payload");
         }
-        // Verify the corrupt row was actually tombstoned in the DB.
         expectTombstone(stateDir, "dup-bad");
       });
     });
@@ -665,7 +659,6 @@ describe("channel ingress queue", () => {
           staleMs: Date.now() - oldTime,
         });
         expect(recovered).toBe(1);
-        // The corrupt claimed row should now be tombstoned as failed.
         expectTombstone(stateDir, "stale-bad");
         await expect(queue.recoverStaleClaims({ staleMs: Date.now() - oldTime })).resolves.toBe(0);
       });
@@ -674,11 +667,8 @@ describe("channel ingress queue", () => {
       await withTempState(async (stateDir) => {
         const queue = createTestIngressQueue<{ text: string }>(stateDir);
         const payload = JSON.stringify({ text: "still valid" });
-        // Valid payloads, but incomplete claim columns: no owner can ever
-        // release these rows. A NULL claimed_at dodges cutoff-based scans, and
-        // a corrupt future claimed_at dodges every cutoff comparison; the
-        // missing columns alone must pull both rows into the recovery scan.
         insertCorruptRow(stateDir, "claimless", {
+          metadata_json: JSON.stringify({ history: ["stale"], batch: ["old"], diagnostic: "keep" }),
           payload_json: payload,
           status: "claimed",
         });
@@ -691,9 +681,13 @@ describe("channel ingress queue", () => {
         await expect(queue.listClaims()).resolves.toEqual([]);
         const shouldRecoverCorrupt = vi.fn(() => false);
         await expect(
-          queue.recoverStaleClaims({ staleMs: 10, now: 20, shouldRecoverCorrupt }),
+          queue.recoverStaleClaims({
+            staleMs: 10,
+            now: 20,
+            shouldRecoverCorrupt,
+            omitMetadataKeysOnFailure: ["history", "batch"],
+          }),
         ).resolves.toBe(2);
-        // No reachable owner exists, so ownership policy is not consulted.
         expect(shouldRecoverCorrupt).not.toHaveBeenCalled();
         const { db } = openIngressStateDatabase(stateDir);
         const rows = executeSqliteQuerySync(
@@ -722,6 +716,7 @@ describe("channel ingress queue", () => {
         ]);
         const resubmitted = await queue.resubmit?.("claimless");
         expect(resubmitted?.kind).toBe("resubmitted");
+        expect(resubmitted).toHaveProperty("record.metadata", { diagnostic: "keep" });
       });
     });
     it("does not bypass recovery policy for a corrupt stale claim", async () => {
@@ -963,10 +958,6 @@ describe("ingress listing access", () => {
           stateDir,
           access: "read-only",
         });
-        // The read-only opener never creates, migrates or configures the file, so a
-        // caller that runs before it owns the state cannot bring the store into being.
-        // Account discovery runs before the inspection facade is even opened, so it is
-        // the first thing that could create the store.
         expect(
           await listChannelIngressQueueAccountIdsReadOnly({ channelId: "line", stateDir }),
         ).toEqual([]);
@@ -975,9 +966,6 @@ describe("ingress listing access", () => {
         expect(await reader.listClaims()).toEqual([]);
         expect(await reader.listFailed?.({ limit: "all" })).toEqual([]);
         await expect(fs.access(sqlitePath)).rejects.toThrow();
-        // A read-write queue is what actually creates it, and the read-only reader then
-        // sees the same rows - so the empty results above are the access mode, not a
-        // broken reader.
         await createChannelIngressQueue<{ text: string }>({
           channelId: "line",
           accountId: "default",

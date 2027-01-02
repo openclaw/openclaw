@@ -1,10 +1,8 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import {
-  GatewayDispatchUnavailableError,
-  GatewayOperatorRecoveryAuthorizationError,
-} from "../infra/restart-recovery-errors.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import type { GatewayIngressPrincipalRecovery } from "../plugins/gateway-ingress.types.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { prepareGatewayIngressPrincipalAdmission } from "./remote-ingress-principal-admission.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -13,7 +11,6 @@ type Owner = {
   signal: AbortSignal;
   assertCurrent(): void;
 };
-// Routing only: the plugin's canonical grant owner makes every authorization decision.
 const owners = new WeakMap<object, Map<string, Owner>>();
 
 export function registerIngressPrincipalRecovery(
@@ -40,7 +37,6 @@ export function registerIngressPrincipalRecovery(
   );
 }
 
-/** Capture only audiences the owner can actually reconstruct, not ephemeral consent handles. */
 export async function captureIngressPrincipalRecovery(
   context: GatewayRequestContext,
   source: { pluginId: string; audienceId: string },
@@ -58,8 +54,6 @@ export async function captureIngressPrincipalRecovery(
       restored.release();
     }
   } catch {
-    // Optional recovery must not reject a valid interactive grant. Scheduling
-    // reports missing durable custody; restoration itself remains fail-closed.
     return undefined;
   }
 }
@@ -85,15 +79,13 @@ export async function restoreIngressPrincipalRecovery(
     );
   });
   if (!grant) {
-    throw new GatewayOperatorRecoveryAuthorizationError(
-      "The original ingress grant is no longer available.",
-    );
+    throw new OperatorRefusalError("sign-in-ended");
   }
   const admission = await prepareGatewayIngressPrincipalAdmission(
     grant.principal,
     AbortSignal.any([owner.signal, grant.signal]),
   ).catch((cause: unknown) => {
-    throw new GatewayOperatorRecoveryAuthorizationError(undefined, { cause });
+    throw new OperatorRefusalError("sign-in-ended", { cause });
   });
   const assertCurrent = () => {
     admission?.assertCurrent();
@@ -111,9 +103,7 @@ export async function restoreIngressPrincipalRecovery(
       (source.recoveryId !== undefined && grant.recoveryId !== source.recoveryId) ||
       currentProfile !== profileId
     ) {
-      throw new GatewayOperatorRecoveryAuthorizationError(
-        "The original ingress grant identity or scope ceiling changed.",
-      );
+      throw new OperatorRefusalError("sign-in-ended");
     }
   };
   try {

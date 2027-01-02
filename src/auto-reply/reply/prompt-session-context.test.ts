@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { projectLastRoutePatch } from "../../config/sessions/metadata-projection.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { TemplateContext } from "../templating.js";
@@ -97,4 +98,51 @@ it("leaves ordinary user context unchanged despite a different stored room", () 
   const conversation = prepareReplyConversation({ ctx: input, sessionEntry: stored });
   expect(conversation.fields).toMatchObject(input);
   expect(conversation.fields.GroupSubject).toBeUndefined();
+});
+
+const message: TemplateContext = { ...current, InternalTurnSource: undefined };
+it.each([
+  ["a wake in the saved thread", { InternalTurnSource: "exec" }, "42", "42", "C100"],
+  ["a wake on the saved route", current, "42", "42", "C100"],
+  ["a wake for another thread", { ...current, MessageThreadId: 43 }, "42", "42", undefined],
+  ["a wake after the chat moved threads", { InternalTurnSource: "exec" }, "44", "42", undefined],
+  ["a message with its own parent", { ...message, ThreadParentId: "C200" }, "42", "42", "C200"],
+  ["a message without a parent", message, "42", "42", undefined],
+] satisfies Array<[string, TemplateContext, string?, string?, string?]>)(
+  "finds the parent channel for %s",
+  (_name, ctx, threadId, savedThreadId, expected) => {
+    const sessionEntry: SessionEntry = {
+      ...stored,
+      delivery: normalizeSessionDeliveryState({
+        context: { channel: "slack", to: "C123", accountId: "work", threadId },
+        origin: { provider: "slack", threadId: savedThreadId, threadParentId: "C100" },
+      }),
+    };
+    expect(prepareReplyConversation({ ctx, sessionEntry }).group.groupParentId).toBe(expected);
+  },
+);
+
+it("forgets the parent channel once the chat continues outside its thread", () => {
+  const inThread: SessionEntry = {
+    ...stored,
+    delivery: normalizeSessionDeliveryState({
+      context: { channel: "slack", to: "C123", accountId: "work", threadId: "42" },
+      origin: { provider: "slack", threadId: "42", threadParentId: "C100" },
+    }),
+  };
+  const sessionEntry: SessionEntry = {
+    ...inThread,
+    ...projectLastRoutePatch({
+      channel: "slack",
+      to: "C123",
+      accountId: "work",
+      existing: inThread,
+      sessionKey: "agent:main:slack:channel:c123",
+    }),
+  };
+  const parent = (entry: SessionEntry) =>
+    prepareReplyConversation({ ctx: { InternalTurnSource: "exec" }, sessionEntry: entry }).group
+      .groupParentId;
+  expect(parent(inThread)).toBe("C100");
+  expect(parent(sessionEntry)).toBeUndefined();
 });

@@ -50,8 +50,6 @@ function cloneConfigPathParents(
   }
 }
 
-// Validation and commits share ownership preparation. The committing writer owns
-// cron safety rechecks, runtime refresh, and persistence; Doctor owns cron repair.
 export async function prepareConfigWriteTopology(
   params: ReadConfigFileSnapshotWithPluginMetadataResult & {
     nextConfig: OpenClawConfig;
@@ -96,7 +94,6 @@ export async function prepareConfigWriteTopology(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     LEGACY_AGENT_ROSTER_RULES,
   );
-  // Adapt newly submitted aliases; persisted markers must keep their provenance until Doctor repairs them.
   const retiredMarkers =
     sourceRosterIssues.length === 0
       ? retireLegacyAgentDefaultMarkers(values.resolvedConfig)
@@ -177,8 +174,8 @@ export async function prepareConfigWriteTopology(
   nextConfig = ownershipMaterialization.config;
   const insertedPaths = [
     ...ownershipMaterialization.insertedPaths.concat(workspaceCollapse.insertedPaths),
-    ...authInheritanceOwnership.insertedPaths, // Persisting explicit ownership must replace the authored legacy roster too.
-    ...sessionStoreOwnership.ownershipPaths, // Parent writes must not restore a removed fixed-store owner.
+    ...authInheritanceOwnership.insertedPaths,
+    ...sessionStoreOwnership.ownershipPaths,
     ...(stampOwnership ? [["agents", "ownership"]] : []),
   ];
 
@@ -231,7 +228,6 @@ export async function prepareConfigWriteTopology(
     nextConfig,
     clearedSessionStoreOwner: sessionStoreOwnership.ownershipPaths.length > 0,
     resolutionEnv: values.resolutionEnv,
-    // Apply topology changes to the paired authored view without materializing untouched refs.
     authoredConfig:
       nextConfig === values.resolvedConfig
         ? values.authoredConfig

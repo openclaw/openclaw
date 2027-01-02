@@ -14,8 +14,6 @@ const SLACK_CHART_LABEL_MAX = 20;
 const SLACK_CHART_AXIS_LABEL_MAX = 50;
 const SLACK_CHART_SERIES_MAX = 12;
 const SLACK_CHART_DATA_POINTS_MAX = 20;
-// Slack's API rejects a third data_visualization block even though its public
-// reference does not currently document this per-message subtype limit.
 export const SLACK_DATA_VISUALIZATION_BLOCKS_MAX = 2;
 
 type SlackChartDatum = { label: string; value: number };
@@ -41,7 +39,6 @@ type SlackDataVisualizationBlock = Block & {
   chart: SlackPieChart | SlackSeriesChart;
 };
 
-/** Detect native chart blocks without depending on unreleased Slack SDK types. */
 export function hasSlackDataVisualizationBlock(blocks?: readonly unknown[]): boolean {
   return blocks?.some((block) => asOptionalRecord(block)?.type === "data_visualization") ?? false;
 }
@@ -193,7 +190,6 @@ function parseSlackDataVisualizationBlock(block: Record<string, unknown>) {
   };
 }
 
-/** Extract an accessible summary, escaping mrkdwn control tokens when requested. */
 export function renderSlackDataVisualizationFallbackText(
   value: unknown,
   mrkdwnSafe = false,

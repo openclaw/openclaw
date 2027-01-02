@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Installs an OpenClaw package candidate in Docker, performs Telegram
-# onboarding/doctor recovery, then runs the Telegram QA live harness.
+
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -167,8 +167,8 @@ if [ "$upgrade_selected" = "1" ]; then
     echo "$upgrade_scenario requires package_spec to name an exact published baseline" >&2
     exit 1
   fi
-  # Install the published driver before credentials enter the runtime container.
-  # The candidate remains immutable until that driver's normal update command.
+
+
   upgrade_candidate="$package_install_source"
   upgrade_mount_args=("${package_mount_args[@]}")
   package_install_source="$PACKAGE_SPEC"
@@ -226,31 +226,59 @@ docker_e2e_build_or_reuse "$IMAGE_NAME" npm-telegram-live "$ROOT_DIR/scripts/e2e
 mkdir -p "$ROOT_DIR/.artifacts/qa-e2e"
 mkdir -p "$OUTPUT_DIR_HOST"
 npm_prefix_host="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-prefix.XXXXXX")"
-# The disposable package prefix is shared with the container's non-root appuser.
+
 chmod a+rwx "$npm_prefix_host"
 harness_root="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-harness.XXXXXX")"
-harness_package_json="$harness_root/package.json"
-cp "$ROOT_DIR/package.json" "$harness_package_json"
-node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
 cleanup() {
   local rc=$?
   trap - EXIT
-  # The harness has stopped; return its private output to the host uploader
-  # without widening modes or following links outside this run's directory.
+
+
   if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
-    -v "$OUTPUT_DIR_HOST:/output" "$IMAGE_NAME" \
-    find -P /output -exec chown -h "$(id -u):$(id -g)" '{}' +; then
-    echo "Could not return Telegram artifacts to the host user." >&2
+    -v "$OUTPUT_DIR_HOST:/output" -v "$npm_prefix_host:/npm-global" "$IMAGE_NAME" \
+    find -P /output /npm-global -exec chown -h "$(id -u):$(id -g)" '{}' +; then
+    echo "Could not return Telegram artifacts and npm prefix to the host user." >&2
     if [ "$rc" -eq 0 ]; then
       rc=1
     fi
   fi
-  printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"
-  rm -rf "$npm_prefix_host"
-  rm -rf "$harness_root"
+  if ! rm -rf -- "$npm_prefix_host" "$harness_root" 2>/dev/null; then
+    echo "Could not fully remove Telegram npm prefix or harness scratch directory." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
+  if ! printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"; then
+    echo "Could not write Telegram run metadata." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
+harness_package_json="$harness_root/package.json"
+cp "$ROOT_DIR/package.json" "$harness_package_json"
+node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
+
+
+if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
+  -v "$OUTPUT_DIR_HOST:/output" "$IMAGE_NAME" chown -h appuser:appuser /output; then
+  echo "Could not prepare Telegram artifacts for the container user." >&2
+  exit 1
+fi
+
+runtime="$harness_root/runtime"
+skill_runtime=".agents/skills/telegram-e2e-userbot/runtime"
+mkdir -m 755 "$runtime"
+for manifest in package.json package-lock.json; do
+  cp "$ROOT_DIR/$skill_runtime/$manifest" "$runtime/$manifest"
+  chmod 644 "$runtime/$manifest"
+done
+run_logged_print_heartbeat "telegram-userbot-runtime" 60 docker_e2e_docker_cmd run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$runtime:/runtime" --workdir /runtime "$IMAGE_NAME" \
+  npm ci --include=optional --ignore-scripts --no-fund --no-audit
 
 docker_env=(
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -446,11 +474,10 @@ else
 fi
 
 command -v openclaw
-openclaw --version
 EOF
 
-# Mount the trusted current-source QA harness separately from the installed
-# package candidate. The candidate remains the absolute CLI/runtime SUT.
+
+
 command_scenario_mount_args=()
 if [ -n "${OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO:-}" ]; then
   if [ ! -f "$OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO" ]; then
@@ -458,6 +485,13 @@ if [ -n "${OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO:-}" ]; then
     exit 1
   fi
   command_scenario_mount_args=(-v "$OPENCLAW_NPM_TELEGRAM_COMMAND_SCENARIO:/app/qa/scenarios/channels/telegram-repeated-command-authorization.yaml:ro")
+fi
+if [ -n "${OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO:-}" ]; then
+  if [ ! -f "$OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO" ]; then
+    echo "Frozen Telegram context scenario is missing" >&2
+    exit 1
+  fi
+  command_scenario_mount_args+=(-v "$OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO:/app/qa/scenarios/channels/telegram-context-command.yaml:ro")
 fi
 run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harness \
   "${docker_env[@]}" \
@@ -470,6 +504,7 @@ run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harn
   -v "$ROOT_DIR/packages:/app/packages:ro" \
   -v "$ROOT_DIR/extensions:/app/extensions:ro" \
   -v "$ROOT_DIR/.agents:/app/.agents:ro" \
+  -v "$runtime:/app/$skill_runtime:ro" \
   -v "$ROOT_DIR/taxonomy.yaml:/app/taxonomy.yaml:ro" \
   -v "$ROOT_DIR/qa/scenarios:/app/qa/scenarios:ro" \
   ${command_scenario_mount_args[@]+"${command_scenario_mount_args[@]}"} \
@@ -487,6 +522,18 @@ export NPM_CONFIG_PREFIX="/npm-global"
 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
 export OPENCLAW_NPM_TELEGRAM_REPO_ROOT="/app"
 export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="$(node -e 'const pkg = require("/npm-global/lib/node_modules/openclaw/package.json"); process.stdout.write(pkg.version)')"
+codex_version=""
+if [[ "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
+  codex_version="$(node --input-type=module -e '
+    import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
+    const { OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installed, OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested } = process.env;
+    const release = parseReleaseVersion(installed);
+    if (!release || requested !== `openclaw@${installed}`) {
+      throw new Error(`Requested ${requested}, installed openclaw@${installed}`);
+    }
+    process.stdout.write(release.correctionNumber === undefined ? release.version : release.baseVersion);
+  ')"
+fi
 sut_command="/npm-global/bin/openclaw"
 plugin_registry_pid=""
 
@@ -495,7 +542,7 @@ cleanup_recovery() {
 }
 trap cleanup_recovery EXIT
 
-dump_hotpath_logs() {
+dump_debug_logs() {
   local status="$1"
   echo "installed-package onboarding recovery hot path failed with exit code $status" >&2
   for file in \
@@ -511,7 +558,7 @@ dump_hotpath_logs() {
     fi
   done
 }
-trap 'status=$?; dump_hotpath_logs "$status"; exit "$status"' ERR
+openclaw_e2e_enable_failure_diagnostics
 
 test -x "$sut_command"
 openclaw_e2e_run_command "$sut_command" --version
@@ -598,7 +645,14 @@ if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]; then
   plugin_install_help="$(openclaw_e2e_run_command "$sut_command" plugins install --help)"
   fixture_consent="$(printf '%s' "$plugin_install_help" | node scripts/e2e/lib/package-compat.mjs fixture-consent)"
   if [ -n "$fixture_consent" ]; then
-    openclaw_e2e_fixture_plugin_command "$sut_command" -- plugins install @openclaw/codex \
+    codex_install_args=("@openclaw/codex")
+    if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
+      # A mounted candidate must use its sealed npm companion, not a published ClawHub fallback.
+      codex_install_args=("npm:@openclaw/codex@${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION:?missing candidate version}" --pin)
+    elif [ -n "$codex_version" ]; then
+      codex_install_args=("npm:@openclaw/codex@$codex_version" --pin)
+    fi
+    openclaw_e2e_fixture_plugin_command "$sut_command" -- plugins install "${codex_install_args[@]}" \
       >/tmp/openclaw-npm-telegram-codex-install.log 2>&1 </dev/null
   fi
   OPENAI_API_KEY="$hotpath_model_value" openclaw_e2e_run_command "$sut_command" onboard \

@@ -32,8 +32,6 @@ export function resolveTelegramProviderObservedThreadId(params: {
     return params.message.direct_messages_topic?.topic_id;
   }
   if (typeof params.message.message_thread_id === "number") {
-    // Telegram also sets message_thread_id on reply chains in non-forum groups.
-    // Without a requested topic, only forum proof makes it a conversation thread.
     if (
       params.successfulSendThread?.id === undefined &&
       isTelegramNonForumReplyChain(params.message)
@@ -56,8 +54,6 @@ export function resolveTelegramProviderObservedThreadSpec(params: {
   const providerThreadId = resolveTelegramProviderObservedThreadId(params);
   const successfulSendThread = params.successfulSendThread;
   if (providerThreadId === undefined) {
-    // A non-forum group reply chain is positively unthreaded. Mirror the inbound
-    // scope so outbound context does not adopt the chain root as a topic.
     return successfulSendThread?.id === undefined && isTelegramNonForumReplyChain(params.message)
       ? { scope: "none" }
       : undefined;

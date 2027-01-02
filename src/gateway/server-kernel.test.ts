@@ -14,7 +14,12 @@ import {
   stageActivePluginRegistry,
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -77,9 +82,43 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 }
 
 describe("createGatewayKernel", () => {
-  it.each([false, true])(
-    "starts recovered channels only before close (closing=%s)",
-    async (closing) => {
+  it("defers disabled terminal sessions until the launch policy commits enablement", async () => {
+    const fixture = await createKernelFixture("gateway-kernel-terminal-policy", {
+      env: { OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS: "1" },
+    });
+    const disabled = { gateway: { terminal: { enabled: false } } };
+    let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+    try {
+      await fixture.configure(disabled);
+      kernel = await fixture.open();
+      const { gatewayRequestContext: context, terminalLaunchPolicy: policy } = kernel;
+      expect(context.terminalSessions).toBeUndefined();
+      expect(context.gatewayLocalTerminalBlockReason).toContain("deployment administrator");
+      policy.prepareConfig({}, { restartPending: false });
+      expect(context.terminalSessions).toBeUndefined();
+      policy.commitConfig();
+      const sessions = context.terminalSessions;
+      assert(sessions);
+      expect(sessions.list()).toEqual([]);
+      policy.prepareConfig(disabled, { restartPending: false });
+      expect(context.isTerminalEnabled()).toBe(false);
+      policy.commitConfig();
+      expect(context.resolveTerminalLaunchPolicy()).toEqual({
+        ok: false,
+        block: { kind: "disabled" },
+      });
+      policy.prepareConfig({}, { restartPending: false });
+      policy.commitConfig();
+      expect(context.terminalSessions).toBe(sessions);
+    } finally {
+      await closeKernelFixture(kernel, fixture.state);
+    }
+  });
+
+  it.for(["accepting", "closing", "draining", "restart-signal"] as const)(
+    "starts recovered channels only before close or committed drain (%s)",
+    async (phase, { onTestFinished, signal }) => {
+      const closing = phase === "closing" || phase === "draining";
       const fixture = await createKernelFixture("gateway-kernel-breaker-recovery-close", {
         env: {
           OPENCLAW_SKIP_CHANNELS: undefined,
@@ -132,11 +171,20 @@ describe("createGatewayKernel", () => {
         await expect(kernel.channelManager.recoverAutostartSuppression()).resolves.toBeUndefined();
         expect(startAccount).not.toHaveBeenCalled();
 
-        if (closing) {
+        if (phase === "draining") {
+          onTestFinished(resetGatewayWorkAdmission);
+          markGatewayRestartDraining("restart");
+        } else if (phase === "restart-signal") {
+          const admission = beginGatewayRestartSignalAdmission();
+          assert(admission);
+          onTestFinished(() => {
+            admission.rollback();
+          });
+        } else if (closing) {
           await kernel.prepareClose();
         }
         kernel.releaseStartupAccountStarts();
-        await (closing ? nextTurn() : started.promise);
+        await (closing ? nextTurn() : withinTest(started.promise, signal));
 
         expect(startAccount).toHaveBeenCalledTimes(closing ? 0 : 1);
         expect(kernel.channelManager.isAutoRestartScheduled("telegram", "default")).toBe(false);
@@ -206,7 +254,6 @@ describe("createGatewayKernel", () => {
         if (entry === "public") {
           const { startGatewayServerCore } = await import("./server-start.js");
           const createKernel = createGatewayKernel;
-          // Capture public startup's real owner without retaining the spy through shutdown.
           const factory = vi
             .spyOn(await import("./server-kernel.js"), "createGatewayKernel")
             .mockImplementation(async (...args) => {
@@ -226,6 +273,7 @@ describe("createGatewayKernel", () => {
           kernel.kernel.setDispatchReady(true);
         }
         assert(kernel, "Expected the real Gateway kernel to be captured");
+        expect(kernel.gatewayRequestContext.terminalSessions).toBeDefined();
         const projection = getSessionRowProjection(kernel.gatewayRequestContext);
         assert(projection, "Expected the real session row projection");
         const projectionDispose = vi.spyOn(projection, "dispose");
@@ -270,7 +318,6 @@ describe("createGatewayKernel", () => {
           });
         });
         const boundHost = kernel.gatewayRequestContext.hostLifecycle!;
-        // Handoff consumption compares the private owner, not a copied predicate.
         expect(boundHost.externalRestart).toBe(hostLifecycle.externalRestart);
         pendingStop = expect(boundHost.request("stop", () => {})).rejects.toThrow(
           "closed instance",
@@ -325,7 +372,6 @@ describe("createGatewayKernel", () => {
         await nextTurn();
         expect(reloadSettled).toHaveBeenCalledOnce();
         if (server) {
-          // Finishing reload alone must not bypass the other admitted producer.
           expectCalls(0, terminalDispose, gatewayStop);
         }
         recoveryStop.resolve();
@@ -402,6 +448,9 @@ describe("createGatewayKernel", () => {
       expect(getReadiness()).toMatchObject(notReady);
       await expect(dispatch("chat.send", chatParams)).rejects.toThrow(
         "chat.send unavailable during gateway startup",
+      );
+      await expect(dispatch("models.authStatus", { agentId: "main" })).rejects.toThrow(
+        "models.authStatus unavailable during gateway startup",
       );
 
       kernel.dedupe.set(`chat:${runId}`, {
@@ -626,7 +675,6 @@ describe("createGatewayKernel", () => {
     try {
       await fixture.configure();
       kernel = await fixture.open();
-      // Full startup commits the reloader's config; shutdown persists markers only after that.
       const config = kernel.gatewayRequestContext.getRuntimeConfig();
       kernel.runtimeState.configReloader.getCommittedRuntimeConfig = () => config;
       const markers = vi.spyOn(restartResume, "persistRunningSessionsForRestart");

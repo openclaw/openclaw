@@ -1,13 +1,11 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope.js";
+import { hasConfiguredProviderModelRef } from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  buildModelAliasIndex,
-  resolveDefaultModelForAgent,
-  resolveModelRefFromString,
-} from "./model-selection.js";
+import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
+import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
 import { resolveUtilityModelRefForAgent } from "./utility-model.js";
 
@@ -23,51 +21,51 @@ export type SimpleCompletionSelectionParams = {
 };
 
 export function resolveSimpleCompletionSelectionRequest(
-  params: SimpleCompletionSelectionParams,
-): { selection: AgentSimpleCompletionSelection; shorthandModelId?: string } | null {
-  const fallbackRef = resolveDefaultModelForAgent({
+  params: Omit<SimpleCompletionSelectionParams, "agentDir">,
+  phase: "tentative" | "selected" = "selected",
+): {
+  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
+  shorthandModelId?: string;
+} | null {
+  let split = params.modelRef?.trim() ? splitTrailingAuthProfile(params.modelRef) : null;
+  const configuredHint =
+    phase === "tentative" && split && hasConfiguredProviderModelRef(params.cfg, split.model, true);
+  const context = {
     cfg: params.cfg,
     agentId: params.agentId,
     manifestPlugins: params.manifestPlugins,
-  });
-  // Utility routing derives a provider-declared small model when unset and
-  // optional routing treats an empty utilityModel as "use the primary" (disabled).
-  const modelRef =
-    params.modelRef?.trim() ||
-    (params.useUtilityModel
-      ? resolveUtilityModelRefForAgent({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          primaryProvider: fallbackRef?.provider,
-          primaryModelId: fallbackRef?.model,
-          ...(params.manifestPlugins
-            ? {
-                metadataSnapshot:
-                  "plugins" in params.manifestPlugins
-                    ? params.manifestPlugins
-                    : { plugins: params.manifestPlugins },
-              }
-            : {}),
-        })
-      : undefined) ||
-    (params.useUtilityModel === "required"
-      ? undefined
-      : resolveNativeModelPrimary(params.cfg, params.agentId));
-  const split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    defaultProvider: fallbackRef?.provider ?? DEFAULT_PROVIDER,
-    manifestPlugins: params.manifestPlugins,
-  });
+  };
+  const fallbackRef = configuredHint ? undefined : resolveDefaultModelForAgent(context);
+  if (!split) {
+    const modelRef =
+      (params.useUtilityModel
+        ? resolveUtilityModelRefForAgent({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            primaryProvider: fallbackRef?.provider,
+            primaryModelId: fallbackRef?.model,
+            ...(params.manifestPlugins
+              ? {
+                  metadataSnapshot:
+                    "plugins" in params.manifestPlugins
+                      ? params.manifestPlugins
+                      : { plugins: params.manifestPlugins },
+                }
+              : {}),
+          })
+        : undefined) ||
+      (params.useUtilityModel === "required"
+        ? undefined
+        : resolveNativeModelPrimary(params.cfg, params.agentId));
+    split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
+  }
   const resolved = split
-    ? resolveModelRefFromString({
-        cfg: params.cfg,
-        agentId: params.agentId,
+    ? resolveModelRefWithConfiguredAliases({
+        ...context,
         raw: split.model,
         defaultProvider: fallbackRef?.provider ?? DEFAULT_PROVIDER,
-        aliasIndex,
-        manifestPlugins: params.manifestPlugins,
+        allowManifestNormalization: configuredHint ? false : undefined,
+        allowPluginNormalization: configuredHint ? false : undefined,
       })
     : null;
   if (params.useUtilityModel === "required" && !resolved) {
@@ -83,7 +81,6 @@ export function resolveSimpleCompletionSelectionRequest(
       provider,
       modelId,
       profileId: split?.profile || undefined,
-      agentDir: params.agentDir?.trim() || resolveAgentDir(params.cfg, params.agentId),
     },
     ...(split && !split.model.includes("/") ? { shorthandModelId: split.model } : {}),
   };
@@ -92,5 +89,11 @@ export function resolveSimpleCompletionSelectionRequest(
 export function resolveSimpleCompletionSelectionForAgent(
   params: SimpleCompletionSelectionParams,
 ): AgentSimpleCompletionSelection | null {
-  return resolveSimpleCompletionSelectionRequest(params)?.selection ?? null;
+  const request = resolveSimpleCompletionSelectionRequest(params);
+  return request
+    ? {
+        ...request.selection,
+        agentDir: params.agentDir?.trim() || resolveAgentDir(params.cfg, params.agentId),
+      }
+    : null;
 }

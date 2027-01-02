@@ -9,7 +9,6 @@ export type NativeSubagentAssignment = {
 
 const CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX = "codex-thread:";
 
-/** Initial assignments use the thread locator; follow-ups belong to a native turn. */
 export function codexNativeSubagentRunId(threadId: string, turnId?: string): string {
   return `${CODEX_NATIVE_SUBAGENT_RUN_ID_PREFIX}${threadId.trim()}${turnId ? `:turn:${turnId}` : ""}`;
 }
@@ -53,7 +52,6 @@ export function normalizeIdentifier(value: string | undefined): string | undefin
   return value?.replace(/[^a-z0-9]/giu, "").toLowerCase();
 }
 
-/** A follow-up belongs after the recorded terminal predecessor in native history. */
 export function findCodexNativeSuccessorTurn<T extends Record<string, unknown>>(
   turns: readonly T[],
   predecessorId: string | undefined,

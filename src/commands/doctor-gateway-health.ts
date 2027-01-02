@@ -4,12 +4,13 @@ import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-clien
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import {
   compareCliGatewayStateDirs,
-  GATEWAY_SERVICE_PATHS_UNVERIFIED,
+  formatGatewayServicePathsUnverified,
   inspectInstalledGatewayStatePaths,
   type GatewayHello,
 } from "../cli/state-dir-gateway-check.js";
@@ -36,6 +37,7 @@ import {
   readGatewayRecentCrashesAsync,
 } from "../infra/gateway-boot-lifecycle.js";
 import { formatGatewayCrash, type GatewayCrashRecord } from "../infra/gateway-crash.js";
+import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   formatSecretDegradationRetryHint,
@@ -58,6 +60,7 @@ import {
   formatGatewayClosedDiagnostic,
   formatHealthCheckFailure,
   formatHealthDiagnosticNote,
+  formatTlsRenewalHealthLine,
 } from "./health-format.js";
 import { formatSqliteWalHealthWarning } from "./sqlite-wal-health.js";
 import { formatTelemetryExporterSummary } from "./telemetry-exporter-summary.js";
@@ -71,7 +74,6 @@ function safeDoctorSecretOwnerText(value: string, maxChars: number): string {
   return safe.length <= maxChars ? safe : `${truncateUtf16Safe(safe, maxChars - 1)}…`;
 }
 
-/** Projects Gateway-owned secret degradation into the shared bounded Doctor display shape. */
 function projectDoctorSecretRuntimeDegradations(
   status: Pick<StatusSummary, "degradedSecretOwners" | "secretEgressProxy">,
 ) {
@@ -118,7 +120,23 @@ function formatGatewayHealthDiagnostic(value: unknown): string {
   return scrubDoctorErrorMessage(sanitizeTerminalText(redactSensitiveUrlLikeString(raw)));
 }
 
-function gatewayCrashFinding(crashes: readonly GatewayCrashRecord[]): HealthFinding[] {
+function gatewayStatusCommand(
+  cfg: OpenClawConfig,
+  options: { deep?: boolean; env?: NodeJS.ProcessEnv } = {},
+): string {
+  const command =
+    cfg.gateway?.mode === "remote"
+      ? "openclaw gateway call status"
+      : options.deep
+        ? "openclaw gateway status --deep"
+        : "openclaw gateway status";
+  return formatNonDevRecoveryCommand(command, options.env);
+}
+
+function gatewayCrashFinding(
+  crashes: readonly GatewayCrashRecord[],
+  statusCommand: string,
+): HealthFinding[] {
   const now = Date.now();
   const recent = crashes.filter((crash) => now - crash.detectedAtMs <= 24 * 60 * 60_000);
   const repeated = crashes.filter((crash) => now - crash.detectedAtMs <= 7 * 24 * 60 * 60_000);
@@ -131,8 +149,7 @@ function gatewayCrashFinding(crashes: readonly GatewayCrashRecord[]): HealthFind
           category: "fix-now",
           message: `Gateway ended unexpectedly ${relevant.length} time(s):\n${relevant.map((crash) => `${new Date(crash.detectedAtMs).toISOString()}: ${formatGatewayHealthDiagnostic(formatGatewayCrash(crash))}`).join("\n")}`,
           path: "gateway",
-          fixHint:
-            "Inspect `openclaw gateway status` and Gateway or supervisor logs for the recorded exits. A healthy successor does not erase a previous crash.",
+          fixHint: `Inspect \`${statusCommand}\` and Gateway or supervisor logs for the recorded exits. A healthy successor does not erase a previous crash.`,
           docsUrl: "https://docs.openclaw.ai/gateway/restart-recovery#unexpected-exits",
         },
       ]
@@ -144,14 +161,17 @@ async function readLocalGatewayCrashFindings(cfg: OpenClawConfig, env?: NodeJS.P
     return [];
   }
   try {
-    return gatewayCrashFinding(await readGatewayRecentCrashesAsync(env));
+    return gatewayCrashFinding(
+      await readGatewayRecentCrashesAsync(env),
+      gatewayStatusCommand(cfg, { env }),
+    );
   } catch (error) {
     return [
       {
         checkId: "core/doctor/gateway-health",
         severity: "warning" as const,
         message: `Gateway crash history unavailable: ${formatGatewayHealthDiagnostic(error)}`,
-        fixHint: "Inspect `openclaw gateway status --deep` using the same profile and account.",
+        fixHint: `Inspect \`${gatewayStatusCommand(cfg, { deep: true, env })}\` using the same profile and account.`,
       },
     ];
   }
@@ -251,9 +271,24 @@ export async function collectGatewayHealthFindings(
       }),
     );
     if (mode === "remote") {
-      findings.push(...gatewayCrashFinding(status.recentCrashes ?? []));
+      findings.push(
+        ...gatewayCrashFinding(
+          status.recentCrashes ?? [],
+          gatewayStatusCommand(ctx.cfg, { env: ctx.env }),
+        ),
+      );
     }
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      findings.push({
+        checkId: "core/doctor/gateway-health",
+        severity: "warning",
+        category: "recommended",
+        path: "gateway.tls",
+        message: renewal,
+      });
+    }
     if (status.modelReasoningWarning) {
       findings.push(
         warning(
@@ -303,7 +338,7 @@ export async function collectGatewayHealthFindings(
             fixHint:
               mode === "remote"
                 ? "Verify the remote Gateway URL, network path, TLS settings, and credentials."
-                : "Inspect the service with `openclaw gateway status --deep`, or run `openclaw doctor` for guided checks.",
+                : `Inspect the service with \`${gatewayStatusCommand(ctx.cfg, { deep: true, env: ctx.env })}\`, or run \`${formatNonDevRecoveryCommand("openclaw doctor", ctx.env)}\` for guided checks.`,
           };
     return [...historyFindings, warning(diagnostic.message, diagnostic.fixHint)];
   }
@@ -337,16 +372,15 @@ function noteGatewayStateDirectory(
     mode: "warn",
   });
   if (comparison.kind === "warn") {
+    const commandEnv = { ...process.env, OPENCLAW_PROFILE: getSelectedCliProfile() };
     note(
-      `${comparison.message}\nAfter moving or renaming the state directory, the running Gateway still uses the paths it started with. A full restart is required: \`openclaw gateway restart\` (not a reload). Then rerun \`openclaw doctor\`.\nRun plugin inspection and doctor --fix with the Gateway's OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH. To change the managed service, run \`openclaw gateway install --force\` from the intended profile and review operator-owned service overrides.`,
+      `${comparison.message}\nAfter moving or renaming the state directory, the running Gateway still uses the paths it started with. A full restart is required: \`${formatCliCommand("openclaw gateway restart", commandEnv)}\` (not a reload). Then rerun \`${formatCliCommand("openclaw doctor", commandEnv)}\`.\nRun plugin inspection and doctor --fix with the Gateway's OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH. To change the managed service, run \`${formatCliCommand("openclaw gateway install --force", commandEnv)}\` from the intended profile and review operator-owned service overrides.`,
       "Gateway state directory mismatch",
     );
   }
 }
 
 async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs: number) {
-  // A remote Gateway can use a loopback tunnel or have no configured URL.
-  // Neither case makes the local installed service authoritative.
   if (cfg.gateway?.mode === "remote" || isServiceRepairExternallyManaged()) {
     return;
   }
@@ -358,29 +392,24 @@ async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs
     if (paths.kind === "known") {
       noteGatewayStateDirectory(paths, "installed Gateway service");
     } else if (paths.kind === "unknown") {
-      note(GATEWAY_SERVICE_PATHS_UNVERIFIED, "Gateway state directory");
+      note(formatGatewayServicePathsUnverified(), "Gateway state directory");
     }
   } catch {
-    note(GATEWAY_SERVICE_PATHS_UNVERIFIED, "Gateway state directory");
+    note(formatGatewayServicePathsUnverified(), "Gateway state directory");
   }
 }
 
-/**
- * Probes gateway status and reports user-facing connection/auth/channel warnings.
- *
- * A credentials-required gateway still counts as healthy but unauthenticated when the preauth
- * probe confirms the server is reachable.
- */
 export async function checkGatewayHealth(params: {
   runtime: RuntimeEnv;
   cfg: OpenClawConfig;
   onFinding?: (finding: HealthFinding) => void;
 }): Promise<{ healthOk: boolean; authenticated: boolean; status?: StatusSummary }> {
+  const statusCommand = gatewayStatusCommand(params.cfg, { deep: true });
   const report = (
     message: string,
     title: string,
     category: HealthFinding["category"] = "fix-now",
-    fixHint = "Run openclaw gateway status --deep using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
+    fixHint = `Run ${statusCommand} using the same profile and account, inspect the reported startup errors, then rerun Doctor.`,
   ) => {
     if (params.onFinding) {
       params.onFinding({
@@ -421,6 +450,7 @@ export async function checkGatewayHealth(params: {
         serviceMode: isServiceRepairExternallyManaged() ? "external" : "native",
       },
       params.runtime,
+      params.onFinding ? "separate" : "inline",
     );
     if (remainingMs === undefined) {
       return { healthOk: true, authenticated: false };
@@ -438,7 +468,6 @@ export async function checkGatewayHealth(params: {
       },
     });
     const statusElapsedMs = performance.now() - statusStartedAt;
-    // Preserve five seconds of channel work, plus the measured round-trip and result-delivery margin.
     const transportMs = Math.ceil(statusElapsedMs) + 1_000;
     const diagnosticsTimeoutMs = Math.min(
       30_000,
@@ -449,7 +478,10 @@ export async function checkGatewayHealth(params: {
       `Gateway answered status in ${formatDurationSeconds(statusElapsedMs)}; ${diagnostic} diagnostics did not finish within ${formatDurationSeconds(diagnosticsTimeoutMs)}. The host may be slow; this does not mark the Gateway unhealthy.`;
     healthOk = true;
     if (params.cfg.gateway?.mode === "remote") {
-      for (const finding of gatewayCrashFinding(status.recentCrashes ?? [])) {
+      for (const finding of gatewayCrashFinding(
+        status.recentCrashes ?? [],
+        gatewayStatusCommand(params.cfg),
+      )) {
         report(finding.message, "Gateway crashes", finding.category, finding.fixHint);
       }
     }
@@ -458,7 +490,7 @@ export async function checkGatewayHealth(params: {
       note(
         [
           `This command is OpenClaw ${VERSION}; the running Gateway is OpenClaw ${gatewayVersion}.`,
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`.",
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`${statusCommand}\`.`,
           "If this mismatch is unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
         ].join("\n"),
         "OpenClaw version mismatch",
@@ -469,6 +501,10 @@ export async function checkGatewayHealth(params: {
         report(sanitizeTerminalText(warning), title);
       }
     };
+    const renewal = formatTlsRenewalHealthLine(status);
+    if (renewal) {
+      params.runtime.log(renewal);
+    }
     noteWarning(status.startupMigrationWarning, "Startup migration warnings");
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
     if (sqliteWalWarning) {
@@ -631,7 +667,6 @@ export async function checkGatewayHealth(params: {
   return { healthOk, authenticated: false, status };
 }
 
-/** Doctor callers also create skipped probes without diagnostic fields. */
 type GatewayMemoryProbe = {
   checked: boolean;
   ready: boolean;
@@ -640,7 +675,6 @@ type GatewayMemoryProbe = {
   skipped: boolean;
 };
 
-/** Probes gateway memory readiness without forcing deep embedding checks. */
 export async function probeGatewayMemoryStatus(params: {
   cfg: OpenClawConfig;
 }): Promise<GatewayMemoryProbe> {
@@ -665,7 +699,6 @@ export async function probeGatewayMemoryStatus(params: {
         skipped: false,
       };
     }
-    // An intentional shallow skip must not look like an embedding-readiness failure.
     const gatewayChecked = payload.embedding.checked !== false;
     return {
       checked: gatewayChecked,

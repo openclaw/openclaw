@@ -1,5 +1,4 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "../plugins/config-state.js";
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
@@ -11,11 +10,13 @@ import {
   withCurrentReadAuthority,
   type CurrentReadAuthority,
 } from "../shared/current-read-authority.js";
+import { modelKey } from "../shared/model-key.js";
 import { getActiveOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { PersonalCatalogSelection } from "../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../state/user-profile-events.js";
+import { resolveAgentCredentialMapFromStore } from "./agent-auth-credentials.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -24,6 +25,7 @@ import {
 import { resolveExternalCliAuthScopeFromConfig } from "./auth-profiles/external-cli-scope.js";
 import { materializePreparedPersonalAuthProfile } from "./auth-profiles/personal-profiles.js";
 import { resolveAuthStoreReadOnlyValidUntil } from "./auth-profiles/read-only-availability.js";
+import { hasRejectedSetupSignIn } from "./auth-profiles/usage-state.js";
 import { listCliRuntimeModelBackendBindings } from "./cli-backends.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
@@ -32,16 +34,23 @@ import {
   createModelAuthAvailabilityResolver,
   type ModelAuthAvailabilityEvaluation,
 } from "./model-auth-availability.js";
+import {
+  createAccountCatalogOutcomes,
+  createPickerListingPolicy,
+} from "./model-catalog-account-outcomes.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildcard.js";
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 import { createCatalogPluginAuth } from "./model-catalog-decisions.plugin-auth.js";
 import type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 import {
   createModelCatalogSnapshotView,
+  createModelCatalogView,
   listModelCatalogObservedRoutes,
   prepareModelCatalogView,
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
+import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -51,6 +60,10 @@ import {
   createModelCatalogIdentityKeyResolver,
   openAIModelCatalogRoutePolicy,
 } from "./openai-model-routes.js";
+import {
+  getPreparedModelFullCatalogAuth,
+  type SelectedAccountCatalogOutcome,
+} from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -58,10 +71,31 @@ import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 export type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 
-/** Prepare private records once under the caller's retained credential authority. */
+const LISTING_RENEWAL_LEAD_MS = 5_000;
+const LISTING_RETRY_MS = 30_000;
+
+function selectedListingRenewalAt(
+  profileId: string,
+  outcomes: readonly SelectedAccountCatalogOutcome[],
+) {
+  let deadline = Infinity;
+  for (const outcome of outcomes) {
+    if (outcome.profileId !== profileId) {
+      continue;
+    }
+    if (outcome.status === "ready" && outcome.listingValidUntil) {
+      deadline = Math.min(deadline, outcome.listingValidUntil - LISTING_RENEWAL_LEAD_MS);
+    } else if (outcome.status === "unavailable" && outcome.listingRetryAt) {
+      deadline = Math.min(deadline, outcome.listingRetryAt);
+    }
+  }
+  return deadline;
+}
+
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
   authority?: CurrentReadAuthority,
+  bindAccountLinks?: (isCurrent: () => boolean) => void,
 ) {
   const selection: PersonalCatalogSelection | undefined =
     params.preferredProfileId && isUserModelAuthProfileId(params.preferredProfileId)
@@ -73,21 +107,27 @@ export async function prepareModelCatalogDecisions(
     return withCurrentReadAuthority(authority, () => createModelCatalogDecisions(params));
   }
   const context = captureOpenClawStateReadWorkerContext();
-  const linksAreCurrent =
+  const linkAuthority =
     "requesterProfileId" in selection
       ? captureUserProfileModelAccountLinksAuthority(
           context.admission,
           selection.requesterProfileId,
         )
       : undefined;
-  const isCurrent = () => {
-    try {
-      context.admission.assertCurrent();
-      return linksAreCurrent?.() !== false;
-    } catch {
-      return false;
-    }
-  };
+  const linksAreCurrent = bindAccountLinks ? linkAuthority?.selectionCurrent : linkAuthority;
+  if (linksAreCurrent) {
+    bindAccountLinks?.(linksAreCurrent);
+  }
+  const isCurrent =
+    linksAreCurrent ??
+    (() => {
+      try {
+        context.admission.assertCurrent();
+        return true;
+      } catch {
+        return false;
+      }
+    });
   const assertPreparedCurrent = () => {
     if (!isCurrent() || params.isCurrent?.() === false) {
       throw new PreparedModelRuntimePublicationSupersededError(
@@ -114,20 +154,14 @@ export async function prepareModelCatalogDecisions(
   });
 }
 
-/** Builds requester/session auth views without changing shared catalog or credential snapshots. */
 export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) {
-  // The Gateway owns one process-lifecycle plugin metadata snapshot. Carry it
-  // through the whole projection so per-model normalization cannot rediscover it.
   const metadataSnapshot = params.metadataSnapshot;
   const workspaceDir = params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, params.agentId);
-  // Execution inherits a configured account only for the effective primary.
   const configuredProfileId = splitTrailingAuthProfile(
     resolveNativeModelPrimary(params.cfg, params.agentId) ?? "",
   ).profile;
   const primary = resolveDefaultModelForAgent({ ...params, manifestPlugins: metadataSnapshot });
   const primaryEntry = primary && { provider: primary.provider, id: primary.model };
-  // This decision view owns one plugin metadata generation. Resolve each provider's
-  // identity policy once for that view instead of reloading it for every catalog row.
   const modelKeyOf = createModelCatalogIdentityKeyResolver();
   const primaryKey = primaryEntry && modelKeyOf(primaryEntry);
   const configuredPinForEntry = (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
@@ -136,7 +170,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     modelKeyOf(entry) === primaryKey
       ? configuredProfileId
       : undefined;
-  // Runtime choices are read after preparation; CLI backends belong to the owner's registry.
   const cliRuntimeBindings = params.pluginRegistry
     ? withPluginRuntimeRegistryScope(params.pluginRegistry, () =>
         listCliRuntimeModelBackendBindings(),
@@ -153,8 +186,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   ) {
     throw new Error("Personal model catalog records require asynchronous preparation");
   }
-  // A persisted session pin wins over the current viewer's links. Only these
-  // explicit selections enter this private projection, never its shared owner.
   if (params.preferredProfileId && isUserModelAuthProfileId(params.preferredProfileId)) {
     authStore = materializePreparedPersonalAuthProfile(
       authStore,
@@ -218,7 +249,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   ) {
     const authProvider = (provider: string) =>
       resolveProviderIdForAuth(provider, { config: params.cfg, metadataSnapshot });
-    // Shared discovery does not describe a selected account's inventory.
     snapshot = {
       ...snapshot,
       pendingProviders: snapshot.pendingProviders.filter(
@@ -229,43 +259,79 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       ),
     };
   }
-  // Selected-account discovery is private to this prepared projection, never the shared inventory.
-  const providerOutcomes = [...(snapshot.providerOutcomes ?? [])];
+  const originalAuthStore = authStore;
+  const modelOnlyProfiles = new Map<string, typeof authStore.profiles>();
+  authStore = scopeModelCatalogAuth({
+    config: params.cfg,
+    store: authStore,
+    agentId: params.agentId,
+    modelOnlyProfiles,
+    selectedProfileIds: [
+      ...preferredProfilesByProvider.values(),
+      ...[params.preferredProfileId, params.pinnedProfileId].filter((id): id is string =>
+        Boolean(id),
+      ),
+    ],
+  });
+  const isExcludedProfile = (profileId: string | undefined) =>
+    Boolean(profileId && originalAuthStore.profiles[profileId] && !authStore.profiles[profileId]);
+  let preparedRuntimeAuthModes = params.preparedRuntimeAuthModes;
+  let preparedRuntimeAuthMaterializations = params.preparedRuntimeAuthMaterializations;
+  if (authStore !== originalAuthStore) {
+    const selectedProfileIds = new Map<string, string>();
+    resolveAgentCredentialMapFromStore(originalAuthStore, {
+      config: params.cfg,
+      selectedProfileIds,
+      readOnly: true,
+    });
+    preparedRuntimeAuthModes = Object.fromEntries(
+      Object.entries(preparedRuntimeAuthModes ?? {}).filter(
+        ([provider, mode]) =>
+          typeof mode !== "string" || !isExcludedProfile(selectedProfileIds.get(provider)),
+      ),
+    );
+    preparedRuntimeAuthMaterializations = preparedRuntimeAuthMaterializations?.filter(
+      (fact) => !isExcludedProfile(fact.authProfileId),
+    );
+  }
+  const accountOutcomes = createAccountCatalogOutcomes(
+    snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
+  );
+  const providerOutcomes = accountOutcomes.outcomes;
+  const pickerListing = createPickerListingPolicy(metadataSnapshot);
   const statusSource = snapshot;
   snapshot = {
     ...snapshot,
     providerOutcomes,
     get refreshFailed() {
-      return statusSource.refreshFailed;
+      return params.snapshot.refreshFailed;
     },
     get refreshFailures() {
-      return statusSource.refreshFailures;
+      return params.snapshot.refreshFailures;
     },
     get pendingProviders() {
       return statusSource.pendingProviders;
     },
   };
-  // Share only stable provider/config indexes within this decision owner, never account decisions.
   const resolveOpenAIProviderRoutes = createProviderModelRoutesResolver({
     provider: "openai",
     config: params.cfg,
     env: process.env,
   });
-  const nativeEvaluator = prepareModelCatalogView({
-    ...params,
-    snapshot,
-    workspaceDir,
-    profileProvider,
-    resolveOpenAIProviderRoutes,
-  }).evaluateNative;
-  // A selected profile is host-owned auth, not evidence from the shared native
-  // login; the harness evaluator already applies this rule to session pins.
-  const evaluateNative: typeof nativeEvaluator = (entry, host, runtimeId) =>
+  const prepareView = () =>
+    prepareModelCatalogView({
+      ...params,
+      snapshot,
+      workspaceDir,
+      profileProvider,
+      resolveOpenAIProviderRoutes,
+    });
+  let catalogView = prepareView();
+  const evaluateNative: typeof catalogView.evaluateNative = (entry, host, runtimeId) =>
     preferredProfilesByProvider.has(normalizeProviderId(entry.provider)) ||
     configuredPinForEntry(entry)
       ? host
-      : nativeEvaluator(entry, host, runtimeId);
-  // Retire the captured host evaluation so its caller prepares fresh facts.
+      : catalogView.evaluateNative(entry, host, runtimeId);
   const authValidUntil = resolveAuthStoreReadOnlyValidUntil(authStore, Date.now());
   const isPluginAuthProvider = (provider: string) =>
     resolveProviderAuthScope({
@@ -278,12 +344,14 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   const hasPluginAuth = snapshot.entries.some((entry) => isPluginAuthProvider(entry.provider));
   const agentDir = resolveAgentDir(params.cfg, params.agentId);
   let normalizedPlugins: NormalizedPluginsConfig | undefined;
-  const authResolver = createModelAuthAvailabilityResolver({
+  const authOptions = {
     ...createCatalogPluginAuth({
       cfg: params.cfg,
       workspaceDir,
       metadataSnapshot,
       pluginRegistry: params.pluginRegistry,
+      oauthRefreshProviders: getPreparedModelFullCatalogAuth(params.snapshot)
+        ?.oauthRefreshProviders,
     }),
     cfg: params.cfg,
     agentId: params.agentId,
@@ -295,8 +363,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     },
     env: process.env,
     metadataSnapshot,
-    preparedRuntimeAuthModes: params.preparedRuntimeAuthModes,
-    preparedRuntimeAuthMaterializations: params.preparedRuntimeAuthMaterializations,
+    preparedRuntimeAuthModes,
+    preparedRuntimeAuthMaterializations,
     preparedSyntheticAuthComplete:
       params.preparedSyntheticAuthComplete ?? isPreparedModelCatalogFull(params.snapshot),
     workspaceDir,
@@ -316,37 +384,21 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     preparedRuntimeAuthStore: authStore,
     routeResolverFactory: params.routeResolverFactory,
     resolveOpenAIProviderRoutes,
-    // Read at evaluation time: selected-account discovery replaces outcomes in place. Entitlement
-    // is per account, so only the listing discovery made with this exact credential applies.
-    accountListedModelIds: (provider, profileId) => {
-      let listed: Set<string> | undefined;
-      for (const outcome of providerOutcomes) {
-        if (
-          outcome.status === "ready" &&
-          outcome.listedModelIds &&
-          outcome.profileId === profileId &&
-          normalizeProviderId(outcome.provider) === provider
-        ) {
-          listed ??= new Set();
-          for (const id of outcome.listedModelIds) {
-            listed.add(normalizeLowercaseStringOrEmpty(id));
-          }
-        }
-      }
-      return listed;
-    },
-  });
-  const evaluations = new Map<string, ModelAuthAvailabilityEvaluation>();
+    accountListsModel: accountOutcomes.accountListsModel,
+  };
+  const authResolver = createModelAuthAvailabilityResolver(authOptions);
+  const evaluations = new Map<string, Map<string, ModelAuthAvailabilityEvaluation>>();
   const preferredProfileIdForCatalog = params.preferredProfileId || undefined;
   const pinnedProfileIdForCatalog = params.pinnedProfileId || undefined;
   const normalizeAuthProvider = (provider: string) =>
     resolveProviderIdForAuth(provider, { config: params.cfg, metadataSnapshot });
   const isSelectedProvider = (provider: string) =>
     !profileProvider || normalizeAuthProvider(profileProvider) === normalizeAuthProvider(provider);
+  const userPinForProvider = (provider: string) =>
+    (isSelectedProvider(provider) ? pinnedProfileIdForCatalog : undefined) ??
+    preferredProfilesByProvider.get(normalizeProviderId(provider));
   const pinnedProfileForEntry = (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    (isSelectedProvider(entry.provider) ? pinnedProfileIdForCatalog : undefined) ??
-    preferredProfilesByProvider.get(normalizeProviderId(entry.provider)) ??
-    configuredPinForEntry(entry);
+    userPinForProvider(entry.provider) ?? configuredPinForEntry(entry);
   const isUnlistedWildcardCliModel = createUnlistedClaudeCliWildcardCheck({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -367,7 +419,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       observedRoutes,
     ]);
     const pluginAuth = isPluginAuthProvider(entry.provider);
-    const cached = pluginAuth ? undefined : evaluations.get(cacheKey);
+    const provider = normalizeProviderId(entry.provider);
+    const cached = pluginAuth ? undefined : evaluations.get(provider)?.get(cacheKey);
     if (cached) {
       return cached;
     }
@@ -375,26 +428,35 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     const sameProvider = isSelectedProvider(entry.provider);
     const preferredProfileId =
       (sameProvider ? preferredProfileIdForCatalog : undefined) ?? defaultProfileId;
-    // New sessions capture personal defaults with the same strength as explicit account pins.
     const pinnedProfileId = pinnedProfileForEntry(entry);
     const requestedRuntimeId =
       runtimeId ?? (sameProvider && profileProvider ? params.runtimeOverride : undefined);
+    const modelProfiles = modelOnlyProfiles.size
+      ? modelOnlyProfiles.get(modelKey(provider, identity?.id ?? entry.id))
+      : undefined;
+    let resolver = authResolver;
+    if (modelProfiles) {
+      const store = {
+        ...authStore,
+        profiles: { ...authStore.profiles, ...modelProfiles },
+      };
+      resolver = createModelAuthAvailabilityResolver({
+        ...authOptions,
+        authStore: store,
+        preparedRuntimeAuthStore: store,
+      });
+    }
     const resolved = {
-      ...authResolver.evaluateRuntimeModelAuth(entry.provider, {
+      ...resolver.evaluateRuntimeModelAuth(entry.provider, {
         modelId: identity?.id ?? entry.id,
         runtimeId: requestedRuntimeId,
-        ...(normalizeProviderId(entry.provider) === "openai"
-          ? {}
-          : { api: entry.api, baseUrl: entry.baseUrl }),
+        ...(provider === "openai" ? {} : { api: entry.api, baseUrl: entry.baseUrl }),
         ...(preferredProfileId ? { preferredProfileId } : {}),
         ...(pinnedProfileId ? { pinnedProfileId } : {}),
         observedRoutes,
       }),
       ...(requestedRuntimeId ? { requestedRuntimeId } : {}),
     };
-    const provider = normalizeProviderId(entry.provider);
-    // The wildcard narrows only what native Claude CLI credentials supplied. A selected or
-    // pinned API account answers for its own models, so a saved account choice keeps them.
     const listed =
       !requestedRuntimeId &&
       resolved.availability === true &&
@@ -402,15 +464,17 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       isUnlistedWildcardCliModel(provider, identity?.id ?? entry.id)
         ? { ...resolved, availability: false }
         : resolved;
-    // Stored credentials prove presence, not acceptance. Apply the live rejection only to the
-    // profile discovery tested; widening it would hide routes backed by another valid profile.
-    const evaluation: ModelAuthAvailabilityEvaluation = providerOutcomes.some(
-      (outcome) =>
-        outcome.status === "auth-rejected" &&
-        outcome.rejectionScope !== "catalog" &&
-        normalizeProviderId(outcome.provider) === provider &&
-        (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
-    )
+    const rejected =
+      (resolved.selectedProfileId &&
+        hasRejectedSetupSignIn(authStore, resolved.selectedProfileId)) ||
+      providerOutcomes.some(
+        (outcome) =>
+          outcome.status === "auth-rejected" &&
+          outcome.rejectionScope !== "catalog" &&
+          normalizeProviderId(outcome.provider) === provider &&
+          (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
+      );
+    const evaluation: ModelAuthAvailabilityEvaluation = rejected
       ? {
           ...resolved,
           availability: false,
@@ -419,7 +483,9 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         }
       : listed;
     if (!pluginAuth) {
-      evaluations.set(cacheKey, evaluation);
+      const rows = evaluations.get(provider) ?? new Map<string, ModelAuthAvailabilityEvaluation>();
+      rows.set(cacheKey, evaluation);
+      evaluations.set(provider, rows);
     }
     return evaluation;
   };
@@ -440,23 +506,27 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             }
     : evaluateStoredEntry;
   const accountObservations: Array<() => boolean> = [];
-  const isCurrent = () =>
+  const isAuthCurrent = () =>
     Date.now() < authValidUntil &&
     (!hasPluginAuth || getActiveSecretsRuntimeSnapshotRevisionState() === pluginAuthRevision) &&
     personalCatalog?.isCurrent() !== false &&
-    (params.isCurrent?.() ?? params.observationConfig === undefined) &&
     accountObservations.every((current) => current());
+  const isCurrent = () =>
+    (params.isCurrent?.() ?? params.observationConfig === undefined) && isAuthCurrent();
   const prepareSelectedAccountCatalog = async (
     assertCurrent: () => void,
     options: {
       refresh?: boolean;
+      renewListings?: boolean;
       withCurrent?: CurrentReadAuthority["withCurrent"];
       beforeRequest?: () => void;
     },
-  ): Promise<void> => {
+  ) => {
     const accountCatalog = params.accountCatalog;
+    const failedListingProviders = new Set<string>();
+    let listingRenewalAt = Infinity;
     if (!accountCatalog) {
-      return;
+      return { listingRenewalAt, failedListingProviders };
     }
     const authority = { assertCurrent, withCurrent: options.withCurrent };
     const selections = new Map(
@@ -470,7 +540,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       primaryEntry &&
       pinnedProfileForEntry(primaryEntry) === configuredProfileId
     ) {
-      // Automatic session preferences can still own siblings; retain both account inventories.
       selections.set(configuredProfileId, normalizeProviderId(primaryEntry.provider));
     }
     for (const [profileId, providerId] of selections) {
@@ -481,66 +550,115 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       if (!credential) {
         continue;
       }
-      const request: Parameters<typeof accountCatalog.acquire>[0] = {
-        profileId,
-        credential,
-        ...options,
-        allowDiscovery: options.refresh === true,
-        load: async () => {
-          assertCurrent();
-          const provider = params.pluginRegistry?.providers.find(
-            ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
-          )?.provider;
-          if (!provider?.catalog) {
-            return [];
-          }
-          const { loadSelectedProviderAccountCatalog } =
-            await import("./models-config.providers.catalog-context.js");
-          assertCurrent();
-          const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
-            provider,
-            providerId,
-            profileId,
-            authStore,
-            refresh: options.refresh,
-            config: params.cfg,
-            agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
-            workspaceDir,
-            isCurrent,
-            assertCurrent,
-            withCurrent: options.withCurrent,
-            beforeRequest: options.beforeRequest,
-          };
-          return withCurrentReadAuthority(authority, () =>
-            loadSelectedProviderAccountCatalog(selectedRequest),
-          );
-        },
-      };
-      const acquired = await withCurrentReadAuthority(authority, () =>
-        accountCatalog.acquire(request),
-      );
+      const acquired = await withCurrentReadAuthority(authority, () => {
+        const renewalAt = selectedListingRenewalAt(
+          profileId,
+          accountCatalog.readPublishedOutcomes(profileId, credential) ?? providerOutcomes,
+        );
+        const refresh =
+          options.refresh === true || (options.renewListings === true && renewalAt <= Date.now());
+        return accountCatalog.acquire({
+          profileId,
+          credential,
+          refresh,
+          allowDiscovery: refresh,
+          load: async () => {
+            assertCurrent();
+            const provider = params.pluginRegistry?.providers.find(
+              ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
+            )?.provider;
+            if (!provider?.catalog) {
+              return [];
+            }
+            const { loadSelectedProviderAccountCatalog } =
+              await import("./models-config.providers.catalog-context.js");
+            assertCurrent();
+            const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
+              provider,
+              providerId,
+              profileId,
+              authStore,
+              refresh,
+              config: params.cfg,
+              agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
+              workspaceDir,
+              isCurrent,
+              assertCurrent,
+              withCurrent: options.withCurrent,
+              beforeRequest: options.beforeRequest,
+            };
+            const outcomes = await withCurrentReadAuthority(authority, () =>
+              loadSelectedProviderAccountCatalog(selectedRequest),
+            );
+            if (
+              Number.isFinite(renewalAt) &&
+              outcomes.every((outcome) => outcome.status === "unavailable")
+            ) {
+              return [
+                {
+                  provider: providerId,
+                  profileId,
+                  status: "unavailable",
+                  listingRetryAt: Date.now() + LISTING_RETRY_MS,
+                },
+              ];
+            }
+            return outcomes;
+          },
+        });
+      });
       await withCurrentReadAuthority(authority, () => {
         accountObservations.push(acquired.isCurrent);
-        // A cold account cache is not a new observation. Retain the current
-        // authenticated shared outcome until the account publishes a result.
-        if (!acquired.hasPublishedCatalog) {
+        if (acquired.outcomes.some((outcome) => outcome.listingRetryAt !== undefined)) {
+          failedListingProviders.add(providerId);
+        }
+        listingRenewalAt = Math.min(
+          listingRenewalAt,
+          selectedListingRenewalAt(
+            profileId,
+            acquired.hasPublishedCatalog ? acquired.outcomes : providerOutcomes,
+          ),
+        );
+        if (
+          !acquired.hasPublishedCatalog ||
+          !accountOutcomes.replace(providerId, profileId, acquired.outcomes)
+        ) {
           return;
         }
-        providerOutcomes.splice(
-          0,
-          providerOutcomes.length,
-          ...providerOutcomes.filter(
-            (outcome) =>
-              normalizeProviderId(outcome.provider) !== providerId ||
-              outcome.profileId !== profileId,
-          ),
-          ...acquired.outcomes,
-        );
+        const selectedDiscoveryRow = (entry: ModelCatalogEntry) =>
+          normalizeProviderId(entry.provider) === providerId &&
+          !pickerListing(entry) &&
+          (pinnedProfileForEntry(entry) ?? selectedProfileId) === profileId;
+        const selectedRows = acquired.outcomes
+          .flatMap((outcome) => outcome.listedEntries ?? [])
+          .filter(selectedDiscoveryRow);
+        if (
+          selectedRows.length ||
+          snapshot.entries.some(selectedDiscoveryRow) ||
+          snapshot.routeVariants.some(selectedDiscoveryRow)
+        ) {
+          const projectRows = (rows: ModelCatalogEntry[]) => [
+            ...rows.filter((entry) => !selectedDiscoveryRow(entry)),
+            ...selectedRows,
+          ];
+          snapshot.entries = projectRows(snapshot.entries);
+          snapshot.routeVariants = projectRows(snapshot.routeVariants);
+          catalogView = prepareView();
+        }
+        for (const provider of evaluations.keys()) {
+          if (provider === providerId || normalizeAuthProvider(provider) === providerId) {
+            evaluations.delete(provider);
+          }
+        }
+        projectedCatalog = undefined;
       });
     }
+    return { listingRenewalAt, failedListingProviders };
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
+    cfg: params.cfg,
+    agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
       withCurrentReadAuthority(authority, () => {
@@ -564,7 +682,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           const selected = selectModelCatalogRuntimeEntry({ entry, routeVariants, runtimeId });
           return view.project(selected.entry, evaluation, selected.variants).runtimeEntry;
         });
-        // Request authority belongs to this preparation, never the shared projector cache.
         if (!authority) {
           projectedCatalog = projection;
         }
@@ -572,8 +689,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
-    hasPinnedAccount: (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-      pinnedProfileForEntry(entry) !== undefined,
+    userPinForProvider,
+    pinnedProfileForEntry,
     evaluateEntry,
     evaluateNative,
     resolveOpenAIProviderRoutes,
@@ -581,6 +698,33 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     metadataSnapshot,
     authStore,
     authModes: params.preparedRuntimeAuthModes,
+    prepareRuntimeVariant(
+      entry: ModelCatalogEntry,
+      runtimeId: string,
+      variants: readonly ModelCatalogEntry[] = catalogView.variantsOf(entry) ?? [entry],
+    ) {
+      const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
+        entry,
+        routeVariants: variants,
+        runtimeId,
+      });
+      const runtimeView = createModelCatalogView({
+        cfg: params.cfg,
+        catalog: [runtimeEntry],
+        routeVariants: runtimeVariants,
+      });
+      const runtimeHost = evaluateEntry(runtimeEntry, variants, runtimeId);
+      return () => {
+        const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
+        const projected = runtimeView.readProjection(
+          runtimeEntry,
+          resolveLogicalModelCatalogEntryState({
+            evaluation,
+          }).routeProjection,
+        ).runtimeEntry;
+        return { evaluation, entry: projected, sourceEntry: runtimeEntry };
+      };
+    },
     runtimeChoices(
       entry: ModelCatalogEntry,
       variants: readonly ModelCatalogEntry[] = [entry],
@@ -665,7 +809,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
               provider: entry.provider,
               modelId: entry.id,
               requestedRuntime: runtimeId,
-              contextManagement: harness.contextManagement,
               providerOwnership: resolveProviderRefOwnership({
                 provider: entry.provider,
                 config: params.cfg,
@@ -677,7 +820,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
                 baseUrl: route?.baseUrl ?? entry.baseUrl,
                 runtimePolicy: route?.runtimePolicy,
                 requestTransportOverrides: route?.requestTransportOverrides,
-                // Native observations select a route but do not supply host credentials.
                 preparedAuth: evaluation.selectedCredential,
               },
             }),
@@ -690,9 +832,10 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }
       return choices.length === 0 && unknown ? undefined : choices;
     },
-    authMaterializations: params.preparedRuntimeAuthMaterializations,
+    authMaterializations: preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
+    isAuthCurrent,
     isCurrent,
     assertCurrent: () => {
       if (!isCurrent()) {

@@ -1,6 +1,3 @@
-/**
- * Tests gateway chat sanitization helpers for model-visible payloads.
- */
 import { describe, expect, test } from "vitest";
 import { sparseAssistant } from "../agents/test-helpers/sparse-transcript.test-support.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";

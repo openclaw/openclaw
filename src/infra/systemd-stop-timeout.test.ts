@@ -11,7 +11,6 @@ vi.mock("../daemon/systemd-exec.js", () => ({
   execSystemctlUser: execUser,
   execSystemctl: execSystem,
 }));
-// Preserve the restart-owned unit-name resolver without loading unrelated runtime owners.
 vi.mock("./restart.js", async (original) => {
   const actual = await original<typeof import("./restart.js")>();
   return { normalizeSystemdUnit: actual.normalizeSystemdUnit };

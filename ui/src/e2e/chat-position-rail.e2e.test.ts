@@ -106,7 +106,6 @@ async function trackReader(page: Page) {
   const gateway = await installMockGateway(page, { historyMessages: messages });
   await prepareRailPage(page, "dark");
   const checkThemes = async (run: () => Promise<void>) => {
-    // Theme changes paint; keep both presentations around one reader lifecycle.
     for (const mode of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: mode });
       await evaluateControlUiContext(page, (context, value) => context.theme.setMode(value), mode);
@@ -149,13 +148,11 @@ async function trackReader(page: Page) {
     expect(await rail.locator('[role="status"]').count()).toBe(0);
   });
 
-  // Exercise the composite through real Tab navigation, including reentry.
   const focusedMarkerId = () =>
     page.evaluate(() => document.activeElement?.getAttribute("data-position-marker-id"));
   const currentMarkerId = () =>
     rail.locator('[aria-current="true"]').getAttribute("data-position-marker-id");
   const tabIntoCurrentPosition = async () => {
-    // Layout can publish a new reader position between host-side browser calls.
     const entry = await rail.evaluateHandle((element) => {
       const ids = (selector: string) =>
         [...element.querySelectorAll(selector)].map((marker) =>
@@ -267,39 +264,39 @@ async function trackReader(page: Page) {
   await expect.poll(visibilityMatchesViewport).toBe(true);
   await expect.poll(currentIsVisible).toBe(true);
 
-  // Crossing the midpoint can change the anchor while the visible cohort stays fixed.
-  // Nearby preparation must settle before reusing this native coordinate.
   await waitForChatScrollIdle(page);
-  const crossingOffset = await transcript.evaluate((element) => {
-    const row = element
-      .querySelector('[data-entry-id="position-rail-121"]')!
-      .closest(".chat-virtual-row")!;
-    return (
-      element.scrollTop +
-      row.getBoundingClientRect().top -
-      element.getBoundingClientRect().top -
-      element.clientHeight / 2
-    );
-  });
+  const messageFromCenter = (moveTo?: number) =>
+    transcript.evaluate((element, target) => {
+      const row = element
+        .querySelector('[data-entry-id="position-rail-121"]')!
+        .closest(".chat-virtual-row")!;
+      const fromCenter = () =>
+        row.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        element.clientHeight / 2;
+      if (target !== undefined) {
+        element.scrollTop += fromCenter() - target;
+      }
+      return fromCenter();
+    }, moveTo);
   const visibleMarkerIds = () =>
     markers.evaluateAll((items) =>
       items
         .filter((item) => item.hasAttribute("data-visible"))
         .map((item) => item.getAttribute("data-position-marker-id")),
     );
-  await setScrollTop(transcript, crossingOffset - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   await expect.poll(visibilityMatchesViewport).toBe(true);
   const cohort = await visibleMarkerIds();
-  await setScrollTop(transcript, crossingOffset + 2);
+  await messageFromCenter(-2);
   await expect.poll(currentMarkerIndex).toBe(121);
   expect(await visibleMarkerIds()).toEqual(cohort);
-  await setScrollTop(transcript, crossingOffset - 2);
+  await messageFromCenter(2);
   await expect.poll(currentMarkerIndex).toBe(120);
   expect(await visibleMarkerIds()).toEqual(cohort);
 
-  // Wheel exploration stays within the rail and does not snap back to the active mark.
-  const readerOffset = await scrollTop(transcript);
+  const readingPosition = await messageFromCenter();
   await scroller.hover();
   await page.mouse.wheel(0, -6000);
   await expect.poll(() => scrollTop(scroller)).toBe(0);
@@ -327,9 +324,8 @@ async function trackReader(page: Page) {
     "code",
     "emphasis",
   ]);
-  expect(await scrollTop(transcript)).toBe(readerOffset);
+  expect(await messageFromCenter()).toBe(readingPosition);
   expect(await scrollTop(scroller)).toBe(0);
-  // Pointer focus must not move an edge mark before its click completes.
   await showMarker(60);
   const edgeBounds = (await markerForIndex(60).boundingBox())!;
   await page.mouse.move(edgeBounds.x + 5, edgeBounds.y + edgeBounds.height / 2);
@@ -339,8 +335,9 @@ async function trackReader(page: Page) {
   expect(pressedBounds.y).toBeCloseTo(edgeBounds.y, 2);
   const edgeTarget = transcript.locator('.chat-bubble[data-entry-id="position-rail-60"]');
   await expect.poll(() => fits(edgeTarget, ".chat-thread")).toBe(true);
-  await page.mouse.move(700, 80);
-  await setScrollTop(transcript, 0);
+  await transcript.hover();
+  await page.mouse.wheel(0, -100000);
+  await expect.poll(() => scrollTop(transcript)).toBe(0);
   await expect.poll(currentMarkerIndex).toBeLessThan(10);
   await expect.poll(currentIsVisible).toBe(true);
 
@@ -403,7 +400,6 @@ async function trackReader(page: Page) {
         return overlay.content !== "none" && Number.parseFloat(overlay.opacity) > 0;
       });
   const clickAndObserveFlash = async (index: number, animated: boolean) => {
-    // Retain the transient paint in the renderer before a delayed host can miss it.
     const observation = await transcript.evaluateHandle((element: HTMLElement, position) => {
       const id = `position-rail-${position}`;
       let clicked = false;
@@ -501,7 +497,6 @@ async function trackReader(page: Page) {
   await expect.poll(currentMarkerIndex).toBe(239);
 
   await checkThemes(async () => {
-    // Pane-local width matters even inside an otherwise wide desktop.
     await setStyle(transcript, "width", "800px");
     await markers.first().waitFor({ state: "hidden" });
     await setStyle(transcript, "width");
@@ -516,7 +511,6 @@ async function trackReader(page: Page) {
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await checkThemes(async () => {
-    // Global reduced-motion policy uses 0.01ms.
     expect(
       Number.parseFloat(
         await readStyle(
@@ -530,8 +524,6 @@ async function trackReader(page: Page) {
     await clickAndObserveFlash(239, false);
   });
 
-  // A foreign-host commit can change the inner column while the pane's
-  // own dimensions stay fixed. Exercise that existing event boundary.
   for (const width of ["95%", "48rem"]) {
     await transcript.evaluate(
       (element, { columnWidth, eventName }) => {
@@ -588,5 +580,38 @@ suite.define(() => {
       },
       ({ page }) => trackReader(page),
     );
+  });
+
+  it("jumps to a message that is still waiting to be sent", async () => {
+    await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        historyMessages: Array.from({ length: 24 }, (_, index) => ({
+          __openclaw: { id: `sent-${index}`, seq: index + 1 },
+          role: index % 2 ? "assistant" : "user",
+          content: `Sent checkpoint ${index}${"\n\nA line of this message.".repeat(6)}`,
+          timestamp: 1000 + index,
+        })),
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const transcript = page.locator(".chat-thread");
+      await transcript.getByText("Sent checkpoint 23", { exact: true }).waitFor();
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await gateway.deferNext("chat.send");
+      await composer.fill("Still on its way");
+      await composer.press("Enter");
+      await gateway.waitForRequest("chat.send");
+      await gateway.setOnline(false);
+      await page.locator('.chat-send-status[data-send-state="waiting-reconnect"]').waitFor();
+      const pending = transcript.locator(".chat-group.user", { hasText: "Still on its way" });
+      await browserExpect(pending).toBeInViewport();
+
+      await transcript.hover();
+      await page.mouse.wheel(0, -100_000);
+      await transcript.getByText("Sent checkpoint 0", { exact: true }).waitFor();
+      await browserExpect(pending).not.toBeInViewport();
+      await waitForChatScrollIdle(page);
+      await page.locator('.chat-position-rail__marker[aria-label*="25 of 25"]').click();
+      await browserExpect(pending).toBeInViewport();
+    });
   });
 });
