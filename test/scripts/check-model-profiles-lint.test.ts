@@ -311,6 +311,27 @@ it("distinguishes clamping from copying even when the only input is authored", a
   expect(check(1)).toContain("clamp-model-profile.test.ts: 1 > 0");
 });
 
+it("rejects destructured copies even through aliases and nested bindings", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/destructured-copy-model-profile.test.ts";
+  write(
+    file,
+    `import { copy } from './helpers.js';
+    it('repeats the requested value', () => {
+      const level = parseYaml(input).spec.level;
+      expect(copy({level}).level).toBe('xhigh');
+    });`,
+  );
+  for (const fn of [
+    "({level}) => ({level})",
+    "({level: value}) => ({level:value})",
+    "({...values}) => values",
+  ]) {
+    write("test/scripts/helpers.ts", `export const copy = ${fn};`);
+    expect(check(1)).toContain("destructured-copy-model-profile.test.ts: 1 > 0");
+  }
+});
+
 it("distinguishes composed selector inputs from copies of authored fields", () => {
   const { write, check } = repo();
   const file = "test/scripts/composed-model-profile.test.ts";
@@ -844,6 +865,30 @@ it("moves existing mirror debt only with a verified rename in the same directory
   check(0, "--staged");
   write(after, mirror + mirror);
   expect(check(1)).toContain(`${after}: 2 > 1`);
+});
+
+it("checks staged edits to modules used by profile tests", () => {
+  for (const modulePath of ["src/auto-reply/thinking.ts", "extensions/demo/helpers.mjs"]) {
+    const plan = createChangedCheckPlan(detectChangedLanes([modulePath]), {
+      staged: true,
+      env: {},
+    });
+    expect(
+      plan.commands
+        .filter(({ args }) => args.includes("scripts/check-model-profiles-lint.mts"))
+        .map(({ args }) => args),
+    ).toEqual([["exec", "node", "scripts/check-model-profiles-lint.mts", "--staged"]]);
+  }
+});
+
+it("prefers an explicit profile comparison base over a different CI checkout base", () => {
+  const plan = createChangedCheckPlan(detectChangedLanes([family]), {
+    base: "requested",
+    env: { CHECKOUT_BASE_SHA: "other" },
+  });
+  expect(
+    plan.commands.find(({ args }) => args.includes("scripts/check-model-profiles-lint.mts"))?.args,
+  ).toEqual(["exec", "node", "scripts/check-model-profiles-lint.mts", "--base", "requested"]);
 });
 
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {

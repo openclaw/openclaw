@@ -512,7 +512,9 @@ export function createChangedCheckPlan(
     "exec",
     "node",
     "scripts/check-model-profiles-lint.mts",
-    ...ratchetArgs,
+    ...(options.base && !options.staged && options.base !== baseEnv.CHECKOUT_BASE_SHA
+      ? ["--base", options.base]
+      : ratchetArgs),
   ];
   const cwd = process.cwd();
   const lanes = result.lanes;
@@ -887,9 +889,8 @@ export function createChangedCheckPlan(
       (file) =>
         file === SHRINK_RATCHET_OWNER_PATH ||
         file === "config/model-profiles-lint-baseline.txt" ||
-        file === "scripts/check-model-profiles-lint.mts" ||
-        file === "scripts/lib/model-profile-scope.mjs" ||
-        /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file),
+        file.includes("model-profiles/") ||
+        /\.[cm]?[jt]s$/u.test(file),
     )
   ) {
     addLint("model profile lint", profileGuardArgs);

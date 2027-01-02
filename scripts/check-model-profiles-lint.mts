@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type NodePath, type Scope } from "@babel/traverse";
-import { traverseFast, type CallExpression, type Node } from "@babel/types";
+import { getBindingIdentifiers, traverseFast, type CallExpression, type Node } from "@babel/types";
 import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
@@ -96,9 +96,7 @@ function copyExports(source: string) {
     ) {
       return;
     }
-    const params = new Set(
-      fn.params.flatMap((param) => (param.type === "Identifier" ? [param.name] : [])),
-    );
+    const params = new Set(fn.params.flatMap((param) => Object.keys(getBindingIdentifiers(param))));
     function copied(value: Node): boolean {
       switch (value.type) {
         case "Identifier":
