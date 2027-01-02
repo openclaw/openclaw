@@ -276,8 +276,10 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
       expect(await press("ArrowUp")).toBe(true);
     }
     const edit = () => findComposerButton(view.container, "Edit goal");
+    await import("./components/chat-composer-goal.tsx");
     await waitForSolid(() => expect(edit().disabled).toBe(false));
     edit().click();
+    await import("./components/chat-composer-goal-mode-view.tsx");
     await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);

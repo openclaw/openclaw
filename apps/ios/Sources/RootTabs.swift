@@ -428,7 +428,7 @@ struct RootTabs: View {
             }
     }
 
-    /// Restore the drawer's top inset here. The footer owns the bottom inset so
+    /// The drawer ignores the safe area, so its insets are restored here. The footer owns the bottom inset so
     /// the native scroll edge effect reaches the screen edge with the bar.
     private func sidebarColumn(drawerSafeAreaInsets: EdgeInsets? = nil) -> some View {
         RootSidebarSettledReader(presentation: self.sidebarPresentation) { isSidebarVisible in
@@ -443,9 +443,9 @@ struct RootTabs: View {
                 showsFooter: !self.hasVerticalToolbar,
                 drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 8 } ?? 0)
         }
-        .padding(.top, drawerSafeAreaInsets.map {
-            $0.top + (self.hasVerticalToolbar ? RootSideRail.sidebarHeaderInset : 0)
-        } ?? 0)
+        .modifier(RootSidebarTopInset(
+            safeAreaTop: drawerSafeAreaInsets?.top ?? 0,
+            extraInset: drawerSafeAreaInsets != nil && self.hasVerticalToolbar ? RootSideRail.sidebarHeaderInset : 0))
         .safeAreaPadding(.top, drawerSafeAreaInsets == nil ? 8 : 0)
         .safeAreaPadding(.bottom, drawerSafeAreaInsets == nil ? 8 : 0)
         // Paints the wrapper's inset strips; RootSidebar's own background

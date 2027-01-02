@@ -11,7 +11,8 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { scheduleSessionMaintenance } from "./run.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { scheduleSessionMaintenance, type SessionMaintenanceRequest } from "./run.js";
 
 export const memory = {
   runMemoryFlushIfNeeded: vi.fn(async (_params: { replyOperation?: ReplyOperation }) => ({})),
@@ -44,7 +45,11 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
     if (!write) {
       throw new Error("Maintenance fixture source inventory is unavailable");
     }
-    const request = { ...input, sourceTarget, sourceIdentities: write.identities };
+    const request: SessionMaintenanceRequest = {
+      ...input,
+      sourceTarget,
+      sourceIdentities: write.identities,
+    };
     const schedule = (
       afterOwnerSettles?: Promise<boolean>,
       resolveGatewayContext?: () => GatewayRequestContext | undefined,
@@ -60,6 +65,23 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
     return { schedule, request };
   };
   return { scope, entry, ...(await prepare()), prepare };
+}
+
+export function createOwedNotesAttempt(
+  scope: Awaited<ReturnType<typeof setup>>["scope"],
+  { followupRun: { run }, prepared }: SessionMaintenanceRequest,
+) {
+  const attempt: Partial<EmbeddedRunAttemptParams> = {
+    sessionId: scope.sessionId,
+    sessionKey: scope.sessionKey,
+    sessionTarget: scope,
+    workspaceDir: run.workspaceDir,
+    config: prepared.cfg,
+    provider: run.provider,
+    modelId: run.model,
+    timeoutMs: prepared.timeoutMs,
+  };
+  return attempt as EmbeddedRunAttemptParams;
 }
 
 export function blockFlush(onStart = () => {}) {

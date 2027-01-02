@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { readToolCheckpointSource } from "../../agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
@@ -176,7 +177,38 @@ export async function prepareMemoryFlushAttempt(params: {
   };
   try {
     params.assertCurrent();
+    const owed = sessionEntry.idleSummary;
+    const chatWasReset = owed?.expiresAt === Number.MAX_SAFE_INTEGER;
+    if (
+      chatWasReset &&
+      sessionEntry.chatType === "direct" &&
+      sourceAudience?.audience.kind === "conversation"
+    ) {
+      throw new Error("Notes from before the reset can only be saved for the owner of this chat.");
+    }
+    const summarized = await openSummarizedHistory(
+      sessionEntry,
+      followupRun.run.workspaceDir,
+      params.abortSignal,
+    );
+    if (chatWasReset && summarized === null) {
+      release();
+      return null;
+    }
+    if (chatWasReset && !summarized) {
+      throw new Error("Notes are due for a history before the reset that cannot be read.");
+    }
+    const cached =
+      params.recoveryContextTokenBudget === undefined &&
+      owed !== undefined &&
+      Date.now() < owed.expiresAt &&
+      owed.route.provider === selection.provider &&
+      owed.route.model === selection.model &&
+      summarized &&
+      readToolCheckpointSource(summarized[sessionManagerReadTranscriptBranch]()).pin !== undefined;
+    params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
+      ...((cached || chatWasReset) && summarized ? { history: summarized } : {}),
       admission: params.preflightAdmission,
       source: {
         agentId,
@@ -209,10 +241,6 @@ export async function prepareMemoryFlushAttempt(params: {
           assertCallerCurrent: params.assertCurrent,
         })
       : undefined;
-    const summarized = isToolsMemoryFlushPlan(plan)
-      ? await openSummarizedHistory(sessionEntry, params.abortSignal)
-      : undefined;
-    params.assertCurrent();
     const memoryFlushTools: MemoryFlushToolRunContext | undefined = isToolsMemoryFlushPlan(plan)
       ? {
           flushId: deriveMemoryFlushId({

@@ -71,6 +71,8 @@ it.each([
     const bounds = () =>
       requireElement(view.container, ".chat-conversation-loading > div").getBoundingClientRect();
     const cold = bounds();
+    const placeholder = requireElement(view.container, ".chat-conversation-loading");
+    expect(getComputedStyle(placeholder).visibility).toBe("hidden");
     clock.flush(performance.now());
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);

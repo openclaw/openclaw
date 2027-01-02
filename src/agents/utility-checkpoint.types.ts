@@ -4,7 +4,5 @@ import type { CheckpointRequest } from "./sessions/compaction/checkpoint.js";
 export type UtilityCheckpointWriter = {
   /** The model that wrote the last reply. */
   route: { provider: string; model: string };
-  /** Whether memory notes will be written from the summary. */
-  lastingFacts?: boolean;
   createRequest(readHistory: (toolResultMaxChars: number) => Promise<string>): CheckpointRequest;
 };

@@ -33,6 +33,7 @@ const REALTIME_SPEAKER_IDLE_MS = 60_000;
 type SpeakerSession = {
   userId: string;
   senderIsOwner: boolean;
+  chat: VoiceRealtimeSpeakerContext["session"];
   transcripts: VoiceSessionEntry["transcripts"];
   session: DiscordRealtimeSpeakerSession;
 };
@@ -48,7 +49,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private readonly closingSpeakers = new Set<Promise<void>>();
   private closeCompletion: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
-  private voiceSelection: RealtimeVoiceSelectionHandle | undefined;
+  private readonly selections = new Map<SpeakerSession["chat"], RealtimeVoiceSelectionHandle>();
   private voiceOverride: string | undefined;
   private preparedProvider: ResolvedRealtimeVoiceProvider | undefined;
   private changingVoice = false;
@@ -84,14 +85,18 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       await this.closeSpeaker(session);
       return;
     }
-    this.voiceSelection = registerRealtimeVoiceSelection({
-      voiceSessionId: `discord:${this.params.entry.voiceSessionKey}:${randomUUID()}`,
-      agentId: this.params.entry.route.agentId,
-      sessionKey: this.params.entry.route.sessionKey,
-      read: () => this.currentSession().readVoiceSelection(),
-      changeVoice: (voice, request) => this.changeVoice(voice, request),
-      assertCurrent: () => this.assertOpen(),
-    });
+    const { entry } = this.params;
+    for (const chat of new Set([entry, entry.voiceSession ?? entry])) {
+      const selection = registerRealtimeVoiceSelection({
+        voiceSessionId: `discord:${entry.voiceSessionKey}:${randomUUID()}`,
+        agentId: chat.route.agentId,
+        sessionKey: chat.route.sessionKey,
+        read: () => this.currentSession().readVoiceSelection(),
+        changeVoice: (voice, request) => this.changeVoice(voice, request),
+        assertCurrent: () => this.assertOpen(),
+      });
+      this.selections.set(chat, selection);
+    }
     this.idleTimer = setInterval(() => this.releaseIdleSpeakers(), REALTIME_SPEAKER_IDLE_MS);
     this.idleTimer.unref();
   }
@@ -105,7 +110,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     this.closed = true;
     this.textFallback = disposition === "text-fallback";
     const speakerDisposition = disposition === "text-fallback" ? "detach" : disposition;
-    this.voiceSelection?.unregister();
+    this.selections.forEach((selection) => selection.unregister());
     if (disposition === "abort") {
       this.callAbort.abort(new Error("Discord voice call closed"));
     }
@@ -145,7 +150,10 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       );
     }
     for (const previous of this.sessions) {
-      if (previous.userId === userId && previous.senderIsOwner !== context.senderIsOwner) {
+      if (
+        previous.userId === userId &&
+        (previous.senderIsOwner !== context.senderIsOwner || previous.chat !== context.session)
+      ) {
         this.retireSpeaker(previous, "admission-changed");
       }
     }
@@ -174,6 +182,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       speaker = {
         userId,
         senderIsOwner: context.senderIsOwner,
+        chat: context.session,
         transcripts,
         session,
       };
@@ -222,7 +231,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         const text = await this.params.runAgentTurn({
           ...turn,
           signal,
-          voiceSelection: this.voiceSelection,
+          selectVoice: (chat) => this.selections.get(chat),
         });
         signal.throwIfAborted();
         if (this.textFallback) {
@@ -324,6 +333,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     const assertOriginals = () => {
       this.assertOpen();
       if (
+        (this.changingVoice && !retired) ||
         this.warmSession !== originalWarm ||
         this.speakers.size !== originalSpeakers.length ||
         originalSpeakers.some((speaker) => this.speakers.get(speaker.userId) !== speaker) ||

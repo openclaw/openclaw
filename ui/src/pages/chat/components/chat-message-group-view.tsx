@@ -410,18 +410,23 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
   );
   const peerHoldsRow = () => frame().isPeerGroup && line().state !== "hidden";
   const avatar = () => <GroupAvatar frame={props.frame} />;
-  const options = createMemo(() => ({
-    ...frame().options,
-    isForwarded: frame().forwardedSource,
-    replyLine: frame().isPeerGroup ? undefined : line(),
-    avatar:
-      !peerHoldsRow() &&
-      frame().inlineUserAvatar &&
-      (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
-      frame().hasAvatar
-        ? avatar
-        : undefined,
-  }));
+  const options = createMemo(() => {
+    const isBubbleSteering = prepared().pendingSend?.state === "steering";
+    return {
+      ...frame().options,
+      isForwarded: frame().forwardedSource,
+      isSteering: isBubbleSteering,
+      steeringAnnouncement: isBubbleSteering && props.index < frame().lastMessageIndex,
+      replyLine: frame().isPeerGroup ? undefined : line(),
+      avatar:
+        !peerHoldsRow() &&
+        frame().inlineUserAvatar &&
+        (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
+        frame().hasAvatar
+          ? avatar
+          : undefined,
+    };
+  });
   const showActions = () =>
     prepared().ownsActions &&
     (hasMessageActionButtons(prepared().actions, frame().options) ||
@@ -548,6 +553,7 @@ function FramedMessageGroup(props: {
       }
       data-chat-row-key={props.group.key}
       data-chat-streaming={props.group.isStreaming ? "true" : undefined}
+      data-steering={frame().hasSteering ? "true" : undefined}
       data-file-session-key={frame().sessionKey}
     >
       <Show when={!frame().inlineUserAvatar}>
@@ -594,7 +600,7 @@ function FramedMessageGroup(props: {
           >
             <RowReactions frame={frame()} details={frame().footerActionDetails} />
             <Show when={!options().activeContinuation}>
-              <Show when={!frame().isPeerGroup}>
+              <Show when={!frame().isPeerGroup && !frame().isSteering}>
                 <UserFooterActions frame={frame()} />
               </Show>
               <div class="chat-group-footer__meta">

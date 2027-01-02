@@ -64,6 +64,7 @@ export function createRealtimePlaybackFixture(
     sessionLifecycle: { status: "active" },
     guildId: "guild",
     channelId: "voice",
+    renamedChannelIds: new Set(),
     voiceSessionKey: "agent:main:discord:voice",
     agentSessionContext: {},
     route: {

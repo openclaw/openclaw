@@ -8,7 +8,6 @@ import {
 import { resetContextWindowCache } from "../agents/context.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -35,6 +34,7 @@ const {
   start,
   useSharedGateway,
   expectReusedPrefix,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
@@ -490,7 +490,7 @@ describe("shared memory gateway", () => {
       await useSavedKey(key, `${provider}:work`);
       await fillTasks(key, 310_000);
       await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       if (savedKey === "replaced") {
         saveKey(provider, "work", "key-replaced");
       }

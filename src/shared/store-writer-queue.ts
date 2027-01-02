@@ -11,7 +11,7 @@ const MAX_WRITERS_PER_TURN = 4;
 const WRITER_TURN_BUDGET_MS = 4;
 
 type StoreWriterTask = {
-  resolveKeys?: () => Promise<ReadonlySet<string> | undefined>;
+  resolveKeys?: (contended: boolean) => Promise<ReadonlySet<string> | undefined>;
   resolving?: boolean;
   keys?: ReadonlySet<string>;
   sharedKeys?: ReadonlySet<string>;
@@ -267,6 +267,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       const blockedExclusive = new Set<string>();
       const blockedShared = new Set<string>();
       let task: StoreWriterTask | undefined;
+      let contended = false;
       for (const pending of queue.pending) {
         const keys = pending.keys;
         const sharedKeys = pending.sharedKeys;
@@ -277,12 +278,6 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
             blockedExclusive.size === 0 &&
             blockedShared.size === 0
           ) {
-            task = pending;
-          }
-          break;
-        }
-        if (pending.resolveKeys) {
-          if (!pending.resolving) {
             task = pending;
           }
           break;
@@ -299,6 +294,13 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         const sharedConflict =
           sharedKeys !== undefined &&
           [...sharedKeys].some((key) => heldExclusive.has(key) || blockedExclusive.has(key));
+        if (pending.resolveKeys) {
+          if (!pending.resolving) {
+            task = pending;
+            contended = exclusiveConflict || sharedConflict;
+          }
+          break;
+        }
         if (!exclusiveConflict && !sharedConflict) {
           task = pending;
           break;
@@ -332,7 +334,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       if (task.resolveKeys) {
         const selected = task;
         selected.resolving = true;
-        void task.resolveKeys().then(
+        void task.resolveKeys(contended).then(
           (keys) => {
             selected.keys = keys;
             delete selected.resolveKeys;
@@ -425,7 +427,7 @@ export async function runQueuedStoreWrite<T>(params: {
   timing?: StoreWriterTiming;
   keys?: readonly string[];
   sharedKeys?: readonly string[];
-  resolveKeys?: () => Promise<readonly string[] | undefined>;
+  resolveKeys?: (contended: boolean) => Promise<readonly string[] | undefined>;
   onKeysResolved?: (keys: readonly string[] | undefined) => void;
   signal?: AbortSignal;
 }): Promise<T> {
@@ -442,8 +444,8 @@ export async function runQueuedStoreWrite<T>(params: {
   const resolveKeys = params.resolveKeys;
   const selectKeys =
     resolveKeys &&
-    (async () => {
-      const resolved = await resolveKeys();
+    (async (contended: boolean) => {
+      const resolved = await resolveKeys(contended);
       keys = resolved?.length ? new Set([...(keys ?? []), ...resolved]) : undefined;
       params.onKeysResolved?.(keys && [...keys]);
       return keys;
@@ -458,7 +460,7 @@ export async function runQueuedStoreWrite<T>(params: {
     }
     try {
       if (selectKeys) {
-        await selectKeys();
+        await selectKeys(false);
         if (!isActiveStoreWriter(params.queues, params.storePath, keys, sharedKeys)) {
           throw new Error("Store writer was released during key resolution");
         }
@@ -489,7 +491,7 @@ export async function runQueuedStoreWrite<T>(params: {
       }
     };
     const task: StoreWriterTask = {
-      resolveKeys: selectKeys && (() => runInAsyncContext(selectKeys)),
+      resolveKeys: selectKeys && ((contended) => runInAsyncContext(selectKeys, contended)),
       keys,
       sharedKeys,
       timing: params.timing,

@@ -56,6 +56,9 @@ extension ChatTranscriptRow {
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
+        isMessageVisible: (OpenClawChatMessage) -> Bool = {
+            OpenClawChatDisplayOptions.assistantTrace.isMessageVisible($0, activeRunIDs: [])
+        },
         activeRunIDs: Set<String> = [],
         searchActive: Bool = false,
         liveToolRunIDs: Set<String> = [],
@@ -131,6 +134,7 @@ extension ChatTranscriptRow {
                     }
                     return Self.coalescingActivityRuns(
                         parts,
+                        isMessageVisible: isMessageVisible,
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
                         narratedRunID: index == turns.count - 1 ? narratedRunID : nil,
@@ -144,9 +148,10 @@ extension ChatTranscriptRow {
                           message.content.contains(where: { $0.isToolCall || $0.isToolResult })
                     else { return [row] }
                     return message.workPresentationParts.map(Self.message)
-                })
+                }, isMessageVisible: isMessageVisible)
                 #else
-                return Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
+                return Self.coalescingActivityRuns(
+                    turn, isMessageVisible: isMessageVisible, finished: !liveTurns.contains(index))
                 #endif
             }
             let continuationID = continuations[index].flatMap { turns[$0].first?.id }
@@ -162,7 +167,7 @@ extension ChatTranscriptRow {
                 in: turn,
                 finalIndex: finalIndexes[index],
                 continuationID: continuationID,
-                runDurations: runDurations))
+                runDurations: runDurations), isMessageVisible: isMessageVisible)
         }
     }
 
@@ -171,6 +176,7 @@ extension ChatTranscriptRow {
     /// run (web coalesceActivityRuns and isActivityGroup, chat-turn-presentation.ts:494-582).
     static func coalescingActivityRuns(
         _ rows: [Self],
+        isMessageVisible: (OpenClawChatMessage) -> Bool = { _ in true },
         finished: Bool = true,
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
@@ -226,6 +232,15 @@ extension ChatTranscriptRow {
                 isActivityRun: true)))
         }
         for row in rows {
+            if !run.isEmpty, case let .message(message) = row, message.role == "assistant", !row.startsTurn,
+               !message.endsRunInFailure, !message.resumesProjectedTurn, !message.content.isEmpty,
+               message.content.allSatisfy({ block in
+                   block.type?.lowercased() == "thinking" ||
+                       ChatMessageVisibleText.isVisibleContentType(block.type, role: message.role)
+               }), !isMessageVisible(message)
+            {
+                continue
+            }
             #if os(iOS)
             if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
                message.recordsSessionLaunch
@@ -242,15 +257,6 @@ extension ChatTranscriptRow {
                 }
             }
             if groupingLaunches { flush() }
-            // Some CLI histories retain a thinking signature without any reasoning to display.
-            // No visible reasoning separates the surrounding operations in a live run either.
-            if !row.startsTurn, case let .message(message) = row, message.role == "assistant",
-               finished || runID(message).map(liveToolRunIDs.contains) == true,
-               !message.endsRunInFailure, !message.content.isEmpty,
-               message.content.allSatisfy({ $0.type?.lowercased() == "thinking" && ($0.thinking ?? "").isEmpty })
-            {
-                continue
-            }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
             // launch or a permission refusal stays its own row and bounds the logs around it, live or finished.
