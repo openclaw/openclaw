@@ -14,7 +14,10 @@ import { formatConfigIssueLines } from "../config/issue-format.js";
 import { configSourceSnapshotsMatch } from "../config/runtime-config-snapshot-match.js";
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
-import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteInput,
+} from "../config/runtime-write-application.js";
 import { createConfigSource } from "../config/source.js";
 import {
   findSshMachineWithMovedCredential,
@@ -154,6 +157,7 @@ export function startGatewayConfigReloader(
   let lastObservedRawHash = opts.initialSnapshotRawHash;
   let currentFingerprintedAuthoredConfig: unknown;
   let currentRuntimeEnvSourceConfig = initialSourceConfig;
+  let currentAuth: RuntimeConfigWriteInput["auth"];
   let currentReapplyRuntimeOverlays = (config: OpenClawConfig) => config;
   let currentRuntimeRefresh: RuntimeConfigSnapshotRefreshOptions | undefined;
   const resolveSettings = (config: OpenClawConfig) =>
@@ -348,6 +352,7 @@ export function startGatewayConfigReloader(
       ? { ...runtimeRefresh, verifiedSshDestinations: undefined }
       : runtimeRefresh;
     const supersededSshWrites = new Set<VerifiedSshDestinations>();
+    let committedInput: RuntimeConfigWriteInput | undefined;
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
       if (candidate?.carriedApplications && supersededSshWrites.size) {
@@ -365,6 +370,10 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(
         candidate,
         opts.hasOutstandingGatewayRestart?.() ? "applied-restart-required" : status,
+        committedInput ?? {
+          sourceConfig: publishedSource?.sourceConfig ?? nextConfig,
+          auth: currentAuth,
+        },
       );
     };
     let observedInstallRecords: PluginInstallRecords | undefined;
@@ -510,7 +519,9 @@ export function startGatewayConfigReloader(
         publishedRuntimeEnv = undefined;
       },
       commitRuntimeEnv: commitPublishedRuntimeEnv,
-      markRuntimeCommitted: (runtimeConfig, plan) => {
+      markRuntimeCommitted: (runtimeConfig, plan, input) => {
+        committedInput = input;
+        currentAuth = input?.auth;
         commitPublishedRuntimeEnv();
         onRuntimeCommitted?.();
         runAfterPluginLifecycleCommit(() => opts.onRuntimeConfigCommitted?.(plan, runtimeConfig));
@@ -538,7 +549,9 @@ export function startGatewayConfigReloader(
     );
     await appliedRevision.flush(currentConfig);
     await checkpoint();
-    let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
+    let publishedSource:
+      | Awaited<ReturnType<NonNullable<GatewayConfigReloaderOptions["onEffectiveConfigUnchanged"]>>>
+      | undefined;
     const revertsDeferredRestart =
       deferredRestartRuntimeBaseline !== undefined &&
       !pluginLifecycle &&
@@ -677,7 +690,16 @@ export function startGatewayConfigReloader(
     const acceptSourceOnly = async (message: string) => {
       opts.log.info(message);
       await commitReloadBaseline(false);
-      settleCandidateApplications(candidate, "failed");
+      const acceptOff = followUp.mode === "auto" && nextSettings.mode === "off" && !pluginLifecycle;
+      for (const claim of candidateApplications(candidate)) {
+        if (!acceptOff || !claim.allowSourceAcceptance || !claim.isCarriedBy) {
+          claim.settle("failed");
+        } else if (claim.isCarriedBy(nextSourceConfig)) {
+          claim.settle("source-accepted-reload-off");
+        } else {
+          claim.settle(independent ? "failed" : "superseded");
+        }
+      }
       return completeApplication();
     };
     if (followUp.mode === "none") {
@@ -707,10 +729,10 @@ export function startGatewayConfigReloader(
           ? deferredRestartRuntimeBaseline
           : undefined
         : { compareConfig: currentCompareConfig, installRecords: currentPluginInstallRecords };
-      await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
+      const restartInput = await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
       deferredRestartRuntimeBaseline = followUp.requiresRestart ? undefined : baseline;
-      settleCandidateApplications(candidate, "restart-pending");
+      settleCandidateApplications(candidate, "restart-pending", restartInput ?? undefined);
       return completeApplication();
     }
 
@@ -724,7 +746,7 @@ export function startGatewayConfigReloader(
       if (deferred.independentApplied) {
         for (const claim of candidateApplications(candidate)) {
           if (claim.isCarriedBy?.(currentRuntimeEnvSourceConfig)) {
-            claim.settle("applied");
+            claim.settle("applied", { sourceConfig: currentConfig, auth: currentAuth });
           }
         }
       }
@@ -778,6 +800,7 @@ export function startGatewayConfigReloader(
       settleIndependentConfigApplications(
         candidate,
         nextSourceConfig,
+        committedInput ?? { sourceConfig: currentConfig, auth: currentAuth },
         applicationStatus,
         deferred.error.message,
       );
@@ -1073,13 +1096,16 @@ export function startGatewayConfigReloader(
       return;
     }
     const candidate = pendingInProcessConfig ?? retryCandidate;
-    const reloadOff = candidate && resolveSettings(candidate.config).mode === "off";
+    const reloadOff =
+      candidate &&
+      resolveSettings(candidate.preparedCandidate?.runtimeConfig ?? candidate.config).mode ===
+        "off";
     for (const claim of candidateApplications(candidate)) {
       claim.acknowledgeDeferred?.({
         status: "deferred",
         reason: "The Gateway is waiting for the plugin lifecycle lease.",
         appliesWhen: reloadOff
-          ? "Automatic reload is off (gateway.reload.mode=off). Restart the Gateway to apply the saved change. No retry is needed."
+          ? "The saved change will be evaluated when the lease is available. Changing the reload mode alone does not require a restart. If automatic reload stays off (gateway.reload.mode=off), settings requiring runtime activation remain pending until a Gateway restart. No retry is needed."
           : "The saved change will be processed automatically when the lease is available. No retry is needed.",
       });
     }
@@ -1346,7 +1372,11 @@ export function startGatewayConfigReloader(
         return;
       }
       const receipt = getRuntimeConfigWriteApplication(event);
-      const application = receipt?.claim();
+      let application = receipt?.claim();
+      if (application?.isCarriedBy?.(event.sourceConfig) === false) {
+        application.settle("superseded");
+        application = undefined;
+      }
       if (receipt && application?.runTransaction) {
         waiters.track(receipt.result);
       }

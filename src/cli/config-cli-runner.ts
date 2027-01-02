@@ -3,10 +3,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveManagedUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
-import { replaceConfigFile } from "../config/config.js";
+import { replaceConfigFile, type ConfigReplaceResult } from "../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
+import type { ConfigWriteOptions } from "../config/io.types.js";
 import {
   ConfigWritePostCommitError,
   isConfigValidationFailedError,
@@ -16,6 +17,13 @@ import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationStatus,
+  type RuntimeConfigActivationIssue,
+  type RuntimeConfigWriteFeedback,
+} from "../config/runtime-write-application.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
 import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -25,7 +33,9 @@ import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../gateway/config-reload-settings.js";
 import { danger, info } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { redactToolDetail } from "../logging/redact.js";
 import { withoutFileLogging } from "../logging/state.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -110,6 +120,43 @@ function collectChangedLeafPaths(value: unknown, prefix: string): string[] {
       );
 }
 
+function formatSetupApplication(
+  status: RuntimeConfigWriteApplicationStatus,
+  issue?: RuntimeConfigActivationIssue,
+): string {
+  if (issue && status === "restart-pending") {
+    return issue === "startup-auth-override"
+      ? "Saved. A Gateway restart is pending. The saved credential will remain inactive if the startup override stays in place. Verify access before switching clients."
+      : "Saved. A Gateway restart is pending. Activation of the changed settings is not confirmed. Check the active configuration after restart.";
+  }
+  if (issue) {
+    const message =
+      issue === "startup-auth-override"
+        ? "Saved. The Gateway still uses its startup credential instead of the saved credential. Update or remove the startup override and verify access before switching clients."
+        : "Saved. The Gateway processed the update, but activation of the changed settings is not confirmed. Check the active configuration.";
+    return status === "applied-restart-required"
+      ? message + " A recovery restart is also required."
+      : message;
+  }
+  if (typeof status === "object") {
+    return `Saved; waiting to apply. ${status.reason} ${status.appliesWhen}`;
+  }
+  switch (status) {
+    case "applied":
+      return "Saved. The Gateway processed the configuration update.";
+    case "source-accepted-reload-off":
+      return "Saved. The Gateway accepted the configuration source. Automatic reload is off.";
+    case "superseded":
+      return "Saved, then superseded by a later change. Check the current settings before making another edit.";
+    case "restart-pending":
+      return "Saved; waiting for the Gateway to restart to apply.";
+    case "applied-restart-required":
+      return "Saved. The Gateway processed the update, but a recovery restart is required.";
+    default:
+      return `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
+  }
+}
+
 export async function runConfigOperations(params: {
   runtime: RuntimeEnv;
   operations: ConfigSetOperation[];
@@ -118,6 +165,8 @@ export async function runConfigOperations(params: {
   currentExpectation?: ConfigSetCurrentExpectation;
   beforePersistentApply?: () => void;
   databaseOnly?: true;
+  onRuntimeApplication?: (status: RuntimeConfigWriteFeedback) => void;
+  onConfigWritten?: (result: ConfigReplaceResult) => void;
   commit?: (
     change: { previous: OpenClawConfig; next: OpenClawConfig },
     replaceObjectPaths: PathSegment[][],
@@ -502,6 +551,7 @@ export async function runConfigOperations(params: {
   }
 
   let committedHint: string | undefined;
+  let runtimeApplication: RuntimeConfigWriteApplicationStatus | undefined;
   if (params.commit) {
     assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
     assertCurrentExpectation?.();
@@ -532,29 +582,62 @@ export async function runConfigOperations(params: {
       );
     }
   } else {
-    await replaceConfigFile({
+    const application = params.onRuntimeApplication
+      ? createRuntimeConfigWriteApplication(
+          captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          {
+            allowDeferredAcknowledgement: true,
+            allowSourceAcceptance: true,
+          },
+        )
+      : undefined;
+    const committed = await replaceConfigFile({
       sourceConfig: authoredNextConfig,
       snapshot,
       ...(snapshot.hash !== undefined ? { baseHash: snapshot.hash } : {}),
-      writeOptions: {
-        ...mutationStart.writeOptions,
-        auditOrigin: "cli",
-        ...(assertCurrentExpectation || params.beforePersistentApply
-          ? {
-              assertConfigPathForWrite: () => {
-                mutationStart.writeOptions.assertConfigPathForWrite?.();
-                assertCurrentExpectation?.();
-                params.beforePersistentApply?.();
-              },
-            }
-          : {}),
-        ...(unsetPaths.length > 0 ? { unsetPaths } : {}),
-        ...(allowedAgentRosterRemovals.length > 0 ? { allowedAgentRosterRemovals } : {}),
-        ...(normalizedExplicitSetPaths.length > 0
-          ? { explicitSetPaths: normalizedExplicitSetPaths }
-          : {}),
-      },
+      writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
+        {
+          ...mutationStart.writeOptions,
+          auditOrigin: "cli",
+          ...(assertCurrentExpectation || params.beforePersistentApply
+            ? {
+                assertConfigPathForWrite: () => {
+                  mutationStart.writeOptions.assertConfigPathForWrite?.();
+                  assertCurrentExpectation?.();
+                  params.beforePersistentApply?.();
+                },
+              }
+            : {}),
+          ...(unsetPaths.length > 0 ? { unsetPaths } : {}),
+          ...(allowedAgentRosterRemovals.length > 0 ? { allowedAgentRosterRemovals } : {}),
+          ...(normalizedExplicitSetPaths.length > 0
+            ? { explicitSetPaths: normalizedExplicitSetPaths }
+            : {}),
+        },
+        application,
+      ),
     });
+    params.onConfigWritten?.(committed);
+    if (application) {
+      if (committed.persistedSourceConfig) {
+        currentConfig = committed.snapshot.sourceConfig;
+        nextConfig = committed.persistedSourceConfig;
+      }
+      const outcome = application.claimed ? await application.result : "unclaimed";
+      const status =
+        typeof outcome === "object"
+          ? {
+              ...outcome,
+              reason: redactToolDetail(outcome.reason),
+              appliesWhen: redactToolDetail(outcome.appliesWhen),
+            }
+          : outcome;
+      runtimeApplication = status;
+      params.onRuntimeApplication?.(
+        status === "applied" ? (application.activationIssue ?? status) : status,
+      );
+      committedHint = formatSetupApplication(status, application.activationIssue);
+    }
   }
   if (removedGatewayAuthPaths.length > 0) {
     runtime.log(
@@ -563,7 +646,9 @@ export async function runConfigOperations(params: {
       ),
     );
   }
-  const requestedPaths = operations.map(({ requestedPath }) => toDotPath(requestedPath));
+  const requestedPaths = runtimeApplication
+    ? []
+    : operations.map(({ requestedPath }) => toDotPath(requestedPath));
   const actualPaths = diffConfigPaths(currentConfig, nextConfig);
   const expanded = new Set<string>();
   for (const actualPath of actualPaths) {
@@ -584,29 +669,50 @@ export async function runConfigOperations(params: {
         : [actualPath];
     paths.forEach((entry) => expanded.add(entry));
   }
-  const paths = [...expanded];
+  const paths = [...expanded].filter(
+    (path) =>
+      !runtimeApplication ||
+      !AUTO_MANAGED_CONFIG_META_PATHS.some((entry) => entry.join(".") === path),
+  );
   let hint = committedHint ?? "No gateway restart needed.";
-  if (!committedHint && paths.length > 0) {
+  const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
+  const unconfirmedApplication =
+    runtimeApplication === "failed" ||
+    runtimeApplication === "unclaimed" ||
+    runtimeApplication === "stopped";
+  const acceptedOff = runtimeApplication === "source-accepted-reload-off";
+  if ((!committedHint || unconfirmedApplication || acceptedOff) && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
-    const reloadOff = resolveGatewayReloadSettings(nextConfig).mode === "off";
-    const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
+    const reloadOff = acceptedOff || resolveGatewayReloadSettings(nextConfig).mode === "off";
+    let recoveryHint: string | undefined;
     if (portChanged || plan.restartGateway || (plan.hotReasons.length > 0 && reloadOff)) {
-      hint = "Restart the gateway to apply.";
-      if (portChanged) {
-        const port = resolveGatewayPort(nextConfig, {
-          OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
-        });
-        const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
-        hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
-        const activePort = resolveGatewayPort(nextConfig);
-        if (activePort !== port) {
-          hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
-        }
-      }
-    } else if (plan.hotReasons.length > 0) {
-      hint = "Change will apply without restarting the gateway.";
+      recoveryHint =
+        runtimeApplication === "unclaimed" || runtimeApplication === "stopped"
+          ? "Start or restart the gateway to apply."
+          : "Restart the gateway to apply.";
+    } else if (plan.hotReasons.length > 0 && !committedHint) {
+      recoveryHint = "Change will apply without restarting the gateway.";
     } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
-      hint = "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+      recoveryHint = acceptedOff
+        ? "Restart the gateway if it uses the changed settings."
+        : "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+    }
+    if (recoveryHint) {
+      hint = committedHint ? `${committedHint} ${recoveryHint}` : recoveryHint;
+    }
+  }
+  if (
+    portChanged &&
+    (!committedHint || (runtimeApplication && runtimeApplication !== "superseded"))
+  ) {
+    const port = resolveGatewayPort(nextConfig, {
+      OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+    });
+    const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
+    hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
+    const activePort = resolveGatewayPort(nextConfig);
+    if (activePort !== port) {
+      hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
     }
   }
   if (params.successMode === "set" && operations.length === 1) {

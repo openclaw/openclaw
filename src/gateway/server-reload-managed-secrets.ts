@@ -6,6 +6,7 @@ import {
   getRuntimeConfigSnapshotMetadata,
   getRuntimeConfigSourceSnapshot,
 } from "../config/config.js";
+import type { RuntimeConfigWriteInput } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
@@ -186,6 +187,7 @@ export function createManagedReloadSecretHandlers(options: {
           throw new GatewayConfigReloadSupersededError();
         }
         return {
+          sourceConfig: sourceOnlySnapshot.sourceConfig,
           rollback: rollbackPublishedSource,
           commit: () =>
             params.activateRuntimeSecrets.publishStateTransition(sourceOnlySnapshot, {
@@ -263,6 +265,7 @@ export function createManagedReloadSecretHandlers(options: {
         throw new GatewayConfigReloadSupersededError();
       }
       return {
+        sourceConfig: activated.sourceConfig,
         rollback: rollbackPublishedSource,
         commit: () => params.activateRuntimeSecrets.publishStateTransition(activated),
       };
@@ -378,8 +381,11 @@ export function createManagedReloadSecretHandlers(options: {
       if (getActiveSecretsRuntimeSnapshotRevisionState() !== previousSnapshotRevision) {
         continue;
       }
+      const inputEvidence: RuntimeConfigWriteInput = { sourceConfig: prepared.sourceConfig };
       const nextSharedGatewaySessionGeneration =
-        params.resolveSharedGatewaySessionGenerationForConfig(prepared.config);
+        params.resolveSharedGatewaySessionGenerationForConfig(prepared.config, (key, startup) => {
+          inputEvidence.auth = { key, startup };
+        });
       const sharedGatewaySessionGenerationChanged =
         previousSharedGatewaySessionGeneration !== nextSharedGatewaySessionGeneration;
       let runtimeSecretsPublished = false;
@@ -465,7 +471,7 @@ export function createManagedReloadSecretHandlers(options: {
                 } finally {
                   if (isCommitted()) {
                     runtimeCommitted = true;
-                    transactionOwnership.markRuntimeCommitted(publishedConfig, plan);
+                    transactionOwnership.markRuntimeCommitted(publishedConfig, plan, inputEvidence);
                     if (!runtimePolicyReconciled) {
                       await runAfterPluginLifecycleCommit(async () => {
                         params.commitRuntimePolicy(publishedConfig);

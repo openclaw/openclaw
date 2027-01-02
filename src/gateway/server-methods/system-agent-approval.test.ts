@@ -1,7 +1,9 @@
 import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -19,11 +21,15 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { buildResolvedApprovalView } from "../../infra/approval-view-model.js";
+import { buildForwardedSystemAgentResolvedPayload } from "../../infra/exec-approval-forwarder.messages.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   SYSTEM_AGENT_APPROVAL_TIMEOUT_MS,
   type SystemAgentApprovalRequestPayload,
+  type SystemAgentApprovalResolved,
 } from "../../infra/system-agent-approvals.js";
+import { formatChannelApprovalResolvedLabel } from "../../plugin-sdk/approval-terminal.js";
 import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-store.js";
 import { createManagedPluginArtifactConsentHandler } from "../../plugins/capability-consent.js";
 import { installManagedPlugin } from "../../plugins/management-mutations.js";
@@ -63,8 +69,9 @@ const delegation = { agentId: "main", sessionKey: "agent:main:main" };
 type Caller = NonNullable<Parameters<typeof withGatewayToolCallerIdentity>[0]>;
 
 function expectReplyParts(payload: unknown, ...parts: string[]) {
+  const reply = isRecord(payload) ? payload.reply : undefined;
   for (const part of parts) {
-    expect(payload).toMatchObject({ reply: expect.stringContaining(part) });
+    expect(typeof reply === "string" && reply.includes(part)).toBe(true);
   }
 }
 
@@ -221,11 +228,22 @@ describe("Full Access delegated chat", () => {
         requested.resolve();
       }
     });
+    const notifications: string[] = [];
+    const publishResolved = vi.fn<(kind: string, event: SystemAgentApprovalResolved) => void>();
     const context = {
       getRuntimeConfig: () => verifiedConfig,
       systemAgentSessions: sessions,
       systemAgentApprovalManager: manager,
       broadcast,
+      approvalEvents: { publishRequested: () => 0, publishResolved },
+      forwardSystemAgentApprovalResolved: async (resolved: SystemAgentApprovalResolved) => {
+        const payload = buildForwardedSystemAgentResolvedPayload({
+          cfg: verifiedConfig,
+          resolved,
+          target: { channel: "telegram", to: "synthetic-reviewer" },
+        });
+        notifications.push(payload.text ?? "");
+      },
       broadcastToConnIds: vi.fn(),
       hasExecApprovalClients: () => true,
     } as unknown as GatewayRequestContext;
@@ -266,6 +284,8 @@ describe("Full Access delegated chat", () => {
       sessions,
       runConfigSet: vi.mocked(runConfigSetCommand),
       broadcast,
+      notifications,
+      publishResolved,
       callChat,
       requested,
       readApproval: (id: string) =>
@@ -736,6 +756,8 @@ describe("Full Access delegated chat", () => {
           value: "18789",
           cliOptions: {},
           beforePersistentApply: expect.any(Function),
+          onRuntimeApplication: expect.any(Function),
+          onConfigWritten: expect.any(Function),
           runtime: expect.objectContaining({ log: expect.any(Function) }),
           throwOnError: false,
         });
@@ -785,6 +807,10 @@ describe("Full Access delegated chat", () => {
 
   it.each([
     ["allow", "[openclaw] done: config.set", 1, []],
+    ["source-accepted-reload-off", "[openclaw] done: config.set", 1, []],
+    ["restart-pending", "[openclaw] done: config.set", 1, []],
+    ["superseded", "[openclaw] done: config.set", 1, []],
+    ["failed", "[openclaw] done: config.set", 1, []],
     ["deny", "Denied", 0, []],
     ["expired", "expired", 0, expiredGuidance],
     ["run-cancelled", "cancelled", 0, cancelledGuidance],
@@ -821,7 +847,28 @@ describe("Full Access delegated chat", () => {
           return execution;
         });
       }
-      if (outcome === "apply-failed") {
+      const saved =
+        outcome === "allow" ||
+        outcome === "source-accepted-reload-off" ||
+        outcome === "restart-pending" ||
+        outcome === "superseded" ||
+        outcome === "failed";
+      if (saved) {
+        fixture.runConfigSet.mockImplementationOnce(async ({ onRuntimeApplication }) => {
+          expectDefined(
+            onRuntimeApplication,
+            "application receipt",
+          )(
+            outcome === "allow"
+              ? {
+                  status: "deferred",
+                  reason: "synthetic-private-reason",
+                  appliesWhen: "synthetic-private-condition",
+                }
+              : outcome,
+          );
+        });
+      } else if (outcome === "apply-failed") {
         fixture.runConfigSet.mockRejectedValueOnce(new Error("write failed"));
       }
       let sameOwner: Promise<Awaited<ReturnType<typeof fixture.callChat>>> | undefined;
@@ -900,22 +947,52 @@ describe("Full Access delegated chat", () => {
         }
         const result = await pending;
         if (sameOwner) {
-          expect((await sameOwner).payload).toEqual(result.payload);
+          expect(isDeepStrictEqual((await sameOwner).payload, result.payload)).toBe(true);
         }
-        expect.soft(result.payload).toMatchObject({ reply: expect.stringContaining(expected) });
-        expectReplyParts(result.payload, ...guidance);
-        expect.soft(result.payload).not.toHaveProperty("needsApproval");
-        expect.soft(result.payload).not.toHaveProperty("proposalId");
+        expectReplyParts(result.payload, expected, ...guidance);
+        expect(
+          isRecord(result.payload) &&
+            !("needsApproval" in result.payload) &&
+            !("proposalId" in result.payload),
+        ).toBe(true);
         await vi.waitFor(() => expect(fixture.engine.getPendingOperatorProposal()).toBeNull());
-        expect(fixture.runConfigSet).toHaveBeenCalledTimes(writes);
+        if (saved || outcome === "deny") {
+          expect(await fixture.manager.resolve(record.id, "allow-once", "duplicate")).toBe(false);
+          expect(fixture.notifications.length).toBe(1);
+          const expectedNotice = saved
+            ? `✅ OpenClaw configuration change approved and saved. See Setup for activation details.\nID: ${record.id}`
+            : "❌ OpenClaw change denied. No change was made.";
+          expect(fixture.notifications[0] === expectedNotice).toBe(true);
+          expect(fixture.publishResolved.mock.calls.length).toBe(1);
+          const event = expectDefined(fixture.publishResolved.mock.calls[0]?.[1], "approval event");
+          const view = buildResolvedApprovalView(
+            {
+              approvalKind: "system-agent",
+              id: record.id,
+              request: record.request,
+              createdAtMs: record.createdAtMs,
+              expiresAtMs: record.expiresAtMs,
+            },
+            event,
+          );
+          expect(formatChannelApprovalResolvedLabel(view)).toBe(saved ? "Saved" : "Denied");
+          expect(event.applicationStatus).toBe(saved ? "applied" : "not-applied");
+          expect(event.configSaved).toBe(saved ? true : undefined);
+          expect(
+            fixture.broadcast.mock.calls.some(
+              ([name, payload]) => name === "openclaw.approval.resolved" && payload === event,
+            ),
+          ).toBe(true);
+        }
+        expect(fixture.runConfigSet.mock.calls.length).toBe(writes);
         if (outcome === "allow" || outcome === "afterDecision-failed") {
           expect(
             transcriptStoreMocks.appendTurn.mock.calls.filter(([turn]) =>
               turn.text.includes(
                 outcome === "allow" ? "[openclaw] done: config.set" : "failed to complete",
               ),
-            ),
-          ).toHaveLength(1);
+            ).length,
+          ).toBe(1);
         }
       } finally {
         historyStartedGate.release();

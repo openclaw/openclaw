@@ -376,16 +376,22 @@ export async function prepareGatewayKernelState(params: {
       env: process.env,
       tailscaleMode,
     });
-  const resolveSharedGatewaySessionGenerationForConfig = (config: OpenClawConfig) =>
-    resolveSharedGatewaySessionGeneration(
-      resolveGatewayAuth({
-        authConfig: config.gateway?.auth,
-        authOverride: resolvedStartupAuthOverride,
-        env: process.env,
-        tailscaleMode,
-      }),
-      config.gateway?.trustedProxies,
-    );
+  const resolveSharedGatewaySessionGenerationForConfig = (
+    config: OpenClawConfig,
+    onSelected?: (key: "token" | "password", startup: boolean) => void,
+  ) => {
+    const auth = resolveGatewayAuth({
+      authConfig: config.gateway?.auth,
+      authOverride: resolvedStartupAuthOverride,
+      env: process.env,
+      tailscaleMode,
+    });
+    const generation = resolveSharedGatewaySessionGeneration(auth, config.gateway?.trustedProxies);
+    if (generation && (auth.mode === "token" || auth.mode === "password")) {
+      onSelected?.(auth.mode, bootstrap.startupAuthOverrides[auth.mode]);
+    }
+    return generation;
+  };
   const resolveCurrentSharedGatewaySessionGeneration = () =>
     resolveSharedGatewaySessionGeneration(
       getResolvedAuth(),

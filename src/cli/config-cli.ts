@@ -165,6 +165,8 @@ export async function runConfigSet(opts: {
   beforePersistentApply?: () => void;
   throwOnError?: boolean;
   localStateOwner?: ConfigMutationOwner;
+  onRuntimeApplication?: ConfigOperationParams["onRuntimeApplication"];
+  onConfigWritten?: ConfigOperationParams["onConfigWritten"];
 }) {
   return runConfigMutation(
     opts,
@@ -180,6 +182,8 @@ export async function runConfigSet(opts: {
       return {
         operations,
         successMode: "set",
+        ...(opts.onRuntimeApplication ? { onRuntimeApplication: opts.onRuntimeApplication } : {}),
+        ...(opts.onConfigWritten ? { onConfigWritten: opts.onConfigWritten } : {}),
         ...(currentExpectation ? { currentExpectation } : {}),
         ...(opts.beforePersistentApply
           ? { beforePersistentApply: opts.beforePersistentApply }

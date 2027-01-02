@@ -394,6 +394,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           ts: Date.now(),
           request,
           applicationStatus,
+          ...(configReview && applicationStatus === "applied" ? { configSaved: true } : {}),
         } satisfies SystemAgentApprovalResolved;
         broadcastApprovalResolvedEvent({
           approvalKind: "system-agent",

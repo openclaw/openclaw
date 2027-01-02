@@ -690,6 +690,7 @@ describe("config mutate helpers", () => {
       "committed-revision",
       tokenConfig("minted"),
     ]);
+    expect(result.persistedRootHash).toBe("hash-after");
     expect(result.persistedSourceConfig).toBe(persistedSourceConfig);
   });
 

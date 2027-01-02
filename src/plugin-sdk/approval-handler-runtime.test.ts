@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createSystemAgentChangeRequest } from "../infra/approval-handler.test-helpers.js";
+import { buildResolvedApprovalView } from "../infra/approval-view-model.js";
 import type { SystemAgentApprovalRequest } from "../infra/system-agent-approvals.js";
 import {
   buildChannelApprovalResolvedText,
@@ -38,6 +40,11 @@ const cases: Array<[Partial<SystemAgentView>, string, string]> = [
   [{ decision: "allow-always" }, "Allowed always", applying],
   [{ decision: "deny" }, "Denied", denied],
   [{ applicationStatus: "applied" }, "Applied", applied],
+  [
+    { applicationStatus: "applied", configSaved: true },
+    "Saved",
+    "✅ OpenClaw configuration change approved and saved. See Setup for activation details.",
+  ],
   [{ applicationStatus: "not-applied" }, "Completion unconfirmed", unconfirmed],
   [{ decision: "deny", applicationStatus: "not-applied" }, "Denied", denied],
   [{ decision: "deny", applicationStatus: "applied" }, "Applied", denied],
@@ -63,6 +70,35 @@ describe("approval terminal presentation", () => {
       );
     expect(label()).toBe("Decision: allow-once");
     expect(label({ applicationStatus: "not-applied" })).toBe("Completion unconfirmed");
+  });
+
+  it("identifies each saved configuration without replaying its approval description", () => {
+    const ids = [`system-agent:${randomUUID()}`, `system-agent:${randomUUID()}`];
+    for (const id of [...ids, ids[0] + "\nextra"]) {
+      const request: SystemAgentApprovalRequest = {
+        approvalKind: "system-agent",
+        id,
+        request: {
+          ...createSystemAgentChangeRequest("test-session"),
+          description: "set config logging.level to fixture-value",
+        },
+        createdAtMs: 0,
+        expiresAtMs: 60_000,
+      };
+      const resolved = {
+        id,
+        decision: "allow-once",
+        applicationStatus: "applied",
+        configSaved: true,
+        ts: 1,
+      } as const;
+      const view = buildResolvedApprovalView(request, resolved);
+      const text = buildChannelApprovalResolvedText({ request, resolved, view });
+      expect(text.includes("approved and saved")).toBe(true);
+      expect(text.includes(id)).toBe(ids.includes(id));
+      expect(ids.some((other) => other !== id && text.includes(other))).toBe(false);
+      expect(JSON.stringify([view, text]).includes("fixture-value")).toBe(false);
+    }
   });
 
   it("uses the resolved event's decision for channel prose", () => {

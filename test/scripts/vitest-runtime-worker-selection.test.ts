@@ -153,6 +153,7 @@ it.each<ReturnType<typeof runtimeWorkers> & { env?: NodeJS.ProcessEnv; pattern?:
     runtimeWorkers("plugin reload product", "test/vitest/vitest.gateway-server.config.ts", [
       "src/gateway/server.plugin-reload-send-continuation.product.test.ts",
       "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
+      "src/gateway/server.setup-config-application.product.test.ts",
     ]),
     runtimeWorkers("reply delivery", reply, [delivery]),
     runtimeWorkers("Doctor", e2e, [doctor]),

@@ -3,6 +3,7 @@ import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normaliza
 import type {
   RuntimeConfigWriteApplicationClaim,
   RuntimeConfigWriteApplicationStatus,
+  RuntimeConfigWriteInput,
 } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -174,15 +175,20 @@ export function runWithCandidateWaitingRoots<T>(
 export function settleCandidateApplications(
   candidate: GatewayConfigReloadCandidate | null | undefined,
   status: RuntimeConfigWriteApplicationStatus,
+  input?: RuntimeConfigWriteInput,
 ) {
   for (const application of candidateApplications(candidate)) {
-    application.settle(
-      status === "applied" &&
-        candidate &&
-        application.isCarriedBy?.(candidate.compareConfig) === false
-        ? "superseded"
-        : status,
-    );
+    if (
+      (status === "applied" ||
+        status === "applied-restart-required" ||
+        status === "restart-pending") &&
+      candidate &&
+      application.isCarriedBy?.(candidate.compareConfig) === false
+    ) {
+      application.settle("superseded");
+    } else {
+      application.settle(status, input);
+    }
   }
 }
 

@@ -656,6 +656,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
     cfgAtStart,
     generatedStartupAuthToken: authBootstrap.generatedToken !== undefined,
     resolvedStartupAuthOverride,
+    startupAuthOverrides: {
+      token: startupAuthOverride?.token !== undefined,
+      password: startupAuthOverride?.password !== undefined,
+    },
     startupTailscaleOverride,
     applyFixedGatewayOverlays,
     prepareReloadCandidate,

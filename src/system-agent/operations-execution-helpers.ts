@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getAtPath, parseConfigSetPath } from "../cli/config-cli-path.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
+import type { RuntimeConfigWriteFeedback } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -200,8 +201,12 @@ type PersistentApplyContext = {
   commit<T>(effect: () => Promise<T> | T): Promise<T>;
 };
 
+type ConfigAudit = { configPath: string; configHashBefore: string; configHashAfter: string };
+
 type PersistentApplyOutcome = {
+  configAudit?: ConfigAudit;
   summary: string;
+  runtimeApplication?: RuntimeConfigWriteFeedback;
   bootstrapPending?: boolean;
   agentId?: string;
   details?: Record<string, unknown>;
@@ -235,14 +240,16 @@ export async function applyPersistentOperation(params: {
     ...(assertPersistentApply ? { assertPersistentApply } : {}),
     commit,
   });
-  const after = await readConfigFileSnapshot();
+  const after = outcome.configAudit ? undefined : await readConfigFileSnapshot();
   try {
     await appendSystemAgentAuditEntry({
       operation: auditOperation,
       summary: outcome.summary,
-      configPath: outcome.configPath ?? after.path ?? before.path ?? undefined,
-      configHashBefore: hashConfigRaw(before.raw),
-      configHashAfter: hashConfigRaw(after.raw),
+      ...(outcome.configAudit ?? {
+        configPath: outcome.configPath ?? after?.path ?? before.path ?? undefined,
+        configHashBefore: hashConfigRaw(before.raw),
+        configHashAfter: hashConfigRaw(after?.raw ?? null),
+      }),
       details: { ...opts.auditDetails, ...outcome.details },
     });
   } catch (error) {
@@ -256,6 +263,7 @@ export async function applyPersistentOperation(params: {
   );
   return {
     applied: true,
+    ...(outcome.runtimeApplication ? { runtimeApplication: outcome.runtimeApplication } : {}),
     ...(outcome.bootstrapPending === undefined
       ? {}
       : { bootstrapPending: outcome.bootstrapPending }),
@@ -266,9 +274,28 @@ export async function applyPersistentOperation(params: {
 export async function runConfigSetOperation(params: {
   operation: Extract<SystemAgentOperation, { kind: "config-set" | "config-set-ref" }>;
   ctx: PersistentApplyContext;
-}): Promise<{ storeEntry?: string; storeProvider?: string }> {
+}): Promise<{
+  storeEntry?: string;
+  storeProvider?: string;
+  configAudit?: ConfigAudit;
+  runtimeApplication?: RuntimeConfigWriteFeedback;
+}> {
   const { operation, ctx } = params;
   const { runConfigSet } = await import("../cli/config-cli.js");
+  let runtimeApplication: RuntimeConfigWriteFeedback | undefined;
+  let configAudit: ConfigAudit | undefined;
+  const onConfigWritten = (result: import("../config/config.js").ConfigReplaceResult) => {
+    if (result?.persistedRootHash !== undefined) {
+      configAudit = {
+        configPath: result.path,
+        configHashBefore: hashConfigRaw(result.snapshot.raw),
+        configHashAfter: result.persistedRootHash,
+      };
+    }
+  };
+  const onRuntimeApplication = (status: RuntimeConfigWriteFeedback) => {
+    runtimeApplication = status;
+  };
   const beforePersistentApply = ctx.assertPersistentApply
     ? { beforePersistentApply: ctx.assertPersistentApply }
     : {};
@@ -276,6 +303,8 @@ export async function runConfigSetOperation(params: {
     await ctx.commit(() =>
       runConfigSet({
         runtime: createNoExitRuntime(ctx.runtime),
+        onRuntimeApplication,
+        onConfigWritten,
         throwOnError: operation.kind === "config-set-ref" && operation.secret !== undefined,
         path: operation.path,
         ...(operation.kind === "config-set"
@@ -290,7 +319,7 @@ export async function runConfigSetOperation(params: {
         ...beforePersistentApply,
       }),
     );
-    return {};
+    return { runtimeApplication, configAudit };
   }
   const secret = operation.secret;
   const snapshot = await readConfigFileSnapshotLazy();
@@ -321,6 +350,8 @@ export async function runConfigSetOperation(params: {
   try {
     await runConfigSet({
       runtime: createNoExitRuntime(ctx.runtime),
+      onRuntimeApplication,
+      onConfigWritten,
       throwOnError: true,
       path: operation.path,
       cliOptions: { refProvider, refSource: "store", refId: storeEntry },
@@ -355,7 +386,7 @@ export async function runConfigSetOperation(params: {
       { cause: error },
     );
   }
-  return { storeEntry, storeProvider: refProvider };
+  return { storeEntry, storeProvider: refProvider, runtimeApplication, configAudit };
 }
 
 async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{
