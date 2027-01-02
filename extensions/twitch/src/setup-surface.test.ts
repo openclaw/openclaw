@@ -146,14 +146,15 @@ describe("Twitch setup", () => {
     expect(wizard.status?.resolveConfigured({ cfg })).toBe(true);
     const resolved = twitchSetupPlugin.config.resolveAccount(cfg, "default");
     expect(await twitchSetupPlugin.config.isConfigured?.(resolved, cfg)).toBe(true);
-    answers(["env-bot", "env-client"], [true]);
+    answers(["env-bot", "env-client", "#env-channel"], [true]);
     expect((await finalize(cfg))?.default).toMatchObject({
       username: "env-bot",
       accessToken: token,
       clientId: "env-client",
+      channel: "#env-channel",
     });
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
-    expect(text).toHaveBeenCalledTimes(2);
+    expect(text).toHaveBeenCalledTimes(3);
     expect(JSON.stringify([confirm.mock.calls, text.mock.calls])).not.toContain(token);
   });
   it("rejects reserved config keys", () => {
