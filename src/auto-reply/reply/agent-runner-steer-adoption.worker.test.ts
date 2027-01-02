@@ -428,6 +428,7 @@ async function steerFromDiscord(
   authority: ReturnType<typeof prepareReplyToolAuthority>,
   correction: {
     sender: string;
+    agentAccountId?: string;
     conversationId?: string;
     messageThreadId?: string;
     context?: Partial<Parameters<typeof runActiveReplySteer>[0]["sessionCtx"]>;
@@ -435,13 +436,20 @@ async function steerFromDiscord(
   },
   signal: AbortSignal,
 ): Promise<"steered" | "waited"> {
-  const { sender, conversationId = "room", messageThreadId, context, steeringIntent } = correction;
+  const {
+    sender,
+    agentAccountId,
+    conversationId = "room",
+    messageThreadId,
+    context,
+    steeringIntent,
+  } = correction;
   const { operation, fingerprint } = await prepareOperation(original, authority);
   const injected: string[] = [];
   attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
   const run = discordRun(
     { prompt: "use instrumental music only", messageId: "correction" },
-    { conversationId, messageThreadId, senderId: sender },
+    { conversationId, messageThreadId, agentAccountId, senderId: sender },
   );
   const sessionCtx = {
     Provider: "discord",
@@ -451,6 +459,7 @@ async function steerFromDiscord(
     MessageThreadId: messageThreadId,
     ChatType: "channel",
     SenderId: sender,
+    AccountId: agentAccountId,
     ...context,
   };
   const followed = createDeferred();
@@ -520,6 +529,8 @@ it.for([
   { turn: "command without steering", sender: "alice", where: "channel", outcome: "waited" },
   { turn: "command", sender: "alice", where: "thread", outcome: "steered" },
   { turn: "command", sender: "bob", where: "thread", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "another thread", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "another bot's thread", outcome: "waited" },
   { turn: "image", sender: "alice", where: "channel", outcome: "steered" },
   { turn: "image", sender: "bob", where: "channel", outcome: "waited" },
   { turn: "web chat", sender: "bob", where: "channel", outcome: "waited" },
@@ -528,7 +539,14 @@ it.for([
   async ({ turn, sender, where, outcome }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const place =
-        where === "thread" ? { conversationId: "thread", messageThreadId: "thread" } : undefined;
+        where === "channel" ? undefined : { conversationId: "thread", messageThreadId: "thread" };
+      const correctionPlace = {
+        ...place,
+        ...(where === "another thread"
+          ? { conversationId: "thread-2", messageThreadId: "thread-2" }
+          : {}),
+        ...(where === "another bot's thread" ? { agentAccountId: "second-bot" } : {}),
+      };
       const image = turn === "image";
       const original = discordRun(
         { prompt: "continue", messageId: "original" },
@@ -575,7 +593,7 @@ it.for([
         await steerFromDiscord(
           original,
           authority,
-          { sender, ...place, steeringIntent: { kind: "continue-existing" } },
+          { sender, ...correctionPlace, steeringIntent: { kind: "continue-existing" } },
           signal,
         ),
       ).toBe(outcome);

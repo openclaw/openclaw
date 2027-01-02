@@ -1585,6 +1585,11 @@ describe("session event requester origin", () => {
       undefined,
     ],
     [
+      "another bot in the Discord thread drops",
+      { delivery: { ...threadRoute, accountId: "second-bot" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
       "chat named like the topic drops",
       { delivery: { ...topicRoute, to: "telegram:77" }, origin: topicOrigin },
       undefined,
