@@ -671,11 +671,19 @@ function ambiguousHeredocContinuation(body: string, marker: string, plain: boole
   if (joined === body) {
     return false;
   }
-  return (
+  if (
     body.endsWith("\\\n") ||
-    joined.split("\n").includes(marker) ||
-    (!plain && body.includes("\t")) ||
-    (/[$`]/u.test(body) && joined !== body.replace(/^(?:\\\n)+/u, ""))
+    joined
+      .split("\n")
+      .some((line) => line === marker || (!plain && line.replaceAll("\t", "") === marker))
+  ) {
+    return true;
+  }
+  const expansion = body.search(/[$`]/u);
+  return (
+    expansion >= 0 &&
+    joined !== body.replace(/^(?:\\\n)+/u, "") &&
+    (!body.startsWith("$(", expansion) || !joined.endsWith(body.slice(expansion)))
   );
 }
 

@@ -735,24 +735,34 @@ printf "%s" '\''part*'\'''`;
   });
 
   it.each([
-    ["", "ordinary", ["cat", "-"]],
-    ["", "tr\\\nx\nprintf done", ["cat", "-"]],
-    [" input", "ordinary", ["cat", "-", "input"]],
-  ])(
-    "keeps leading heredoc backslashes out of a conditional for %s and %s",
-    async (arg, data, argv) => {
-      const source = `cat - <<true${arg} && printf suffix\n\\\\\n${data}\ntrue`;
+    ["<<true", "\\\\\nordinary", [], []],
+    ["<<true", "\\\\\ntr\\\nx\nprintf done", [], []],
+    ["<<true input", "\\\\\nordinary", ["input"], []],
+    ["<<-true", "\\\n\tordinary", [], []],
+    ["<<true", "\\\nline\\\n$(printf data)", [], [["printf", "data"]]],
+    ["<<true", "\\\\\nline\\\n$(printf data)", [], [["printf", "data"]]],
+  ] as const)(
+    "keeps continued heredoc data out of the conditional for %s and %j",
+    async (opener, data, args, nested) => {
+      const source = `cat - ${opener} && printf suffix\n${data}\ntrue`;
       const result = await expectSourceRisk(
         source,
         { kind: "heredoc" },
         source.slice(source.indexOf("<<")),
       );
       expect(result.ok).toBe(true);
-      expect(result.topLevelCommands.map((step) => step.argv)).toEqual([
-        argv,
-        ["printf", "suffix"],
+      expect(result.risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
+      expect(result.topLevelCommands).toMatchObject([
+        { argv: ["cat", "-", ...args], text: args.length ? "cat - <<true input" : "cat -" },
+        { argv: ["printf", "suffix"], text: "printf suffix" },
       ]);
-      expect(result.topLevelCommands[1]?.text).toBe("printf suffix");
+      expect(result.nestedCommands.map((step) => step.argv)).toEqual(nested);
+      for (const step of [...result.topLevelCommands, ...result.nestedCommands]) {
+        expect(source.slice(step.span.startIndex, step.span.endIndex)).toBe(step.text);
+        expect(step.argvSpans?.map((s) => source.slice(s.startIndex, s.endIndex))).toEqual(
+          step.argv,
+        );
+      }
       expect(result.operators?.map((operator) => operator.kind)).toEqual(["and"]);
     },
   );
