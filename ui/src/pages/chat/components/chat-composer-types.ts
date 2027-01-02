@@ -70,7 +70,7 @@ type ChatQueuedEditProps = {
 
 export type ChatQueueControls<Edit = ChatQueuedEditProps> = {
   onQueueCopy?: (id: string) => void;
-  onQueueResume?: () => void;
+  onQueueResume?: () => void | Promise<void>;
   onQueueClear?: () => void;
   queuedEdit?: Edit;
 };

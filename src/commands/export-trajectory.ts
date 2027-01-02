@@ -35,7 +35,10 @@ type ExportTrajectoryCommandOptions = {
 
 const ENCODED_EXPORT_REQUEST_RE = /^[A-Za-z0-9_-]{1,65536}$/u;
 
-function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajectoryCommandOptions> {
+function decodeExportTrajectoryRequest(
+  encoded: string,
+  direct: ExportTrajectoryCommandOptions,
+): Partial<ExportTrajectoryCommandOptions> {
   if (!ENCODED_EXPORT_REQUEST_RE.test(encoded)) {
     throw new Error("Encoded trajectory export request is invalid");
   }
@@ -54,10 +57,11 @@ function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajector
   }
   const opts: Partial<ExportTrajectoryCommandOptions> = {};
   for (const key of ["sessionKey", "output", "store", "agent", "workspace"] as const) {
+    const hasDirectPath = (key === "workspace" || key === "output") && direct[key] !== undefined;
     const value =
-      key === "store" || key === "agent"
-        ? readStringValue(decoded[key])
-        : readNonBlankString(decoded[key]);
+      key === "sessionKey" || hasDirectPath
+        ? readNonBlankString(decoded[key])
+        : readStringValue(decoded[key]);
     if (value !== undefined) {
       opts[key] = value;
     }
@@ -72,7 +76,7 @@ export async function exportTrajectoryCommand(
   let resolvedOpts: ExportTrajectoryCommandOptions;
   try {
     resolvedOpts = opts.requestJsonBase64
-      ? { ...opts, ...decodeExportTrajectoryRequest(opts.requestJsonBase64) }
+      ? { ...opts, ...decodeExportTrajectoryRequest(opts.requestJsonBase64, opts) }
       : opts;
   } catch (error) {
     throwExpectedCliError(
@@ -85,13 +89,13 @@ export async function exportTrajectoryCommand(
       `--session-key is required. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to choose a session.`,
     );
   }
+  for (const field of ["agent", "store", "workspace", "output"] as const) {
+    const value = resolvedOpts[field];
+    if (value !== undefined && !value.trim()) {
+      throwExpectedCliError(`--${field} must not be blank`);
+    }
+  }
   const requestedAgent = resolvedOpts.agent?.trim();
-  if (resolvedOpts.agent !== undefined && !requestedAgent) {
-    throwExpectedCliError("--agent must not be blank");
-  }
-  if (resolvedOpts.store !== undefined && !resolvedOpts.store.trim()) {
-    throwExpectedCliError("--store must not be blank");
-  }
   let targetAgentId: string;
   const readConfig = captureRuntimeConfigAsyncReader();
   try {
@@ -165,7 +169,7 @@ export async function exportTrajectoryCommand(
       throw prepared.diagnostic ?? new Error(prepared.error);
     }
     const baseDir = path.join(workspaceDir, relativeBase);
-    const raw = readNonBlankString(resolvedOpts.output);
+    const raw = resolvedOpts.output;
     let outputDir: string;
     if (!raw) {
       const defaultDir = resolveDefaultTrajectoryExportDir({ workspaceDir, sessionId });

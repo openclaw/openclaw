@@ -192,10 +192,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   );
   const providerDetails = () => (
     <>
-      <Show when={props.loading && first() === false}>
-        <SettingsLoadingSkeleton rows={2} />
-      </Show>
-      <Show when={!props.loading}>
+      <Show when={!props.loading} fallback={<SettingsLoadingSkeleton rows={2} />}>
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
           <ProviderAccess {...props} />
         </div>

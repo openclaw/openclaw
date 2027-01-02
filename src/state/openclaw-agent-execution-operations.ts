@@ -446,11 +446,22 @@ async function loadAgentReactionOperations() {
       },
       { writeTransaction, admit },
     ) =>
-      writeTransaction("session.reaction.set", "Reaction write", (current) => {
-        const result = kernel.setSessionReactionInDatabase(current, input.sessionKey, input.params);
-        admit("commit");
-        return result;
-      }),
+      writeTransaction(
+        "session.reaction.set",
+        "Reaction write",
+        (current) => {
+          const result = kernel.setSessionReactionInDatabase(
+            current,
+            input.sessionKey,
+            input.params,
+          );
+          admit("commit");
+          return result;
+        },
+        undefined,
+        false,
+        input.sessionKey,
+      ),
   } satisfies Handlers;
 }
 

@@ -8,15 +8,15 @@ import { boundedPassageDigest, fileStatStamp } from "./scan-primitives.js";
 export function withEvidenceFile<T>(
   root: string,
   relative: string,
-  read: (fd: number, size: number) => T,
+  read: (fd: number, size: number, stamp: string) => T,
 ): T {
   if (!relative.startsWith("artifacts/")) {
     throw new Error("Evidence must be within artifacts/");
   }
   const files = new PublicationFiles(root),
     filename = files.guard(relative);
-  const before = fs.lstatSync(filename);
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
+  const before = fs.lstatSync(filename, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) {
     throw new Error("Unsafe evidence file");
   }
   const fd = fs.openSync(
@@ -24,27 +24,27 @@ export function withEvidenceFile<T>(
     fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
   );
   try {
-    const opened = fs.fstatSync(fd);
+    const opened = fs.fstatSync(fd, { bigint: true });
     if (
       opened.dev !== before.dev ||
       opened.ino !== before.ino ||
       !opened.isFile() ||
-      opened.nlink !== 1
+      opened.nlink !== 1n
     ) {
       throw new Error("Evidence changed");
     }
-    const result = read(fd, opened.size);
-    const after = fs.lstatSync(files.guard(relative)),
-      end = fs.fstatSync(fd);
+    const result = read(fd, Number(opened.size), fileStatStamp(opened));
+    const after = fs.lstatSync(files.guard(relative), { bigint: true }),
+      end = fs.fstatSync(fd, { bigint: true });
     if (
       [after, end].some(
         (s) =>
           s.ino !== opened.ino ||
           s.dev !== opened.dev ||
           s.size !== opened.size ||
-          s.mtimeMs !== opened.mtimeMs ||
-          s.ctimeMs !== opened.ctimeMs ||
-          s.nlink !== 1,
+          s.mtimeNs !== opened.mtimeNs ||
+          s.ctimeNs !== opened.ctimeNs ||
+          s.nlink !== 1n,
       )
     ) {
       throw new Error("Evidence changed while reading");
@@ -117,14 +117,15 @@ export function evidencePassageReader(
     throw new Error("Invalid evidence line range");
   }
   const textual = isTextualEvidence(e);
+  const needsText = textual && (previewChars > 0 || ranged || Boolean(e.quote));
   return (fd: number, size: number) => {
     if (e.size !== undefined && e.size !== size) {
       throw new Error("Evidence hash or size does not match");
     }
     sink?.start(size);
     const hash = createHash("sha256"),
-      buffer = Buffer.alloc(65536);
-    const decoder = new TextDecoder("utf-8", { fatal: true });
+      buffer = Buffer.allocUnsafe(65536);
+    const decoder = needsText ? new TextDecoder("utf-8", { fatal: true }) : undefined;
     let used = 0,
       excerpt = "",
       previewComplete = previewChars === 0,
@@ -132,19 +133,21 @@ export function evidencePassageReader(
       tail = "",
       found = !e.quote,
       validText = true;
-    const lines = createEvidenceLineParser(e.start_line ?? 1, e.end_line, (s) => {
-      excerptChars += s.length;
-      if (!previewComplete) {
-        const piece = truncateUtf16Safe(s, previewChars - excerpt.length);
-        excerpt += piece;
-        previewComplete = piece.length < s.length || excerpt.length === previewChars;
-      }
-      if (e.quote && !found) {
-        const part = tail + s;
-        found = part.includes(e.quote);
-        tail = part.slice(-e.quote.length);
-      }
-    });
+    const lines = needsText
+      ? createEvidenceLineParser(e.start_line ?? 1, e.end_line, (s) => {
+          excerptChars += s.length;
+          if (!previewComplete) {
+            const piece = truncateUtf16Safe(s, previewChars - excerpt.length);
+            excerpt += piece;
+            previewComplete = piece.length < s.length || excerpt.length === previewChars;
+          }
+          if (e.quote && !found) {
+            const part = tail + s;
+            found = part.includes(e.quote);
+            tail = part.slice(-e.quote.length);
+          }
+        })
+      : undefined;
     while (used < size) {
       const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - used), used);
       if (!n) {
@@ -154,7 +157,7 @@ export function evidencePassageReader(
       hash.update(chunk);
       sink?.write(chunk);
       used += n;
-      if (textual && validText) {
+      if (decoder && lines && validText) {
         try {
           lines.consume(decoder.decode(chunk, { stream: true }));
         } catch {
@@ -162,7 +165,7 @@ export function evidencePassageReader(
         }
       }
     }
-    if (textual && validText) {
+    if (decoder && lines && validText) {
       try {
         lines.consume(decoder.decode(), true);
       } catch {
@@ -174,7 +177,7 @@ export function evidencePassageReader(
       throw new Error("Evidence hash or size does not match");
     }
     if (
-      (ranged && (!validText || e.end_line! > lines.lineCount)) ||
+      (ranged && (!validText || e.end_line! > lines!.lineCount)) ||
       (e.quote && (!validText || !found))
     ) {
       throw new Error("Evidence locator does not match");
@@ -220,6 +223,73 @@ export type VerifiedEvidence = Map<
   }
 >;
 
+function evidenceVerificationKey(e: Evidence): string {
+  return JSON.stringify([
+    e.path,
+    e.sha256,
+    e.size,
+    e.start_line,
+    e.end_line,
+    e.quote,
+    e.mediaType,
+    e.filename,
+  ]);
+}
+
+function verifySettledEvidence(
+  verified: VerifiedEvidence | undefined,
+  key: string,
+  stamp: string | undefined,
+  verify: () => ReturnType<typeof inspectEvidence>,
+): ReturnType<typeof inspectEvidence> {
+  const settled = stamp !== undefined && settledStamp(stamp);
+  const existing = verified?.get(key);
+  if (settled && existing?.stamp === stamp) {
+    if (existing.outcome instanceof Error) {
+      throw existing.outcome;
+    }
+    return { ...existing.outcome, excerpt: "", excerptTruncated: false };
+  }
+  try {
+    const result = verify();
+    if (verified) {
+      if (settled) {
+        verified.set(key, {
+          stamp,
+          outcome: { size: result.size, sha256: result.sha256 },
+          ...(existing?.stamp === stamp && existing.passage ? { passage: existing.passage } : {}),
+        });
+      } else {
+        verified.delete(key);
+      }
+    }
+    return result;
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    if (verified) {
+      if (settled && DETERMINISTIC.test(failure.message)) {
+        failure.stack = String(failure.stack);
+        verified.set(key, { stamp, outcome: failure });
+      } else {
+        verified.delete(key);
+      }
+    }
+    throw failure;
+  }
+}
+
+export function verifyEvidenceFileHandle(
+  fd: number,
+  size: number,
+  stamp: string,
+  e: Evidence,
+  verified?: VerifiedEvidence,
+): void {
+  verifySettledEvidence(verified, evidenceVerificationKey(e), stamp, () =>
+    evidencePassageReader(e, 0)(fd, size),
+  );
+}
+
 export class EvidenceInspector {
   private readonly files = new Map<string, LoadedEvidence | "stream" | Error>();
   private bufferedBytes = 0;
@@ -254,31 +324,8 @@ export class EvidenceInspector {
     if (previewChars || !this.verified) {
       return this.check(e, previewChars);
     }
-    const { key, stamp, settled, known } = this.verification(e);
-    if (known) {
-      if (known.outcome instanceof Error) {
-        throw known.outcome;
-      }
-      return { ...known.outcome, excerpt: "", excerptTruncated: false };
-    }
-    try {
-      const result = this.check(e, 0);
-      if (settled) {
-        this.verified.set(key, { stamp, outcome: { size: result.size, sha256: result.sha256 } });
-      } else {
-        this.verified.delete(key);
-      }
-      return result;
-    } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      if (settled && DETERMINISTIC.test(failure.message)) {
-        failure.stack = String(failure.stack);
-        this.verified.set(key, { stamp, outcome: failure });
-      } else {
-        this.verified.delete(key);
-      }
-      throw failure;
-    }
+    const { key, stamp } = this.verification(e);
+    return verifySettledEvidence(this.verified, key, stamp, () => this.check(e, 0));
   }
   passageDigest(e: Evidence, maxBytes: number): string | undefined {
     const { key, stamp, settled, known } = this.verification(e);
@@ -300,16 +347,7 @@ export class EvidenceInspector {
     return digest;
   }
   private verification(e: Evidence) {
-    const key = JSON.stringify([
-      e.path,
-      e.sha256,
-      e.size,
-      e.start_line,
-      e.end_line,
-      e.quote,
-      e.mediaType,
-      e.filename,
-    ]);
+    const key = evidenceVerificationKey(e);
     this.used.add(key);
     let stamp = this.stamps.get(e.path);
     if (stamp === undefined) {
@@ -338,6 +376,9 @@ export class EvidenceInspector {
       if (e.quote) {
         throw new Error("Evidence locator does not match");
       }
+      return { size: file.size, sha256: file.sha256, excerpt: "", excerptTruncated: false };
+    }
+    if (!ranged && !e.quote && previewChars === 0) {
       return { size: file.size, sha256: file.sha256, excerpt: "", excerptTruncated: false };
     }
     if (file.text === undefined) {

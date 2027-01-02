@@ -46,7 +46,7 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
       createEffect(
         () => {
           highlightReads[index]!++;
-          return search.isHighlighted(key);
+          return view.isHighlighted(key);
         },
         () => {},
       );
