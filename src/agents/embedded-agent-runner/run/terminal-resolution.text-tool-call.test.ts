@@ -1,7 +1,13 @@
 import { expect, it, vi } from "vitest";
+import { resolveDeferredLifecycleTerminal } from "../../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
+import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
+import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   assistantAttempt,
+  emptyAssistant,
   expectComplete,
   makeTerminalInput,
   textAssistant,
@@ -16,7 +22,13 @@ vi.mock("./auth-profile-success.js", () => ({
 const toolCallText = '```json\n{"name":"write","arguments":{"path":"proof.txt"}}\n```';
 
 type AttemptOverrides = Parameters<typeof assistantAttempt>[1];
-function makeTextCallInput(overrides: AttemptOverrides = {}, text = toolCallText) {
+function makeTextCallInput(
+  overrides: AttemptOverrides = {},
+  text = toolCallText,
+  runParams: NonNullable<Parameters<typeof makeTerminalInput>[0]>["runParams"] = {
+    messageChannel: "webchat",
+  },
+) {
   return makeTerminalInput({
     assistant: textAssistant(text, { stopReason: "stop" }),
     attemptOverrides: {
@@ -26,6 +38,7 @@ function makeTextCallInput(overrides: AttemptOverrides = {}, text = toolCallText
       ...overrides,
     },
     payloadsWithToolMedia: [{ text }],
+    runParams,
   });
 }
 
@@ -55,21 +68,205 @@ it.each([
   }
 });
 
-it("nudges once, then returns a visible failure instead of successful JSON text", async () => {
-  const input = makeTextCallInput();
-  input.retryState.emptyResponseAttempts = 1;
-  await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
-  expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-    expect.stringContaining("call the tool natively"),
-  );
-  expect(input.retryState.textToolCallAttempts).toBe(1);
+it.each(["missing", "delivered"] as const)(
+  "nudges once, then returns a visible failure instead of successful JSON text (delivery: %s)",
+  async (replyDeliveryState) => {
+    const input = makeTextCallInput();
+    input.prepared.replyDeliveryState = replyDeliveryState;
+    input.retryState.emptyResponseAttempts = 1;
+    await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
+    expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+      expect.stringContaining("call the tool natively"),
+    );
+    expect(input.retryState.textToolCallAttempts).toBe(1);
 
-  const repeated = await resolveEmbeddedRunTerminal(input);
-  expectComplete(repeated);
-  expect(repeated.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
-  const failureText =
-    "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
-  expect(repeated.result.payloads).toEqual([{ text: failureText, isError: true }]);
+    const repeated = await resolveEmbeddedRunTerminal(input);
+    expectComplete(repeated);
+    const failureText =
+      "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
+    expect(repeated.result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      message: failureText,
+      notice: failureText,
+    });
+    expect(repeated.result.payloads).toEqual([{ text: failureText, isError: true }]);
+    const deferred = resolveDeferredLifecycleTerminal(
+      repeated.result,
+      undefined,
+      repeated.result.payloads?.[0]?.text,
+    );
+    expect(deferred).toMatchObject({
+      error: failureText,
+      metadata: { errorNotice: failureText, summaryAsTitle: true },
+    });
+  },
+);
+
+it("keeps delivery custody while a webchat text call reply is still pending", async () => {
+  const input = makeTextCallInput();
+  input.prepared.replyDeliveryState = "pending";
+
+  const result = await resolveEmbeddedRunTerminal(input);
+  expectComplete(result);
+  expect(result.result.meta.error).toBeUndefined();
+  expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+});
+
+it.each(["telegram", "discord"] as const)(
+  "keeps delivery custody for an already delivered text call on %s",
+  async (channel) => {
+    const input = makeTextCallInput({}, toolCallText, { messageChannel: channel });
+    input.prepared.replyDeliveryState = "delivered";
+
+    const result = await resolveEmbeddedRunTerminal(input);
+    expectComplete(result);
+    expect(result.result.meta.error).toBeUndefined();
+    expect(result.result.payloads).toEqual([{ text: toolCallText }]);
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a delivered real answer on webchat without starting text-call recovery", async () => {
+  const text = "Your name is Alex.";
+  const input = makeTerminalInput({
+    assistant: textAssistant(text, { stopReason: "stop" }),
+    attemptOverrides: { assistantTexts: [text] },
+    payloadsWithToolMedia: [{ text }],
+    replyDeliveryState: "delivered",
+    runParams: { messageChannel: "webchat", terminalReplyExpectation: "required" },
+  });
+
+  const result = await resolveEmbeddedRunTerminal(input);
+  expectComplete(result);
+  expect(result.result.meta.error).toBeUndefined();
+  expect(result.result.payloads).toEqual([{ text }]);
+  expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+});
+
+it("preserves a structured provider refusal when the corrective attempt refuses", async () => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+
+  const refusalAssistant = emptyAssistant({
+    provider: "openai",
+    api: "openai-responses",
+    model: "gpt-5.6-luna",
+    stopReason: "error",
+    errorMessage: "Provider refused request",
+    diagnostics: [{ type: "provider_refusal", timestamp: 0, details: { provider: "openai" } }],
+  });
+  const second = makeTerminalInput({
+    assistant: refusalAssistant,
+    attemptOverrides: {
+      assistantTexts: [],
+      textToolCallAttempt: false,
+    },
+    payloadsWithToolMedia: [],
+    replyDeliveryState: "missing",
+    runParams: { messageChannel: "webchat" },
+    retryState: { ...first.retryState },
+  });
+
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({
+    kind: "incomplete_turn",
+    message: PROVIDER_REFUSAL_NOTICE,
+  });
+  expect(resolved.result.meta.error?.notice).toBeUndefined();
+  expect(resolved.result.payloads).toEqual([{ text: PROVIDER_REFUSAL_NOTICE, isError: true }]);
+  expect(resolved.result.meta.terminalReply).toMatchObject({ text: PROVIDER_REFUSAL_NOTICE });
+  const deferred = resolveDeferredLifecycleTerminal(
+    resolved.result,
+    undefined,
+    resolved.result.payloads?.[0]?.text,
+  );
+  expect(deferred.error).toBe(PROVIDER_REFUSAL_NOTICE);
+  expect(deferred.metadata).not.toHaveProperty("errorNotice");
+});
+
+it("preserves a storage failure when a text-call corrective retry fails", async () => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+
+  const storageError = Object.assign(new Error("SQLITE_FULL: database or disk is full"), {
+    code: "SQLITE_FULL",
+  });
+  const expectedStorageSummary = renderStorageFailureSummary(
+    classifyGatewayStorageFailure(storageError),
+  );
+  expect(expectedStorageSummary).toBeDefined();
+
+  const second = makeTerminalInput({
+    assistant: undefined,
+    attemptOverrides: {
+      assistantTexts: [],
+      textToolCallAttempt: false,
+      terminal: { kind: "failed", error: storageError, source: "prompt" },
+    },
+    payloadsWithToolMedia: [],
+    replyDeliveryState: "missing",
+    runParams: { messageChannel: "webchat" },
+    retryState: { ...first.retryState },
+  });
+
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({
+    kind: "incomplete_turn",
+    message: expectedStorageSummary,
+  });
+  expect(resolved.result.meta.error?.notice).toBeUndefined();
+  expect(resolved.result.payloads).toEqual([{ text: expectedStorageSummary, isError: true }]);
+  expect(resolved.result.meta.terminalReply).toMatchObject({ text: expectedStorageSummary });
+  const deferred = resolveDeferredLifecycleTerminal(
+    resolved.result,
+    undefined,
+    resolved.result.payloads?.[0]?.text,
+  );
+  expect(deferred.error).toBe(expectedStorageSummary);
+  expect(deferred.metadata).not.toHaveProperty("errorNotice");
+  expect(deferred.metadata).not.toHaveProperty("summaryAsTitle");
+});
+
+it("preserves a harness preflight failure when a text-call corrective retry fails", async () => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+
+  const userMessage =
+    "Fixture ACP could not complete this turn because permission was not granted.";
+  const preflightError = new AgentHarnessPreflightError("403 permission denied", { userMessage });
+  const second = makeTerminalInput({
+    assistant: undefined,
+    attemptOverrides: {
+      assistantTexts: [],
+      textToolCallAttempt: false,
+      terminal: { kind: "failed", error: preflightError, source: "prompt" },
+    },
+    payloadsWithToolMedia: [],
+    replyDeliveryState: "missing",
+    runParams: { messageChannel: "webchat" },
+    retryState: { ...first.retryState },
+  });
+
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({
+    kind: "incomplete_turn",
+    notice: userMessage,
+  });
+  expect(resolved.result.payloads).toEqual([{ text: userMessage, isError: true }]);
+  expect(resolved.result.meta.terminalReply).toMatchObject({ text: userMessage });
+  const deferred = resolveDeferredLifecycleTerminal(
+    resolved.result,
+    undefined,
+    resolved.result.payloads?.[0]?.text,
+  );
+  expect(deferred.error).toBe(userMessage);
+  expect(deferred.metadata).not.toHaveProperty("summaryAsTitle");
 });
 
 it.each([true, false])(
@@ -137,22 +334,27 @@ it.each(["NO_REPLY", "unrelated read"])(
   },
 );
 
-it("accepts a real answer after the corrective retry", async () => {
-  const input = makeTextCallInput();
-  await resolveEmbeddedRunTerminal(input);
-  const answer = "Created and read proof.txt: OK";
-  const recovery = makeTextCallInput(
-    {
-      lastAssistant: undefined,
-      textToolCallAttempt: false,
-      toolMetas: [{ toolName: "write", isError: false, replaySafe: false }],
-      replayMetadata: { replaySafe: false, hadPotentialSideEffects: true },
-    },
-    answer,
-  );
-  recovery.retryState = { ...input.retryState };
-  const recovered = await resolveEmbeddedRunTerminal(recovery);
-  expectComplete(recovered);
-  expect(recovered.result.meta.error).toBeUndefined();
-  expect(recovered.result.payloads).toEqual([{ text: answer }]);
-});
+it.each(["missing", "delivered"] as const)(
+  "accepts a real answer after the corrective retry (delivery: %s)",
+  async (replyDeliveryState) => {
+    const input = makeTextCallInput();
+    input.prepared.replyDeliveryState = replyDeliveryState;
+    await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
+    const answer = "Created and read proof.txt: OK";
+    const recovery = makeTextCallInput(
+      {
+        lastAssistant: undefined,
+        textToolCallAttempt: false,
+        toolMetas: [{ toolName: "write", isError: false, replaySafe: false }],
+        replayMetadata: { replaySafe: false, hadPotentialSideEffects: true },
+      },
+      answer,
+    );
+    recovery.prepared.replyDeliveryState = replyDeliveryState;
+    recovery.retryState = { ...input.retryState };
+    const recovered = await resolveEmbeddedRunTerminal(recovery);
+    expectComplete(recovered);
+    expect(recovered.result.meta.error).toBeUndefined();
+    expect(recovered.result.payloads).toEqual([{ text: answer }]);
+  },
+);

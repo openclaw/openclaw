@@ -21,6 +21,7 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -46,6 +47,7 @@ import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
   isOptionalTopLevelSettleWake,
+  isTextToolCallFailureNotice,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -217,9 +219,13 @@ export async function resolveEmbeddedRunTerminal(input: {
   const toolUseWithoutCall =
     input.attemptAssistant?.stopReason === "toolUse" &&
     !input.attemptAssistant.content.some((block) => block.type === "toolCall");
+  const deliveredTextToolCall =
+    textToolCallAttempt &&
+    input.prepared.replyDeliveryState === "delivered" &&
+    isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
   const replyRecoverySuppressed =
     continuationPending ||
-    input.prepared.replyDeliveryState !== "missing" ||
+    (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
     collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
@@ -463,15 +469,22 @@ async function completeEmbeddedRun(
     classifyGatewayStorageFailure(terminalFailure),
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const preflightNotice = renderAgentHarnessPreflightUserMessage(promptError);
   const providerRefusalText =
     !terminalAborted &&
     !terminalTimedOut &&
-    !notice &&
+    !preflightNotice &&
     terminalAssistant &&
     isProviderRefusalAssistantError(terminalAssistant)
       ? formatProviderRefusalText(terminalAssistant)
       : undefined;
+  const notice =
+    preflightNotice ??
+    (!storageFailureText &&
+    !providerRefusalText &&
+    isTextToolCallFailureNotice(input.incompleteTurnText)
+      ? input.incompleteTurnText
+      : undefined);
   const providerRefusalMessage =
     providerRefusalText &&
     (input.replayState.hadPotentialSideEffects ||
@@ -620,7 +633,9 @@ async function completeEmbeddedRun(
   const incompleteText =
     input.terminalToolPresentation && input.incompleteTurnText !== undefined
       ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
-      : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
+      : storageFailureText && isTextToolCallFailureNotice(input.incompleteTurnText)
+        ? storageFailureText
+        : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
   const agentTerminal =
     error &&
     !terminalAborted &&

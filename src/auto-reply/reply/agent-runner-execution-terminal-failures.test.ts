@@ -245,6 +245,53 @@ it("records a started harness failure's own explanation in chat history", async 
     expect(history.at(-1)).toMatchObject({
       openclawRunError: { runId: result.runId, summary: notice },
     });
+    expect(history.at(-1)?.openclawRunError).not.toHaveProperty("summaryAsTitle");
+  });
+});
+
+it("records a repeated text tool call warning as a title notice in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice =
+      "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [{ text: notice, isError: true }],
+        meta: { error: { kind: "incomplete_turn", message: notice, notice } },
+      },
+      provider: "ollama",
+      model: "qwen2.5:3b",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    expect(terminal.data).toMatchObject({
+      phase: "error",
+      error: notice,
+      errorNotice: notice,
+      summaryAsTitle: true,
+    });
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "text tool call warning" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: {
+        runId: result.runId,
+        summary: notice,
+        summaryAsTitle: true,
+        presentation: { title: notice },
+      },
+    });
   });
 });
 
