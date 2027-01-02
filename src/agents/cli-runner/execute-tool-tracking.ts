@@ -1,4 +1,3 @@
-import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -394,16 +393,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }
-            : {
-                outcome: call.outcome,
-                resultContentSource: getInternalToolResultContentSource(call.result),
-              };
-        if (terminalOutcome.resultContentSource) {
-          context.params.onToolResultTaint?.();
-          if (context.turnTaint) {
-            context.turnTaint.observed = true;
-          }
-        }
+            : { outcome: call.outcome };
         const correlated = call.correlationId
           ? cliLoopbackCalls.find((candidate) => candidate.boundToolCallId === call.correlationId)
           : undefined;

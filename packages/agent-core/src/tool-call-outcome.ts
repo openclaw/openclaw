@@ -11,11 +11,7 @@ import {
   type AgentEventSink,
 } from "./agent-stream-response.js";
 import { ToolArgumentValidationError } from "./errors.js";
-import {
-  copyInternalToolResultState,
-  getInternalToolResultContentSource,
-  type ObservedToolResultContentSource,
-} from "./internal-hooks.js";
+import { copyInternalToolResultState } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import type {
@@ -62,7 +58,6 @@ export type FinalizedToolCallOutcome = {
   executionStarted: boolean;
   errorKind?: ToolPreExecutionErrorKind;
   hideFromChannelProgress?: boolean;
-  resultContentSource?: ObservedToolResultContentSource;
 };
 
 function applyToolResultUpdate(
@@ -124,9 +119,6 @@ export async function finalizeExecutedToolCall(
       isError,
       executionStarted: executed.executionStarted,
       ...(prepared.tool.hideFromChannelProgress === true ? { hideFromChannelProgress: true } : {}),
-      ...(executed.executionStarted && !executed.callerCancelled
-        ? resolveToolResultContentSource(prepared.tool, executed.result)
-        : {}),
     },
     finalArgs,
   );
@@ -226,15 +218,6 @@ export function immediateToolPreparationError(error: unknown): ImmediateToolCall
   return error instanceof ToolArgumentValidationError
     ? immediateToolArgumentValidationError(error)
     : immediateToolCallError(coerceErrorMessage(error));
-}
-
-function resolveToolResultContentSource(
-  tool: Pick<AgentTool, "resultContentSource">,
-  result: object,
-): Pick<FinalizedToolCallOutcome, "resultContentSource"> {
-  const resultContentSource =
-    tool.resultContentSource ?? getInternalToolResultContentSource(result);
-  return resultContentSource ? { resultContentSource } : {};
 }
 
 export function createToolExecutionErrorResult(error: unknown): AgentToolResult<unknown> {

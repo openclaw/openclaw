@@ -32,6 +32,5 @@ export type CodexAppServerEventProjectorOptions = {
   remoteWorkspaceRequestTimeoutMs?: number;
   trajectoryRecorder?: CodexTrajectoryRecorder | null;
   onContextCompacted?: () => void | Promise<void>;
-  resolveDynamicToolResultContentSource?: (toolName: string) => "network" | undefined;
   upstreamUserText?: string;
 };

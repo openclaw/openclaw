@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { startChatSendDiagnostics } from "../../../gateway/server-methods/chat-send-diagnostics.js";
@@ -20,7 +19,6 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedThinking } from "../utils.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
-import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const resolveProviderRuntimePluginHandle = vi.hoisted(() => vi.fn());
@@ -198,10 +196,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
     ).rejects.toThrow("Pass an agentId");
   });
 
-  function installSessionGuards(
-    workspaceDir: string,
-    outcomes?: Pick<EmbeddedRunAttemptParams, "allocateToolOutcomeOrdinal" | "onToolOutcome">,
-  ) {
+  function installSessionGuards(workspaceDir: string) {
     const agent: {
       transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
     } = {};
@@ -211,7 +206,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
       agentDir: workspaceDir,
       attempt: {
         config: { agents: { entries: { marketing: { workspace: workspaceDir } } } },
-        ...outcomes,
         contextTokenBudget: 32_000,
         model: { input: ["text", "image"] },
         modelId: "gpt-5.4",
@@ -236,31 +230,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
     });
     return { agent, guards };
   }
-
-  it("retains the next local tool summary after two hosted results", () => {
-    const summaries = createTerminalToolPresentationTracker();
-    const { agent, guards } = installSessionGuards(tempDirs.make("openclaw-hosted-summary-"), {
-      allocateToolOutcomeOrdinal: summaries.allocateOrdinal,
-      onToolOutcome: summaries.observe,
-    });
-    try {
-      for (let i = 0; i < 2; i++) {
-        providerToolResultObserver.get(agent)?.({
-          toolName: "web_search",
-          resultContentSource: "network",
-        });
-      }
-      const ordinal = summaries.allocateOrdinal();
-      summaries.observe({
-        toolCallOrdinal: ordinal,
-        terminalPresentation: "Automations scheduler status.",
-      });
-      expect(summaries.read()).toBe("Automations scheduler status.");
-      expect(ordinal).toBe(2);
-    } finally {
-      guards.remove();
-    }
-  });
 
   it("hydrates recent history media from the prepared session agent workspace", async () => {
     const workspaceDir = tempDirs.make("openclaw-attempt-history-");

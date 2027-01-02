@@ -35,6 +35,7 @@ import type { UserExcerptSource } from "./tools/user-message-excerpt.js";
 export type OpenClawSharedToolsOptions = {
   requesterFastMode?: EmbeddedRunFastModeParam;
   spillOwner?: SpillOwner;
+  /** @deprecated Ignored; turns are no longer tainted. Removed after 2027-01-15. */
   isTurnTainted?: () => boolean;
   listingClientCaps?: string[];
   scheduledToolPolicy?: import("./scheduled-tool-policy.js").ScheduledToolPolicyContext;

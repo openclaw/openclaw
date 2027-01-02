@@ -18,7 +18,6 @@ import {
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../../../sessions/chat-ref.js";
-import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
   type SessionControllerInput,
@@ -182,7 +181,6 @@ export async function bindLateExecCompletion(params: {
                 wrapPromptDataBlock({ label: "Task", text: entry.task }),
                 wrapPromptDataBlock({ label: "Report", text: answer.text }),
               ].join("\n"),
-              ...(answer.turnTainted ? { turnTainted: true } : {}),
             };
           }
           return await updateLateExecCompletion(
@@ -434,7 +432,6 @@ export async function deliverLateExecCompletion(
     if (!sourceCurrent()) {
       return;
     }
-    const turnTainted = correction.turnTainted;
     const deliveryKey = subagentLateExecCompletionRunId(current)!;
     admitted = await restoreGatewayQueuedOperatorRecovery({
       agentId: requester.agentId,
@@ -470,9 +467,6 @@ export async function deliverLateExecCompletion(
       return;
     }
     controllerInput = reservedInput;
-    if (turnTainted) {
-      markNetworkChildResult(reservedInput);
-    }
     if (reservedInput.custody.rpcAdopted) {
       return;
     }

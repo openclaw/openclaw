@@ -6,7 +6,6 @@ import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sd
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-  wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveCodexRecordingReader } from "openclaw/plugin-sdk/codex-mcp-projection";
@@ -1143,80 +1142,6 @@ it.each([
     expect(factory.mock.calls[0]?.[0]?.messageActionTurnCapability).toBe("turn-capability-1");
   },
 );
-
-it("preserves turn taint across exposed Codex writes and edits after a network tool", async () => {
-  vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
-  vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
-  await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
-  let turnTainted = false;
-  params.config = { tools: { fs: { workspaceOnly: true } } };
-  params.provider = "openai";
-  params.model = createCodexTestModel("openai");
-  params.senderIsOwner = true;
-  params.onToolOutcome = vi.fn((outcome) => {
-    if (!outcome.presentationOnly && outcome.resultContentSource === "network") {
-      turnTainted = true;
-    }
-  });
-  params.isTurnTainted = () => turnTainted;
-  setCodexTestToolFactory(params, (options) => {
-    const filesystemTools = createOpenClawCodingTools(options).filter((tool) =>
-      ["write", "edit"].includes(tool.name),
-    );
-    const networkTool = wrapToolWithBeforeToolCallHook(
-      { ...createRuntimeDynamicTool("web_fetch"), resultContentSource: "network" },
-      {
-        agentId: "main",
-        sessionKey: options?.sessionKey,
-        sessionId: options?.sessionId,
-        runId: options?.runId,
-        onToolOutcome: options?.onToolOutcome,
-      },
-      { emitDiagnostics: false },
-    );
-    return [...filesystemTools, networkTool];
-  });
-
-  const tools = await buildTools({ sandbox: null as never });
-  const tool = (name: string) => toolNamed(tools, name);
-  const write = (surface: AnyAgentTool[], name: string, content: string) =>
-    toolNamed(surface, "write").execute(`codex-${name}-write`, {
-      path: `memory/${name}.md`,
-      content,
-    });
-  await write(tools, "trusted", "owner note\n");
-  await tool("web_fetch").execute("codex-network-call", {});
-  expect(params.onToolOutcome).toHaveBeenCalledWith(
-    expect.objectContaining({ toolName: "web_fetch", resultContentSource: "network" }),
-  );
-  expect(params.isTurnTainted()).toBe(true);
-
-  await write(tools, "network", "network note\n");
-  await tool("edit").execute("codex-network-edit", {
-    path: "memory/trusted.md",
-    edits: [{ oldText: "owner note", newText: "network edit" }],
-  });
-
-  const fresh = createParams(path.join(tempDir, "fresh-session.jsonl"), workspaceDir, {
-    config: params.config,
-    provider: "openai",
-    model: createCodexTestModel("openai"),
-    runId: "codex-fresh-run",
-    senderIsOwner: true,
-    sessionId: "codex-fresh-session",
-    sessionKey: "agent:main:codex-fresh-session",
-    isTurnTainted: () => false,
-  });
-  const freshTools = await buildDynamicToolsForTest(fresh, workspaceDir, { sandbox: null });
-  await write(freshTools, "fresh", "fresh owner note\n");
-
-  await expect(fs.readFile(path.join(workspaceDir, "memory/trusted.md"), "utf8")).resolves.toBe(
-    "network edit\n",
-  );
-  await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
-    "network note\n",
-  );
-});
 
 it.each([
   { provider: "codex", allowProviderRuntimePluginLoad: false },

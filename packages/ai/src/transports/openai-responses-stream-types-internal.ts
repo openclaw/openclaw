@@ -3,11 +3,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import type {
-  ProviderRequestObservation,
-  ProviderToolResultObserver,
-  SnapshotTextProjection,
-} from "../provider-options.js";
+import type { ProviderRequestObservation, SnapshotTextProjection } from "../provider-options.js";
 import type {
   AzureResponsesTextContentPart,
   AzureResponsesTextDeltaEvent,
@@ -42,7 +38,6 @@ export type OpenAIResponsesStreamEvent =
 export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
-  onProviderToolResult?: ProviderToolResultObserver;
   projectSnapshotText?: SnapshotTextProjection;
   requestObservation?: ProviderRequestObservation;
   getResponseHeaders?: () => Headers | undefined;

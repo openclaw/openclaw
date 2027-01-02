@@ -74,7 +74,6 @@ import {
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
-import { createLoopTurnTaint } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -161,7 +160,6 @@ async function runLoop(
   let firstTurn = true;
   let prepareContinuation: AgentLoopTurnUpdate["prepareContinuation"];
   let turnOpen = true;
-  const turnTaint = createLoopTurnTaint(state.context.messages);
   const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
   let pendingMessages: AgentMessage[] = [];
   const stopIfAborted = async (): Promise<boolean> => {
@@ -171,12 +169,10 @@ async function runLoop(
     if (runtime?.isLocalError?.(signal.reason)) {
       throw signal.reason;
     }
-    const abortedMessage = turnTaint.markAssistant(
-      createFailureMessage(
-        config.model,
-        signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
-        true,
-      ),
+    const abortedMessage = createFailureMessage(
+      config.model,
+      signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
+      true,
     );
     newMessages.push(abortedMessage);
     if (!turnOpen) {
@@ -204,10 +200,7 @@ async function runLoop(
       emit,
       newMessages,
       signal,
-      () => {
-        turnTaint.reset();
-        resetToolRepeatState(toolRepeatState);
-      },
+      () => resetToolRepeatState(toolRepeatState),
     );
   };
   let hasMoreToolCalls = true;
@@ -285,7 +278,7 @@ async function runLoop(
       const streamedSteering = createStreamedSteeringConfig(config);
       const streamed = await streamAgentResponse(
         state.context,
-        turnTaint.streamConfig(config),
+        config,
         signal,
         emit,
         newMessages,
@@ -303,7 +296,6 @@ async function runLoop(
             scheduling.hasUnobservedAsyncToolResults,
             runtime?.isLocalError,
           ),
-        turnTaint.markAssistant,
         streamFn,
         runtime,
       );
@@ -339,7 +331,6 @@ async function runLoop(
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
       const toolResults = executedToolBatch?.messages ?? [];
-      turnTaint.observeTools(toolResults);
       hasMoreToolCalls =
         streamed.continuationRequired ||
         (message.stopReason === "stop" &&

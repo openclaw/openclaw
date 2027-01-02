@@ -659,7 +659,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               text: assistantText.slice(offset),
               offset,
               line: rawLines,
-              tainted: params.turnTaint?.observed,
               timestamp: parseDateStringTimestampMs(parsed.timestamp) ?? Date.now(),
               messageId: currentClaudeMessageText ? currentClaudeMessageId : undefined,
             });

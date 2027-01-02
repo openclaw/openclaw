@@ -28,7 +28,6 @@ import {
 import { readCodexAsyncQuestions } from "./async-questions.js";
 import type { AttemptSettlementWarning } from "./attempt-terminal.js";
 import {
-  applyCodexTranscriptTaint,
   attachCodexMirrorAttestation,
   attachCodexMirrorRunId,
   buildCodexMirrorDedupeIdentity,
@@ -100,7 +99,6 @@ function readMirrorCapacityFailure(error: unknown): "worker-oom" | "too-large" |
 }
 
 export type CodexCheckpointMirrorState = {
-  tainted: boolean;
   maxBatchMessages?: number;
   retryingSingleton?: boolean;
   ungrouped?: number;
@@ -142,7 +140,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
     messagesPresent: [],
     userMessageReceipts: [],
   };
-  const state: CodexCheckpointMirrorState = params.checkpoint?.state ?? { tainted: false };
+  const state: CodexCheckpointMirrorState = params.checkpoint?.state ?? {};
   const omittedMirrorIdentities = params.omittedMirrorIdentities ?? new Set<string>();
   let omitted = 0;
   const advance = (count: number) => {
@@ -150,17 +148,14 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
     state.ungrouped = Math.max(0, (state.ungrouped ?? 0) - count);
     params.checkpoint?.advance(count);
   };
-  const advanceOmission = (message: MirroredAgentMessage) => {
-    applyCodexTranscriptTaint(message, state);
-    advance(1);
-  };
+  const advanceOmission = () => advance(1);
   const skip = (message: MirroredAgentMessage) => {
     const identity = readMirrorIdentity(message);
     if (identity) {
       omittedMirrorIdentities.add(identity);
     }
     omitted++;
-    advanceOmission(message);
+    advanceOmission();
   };
   const write = async (batch: MirroredAgentMessage[], bytes = 0): Promise<void> => {
     const [first] = batch;
@@ -173,7 +168,6 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       await write(batch.slice(limit));
       return;
     }
-    let nextTaint = { tainted: state.tainted };
     let committed: CodexAppServerTranscriptMirrorResult | undefined;
     try {
       // A write hook must run once per message, after the lookup for one that is already saved.
@@ -185,13 +179,12 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
           !getGlobalHookRunner()?.hasHooks("before_message_write"));
       const settled =
         grouped &&
-        (await checkpointBatch(params, batch, nextTaint).catch((error: unknown) => {
+        (await checkpointBatch(params, batch).catch((error: unknown) => {
           state.ungrouped = batch.length;
           throw error;
         }));
       if (!settled) {
-        nextTaint = { tainted: state.tainted };
-        committed = await mirrorBatch(params, batch, nextTaint);
+        committed = await mirrorBatch(params, batch);
       }
     } catch (error) {
       const failure = readMirrorCapacityFailure(error);
@@ -212,7 +205,6 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       await write(batch);
       return;
     }
-    state.tainted = nextTaint.tainted;
     advance(batch.length);
     if (!params.checkpoint && committed) {
       for (const identity of committed.assistantMirrorIdentitiesOwned) {
@@ -247,7 +239,7 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       const identity = readMirrorIdentity(message);
       if (identity && omittedMirrorIdentities.has(identity)) {
         await flush();
-        advanceOmission(message);
+        advanceOmission();
         continue;
       }
       let bytes: number;
@@ -310,7 +302,6 @@ function prepareMirrorMessage(
   params: MirrorParams,
   { idempotencyKey, message, sourceFingerprint }: MirrorCandidate,
   sourceMessage: AgentMessage,
-  taint: { tainted: boolean },
 ): { message: AgentMessage; bytes: number } | undefined {
   const mirrorIdentity = readMirrorIdentity(message);
   const ownsRun = Boolean(
@@ -386,7 +377,6 @@ function prepareMirrorMessage(
       },
     });
   }
-  messageToAppend = applyCodexTranscriptTaint(messageToAppend, taint);
   messageToAppend = projectAgentHarnessTranscriptMessageForDisplay({
     hidden: message.display === false,
     // A write hook may rebuild the message without the projector's marker.
@@ -446,7 +436,6 @@ async function publishCommitted(
 async function checkpointBatch(
   params: MirrorParams,
   messages: MirroredAgentMessage[],
-  taint: { tainted: boolean },
 ): Promise<boolean> {
   const assertCurrent = composeSessionTranscriptWriteAssertion([
     params.assertCurrent,
@@ -454,10 +443,9 @@ async function checkpointBatch(
   ]);
   assertCurrent();
   const candidates = createMirrorCandidates(params, messages);
-  const prepared = candidates.flatMap((candidate) => {
-    const sourceMessage = applyCodexTranscriptTaint(candidate.message, taint);
-    return prepareMirrorMessage(params, candidate, sourceMessage, taint) ?? [];
-  });
+  const prepared = candidates.flatMap(
+    (candidate) => prepareMirrorMessage(params, candidate, candidate.message) ?? [],
+  );
   assertCurrent();
   if (prepared.length === 0) {
     return true;
@@ -496,7 +484,6 @@ async function checkpointBatch(
 async function mirrorBatch(
   params: MirrorParams,
   messages: MirroredAgentMessage[],
-  taint: { tainted: boolean },
 ): Promise<CodexAppServerTranscriptMirrorResult> {
   const candidates = createMirrorCandidates(params, messages);
   const candidateIdempotencyKeys = candidates.flatMap(({ idempotencyKey }) =>
@@ -535,7 +522,7 @@ async function mirrorBatch(
       for (const candidate of candidates) {
         const { dedupeIdentity, idempotencyKey, message, sourceFingerprint, assistantItemIds } =
           candidate;
-        const sourceMessage = applyCodexTranscriptTaint(message, taint);
+        const sourceMessage = message;
         if (idempotencyKey && mirrorFacts.existingIdempotencyKeys.has(idempotencyKey)) {
           const persistedMessage = mirrorFacts.messagesByIdempotencyKey.get(idempotencyKey);
           const persistedAnchor = mirrorFacts.anchorsByIdempotencyKey.get(idempotencyKey);
@@ -573,7 +560,7 @@ async function mirrorBatch(
           continue;
         }
         assertWritable();
-        const prepared = prepareMirrorMessage(params, candidate, sourceMessage, taint);
+        const prepared = prepareMirrorMessage(params, candidate, sourceMessage);
         if (!prepared) {
           if (message.role === "assistant") {
             recordAssistantOwnership(dedupeIdentity);

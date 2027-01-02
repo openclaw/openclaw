@@ -979,11 +979,6 @@ async function prepareCliRunContextWithinReadFence(
   const messageToolAvailable = promptToolNames.some(
     (name) => normalizeToolPolicyName(name) === "message",
   );
-  const resultContentSourceByToolName = new Map(
-    promptTools.flatMap((tool) =>
-      tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
-    ),
-  );
   const sessionEventSourcePolicy = callerToolAuthority.finalizeSessionEventSourcePolicy(
     params,
     promptBuildToolsAllow,
@@ -1985,7 +1980,6 @@ async function prepareCliRunContextWithinReadFence(
       extraSystemPromptHash,
       messageToolPolicyHash,
       promptToolNamesHash,
-      ...(resultContentSourceByToolName.size > 0 ? { resultContentSourceByToolName } : {}),
       cwdHash,
       ...(bundleMcpEnabled ? { mcpDeliveryCapture: true as const } : {}),
       hadSessionFile,

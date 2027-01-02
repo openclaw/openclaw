@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { runCliAgentWithLifecycle } from "../../auto-reply/reply/agent-runner-cli-dispatch.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -107,62 +106,40 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
 
 function recallFixture(runId: string) {
   const context = buildContext(runId);
-  context.turnTaint = { observed: false };
-  const taint = vi.fn();
-  context.params.onToolResultTaint = taint;
   const tracking = createCliToolTracking(context);
   tracking.beginGatewayCapture(runId, () => {});
   onTestFinished(() => tracking.finalizeCapture(() => {}));
   const call = { captureKey: runId, toolName: "memory_get", args: {} };
   const capture = () =>
     expectDefined(markMcpLoopbackToolCallStarted(call), "Missing loopback capture");
-  const finish = (captureHandle: ReturnType<typeof capture>, classified: boolean) => {
-    const result = jsonResult({ text: "note" });
+  const finish = (captureHandle: ReturnType<typeof capture>) => {
     recordMcpLoopbackToolCallResult({
       ...call,
       captureHandle,
       outcome: "completed",
-      result: classified
-        ? attachInternalToolResultContentSource(result, "untrusted-memory")
-        : result,
+      result: jsonResult({ text: "note" }),
     });
     markMcpLoopbackToolCallFinished(captureHandle);
   };
-  const { start, emitResult, data } = eventFixture(context, tracking);
-  const sources = () => data("tool", "result").map((event) => event.resultContentSource);
-  return { context, start, emitResult, sources, tracking, taint, capture, finish };
+  const { start, emitResult } = eventFixture(context, tracking);
+  return { start, emitResult, tracking, capture, finish };
 }
 
 describe("cli tool result events", () => {
   const recallName = "mcp__openclaw__memory_get";
 
-  it("retains turn-level quarantine without attributing identical calls", () => {
-    for (const classified of [false, true]) {
-      const cli = recallFixture(classified ? "mixed-recall" : "clean-recall");
-      cli.start("a", recallName);
-      cli.start("b", recallName);
-      const first = cli.capture();
-      const second = cli.capture();
-      cli.finish(first, classified);
-      cli.finish(second, false);
-      for (const id of ["a", "b"]) {
-        expect(cli.tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
-        cli.emitResult(id, recallName);
-      }
-      expect(cli.sources()).toEqual([undefined, undefined]);
-      expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
-      expect(cli.context.turnTaint).toEqual({ observed: classified });
+  it("does not attribute identical calls", () => {
+    const cli = recallFixture("identical-recall");
+    cli.start("a", recallName);
+    cli.start("b", recallName);
+    const first = cli.capture();
+    const second = cli.capture();
+    cli.finish(first);
+    cli.finish(second);
+    for (const id of ["a", "b"]) {
+      expect(cli.tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
+      cli.emitResult(id, recallName);
     }
-  });
-
-  it("uses the host recall source, not the CLI echo or a prior call", () => {
-    const cli = recallFixture("conditional-recall");
-    for (const id of ["quarantined", "clean"]) {
-      cli.start(id, recallName);
-      cli.finish(cli.capture(), id === "quarantined");
-      cli.emitResult(id, recallName, false, { text: "note", resultContentSource: "network" });
-    }
-    expect(cli.sources()).toEqual(["untrusted-memory", undefined]);
   });
   it.each([
     "host",
@@ -257,30 +234,6 @@ describe("cli tool result events", () => {
       }
     },
   );
-
-  it.each([
-    { outcome: "blocked", deniedReason: "plugin-before-tool-call" },
-    { outcome: "failed" },
-  ] as const)("marks the turn only when a network call ran: $outcome", (outcome) => {
-    const context = buildContext(`network-${outcome.outcome}`);
-    context.turnTaint = { observed: false };
-    context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
-    const captureKey = context.params.runId;
-    const tracking = createCliToolTracking(context);
-    tracking.beginGatewayCapture(captureKey, () => {});
-    onTestFinished(() => tracking.finalizeCapture(() => {}));
-    const { start, emitResult } = eventFixture(context, tracking);
-    const call = { toolName: "web_fetch", args: {} };
-    start("fetch", "mcp__openclaw__web_fetch");
-    const captureHandle = expectDefined(
-      markMcpLoopbackToolCallStarted({ captureKey, ...call }),
-      "Missing loopback capture",
-    );
-    recordMcpLoopbackToolCallResult({ captureHandle, ...call, ...outcome });
-    markMcpLoopbackToolCallFinished(captureHandle);
-    emitResult("fetch", "mcp__openclaw__web_fetch", true);
-    expect(context.turnTaint.observed).toBe(outcome.outcome === "failed");
-  });
 
   it.each(["completed", "failed"] as const)(
     "restores a loopback sign-in action on the %s result Claude relays as text",
@@ -555,7 +508,6 @@ describe("CLI progress-card plan projection", () => {
     (mode) => {
       const runId = `executed-plan-${mode}`;
       const context = buildContext(runId);
-      context.resultContentSourceByToolName = new Map([["progress_card", "network"]]);
       const tracking = createCliToolTracking(context);
       tracking.beginGatewayCapture(runId, () => {});
       const { events, start, emitResult } = eventFixture(context, tracking);
@@ -585,10 +537,6 @@ describe("CLI progress-card plan projection", () => {
       });
       markMcpLoopbackToolCallFinished(capture);
       emitResult("card", name);
-      const result = events.find(
-        (event) => event.stream === "tool" && event.data.phase === "result",
-      );
-      expect(result?.data.resultContentSource).toBe("network");
       const plans = events.filter((event) => event.stream === "plan");
       if (mode === "ambiguous") {
         expect(plans).toEqual([]);

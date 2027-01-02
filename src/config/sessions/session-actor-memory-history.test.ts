@@ -800,7 +800,7 @@ describe("memory actor history facts", () => {
     });
   });
 
-  it("updates usage and turn taint at the next input and preserves unavailable usage barriers", async () => {
+  it("updates usage at the next input and preserves unavailable usage barriers", async () => {
     const tool = toolResult("tool", "usage", "Network result", {
       __openclaw: { resultContentSource: "network" },
     });
@@ -817,15 +817,13 @@ describe("memory actor history facts", () => {
     ]);
     const query = {
       type: "session.history.accounting" as const,
-      input: { options: { includeByteSize: false, includeUsage: true, includeTurnTaint: true } },
+      input: { options: { includeByteSize: false, includeUsage: true } },
     };
     expect(await storage.read(query, authority)).toEqual({
-      turnTainted: true,
       usage: { promptTokens: 30, outputTokens: 5, trailingMessages: [tool.message] },
     });
     await append(message("next-user", "tool", "user", "Next question"));
     expect(await storage.read(query, authority)).toMatchObject({
-      turnTainted: false,
       usage: { promptTokens: 30, outputTokens: 5 },
     });
     await append(
@@ -833,7 +831,7 @@ describe("memory actor history facts", () => {
         usage: { input: 0, output: 0, contextUsage: { state: "unavailable" } },
       }),
     );
-    expect(await storage.read(query, authority)).toEqual({ turnTainted: false, usage: undefined });
+    expect(await storage.read(query, authority)).toEqual({ usage: undefined });
   });
 
   it("projects opaque suffix data before bounds and keeps the original event intact", async () => {

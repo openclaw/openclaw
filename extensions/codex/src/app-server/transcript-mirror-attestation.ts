@@ -1,8 +1,4 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  messageTaintsTurn,
-  withAssistantTurnTaint,
-} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
@@ -37,18 +33,6 @@ const MIRROR_ORIGIN_META_KEY = "mirrorOrigin" as const;
 const MIRROR_SOURCE_FINGERPRINT_META_KEY = "mirrorSourceFingerprint" as const;
 const CODEX_APP_SERVER_MIRROR_ORIGIN = "codex-app-server" as const;
 const CODEX_META_KEY = "__openclaw";
-
-export function applyCodexTranscriptTaint(
-  message: AgentMessage,
-  state: { tainted: boolean },
-): AgentMessage {
-  if (message.role === "user") {
-    state.tainted = false;
-    return message;
-  }
-  state.tainted ||= messageTaintsTurn(message);
-  return message.role === "assistant" ? withAssistantTurnTaint(message, state.tainted) : message;
-}
 
 export function attachCodexMirrorAttestation(
   message: AgentMessage,

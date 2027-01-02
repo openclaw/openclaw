@@ -210,7 +210,6 @@ export function activateCodexAttemptTurn(
       remoteWorkspaceRequestTimeoutMs: connection.appServer.requestTimeoutMs,
       readRemoteWorkspaceFile,
       trajectoryRecorder,
-      resolveDynamicToolResultContentSource: toolBridge.resultContentSourceForTool,
       onNativeToolResultRecorded: maybeAnnounceFastModeAutoOff,
       ...(progressCardTool
         ? {

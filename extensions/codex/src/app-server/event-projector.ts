@@ -353,10 +353,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   ): void {
     this.toolSearchEvidenceProjection?.recordDynamicToolResult(params);
     this.toolProgressProjection.recordDynamicToolResult(params);
-    const source =
-      this.options.resolveDynamicToolResultContentSource?.(params.tool) ??
-      params.resultContentSource;
-    this.toolTranscriptProjection.recordDynamicToolResult(params, source);
+    this.toolTranscriptProjection.recordDynamicToolResult(params);
   }
 
   markTimedOut(): void {
