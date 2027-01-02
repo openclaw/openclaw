@@ -647,8 +647,12 @@ suite.define(() => {
             return;
           }
           if (ws !== sockets[0]) {
-            if (parsed.realtimeInput?.audio) resumedAudio.resolve();
-            if (parsed.realtimeInput?.video) resumedVideo.resolve();
+            if (parsed.realtimeInput?.audio) {
+              resumedAudio.resolve();
+            }
+            if (parsed.realtimeInput?.video) {
+              resumedVideo.resolve();
+            }
           }
           if (parsed.realtimeInput?.video && !describeViewSent) {
             describeViewSent = true;
@@ -684,7 +688,9 @@ suite.define(() => {
       await expectTalkRequests(gateway);
       await captureVideoTalkProof(suite, page, "05-gemini-live-camera-preview.png");
       const first = sockets[0];
-      if (!first) throw new Error("Missing Google socket");
+      if (!first) {
+        throw new Error("Missing Google socket");
+      }
       first.send(
         JSON.stringify({ sessionResumptionUpdate: { resumable: true, newHandle: "latest" } }),
       );
