@@ -296,13 +296,6 @@ export function retainSessionHistoryWorkerDatabase(
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
-                    if (options.waitForCapacity === false) {
-                      const { activeTasks, pendingTasks, maxWorkers } =
-                        requestLane.pool.getSnapshot();
-                      if (activeTasks >= maxWorkers || pendingTasks > activeTasks) {
-                        throw new WorkerTaskError("Session reader pool is busy", "overloaded");
-                      }
-                    }
                     return requestLane.pool.runDatabaseRead(
                       () => {
                         assertCurrent();
@@ -376,6 +369,7 @@ export function retainSessionHistoryWorkerDatabase(
                           (validation?.inputBytes ?? 0) +
                           (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                         timeoutMs: attemptRemaining,
+                        waitForCapacity: options.waitForCapacity,
                         signal: requestSignal,
                         pointRead,
                         diagnosticOperation,

@@ -29,6 +29,7 @@ import { createUserPendingInput as userInput } from "../../config/sessions/sessi
 import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { initializeSessionTranscriptInWorker } from "../../config/sessions/session-transcript-initialization.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
+import { createSessionTranscriptHistoryPool } from "../../config/sessions/session-transcript-read-pools.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -58,6 +59,10 @@ import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as cpu from "../../infra/worker-cpu.js";
+import {
+  getWorkerMemoryBudgetSnapshot,
+  initializeWorkerMemoryBudget,
+} from "../../infra/worker-memory-budget.js";
 import {
   captureSessionEntryCurrentCheckAsync,
   composeSessionEntryCommitGuards,
@@ -838,6 +843,61 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await patch).toMatchObject({ label: "Ordered" });
     expect(await getSessionEntryAsync(b.scope)).toMatchObject({ label: "Ordered" });
   });
+  it("saves a checked title and the next chat write when lean memory denies reader growth", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(chat());
+    using blocker = await reserve(chat());
+    const original = sessionStoreLane.pool;
+    const pool = createSessionTranscriptHistoryPool(2);
+    const memoryProfile = (profile: "lean" | "standard") => ({
+      profile,
+      configured: profile,
+      reason: "explicit" as const,
+      memoryLimitSource: "host" as const,
+      memoryLimitBytes: 1024 ** 3,
+      cpus: 4,
+    });
+    const held = Promise.withResolvers<never>();
+    expect(getWorkerMemoryBudgetSnapshot()).toBeUndefined();
+    initializeWorkerMemoryBudget(memoryProfile("lean"), { memoryBudgetMiB: 1 });
+    sessionStoreLane.pool = pool;
+    const reader = pool.run(() => held.promise, { inputBytes: 1 });
+    const cleanup = Promise.allSettled([reader]);
+    try {
+      expect(pool.getSnapshot()).toMatchObject({ maxWorkers: 2, activeTasks: 1 });
+      const patch = track(
+        applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Budgeted" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => getWorkerMemoryBudgetSnapshot()?.refusals).toBeGreaterThan(0);
+      const later = track(
+        applySessionEntryPatch({
+          ...other.scope,
+          patch: { label: "Independent" },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(pending(target.scope.storePath)).toBe(2);
+      await poll(() => storeWriteQueued(target)).toBe(true);
+      blocker.release();
+      expect(await inTime(Promise.all([patch, later]))).toMatchObject([
+        { label: "Budgeted" },
+        { label: "Independent" },
+      ]);
+    } finally {
+      held.reject(new Error("release reader"));
+      await cleanup;
+      sessionStoreLane.pool = original;
+      initializeWorkerMemoryBudget(memoryProfile("standard"), undefined);
+      await pool.close();
+    }
+    expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Budgeted" });
+    expect(await getSessionEntryAsync(other.scope)).toMatchObject({ label: "Independent" });
+  });
   it.each(["workers", "bytes"])(
     "saves a checked plugin title with a saturated store reader (%s)",
     async (limit) => {
@@ -856,6 +916,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
             code: "overloaded",
           });
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         } else {
           await poll(() => pool.getSnapshot().activeTasks).toBe(count);
         }
@@ -867,6 +928,9 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         });
         expect(await inTime(patch)).toMatchObject({ label: "Still saved" });
       } finally {
+        if (limit === "bytes") {
+          vi.useRealTimers();
+        }
         held.reject(new Error("release readers"));
         await cleanup;
       }
