@@ -447,3 +447,223 @@ it.each(["always", "off"] as const)(
     expect(delivered[0]?.text).toBeUndefined();
   },
 );
+
+it.each([
+  { label: "speech off", cfg: { tts: { auto: "off" as const } } },
+  {
+    label: "modelOverrides disabled",
+    cfg: {
+      tts: {
+        auto: "always" as const,
+        mode: "all" as const,
+        provider: "openai",
+        modelOverrides: { enabled: false },
+      },
+    },
+  },
+])("preserves literal tts tags in visible tool results ($label)", async ({ cfg }) => {
+  await useRealTtsConfigGates();
+  const mixedTool = "Example [[tts:text]]sample[[/tts:text]]";
+  const speechOnlyTool = "[[tts:text]]sample[[/tts:text]]";
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: {
+      ...cfg,
+      agents: { defaults: { verboseDefault: "full" } },
+    },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onToolResult?.({ text: mixedTool });
+      await opts?.onToolResult?.({ text: speechOnlyTool });
+      return { text: "Done." };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(delivered.map((payload) => payload.text)).toEqual([mixedTool, speechOnlyTool, "Done."]);
+});
+
+it.each([
+  { label: "auto off", cfg: { tts: { auto: "off" as const, mode: "final" as const } } },
+  {
+    label: "auto always with modelOverrides disabled",
+    cfg: {
+      tts: {
+        auto: "always" as const,
+        mode: "final" as const,
+        provider: "openai",
+        modelOverrides: { enabled: false },
+      },
+    },
+  },
+])(
+  "does not emit a speech-off notice in final mode after streaming a separate image block ($label)",
+  async ({ cfg }) => {
+    await useRealTtsConfigGates();
+    const imageUrl = "https://example.com/report.png";
+
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        SessionKey: "agent:main:telegram:direct:123",
+      }),
+      cfg,
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.({
+          text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+        });
+        await opts?.onBlockReply?.({
+          mediaUrl: imageUrl,
+        });
+        return undefined;
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+    expect(delivered).toEqual([
+      expect.objectContaining({
+        mediaUrl: imageUrl,
+      }),
+    ]);
+    expect(delivered[0]?.text).toBeUndefined();
+  },
+);
+
+it("deduplicates a repeated final attachment when its streamed caption was speech-only and speech is off", async () => {
+  await useRealTtsConfigGates();
+  const imageUrl = "https://example.com/report.png";
+  const payload = {
+    text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+    mediaUrl: imageUrl,
+  };
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: { tts: { auto: "off", mode: "final" } },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.(payload);
+      return payload;
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]).toMatchObject({ mediaUrl: imageUrl });
+  expect(delivered[0]?.text).toBeUndefined();
+});
+
+it("preserves the neutral notice on a captioned Telegram final when auto is always and modelOverrides are disabled", async () => {
+  await useRealTtsConfigGates();
+  installCaptionedVoiceTestPlugin("telegram");
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: {
+      tts: {
+        auto: "always",
+        mode: "final",
+        provider: "openai",
+        modelOverrides: { enabled: false },
+      },
+    },
+    dispatcher,
+    replyResolver: async () => ({
+      text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+    }),
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
+});
+
+it("strips hidden speech-only passages from live preview updates when speech is off", async () => {
+  await useRealTtsConfigGates();
+  const previews: Array<string | undefined> = [];
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: { tts: { auto: "off" } },
+    dispatcher,
+    replyOptions: {
+      onPartialReply: (payload) => {
+        previews.push(payload.text);
+      },
+    },
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onPartialReply?.({
+        text: "[[tts:text]]Three orders are due",
+      });
+      await opts?.onPartialReply?.({
+        text: "[[tts:text]]Three orders are due today.[[/tts:text]]\nDone.",
+      });
+      await opts?.onPartialReply?.({
+        text: "Use `[[tts:text]]sample[[/tts:text]]` in replies.",
+      });
+      return {
+        text: "[[tts:text]]Three orders are due today.[[/tts:text]]\nDone.",
+      };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(previews).toEqual(["Done.", "Use `[[tts:text]]sample[[/tts:text]]` in replies."]);
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual(["Done."]);
+});
+
+it("suppresses the speech-off notice on a final speech-only payload after a streamed image block", async () => {
+  await useRealTtsConfigGates();
+  const imageUrl = "https://example.com/report.png";
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: { tts: { auto: "off", mode: "final" } },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.({ mediaUrl: imageUrl });
+      return setReplyPayloadMetadata(
+        { text: "" },
+        { tts: { tagged: true, text: "Three orders are due today." } },
+      );
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(delivered).toEqual([expect.objectContaining({ mediaUrl: imageUrl })]);
+  expect(delivered[0]?.text).toBeUndefined();
+});

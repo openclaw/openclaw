@@ -546,7 +546,7 @@ export async function executeMessageSend(
         agentId,
         accountId: accountId ?? undefined,
       });
-    } else {
+    } else if (input.actionOrigin === "message-tool") {
       ttsPayload = stripTtsDirectivesForTextDelivery({
         payload: ttsPayload,
         channel,

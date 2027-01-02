@@ -1,3 +1,4 @@
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -14,6 +15,7 @@ import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   markReplyPayloadAsTtsSupplement,
   retainSilentFinalPayloads,
@@ -181,9 +183,27 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       const terminal = isReplyPayloadTerminalContent(reply);
       const shouldAttachDeferredText = deferFinalTtsText && terminal;
+      const hasOtherReplyContent = replies.some(
+        (candidate, candidateIndex) =>
+          candidateIndex !== replyIndex &&
+          !candidate.isReasoning &&
+          !candidate.isCommentary &&
+          !isReplyPayloadStatusNotice(candidate) &&
+          (resolveSendableOutboundReplyParts(candidate).hasMedia ||
+            Boolean(candidate.presentation || candidate.interactive || candidate.channelData) ||
+            Boolean(cleanDeferredFinalText(candidate.text).trim())),
+      );
+      const suppressSpeechFallback =
+        queuedFinal ||
+        routedFinalCount > 0 ||
+        state.progressState.hasStreamedBlockNonTextContent ||
+        state.progressState.hasStreamedBlockMedia ||
+        turnLedger.resolveTerminalDelivery() === "delivered" ||
+        hasOtherReplyContent;
       const finalReply = await state.sendFinalPayload(reply, {
         deliveryId: String(replyIndex),
         ...(shouldAttachDeferredText ? { deferredTtsText: deferredTtsTextPending } : {}),
+        ...(suppressSpeechFallback ? { suppressSpeechFallback: true } : {}),
       });
       const metadata = getReplyPayloadMetadata(reply);
       if (
@@ -360,13 +380,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
               : audio,
           );
         } else if (
-          ttsSyntheticReply.mediaUrl ||
-          (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          needsTtsFallback(
-            Boolean(state.cleanBlockTtsDirectiveText),
-            cleanDeferredFinalText(deferredTtsTextPending),
-            ttsSyntheticReply.text,
-          )
+          !(
+            getReplyPayloadMetadata(ttsSyntheticReply)?.ttsTextFallback === true &&
+            (queuedFinal ||
+              routedFinalCount > 0 ||
+              state.progressState.hasStreamedBlockNonTextContent ||
+              state.progressState.hasStreamedBlockMedia ||
+              turnLedger.resolveTerminalDelivery() === "delivered")
+          ) &&
+          (ttsSyntheticReply.mediaUrl ||
+            (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
+            needsTtsFallback(
+              Boolean(state.cleanBlockTtsDirectiveText),
+              cleanDeferredFinalText(deferredTtsTextPending),
+              ttsSyntheticReply.text,
+            ))
         ) {
           await sendTtsFinal(ttsSyntheticReply);
         }

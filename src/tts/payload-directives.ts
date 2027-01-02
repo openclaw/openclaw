@@ -9,10 +9,21 @@ import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import { trimTextPreservingCode } from "../shared/text/trim-code-text.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
-import { extractTtsDirectiveFacts } from "./directive-facts.js";
+import {
+  createTtsDirectiveTextStreamCleaner,
+  extractTtsDirectiveFacts,
+} from "./directive-facts.js";
 
 export const SPEECH_OFF_ONLY_FALLBACK_TEXT =
   "Audio reply omitted because speech is not enabled for this reply.";
+
+export function cleanPartialTtsDirectiveText(text: string): string {
+  if (!text.includes("[")) {
+    return text;
+  }
+  const cleaner = createTtsDirectiveTextStreamCleaner();
+  return trimTextPreservingCode(cleaner.push(text), "start");
+}
 
 export function splitReplyPayloadResponsePrefix(
   payload: ReplyPayload,
@@ -75,7 +86,12 @@ export function stripTtsDirectivesForTextDelivery(params: {
   textOnly?: boolean;
 }): ReplyPayload {
   const { payload } = params;
-  if (isReplyPayloadStatusNotice(payload) || payload.isReasoning || payload.isCommentary) {
+  if (
+    params.kind === "tool" ||
+    isReplyPayloadStatusNotice(payload) ||
+    payload.isReasoning ||
+    payload.isCommentary
+  ) {
     return payload;
   }
   const metadata = getReplyPayloadMetadata(payload);

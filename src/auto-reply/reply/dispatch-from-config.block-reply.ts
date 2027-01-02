@@ -4,7 +4,10 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
-import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
+import {
+  buildCaptionedFinalTextFallback,
+  cleanDeferredFinalText,
+} from "../../tts/captioned-final.js";
 import { appendTtsBlockSource } from "../../tts/directive-facts.js";
 import { splitReplyPayloadResponsePrefix } from "../../tts/payload-directives.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
@@ -103,7 +106,10 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           state.progressState.accumulatedBlockText += "\n";
         }
         state.progressState.accumulatedBlockText += rawBlockBody;
-        if (!hasBlockMedia || deferFinalTtsText) {
+        if (
+          !hasBlockMedia ||
+          (deferFinalTtsText && Boolean(cleanDeferredFinalText(rawBlockBody).trim()))
+        ) {
           state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
             state.progressState.accumulatedBlockTtsText,
             rawBlockBody,

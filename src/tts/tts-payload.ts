@@ -144,7 +144,7 @@ export async function maybeApplyTtsToPayloadCore(
   });
   const ttsMetadata = getReplyPayloadMetadata(params.payload);
   const explicitTts = ttsMetadata?.ttsExplicit === true;
-  if (!explicitTts && ttsMetadata?.commandReply) {
+  if (!explicitTts && (ttsMetadata?.commandReply || params.kind === "tool")) {
     return params.payload;
   }
   if (!explicitTts && autoMode === "off") {

@@ -270,19 +270,33 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     return outcome;
   };
   const getBlockReplyOutcome = async (
-    payload: ReplyPayload,
+    candidates: readonly ReplyPayload[],
     abortSignal?: AbortSignal,
-  ): Promise<BlockDelivery | undefined> => {
-    const outcomes = blockDeliveryOutcomes.get(createBlockReplyContentKey(payload));
-    if (!outcomes || abortSignal?.aborted) {
+  ): Promise<{ delivery: BlockDelivery; key: string } | undefined> => {
+    if (abortSignal?.aborted) {
       return undefined;
     }
-    const settled = await runWithDispatchAbortSignal(abortSignal, () => Promise.all(outcomes));
-    return (
-      settled.find(({ outcome }) => outcome === "delivered") ??
-      settled.find(({ outcome, pending }) => pending || !shouldRetryReplyDispatch(outcome)) ??
-      settled[0]
-    );
+    const seenKeys = new Set<string>();
+    for (const candidate of candidates) {
+      const key = createBlockReplyContentKey(candidate);
+      if (seenKeys.has(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      const outcomes = blockDeliveryOutcomes.get(key);
+      if (!outcomes) {
+        continue;
+      }
+      const settled = await runWithDispatchAbortSignal(abortSignal, () => Promise.all(outcomes));
+      const delivery =
+        settled.find(({ outcome }) => outcome === "delivered") ??
+        settled.find(({ outcome, pending }) => pending || !shouldRetryReplyDispatch(outcome)) ??
+        settled[0];
+      if (delivery) {
+        return { delivery, key };
+      }
+    }
+    return undefined;
   };
   const sendFinalPayload = async (
     inputPayload: ReplyPayload,
@@ -291,6 +305,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       deliveryId?: string;
       deferredTtsText?: string;
       skipTts?: boolean;
+      suppressSpeechFallback?: boolean;
     } = {},
   ): Promise<{
     blockDeliveryOutcome?: ReplyDispatchDeliveryOutcome;
@@ -367,12 +382,14 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       ? cleanDeferredFinalText(deferredRawText)
       : undefined;
     let appliedTtsPayload = payload;
+    let ttsSettled = false;
     if (!options.skipTts && payload.isReasoning !== true && payload.isCommentary !== true) {
       try {
         appliedTtsPayload = await state.maybeApplyTtsWithFinalizationLease(
           ttsInputPayload,
           "final",
         );
+        ttsSettled = true;
       } catch (error) {
         if (!shouldAttachDeferredText) {
           throw error;
@@ -380,34 +397,72 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         logVerbose(`dispatch-from-config: final TTS failed: ${formatErrorMessage(error)}`);
       }
     }
+    const settledCaptionText =
+      deferredVisibleText ||
+      (ttsSettled && appliedTtsPayload.text?.trim() ? appliedTtsPayload.text : undefined);
     const ttsPayload = shouldAttachDeferredText
       ? copyReplyPayloadMetadata(appliedTtsPayload, {
           ...appliedTtsPayload,
-          text: deferredVisibleText || undefined,
+          text: settledCaptionText,
         })
       : appliedTtsPayload;
     throwIfFinalDeliveryAborted();
+    if (
+      options.suppressSpeechFallback &&
+      getReplyPayloadMetadata(ttsPayload)?.ttsTextFallback === true &&
+      !ttsPayload.mediaUrl &&
+      !ttsPayload.mediaUrls?.length
+    ) {
+      await suppressPendingFinalDelivery(payload);
+      return { queuedFinal: false, routedFinalCount: 0 };
+    }
     let normalizedPayload: ReplyPayload;
     try {
       normalizedPayload = await state.normalizeReplyMediaPayload(ttsPayload);
     } catch (error) {
-      if (!shouldAttachDeferredText || !deferredVisibleText) {
+      if (!shouldAttachDeferredText || !settledCaptionText) {
         throw error;
       }
       logVerbose(`dispatch-from-config: media normalization failed: ${formatErrorMessage(error)}`);
       normalizedPayload = buildCaptionedFinalTextFallback(ttsPayload);
     }
     throwIfFinalDeliveryAborted();
+    const preRecoveryPayload = normalizedPayload;
+    const preRecoveryKey = createBlockReplyContentKey(preRecoveryPayload);
     const sourceRecovery = getReplyPayloadMetadata(payload)?.blockReplySources;
     let block: BlockDelivery | undefined;
+    let matchedBlockKey: string | undefined;
     if (sourceRecovery) {
       const recovery = await runWithDispatchAbortSignal(abortSignal, () =>
         recoverBlockReplySources(normalizedPayload, sourceRecovery),
       );
       normalizedPayload = recovery.payload;
       block = recovery.delivery;
+      if (block) {
+        const matched = await getBlockReplyOutcome(
+          [preRecoveryPayload, normalizedPayload],
+          abortSignal,
+        );
+        if (
+          matched &&
+          (matched.delivery.pending || !shouldRetryReplyDispatch(matched.delivery.outcome))
+        ) {
+          matchedBlockKey = matched.key;
+        }
+      }
     } else {
-      block = await getBlockReplyOutcome(payload, abortSignal);
+      const matched = await getBlockReplyOutcome(
+        [
+          preRecoveryPayload,
+          payload,
+          ...(preRecoveryPayload.text !== payload.text
+            ? [{ ...payload, text: preRecoveryPayload.text }]
+            : []),
+        ],
+        abortSignal,
+      );
+      block = matched?.delivery;
+      matchedBlockKey = matched?.key;
     }
     throwIfFinalDeliveryAborted();
     const blockDeliveryOutcome = block?.outcome;
@@ -416,7 +471,11 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       if (
         blockDeliveryOutcome === "channel-transform" ||
         (blockDeliveryOutcome === "failed-deliver" && !pendingBlock && !sourceRecovery) ||
-        createBlockReplyContentKey(normalizedPayload) === createBlockReplyContentKey(payload)
+        (matchedBlockKey !== undefined &&
+          (matchedBlockKey === preRecoveryKey ||
+            matchedBlockKey === createBlockReplyContentKey(normalizedPayload))) ||
+        (matchedBlockKey === undefined &&
+          createBlockReplyContentKey(normalizedPayload) === createBlockReplyContentKey(payload))
       ) {
         return { blockDeliveryOutcome, pendingBlock, queuedFinal: false, routedFinalCount: 0 };
       }
