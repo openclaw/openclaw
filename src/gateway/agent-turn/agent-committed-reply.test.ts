@@ -83,6 +83,27 @@ it.each([
     ["mine"],
   ],
   [
+    "a resumed turn when an earlier publication reported first",
+    [
+      sent,
+      resumed,
+      resumedFrom("run-2"),
+      { ...answer("Published", "run-8"), openclawGitHubPublicationStatus: "published" },
+      answer("mine", "run-3"),
+    ],
+    ["mine"],
+  ],
+  [
+    "a resumed turn when an automation result arrived first",
+    [
+      sent,
+      resumed,
+      { ...answer("Automation", "run-8"), provider: "openclaw", model: "automation-result" },
+      answer("mine", "run-2"),
+    ],
+    ["mine"],
+  ],
+  [
     "a resumed turn when another one was resumed later",
     [sent, resumed, answer("mine", "run-2"), resumedFrom("run-8"), answer("other", "run-9")],
     ["mine"],
