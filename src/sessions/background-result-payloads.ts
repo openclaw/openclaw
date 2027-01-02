@@ -43,6 +43,7 @@ export type BackgroundPayloadsCommitParams = {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  onCommitAttempt?: () => void;
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -83,6 +84,7 @@ export async function commitBackgroundPayloadsToSession(
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
+      onCommitAttempt: params.onCommitAttempt,
       onMessageCommitted: (result, acceptCompletion) => {
         appended = result.appended;
         const blocks = readAssistantDisplayContent(result.message);

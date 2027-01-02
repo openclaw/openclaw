@@ -17,6 +17,26 @@ test.each([
   expect(extractShellCommandFromArgv(argv)).toBe(expected);
 });
 
+test.each(["-c", "-lc"])("binds the original sh %s argument for both request forms", (flag) => {
+  const payload = " \tcat report\u00a0";
+  const command = ["/bin/sh", flag, payload];
+  for (const rawCommand of [payload, formatExecCommand(command)]) {
+    expect(resolveSystemRunCommandRequest({ command, rawCommand })).toMatchObject({
+      ok: true,
+      shellPayload: payload,
+      commandText: formatExecCommand(command),
+      previewText: null,
+    });
+  }
+  expect(resolveSystemRunCommandRequest({ command, rawCommand: "cat report" }).ok).toBe(false);
+  expect(
+    resolveSystemRunCommandRequest({
+      command: ["/bin/sh", flag, "cat report"],
+      rawCommand: payload,
+    }).ok,
+  ).toBe(false);
+});
+
 test("keeps rawless sh -lc fail-closed", () => {
   expect(extractShellCommandFromArgv(["/bin/sh", "-lc", "echo hi"])).toBeNull();
 });
@@ -49,6 +69,29 @@ test.each`
     ok: false,
     message: expect.stringContaining("rawCommand does not match command"),
     details: { code: "RAW_COMMAND_MISMATCH" },
+  });
+});
+
+test.each([
+  { command: ["pwsh", "-NoProfile", "-File", "report.ps1", ""] },
+  { command: ["env", "pwsh", "-NoProfileLoadTime", "/file", "report.ps1", ""] },
+])("retains the complete PowerShell file request for $command", ({ command }) => {
+  expect(extractShellCommandFromArgv(command)).toBeNull();
+  expect(resolveSystemRunCommandRequest({ command, rawCommand: "report.ps1" })).toMatchObject({
+    ok: true,
+    shellPayload: null,
+    previewText: null,
+    commandText: formatExecCommand(command),
+  });
+});
+
+test("does not extract script data as a command after uncertain startup", () => {
+  const command = ["pwsh", "-conf", "value", "-File", "report.ps1", "-Command", "data"];
+  expect(resolveSystemRunCommandRequest({ command })).toMatchObject({
+    ok: true,
+    shellPayload: null,
+    previewText: null,
+    commandText: formatExecCommand(command),
   });
 });
 

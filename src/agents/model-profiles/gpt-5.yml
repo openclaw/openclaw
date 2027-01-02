@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: gpt-5
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/451a8645cb34197636a37adf9a0f886f2235c13d/src/agents/gpt5-prompt-overlay.ts
-      revision: 451a8645cb34197636a37adf9a0f886f2235c13d
 extends: openclaw/base
 appliesTo:
   tasks:

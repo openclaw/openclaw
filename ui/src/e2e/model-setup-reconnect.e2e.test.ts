@@ -74,8 +74,8 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-      await page.locator("[data-models-login-discover]").click();
-      await page.locator('[data-auth-choice="custom-api-key"] button').click();
+      await page.locator("[data-models-add-provider]").click();
+      await page.locator('button[data-auth-choice="custom-api-key"]').click();
       await page.getByLabel("API Base URL").waitFor();
       await gateway.setMethodResponse(rpc.detect, {
         ...initialDetection,
@@ -131,7 +131,8 @@ suite.define(() => {
         );
         const firstConnect = connectParams((await gateway.waitForRequest("connect")).params);
         expect(firstConnect.auth).toMatchObject({ bootstrapToken: "e2e-first-grant" });
-        await page.locator("[data-models-login-discover]").click();
+        await page.locator("[data-models-add-provider]").click();
+        await page.locator('[data-models-catalog-provider="manual:openai"] button').click();
         await page.locator(".model-setup-provider-select__trigger").click();
         await page.locator('[data-manual-provider="openai"]').click();
         const apiKey = page.locator('.model-setup__manual input[type="password"]');
@@ -256,9 +257,9 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator("[data-models-catalog]").waitFor();
+        await page.locator("[data-models-add-provider]").waitFor();
         if (entry !== "clicked candidate") {
-          await page.locator("[data-models-login-discover]").click();
+          await page.locator("[data-models-add-provider]").click();
         }
         let refreshes = (await gateway.getRequests("config.get")).length;
         if (entry === "prepared model") {
@@ -269,9 +270,11 @@ suite.define(() => {
         if (entry === "clicked candidate") {
           await page.getByRole("button", { name: "Test & use" }).click();
         } else if (entry === "prepared model") {
-          await page.getByRole("button", { name: "Prepare model" }).click();
+          await page
+            .getByRole("button", { name: "Prepare model: Local model", exact: true })
+            .click();
         } else {
-          await page.locator('[data-auth-choice="provider-login"] button').click();
+          await page.locator('button[data-auth-choice="provider-login"]').click();
         }
         if (entry === "prepared model") {
           await gateway.waitForRequest(rpc.activate);
@@ -310,7 +313,7 @@ suite.define(() => {
 
       const response = await openModelSetup(page, suite.server.baseUrl);
       expect(response?.status()).toBe(200);
-      const candidates = page.locator("[data-candidate-kind]");
+      const candidates = page.locator('[data-models-catalog-provider^="candidate:"]');
       await candidates.filter({ hasText: "provider/original-model" }).waitFor();
       const initialDetections = (await gateway.getRequests(rpc.detect)).length;
       const initialConnections = (await gateway.getRequests("connect")).length;

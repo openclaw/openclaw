@@ -17,7 +17,7 @@ extended-stable package and publication constraints.
 - Generally select only P0 and P1 product backports, plus all applicable
   release-tooling and validation changes regardless of severity; use the shared
   [release-track selection policy](backport-discovery.md#select-by-release-track).
-- Read `docs/reference/RELEASING.md`,
+- Read `contributing/reference/RELEASING.md`,
   `scripts/openclaw-npm-extended-stable-release.mjs`, and the relevant release
   workflows from a pinned current `origin/main` before resolving the line.
 - Target npm and Docker `extended-stable` on
@@ -99,7 +99,8 @@ git diff --name-status "$baseline_sha".."$candidate_sha" -- \
   scripts/lib/plugin-sdk-private-local-only-subpaths.json \
   scripts/lib/plugin-sdk-deprecated-public-subpaths.json \
   scripts/generate-config-doc-baseline.ts \
-  docs/.generated/config-baseline.sha256
+  docs/.generated/config-baseline.sha256 \
+  docs/.generated/config-baseline.counts.json
 
 pnpm plugin-sdk:api:diff -- \
   --base "$baseline_sha" \
@@ -107,7 +108,8 @@ pnpm plugin-sdk:api:diff -- \
   --json .artifacts/extended-stable-plugin-sdk-api-diff.json
 
 git diff --numstat "$baseline_sha".."$candidate_sha" -- \
-  docs/.generated/config-baseline.sha256
+  docs/.generated/config-baseline.sha256 \
+  docs/.generated/config-baseline.counts.json
 ```
 
 Any Plugin SDK API change in the readable report, or nonempty config-manifest

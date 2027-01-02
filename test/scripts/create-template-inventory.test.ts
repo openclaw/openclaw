@@ -49,6 +49,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       {
         id: "demo",
         workspace,
+        identityEmoji: "🧭",
         identityAvatarUrl: "data:image/png;base64," + portrait.toString("base64"),
       },
     ],
@@ -168,7 +169,17 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       'import {appendFileSync, readFileSync} from "node:fs";',
       "const args = process.argv.slice(2);",
       'appendFileSync("calls", JSON.stringify(args) + String.fromCharCode(10));',
-      'console.log(JSON.stringify(JSON.parse(readFileSync("fixture.json", "utf8"))[args[0] === "gateway" ? args[2] : args.slice(0, 2).join(" ")]));',
+      'const command = args[0] === "gateway" ? args[2] : args.slice(0, 2).join(" ");',
+      'const result = JSON.parse(readFileSync("fixture.json", "utf8"))[command];',
+      'if (command === "agents list") {',
+      "  const bytes = Buffer.from(JSON.stringify(result));",
+      "  const split = bytes.indexOf(Buffer.from(result[1].identityEmoji)) + 1;",
+      "  process.stdout.write(bytes.subarray(0, split));",
+      "  await new Promise(setImmediate);",
+      "  process.stdout.write(bytes.subarray(split));",
+      "} else {",
+      "  console.log(JSON.stringify(result));",
+      "}",
     ].join("\n"),
   );
   const run = (...extra: string[]) =>
@@ -261,7 +272,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     );
   expect(reviewedManifest(review)).toMatchObject({
     value: {
-      agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } },
+      agent: {
+        identity: { emoji: "🧭" },
+        tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } },
+      },
       automations: [
         { name: "Brief", schedule: { cron: "0 */3 * * *", timezone: "Europe/Paris" } },
         {

@@ -75,7 +75,11 @@ async function prepareCli(
     const effort = transport.args.filter(
       (arg, index) => arg.startsWith("--effort") || transport.args[index - 1] === "--effort",
     );
-    return { effort, env };
+    const display = transport.args.filter(
+      (arg, index) =>
+        arg.startsWith("--thinking-display") || transport.args[index - 1] === "--thinking-display",
+    );
+    return { display, effort, env };
   } finally {
     await prepared?.cleanup?.();
   }
@@ -85,6 +89,19 @@ describe.each([
   ["anthropic", true],
   ["claude-cli", false],
 ] as const)("%s through Claude CLI (resume=%s)", (provider, useResume) => {
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "passes %s effort without disabling adaptive thinking",
+    async (model) => {
+      const catalog = useResume ? [] : [{ provider, id: model, name: model, reasoning: true }];
+      const level = resolveThinkingDefault({ ...policy, cfg: {}, provider, model, catalog });
+      assert(level === "medium");
+      const { effort, env } = await prepareCli(model, level, { useResume });
+      expect(effort).toEqual(["--effort", "medium"]);
+      expect(env).not.toHaveProperty("MAX_THINKING_TOKENS");
+      expect(env).not.toHaveProperty("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING");
+    },
+  );
+
   it.each([
     ["claude-opus-5", "high", "16384"],
     ["claude-sonnet-5", "high", "16384"],
@@ -165,3 +182,11 @@ it.each([
     expect(env.MAX_THINKING_TOKENS).toBe(budget);
   }
 });
+
+it.each([[["--thinking-display", "omitted"]], [["--thinking-display=highlights"]]])(
+  "keeps a backend's own thinking display %j",
+  async (configured) => {
+    const { display } = await prepareCli("claude-opus-5-5", undefined, { configured });
+    expect(display).toEqual(configured);
+  },
+);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import type { DebugProxySettings } from "./env.js";
 import {
   captureHttpExchange,
@@ -124,10 +125,7 @@ beforeEach(() => {
   fetchTarget.fetch = async () => new Response("{}", { status: 200 });
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it.each([
   ["initialization", () => initializeDebugProxyCapture("test", undefined, deps)],
@@ -228,7 +226,6 @@ it("redacts sensitive request and response headers before persistence", async ()
 });
 
 it("masks a short request credential in both bodies and headers only for that exchange", async () => {
-  registerSecretValueForRedaction("mint");
   const body = JSON.stringify({ error: "model 'local-mint' not found" });
   for (const [flowId, headers] of [
     ["credential", { Authorization: "Bearer mint", Accept: "model" }],

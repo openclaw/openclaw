@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import type { Selectable } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { requestSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { currentSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import {
@@ -89,15 +90,17 @@ function worktreeTemplateMutation<Input, Output>(
     };
     try {
       assertTemplateFilesystem(input);
-      return runOpenClawStateWriteTransaction(
+      const options = openTemplateDatabase(context);
+      return retryBusyWorkerBegin(
+        options.database,
         ({ db }) => {
           requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
           const result = mutate(db, input);
           requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
           return result;
         },
-        openTemplateDatabase(context),
-        { operationLabel },
+        (operation, busyTimeoutMs) =>
+          runOpenClawStateWriteTransaction(operation, options, { operationLabel, busyTimeoutMs }),
       );
     } finally {
       owner.assertPhysicalSourceCurrent = previous;

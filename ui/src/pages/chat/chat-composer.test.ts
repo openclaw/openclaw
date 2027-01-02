@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -15,10 +16,11 @@ import {
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
+import { RealtimeTalkInputOwner } from "./talk/capture.ts";
 import { audioFixture, MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
-const mockMicrophone = () => vi.spyOn(realtimeTalkInput.RealtimeTalkInputOwner.prototype, "open");
+const mockMicrophone = () => vi.spyOn(RealtimeTalkInputOwner.prototype, "open");
 
 function renderComposer(overrides: Parameters<typeof props>[0], attached = false) {
   const container = createComposerContainer();
@@ -191,7 +193,7 @@ it("keeps offline outbox rows editable across connection and sending updates", a
     ]).toEqual([offline, sending, offline]);
   await waitForSolid(() => expect(query(".chat-queue__item")).not.toBeNull());
   assertState(false, false);
-  renderComposerInto(container, { ...initial, offline: true, sending: true });
+  renderComposerInto(container, { ...initial, draft: "", offline: true, sending: true });
   assertState(true, true);
   await waitForSolid(() =>
     expect(container.querySelectorAll(".chat-queue__badge--reconnect")).toHaveLength(2),
@@ -396,6 +398,29 @@ it.each([
   }
 });
 
+it("shares the visible read-only notice with the disabled queue editor", async () => {
+  const reason = "This session is read-only.";
+  const source = { id: "queued", text: "Original", createdAt: 1 };
+  const onCancel = vi.fn();
+  const { container, query } = renderComposer({
+    canSend: false,
+    disabledReason: reason,
+    queue: [source],
+    queuedEdit: { editingId: source.id, editingText: "Correction", source, onCancel },
+  });
+  await waitForSolid(() => expect(query(".chat-queue__edit-input")).not.toBeNull());
+  const notice = query(".agent-chat__composer-status-band");
+  expect(notice?.textContent).toContain(reason);
+  expect(notice?.id).toBeTruthy();
+  expect(container.textContent?.split(reason)).toHaveLength(2);
+  for (const control of [".chat-queue__edit-input", ".chat-queue__edit-submit"]) {
+    expect(query(control)).toMatchObject({ disabled: true });
+    expect(query(control)?.getAttribute("aria-describedby")).toBe(notice?.id);
+  }
+  query<HTMLButtonElement>(".chat-queue__edit-cancel")?.click();
+  expect(onCancel).toHaveBeenCalledOnce();
+});
+
 it("keeps send and dictation distinct for attachment-only drafts", () => {
   const onToggleRealtimeTalk = vi.fn();
   const { container, props: initial } = renderComposer({
@@ -568,11 +593,9 @@ it.each([
     await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
     const event = (payload: Record<string, unknown>) => {
       for (const [listener] of addEventListener.mock.calls) {
-        listener({
-          type: "event",
-          event: "talk.event",
-          payload: { transcriptionSessionId: "dictation-1", ...payload },
-        });
+        listener(
+          gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+        );
       }
     };
     if (partial) {
@@ -614,11 +637,13 @@ it.each(["ArrowUp", "ArrowDown"])(
       expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
     );
     for (const [listener] of addEventListener.mock.calls) {
-      listener({
-        type: "event",
-        event: "talk.event",
-        payload: { transcriptionSessionId: "dictation-1", type: "partial", text: "new words" },
-      });
+      listener(
+        gatewayEventFrame("talk.event", {
+          transcriptionSessionId: "dictation-1",
+          type: "partial",
+          text: "new words",
+        }),
+      );
     }
     await vi.waitFor(() => expect(textarea.value).toBe("Before new words after"));
     expect(textarea.readOnly).toBe(true);
@@ -696,11 +721,9 @@ it.each(["starting", "recording", "transcribing"])(
           { type: "transcript", text: "Late discarded words", final: true },
           { type: "close", reason: "completed" },
         ]) {
-          listener({
-            type: "event",
-            event: "talk.event",
-            payload: { transcriptionSessionId: "dictation-1", ...payload },
-          });
+          listener(
+            gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+          );
         }
       }
       await vi.advanceTimersByTimeAsync(0);

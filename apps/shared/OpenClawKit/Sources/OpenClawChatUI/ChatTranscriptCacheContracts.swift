@@ -60,8 +60,9 @@ public struct OpenClawChatOutboxScope: Hashable, Sendable {
 /// Persisted branch ownership captured before bootstrap can advance the transcript tip.
 public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
-    public let lastActiveLeafEntryID: String?
+    public internal(set) var lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
+    var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
     public let needsReconciliation: Bool
     public let revision: Int
@@ -150,6 +151,9 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     public let branchEpoch: Int
     /// Scope epoch observed alongside this row snapshot.
     public let scopeBranchEpoch: Int?
+    var expectedLeafEntryID: String?
+    var expectedSessionID: String?
+    var mentions: [OpenClawChatHumanMention] = []
     public let text: String
     /// Attachment bytes remain owned by SQLite until canonical history proves
     /// delivery or the user explicitly deletes the command.
@@ -164,6 +168,8 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     /// Permission and tool state captured with this command. Durable replay
     /// must use this command-owned fence, never the currently visible session.
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
+    /// Set only on a message that can create its conversation; applied right before the send.
+    public let newChatSettings: OpenClawChatSessionSettingsPatch?
     /// Seconds since 1970; flush order is strictly ascending `createdAt`.
     public let createdAt: Double
     public var status: Status
@@ -187,6 +193,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
+        newChatSettings: OpenClawChatSessionSettingsPatch? = nil,
         createdAt: Double,
         status: Status,
         attemptVersion: Int = 1,
@@ -206,11 +213,25 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         self.queueMode = queueMode
         self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(replyToId)
         self.expectedSessionSettings = expectedSessionSettings
+        self.newChatSettings = newChatSettings
         self.createdAt = createdAt
         self.status = status
         self.attemptVersion = attemptVersion
         self.retryCount = retryCount
         self.lastError = lastError
+    }
+}
+
+extension OpenClawChatOutboxCommand {
+    var startsConversation: Bool {
+        self.newChatSettings != nil ||
+            ([.sending, .awaitingConfirmation].contains(self.status) && Self.resetsConversation(self.text))
+    }
+
+    static func resetsConversation(_ text: String) -> Bool {
+        text.range(
+            of: #"^\s*/(new|reset(?!(@[^\s:]+)?(\s*:)?\s*soft(\s|$)))(?![^\s:@])"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 
@@ -223,13 +244,17 @@ public enum OpenClawChatOutboxUpdateResult: Equatable, Sendable {
 }
 
 public enum OpenClawChatOutboxChange: Equatable, Sendable {
+    case newChatQueued(gatewayID: String, id: String)
     case canceled(gatewayID: String, id: String)
     case confirmed(gatewayID: String, id: String)
     case invalidated(gatewayID: String, scope: OpenClawChatOutboxScope)
 
     var gatewayID: String {
         switch self {
-        case let .canceled(gatewayID, _), let .confirmed(gatewayID, _), let .invalidated(gatewayID, _):
+        case let .newChatQueued(gatewayID, _), let .canceled(gatewayID, _), let .confirmed(gatewayID, _),
+             let .invalidated(
+                 gatewayID,
+                 _):
             gatewayID
         }
     }
@@ -258,9 +283,11 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     /// Returns false while storage is unavailable so callers can retry later.
     @discardableResult
     func recoverInterruptedSends() async -> Bool
-    /// Atomically claims the oldest queued row when no other row is sending.
-    /// Nil means another flusher owns the queue or no deliverable row remains.
+    /// Atomically claims the oldest queued row whose conversation has nothing older queued or
+    /// sending. Nil means no deliverable row remains now.
     func claimNextCommand() async -> OpenClawChatOutboxCommand?
+    /// Claims only from these conversations. Nil `scopes` allows every conversation.
+    func claimNextCommand(in scopes: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand?
     /// Safe automatic retry: only the completing attempt may requeue the row,
     /// and a successful requeue mints the next attempt version atomically.
     func markCommandQueued(
@@ -297,6 +324,15 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         branchLeafEntryIDs: Set<String>,
         activeTranscriptEntryIDs: Set<String>,
         lastError: String) async -> [OpenClawChatOutboxCommand]?
+    /// Keeps the last read entry on a moved chat's queue when the Gateway checks it on arrival.
+    func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
     /// Atomically records a confirmed server-side branch change and parks rows
     /// stamped with the superseded generation.
     func confirmBranchChange(
@@ -331,12 +367,28 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
     func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    func markCommandDropped(
+        id: String,
+        attemptVersion: Int,
+        lastError: String) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
 
 extension OpenClawChatCommandOutbox {
+    public func claimNextCommand(in _: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand? {
+        await self.claimNextCommand()
+    }
+
     public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
+    public func markCommandDropped(
+        id _: String,
+        attemptVersion _: Int,
+        lastError _: String) async -> OpenClawChatOutboxUpdateResult
+    {
         .unavailable
     }
 
@@ -404,6 +456,24 @@ extension OpenClawChatCommandOutbox {
         lastError _: String) async -> [OpenClawChatOutboxCommand]?
     {
         nil
+    }
+
+    public func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf _: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
+    {
+        await self.reconcileBranchScope(
+            scope,
+            previousState: previousState,
+            activeLeafEntryID: activeLeafEntryID,
+            branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            lastError: lastError)
     }
 
     public func confirmBranchChange(

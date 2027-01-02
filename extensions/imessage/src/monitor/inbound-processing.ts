@@ -37,7 +37,6 @@ import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/stri
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveIMessageDirectChatService } from "../chat-context.js";
 import { resolveIMessageConversationRoute } from "../conversation-route.js";
-import { resolveIMessageGroupSystemPrompt } from "../group-policy.js";
 import { isKnownFromMeIMessageTarget, rememberIMessageReplyCache } from "../monitor-reply-cache.js";
 import { getIMessageRuntime } from "../runtime.js";
 import {
@@ -268,7 +267,6 @@ type IMessageInboundDispatchDecision = {
   groupRequireMention: boolean;
   commandAuthorized: boolean;
   hasControlCommand: boolean;
-  groupSystemPrompt?: string;
 };
 
 type IMessageInboundReactionDecision = {
@@ -493,6 +491,8 @@ export async function resolveIMessageInboundDecision(params: {
       return { kind: "drop", reason: "dmPolicy disabled" };
     }
     if (senderAccess.decision === "pairing") {
+      // Shared ingress reads a failed store as empty, which is not the same as an unpaired sender.
+      await storeAllowFrom;
       return { kind: "pairing", senderId: senderNormalized };
     }
     logVerbose(`Blocked iMessage sender ${sender} (dmPolicy=${params.dmPolicy})`);
@@ -671,10 +671,10 @@ export async function resolveIMessageInboundDecision(params: {
       isGroup,
       message: params.message,
       requireMentionOverride: params.opts?.requireMention,
+      route: { agentId: route.agentId, sessionKey: route.sessionKey },
     });
   const canDetectMention = mentionRegexes.length > 0 || enforceMentionRequirement;
 
-  const commandAuthorized = commandAccess.authorized;
   if (commandAccess.shouldBlockControlCommand) {
     logInboundDrop({
       log: logVerbose,
@@ -697,7 +697,7 @@ export async function resolveIMessageInboundDecision(params: {
       requireMention,
       allowTextCommands: true,
       hasControlCommand: hasControlCommandInMessage,
-      commandAuthorized,
+      commandAuthorized: commandAccess.authorized,
     },
   });
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
@@ -721,13 +721,6 @@ export async function resolveIMessageInboundDecision(params: {
     return { kind: "drop", reason: "no mention" };
   }
 
-  const groupSystemPrompt = isGroup
-    ? resolveIMessageGroupSystemPrompt({
-        groupConfig: groupListPolicy.groupConfig,
-        defaultConfig: groupListPolicy.defaultConfig,
-      })
-    : undefined;
-
   return {
     kind: "dispatch",
     resolveChannelIngress,
@@ -746,9 +739,8 @@ export async function resolveIMessageInboundDecision(params: {
     replyContext: filteredReplyContext,
     effectiveWasMentioned,
     groupRequireMention: requireMention,
-    commandAuthorized,
+    commandAuthorized: commandAccess.authorized,
     hasControlCommand: hasControlCommandInMessage,
-    groupSystemPrompt,
   };
 }
 
@@ -896,7 +888,6 @@ export async function buildIMessageInboundContext(params: {
             sender: decision.replyContext.sender,
           }
         : undefined,
-      groupSystemPrompt: decision.isGroup ? decision.groupSystemPrompt : undefined,
     },
     media,
     messageId: messageSid,

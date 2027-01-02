@@ -8,7 +8,7 @@ title: "iMessage access control and routing"
 sidebarTitle: "Access control"
 ---
 
-Who is admitted, how messages route to sessions, and which chats can write config.
+Decide who can message the bot, and how chats map to agent sessions.
 
 ## Access control and routing
 
@@ -23,23 +23,18 @@ Who is admitted, how messages route to sessions, and which chats can write confi
   <Tab title="Group policy + mentions">
     `channels.imessage.groupPolicy` (`allowlist` (default), `open`, or `disabled`) and the group sender allowlist `channels.imessage.groupAllowFrom` follow the shared [group policy](/channels/groups#group-policy). `groupAllowFrom` entries can also reference static sender access groups (`accessGroup:<name>`).
 
-    Runtime fallback: if `groupAllowFrom` is unset, iMessage group sender checks use `allowFrom`; set `groupAllowFrom` when DM and group admission should differ. An explicitly empty `groupAllowFrom: []` does not fall back — it blocks all group senders under `allowlist`.
-    Runtime note: if `channels.imessage` is completely missing, runtime falls back to `groupPolicy="allowlist"` and logs a warning (even if `channels.defaults.groupPolicy` is set).
-
     <Warning>
-    Group routing under `groupPolicy: "allowlist"` runs **two** gates back-to-back:
+    Under `groupPolicy: "allowlist"`, a group message must pass **two** checks:
 
-    1. **Sender allowlist** (`channels.imessage.groupAllowFrom`) — handle, `accessGroup:<name>`, `chat_guid`, `chat_identifier`, or `chat_id`. An empty effective list (no `groupAllowFrom` and no `allowFrom` fallback) blocks every group sender.
-    2. **Group registry** (`channels.imessage.groups`) — enforced once the map has entries: the chat must match an explicit per-`chat_id` entry or a `groups: { "*": { ... } }` wildcard. When `groups` is empty or missing, the sender allowlist alone decides admission.
+    1. **Sender allowlist** (`channels.imessage.groupAllowFrom`): a handle, `accessGroup:<name>`, `chat_guid`, `chat_identifier`, or `chat_id`. If unset, `allowFrom` is used. An empty list, including an explicit `[]`, blocks every group sender.
+    2. **Group list** (`channels.imessage.groups`): once it has entries, the chat must match its `chat_id` or `"*"`. If it is empty or missing, only the sender check applies.
 
-    If no effective group sender allowlist is configured, every group message is dropped before the registry gate. Each gate has its own `warn`-level signal at the default log level, and each names a different fix:
+    Each failed check logs a warning once:
 
-    - one-time per account at startup, when the effective group sender allowlist is empty: `imessage: groupPolicy="allowlist" for account "<id>" but no group sender allowlist is configured ...` — fix by setting `channels.imessage.groupAllowFrom` (or `allowFrom`); adding `groups` entries alone leaves gate 1 blocking every sender.
-    - one-time per `chat_id` at runtime, when a sender passed gate 1 but the chat is missing from a populated `groups` registry: `imessage: dropping group message from chat_id=<id> ...` — fix by adding that `chat_id` (or `"*"`) under `channels.imessage.groups`.
+    - `imessage: groupPolicy="allowlist" for account "<id>" but no group sender allowlist is configured ...`: set `channels.imessage.groupAllowFrom` or `allowFrom`. Adding `groups` alone does not help.
+    - `imessage: dropping group message from chat_id=<id> ...`: add that `chat_id` or `"*"` under `channels.imessage.groups`.
 
-    DMs are unaffected — they take a different code path.
-
-    Recommended config for group flow under `groupPolicy: "allowlist"`:
+    Recommended config:
 
     ```json5
     {
@@ -53,16 +48,14 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     }
     ```
 
-    `groupAllowFrom` alone admits those senders in any group; add the `groups` block to scope which chats are allowed (and to set per-chat options like `requireMention`).
     </Warning>
 
     Mention gating for groups follows the shared [mention gating](/channels/groups#mention-gating-default) rules. iMessage specifics:
 
-    - iMessage has no native mention metadata, so only mention patterns count, including patterns derived from the agent's `identity.name` and `identity.emoji`. An allowlisted sender's message is skipped unless it contains a pattern.
-    - iMessage cannot enforce mention gating when no usable patterns remain (for example after an explicit `mentionPatterns: []`).
-    - control commands from authorized senders bypass mention gating
-
-    If someone edits an unmentioned group message while a question is waiting, OpenClaw uses the correction when it receives the edit before submission. An edit alone doesn't start a reply or change input the agent has already accepted.
+    - iMessage has no native mentions, so only mention patterns count, including those derived from the agent's `identity.name` and `identity.emoji`.
+    - With no usable patterns (for example `mentionPatterns: []`), mention gating is not enforced.
+    - Control commands from authorized senders do not need a mention.
+    - A skipped message logs a warning with the chat ID and the `requireMention: false` fix, once per chat until the channel restarts.
 
     To process every message from allowed senders in one group, set that chat's `requireMention` to `false`:
 
@@ -81,24 +74,17 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     }
     ```
 
-    Replace `123` with the numeric chat ID from `imsg chats --limit 20 --json`. Edit the map already supplying that account's group policy: `channels.imessage.groups`, or `channels.imessage.accounts.<account-id>.groups` when it overrides the root map. This also applies to `accounts.default.groups`; merely having an account entry does not mean its own `groups` map is needed. An empty account map inherits the root map only when at most one account is configured.
+    Replace `123` with the numeric chat ID from `imsg chats --limit 20 --json`. The `"*": {}` entry keeps other groups allowed; leave it out if you want only the listed groups.
 
-    To allow unmentioned follow-ups only in native reply threads started by OpenClaw, set `requireMentionInBotThreads: false` alongside `requireMention: true` in that group entry. The exact group setting overrides `groups["*"].requireMentionInBotThreads`. Set it to `true` to require mentions in those threads, or omit it to preserve normal mention behavior. Sender and group restrictions still apply.
+    <Warning>
+    `channels.imessage.accounts.<account-id>.groups` replaces the whole top-level `groups` map. If you add one, copy every entry you still need, including `"*"`.
+    </Warning>
 
-    An explicit `requireMentionInBotThreads: true` remains enforced when mention patterns are disabled. Configure usable mention patterns to address the bot in those threads; otherwise they stay quiet except for authorized control commands.
-
-    OpenClaw recognizes bot-started threads for up to six hours (the most recent 2,000 sent messages), including across restarts. Older threads keep the normal mention requirement. Replying to a bot message inside someone else's thread does not make that thread bot-owned.
-
-    Preserve the existing wildcard and every per-group setting, changing only the target chat's `requireMention`. Account maps replace the whole inherited map, so if you intentionally create an account-specific override, first copy the complete inherited map, including all wildcard and per-group policies. When no map previously applied, `"*": {}` preserves admission to other groups while keeping their default mention requirement. Keep a restricted map restricted. `groupAllowFrom` still controls sender access.
-
-    A skipped message with no mention logs a warning with the chat ID and the `requireMention: false` fix. Repeated warnings for the same chat are suppressed until the channel restarts.
+    To allow unmentioned follow-ups only in reply threads started by OpenClaw, set `requireMentionInBotThreads: false` with `requireMention: true` in that group entry. `true` requires a mention there; this needs a usable mention pattern. See [Bot-created threads](/channels/groups#bot-created-threads). OpenClaw recognizes its threads for up to six hours, within the 2,000 most recent sent messages.
 
     Per-group `systemPrompt`:
 
-    Each entry under `channels.imessage.groups.*` accepts an optional `systemPrompt` string, injected into the agent's system prompt on every turn that handles a message in that group. Resolution mirrors `channels.whatsapp.groups`:
-
-    1. **Group-specific system prompt** (`groups["<chat_id>"].systemPrompt`): used when the specific group entry exists in the map **and** its `systemPrompt` key is defined. If `systemPrompt` is an empty string (`""`) the wildcard is suppressed and no system prompt is applied to that group.
-    2. **Group wildcard system prompt** (`groups["*"].systemPrompt`): used when the specific group entry is absent from the map entirely, or when it exists but defines no `systemPrompt` key.
+    Each `channels.imessage.groups` entry accepts a `systemPrompt` for messages in that group. A group without its own `systemPrompt` uses the one from `groups["*"]`. An empty string (`""`) means no prompt for that group.
 
     ```json5
     {
@@ -113,7 +99,7 @@ Who is admitted, how messages route to sessions, and which chats can write confi
               systemPrompt: "This is the on-call rotation chat. Keep replies under 3 sentences.",
             },
             "9907": {
-              // explicit suppression: the wildcard "Use British spelling." does not apply here
+              // the wildcard prompt does not apply here
               systemPrompt: "",
             },
           },
@@ -122,38 +108,28 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     }
     ```
 
-    Per-group prompts only apply to group messages — direct messages are unaffected.
-
   </Tab>
 
   <Tab title="Sessions and reply routing">
     <a id="sessions-and-deterministic-replies" />
-    - DMs use direct routing; groups use group routing.
-    - With default `session.dmScope=main`, iMessage DMs collapse into the agent main session.
-    - Group sessions are isolated (`agent:<agentId>:imessage:group:<chat_id>`).
-    - Replies route back to iMessage using originating channel/target metadata.
-    - `chat_id`, `chat_guid`, and `chat_identifier` are delivery selectors, not group markers. Outbound session routing resolves the chat through the account's Messages chat list: one-to-one chats use the normalized handle's direct session, and groups use the numeric chat ID. An unresolved selector does not create a guessed session.
-
-    Group-ish thread behavior:
-
-    Some multi-participant iMessage threads can arrive with `is_group=false`.
-    If that `chat_id` is explicitly configured under `channels.imessage.groups`, OpenClaw treats it as group traffic (group gating + group session isolation).
+    - By default (`session.dmScope=main`), DMs share the agent's main session.
+    - Each group has its own session (`agent:<agentId>:imessage:group:<chat_id>`).
+    - Replies go back to the chat the message came from.
+    - Some multi-participant chats arrive marked as direct chats. Add their `chat_id` under `channels.imessage.groups` to treat them as groups.
 
   </Tab>
 </Tabs>
 
 ## ACP conversation bindings
 
-iMessage chats can be bound to ACP sessions.
-
-Fast operator flow:
+To bind a chat to an ACP session:
 
 - Run `/acp spawn codex --bind here` inside the DM or allowed group chat.
 - Future messages in that same iMessage conversation route to the spawned ACP session.
 - `/new` and `/reset` reset the same bound ACP session in place.
 - `/acp close` closes the ACP session and removes the binding.
 
-Configured persistent bindings use top-level `bindings[]` entries with `type: "acp"` and `match.channel: "imessage"`.
+For a permanent binding, add a top-level `bindings[]` entry with `type: "acp"` and `match.channel: "imessage"`.
 
 `match.peer.id` can use:
 

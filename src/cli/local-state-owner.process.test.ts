@@ -31,6 +31,7 @@ import {
   createSessionMutationTestContext,
 } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { worktreesHandlers } from "../gateway/server-methods/worktrees.js";
+import { withLocalWorkspaceProjection } from "../gateway/worker-environments/local-workspace-projection.js";
 import { startWorktreeMaintenance } from "../gateway/worktree-maintenance.js";
 import {
   acquireGatewayLock,
@@ -353,12 +354,14 @@ describe("same-root local mutation routing", () => {
       if (scenario === "old") {
         expect(result.stderr).toMatch(/capabilit/iu);
         expect(result.stderr).toContain("Update the Gateway");
+        expect(result.stderr).toContain("stop the Gateway");
         expect(requests).toHaveLength(before);
       } else {
         expect(requests).toHaveLength(before + 1);
         expect(result.stderr).toContain(
           scenario === "refused" ? "No local mutation" : "outcome may be partial",
         );
+        expect(result.stderr).not.toMatch(/fix authentication|stop the Gateway/u);
       }
       const records = (await service.listRegistryRecords()).filter(
         (record) => record.name === scenario,
@@ -377,6 +380,59 @@ describe("same-root local mutation routing", () => {
   );
 
   let sequence = 0;
+
+  it.skipIf(process.platform === "win32")(
+    "shows filename recovery through the live owner and preserves pending changes",
+    async () => {
+      const record = await service.create({
+        repoRoot: repo,
+        name: "routed-filename",
+        baseRef: "HEAD",
+        runSetupScript: false,
+        ownerKind: "session",
+        ownerId: "agent:main:routed-filename",
+      });
+      const projection = await withLocalWorkspaceProjection(
+        {
+          worktree: record,
+          env,
+          agentId: "main",
+          sessionKey: record.ownerId!,
+          sessionId: "routed-filename-session",
+          lifecycleRevision: null,
+          assertCurrent: () => {},
+        },
+        (state) => state.prepare(),
+      );
+      const unsupported = path.join(projection, "notes\\draft.txt");
+      await fs.writeFile(unsupported, "pending guest notes\n");
+      const refused = await run(["worktrees", "remove", record.id]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("Your pending changes are kept.");
+      expect(refused.stderr).toContain("Rename the unsupported entry");
+      const args = ["worktrees", "remove", record.id, "--json"];
+      const ordinary = cliPayload(await run(args), 1);
+      const debug = cliPayload(
+        await runCliProcessChild({
+          nodeArgs: [...entrypoint, ...args],
+          env: { ...env, OPENCLAW_DEBUG: "1" },
+        }),
+        1,
+      );
+      expect(debug.error).toEqual(ordinary.error);
+      expect(ordinary.error.message).toContain("Worker workspace manifest contains an unsafe path");
+      expect(await fs.readFile(unsupported, "utf8")).toBe("pending guest notes\n");
+      expect(
+        (await service.listRegistryRecords()).find((row) => row.id === record.id)?.removedAt,
+      ).toBeUndefined();
+      await fs.rename(unsupported, path.join(projection, "notes-draft.txt"));
+      expect(cliPayload(await run(["worktrees", "remove", record.id, "--json"]))).toMatchObject({
+        removed: true,
+      });
+      const restored = await service.restore({ id: record.id });
+      expect(await readText(restored.path, "notes-draft.txt")).toBe("pending guest notes\n");
+    },
+  );
 
   async function prepareOperation(kind: "exact-remove" | "gc-partial") {
     const name = `mutation-${++sequence}`;
@@ -501,12 +557,21 @@ describe("same-root local mutation routing", () => {
             completedAt: null,
           });
           await prepared.verify(false);
+          const conflict = cliPayload(
+            await run(["worktrees", "gc", "--retry-deferred", "--json"]),
+            1,
+          );
+          expect(conflict.error.message).toContain(payload.jobId);
+          expect(conflict.error.message).toContain("Wait for it to finish");
+          expect(conflict.error.message).toContain("No local mutation was attempted");
+          expect(conflict.error.message).not.toMatch(/fix authentication|stop the Gateway/u);
+          expect((await observation()).worktreeSql).toBe(0);
           await maintenanceClock.advanceBy(0);
           const completed = cliPayload(
             await run(["worktrees", "gc", "--job", payload.jobId, "--json"]),
             1,
           );
-          expect(methods.slice(before)).toEqual([method, method]);
+          expect(methods.slice(before)).toEqual([method, method, method]);
           expect(completed).toMatchObject({
             jobId: payload.jobId,
             state: "completed",

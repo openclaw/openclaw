@@ -5,6 +5,7 @@ import {
 } from "../plugin-state/plugin-state-store.types.js";
 import { serializePluginStoreJson } from "../plugin-state/plugin-store-validation.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type {
   MeetingParticipationAttempt,
@@ -602,10 +603,7 @@ describe("meeting participation ledger capacity", () => {
         }
       }
 
-      expect(lookup).not.toHaveBeenCalled();
-      expect(claim).not.toHaveBeenCalled();
-      expect(entries).not.toHaveBeenCalled();
-      expect(deletion).not.toHaveBeenCalled();
+      expectNoCalls(lookup, claim, entries, deletion);
       expect(effect).toHaveBeenCalledTimes(1);
       expect(await store.entries()).toEqual(before);
     });
@@ -650,9 +648,7 @@ describe("meeting participation ledger capacity", () => {
       const { owner, effect } = harness({ store });
       await expect(owner.execute(sessionId, request)).rejects.toBe(error);
       expect(claim).toHaveBeenCalledTimes(1);
-      expect(entries).not.toHaveBeenCalled();
-      expect(deletion).not.toHaveBeenCalled();
-      expect(effect).not.toHaveBeenCalled();
+      expectNoCalls(entries, deletion, effect);
     },
   );
 

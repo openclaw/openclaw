@@ -16,6 +16,10 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const mimo25 = { modelId: "mimo-v2.5", profileId: "openclaw/xiaomi-mimo-2-5" };
@@ -122,11 +126,9 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   const stale = prepareCandidateModelProfile({ ...route, modelId: sibling.modelId });
   expect(select({ preparedModelProfile: stale })).toStrictEqual(high);
   expect(select({ catalog: [{ ...row, thinkingLevelMap: { high: null } }] })).toStrictEqual(medium);
-  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
   const ordinary = select();
   expect(ordinary).toStrictEqual({ ...high, requestedProfileDefault: true });
   const namedPro = prepareCandidateModelProfile({
@@ -142,22 +144,12 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     prepareThinkingProfileFixture({ provider, modelId, wireModelId, level });
   const preparedMax = alternate(modelId);
   const maximum = select({ preparedModelProfile: preparedMax });
-  expect(maximum).toStrictEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(maximum).toStrictEqual(expectedProfileThinking("max", "max", true));
   expect(
     select({
       preparedModelProfile: alternate(modelId, "adaptive"),
     }),
-  ).toStrictEqual({
-    requestedLevel: "adaptive",
-    level: "high",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("adaptive", "high", false));
   const alias = { ...row, id: "deployment" };
   const catalogResolver = () => alias;
   expect(select({ catalogResolver, preparedModelProfile: preparedMax })).toStrictEqual(high);
@@ -184,6 +176,17 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     baseUrl: providerConfig.baseUrl,
     reasoning: row.reasoning,
   });
+  const wireContext = {
+    systemPrompt: "Stable MiMo fixture.",
+    messages: [{ role: "user" as const, content: "hello", timestamp: 0 }],
+  };
+  const promptBytes = JSON.stringify([
+    {
+      role: provider === "xiaomi-token-plan" ? "developer" : "system",
+      content: wireContext.systemPrompt,
+    },
+    { role: "user", content: wireContext.messages[0]!.content },
+  ]);
   const requests: unknown[] = [];
   for (const { level } of [ordinary, maximum, explicit, low]) {
     const wrapped = owner.wrapStreamFn?.({
@@ -198,7 +201,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
       },
     });
     assert(wrapped);
-    await wrapped(wire, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+    await wrapped(wire, wireContext);
   }
   expect(requests).toMatchObject([
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
@@ -207,4 +210,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
   ]);
   expect(requests[2]).not.toHaveProperty("reasoning_effort");
+  for (const request of requests) {
+    expect(JSON.stringify(request)).toContain(`"messages":${promptBytes}`);
+  }
 });

@@ -218,6 +218,7 @@ export async function runGeminiEmbeddingBatches(
       const filePayload = await withRemoteHttpResponse({
         url: uploadUrl,
         ssrfPolicy: gemini.ssrfPolicy,
+        signal: params.signal,
         init: {
           method: "POST",
           headers: {
@@ -258,6 +259,7 @@ export async function runGeminiEmbeddingBatches(
       const batchInfo = await withRemoteHttpResponse({
         url: batchEndpoint,
         ssrfPolicy: gemini.ssrfPolicy,
+        signal: params.signal,
         init: {
           method: "POST",
           headers: buildBatchHeaders(gemini, { json: true }),
@@ -300,17 +302,21 @@ export async function runGeminiEmbeddingBatches(
         });
         let current: GeminiBatchOperation | undefined = batchInfo;
         while (true) {
+          params.signal?.throwIfAborted();
           const operation = current
             ? current
             : await fetchGeminiBatchStatus({
                 gemini,
                 batchName,
-                signal: AbortSignal.timeout(
-                  resolveProviderOperationTimeoutMs({
-                    deadline,
-                    defaultTimeoutMs: timeoutMs,
-                  }),
-                ),
+                signal: AbortSignal.any([
+                  AbortSignal.timeout(
+                    resolveProviderOperationTimeoutMs({
+                      deadline,
+                      defaultTimeoutMs: timeoutMs,
+                    }),
+                  ),
+                  ...(params.signal ? [params.signal] : []),
+                ]),
               });
           const state = getGeminiBatchState(operation);
           if (state === "succeeded") {
@@ -339,6 +345,7 @@ export async function runGeminiEmbeddingBatches(
           await waitProviderOperationPollInterval({
             deadline,
             pollIntervalMs,
+            signal: params.signal,
           });
           current = undefined;
         }
@@ -353,6 +360,7 @@ export async function runGeminiEmbeddingBatches(
       await withRemoteHttpResponse({
         url: downloadUrl,
         ssrfPolicy: gemini.ssrfPolicy,
+        signal: params.signal,
         init: {
           headers: buildBatchHeaders(gemini, { json: true }),
         },

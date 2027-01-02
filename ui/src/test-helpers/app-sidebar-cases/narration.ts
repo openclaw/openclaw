@@ -220,7 +220,6 @@ describe("AppSidebar live narration", () => {
 
     const row = sidebar.querySelector(`[data-session-key="${key}"]`);
     const questionAttention = row?.querySelector("[data-session-attention=question]");
-    expect(questionAttention).not.toBeNull();
     expect(questionAttention?.getAttribute("aria-label")).toBe(
       "Waiting for your answer\nContinue?",
     );

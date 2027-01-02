@@ -145,6 +145,7 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],
+    supportsDuration: Boolean(input?.durations?.length),
     supportsAspectRatio: Boolean(input?.aspectRatios),
     supportsResolution: Boolean(input?.resolutions),
     supportsAudio: Boolean(input?.audioField),
@@ -403,6 +404,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Kie AI video generation response missing taskId.");
       }
+      deadline.label = `Kie AI video generation task ${taskId}`;
       const completed = await pollProviderOperationJson<Record<string, unknown>>({
         url: `${http.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
         headers: http.headers,
@@ -446,6 +448,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,
             provider: "kie",
+            taskId,
             label: "Kie AI generated video download",
             requestFailedMessage: "Kie AI generated video download failed",
             index,

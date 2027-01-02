@@ -5,8 +5,12 @@ import type { ProviderPluginCatalog } from "../plugins/provider-catalog.types.js
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
+import {
+  resolveAgentCredentialMapFromStore,
+  resolveUsableAgentCredentialModes,
+} from "./agent-auth-credentials.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -35,6 +39,7 @@ import {
   apiKey,
   authStore,
   harnessRegistry,
+  model as modelDefinition,
   oauth,
   row as model,
   runtimeConfig,
@@ -83,6 +88,149 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
   });
   return registry;
 }
+
+it("keeps setup rejection on the selected account even with a prepared API key", () => {
+  const chat = model("anthropic", "chat");
+  const preparedAuthStore = authStore(
+    {
+      failed: {
+        ...apiKey("anthropic"),
+        setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+      },
+      other: apiKey("anthropic", "working"),
+    },
+    { usageStats: { failed: { signInRejected: true } } },
+  );
+  const view = (pinnedProfileId: string) =>
+    decisions({
+      preparedAuthStore,
+      preparedRuntimeAuthModes: { anthropic: "api_key" },
+      snapshot: catalogSnapshot([chat]),
+      pinnedProfileId,
+    }).evaluateEntry(chat);
+  expect(view("failed")).toMatchObject({ availability: false, unavailableReason: "auth-failed" });
+  expectAvailable(view("other"), "other");
+});
+
+it("shares the audio key only with the model using its endpoint", () => {
+  const profile = "openai:shared";
+  const baseUrl = "https://chat.example.test/v1";
+  const chat = model("openai", "gpt-5.5", { baseUrl, api: "openai-responses" });
+  const view = decisions({
+    cfg: {
+      ...providerConfig("openai", {
+        baseUrl: "https://api.openai.com/v1",
+        models: [modelDefinition(chat.id, chat.name, { baseUrl, api: chat.api })],
+      }),
+      agents: { defaults: { model: "openai/gpt-5.5" } },
+      tools: {
+        media: { models: [{ provider: "openai", profile, baseUrl, capabilities: ["audio"] }] },
+      },
+    },
+    preparedAuthStore: authStore({ [profile]: apiKey("openai") }),
+    snapshot: catalogSnapshot([chat, entry]),
+  });
+  expect(view.evaluateEntry(entry).availability).not.toBe(true);
+  expectAvailable(view.evaluateEntry(chat), profile);
+});
+
+it("excludes audio profile availability and observations without hiding chat failures", () => {
+  const cfg: OpenClawConfig = {
+    tools: {
+      media: {
+        models: [
+          { provider: "openai", profile: "audio", capabilities: ["audio"] },
+          { provider: "example", profile: "example:audio", capabilities: ["audio"] },
+        ],
+      },
+    },
+  };
+  const modeEntry = model("example", "chat");
+  const audioEntry = model("openai", "gpt-5.4");
+  const nativeEntry = model("openai", "gpt-5.5");
+  const store = authStore({
+    chat: {
+      type: "api_key",
+      provider: "openai",
+      keyRef: { source: "env", provider: "default", id: "MISSING_CATALOG_CHAT_KEY" },
+    },
+    audio: apiKey("openai"),
+    "example:chat": {
+      type: "api_key",
+      provider: "example",
+      keyRef: { source: "file", provider: "vault", id: "/chat-key" },
+    },
+    "example:audio": apiKey("example"),
+  });
+  const selectedProfileIds = new Map<string, string>();
+  const preparedRuntimeAuthModes = resolveUsableAgentCredentialModes(
+    resolveAgentCredentialMapFromStore(store, { config: cfg, selectedProfileIds }),
+  );
+  expect(selectedProfileIds.get("example")).toBe("example:audio");
+  store.usageStats = {
+    audio: { cooldownUntil: 1, errorCount: 2, failureCounts: { auth: 2 } },
+  };
+  const originalStore = JSON.stringify(store);
+  const snapshot = catalogSnapshot([modeEntry, audioEntry, nativeEntry], {
+    providerOutcomes: [
+      { provider: "openai", profileId: "audio", status: "auth-rejected" },
+      { provider: "openai", profileId: "chat", status: "unavailable" },
+    ],
+  });
+  const input = {
+    cfg,
+    snapshot,
+    preparedAuthStore: store,
+    routeResolverFactory: routeResolverFactory(dualRoutes),
+  };
+  const scoped = decisions({ ...input, preparedRuntimeAuthModes });
+  expect(scoped.evaluateEntry(modeEntry).availability).not.toBe(true);
+  expect(scoped.evaluateEntry(nativeEntry).availability).not.toBe(true);
+  expect(scoped.snapshot.providerOutcomes).toEqual([snapshot.providerOutcomes![1]]);
+  const rejected = decisions({ ...input, pinnedProfileId: "audio", profileProvider: "openai" });
+  expect(rejected.snapshot.providerOutcomes).toEqual(snapshot.providerOutcomes);
+  expect(rejected.evaluateEntry(audioEntry)).toMatchObject({
+    availability: false,
+    unavailableReason: "auth-failed",
+  });
+  const nativeFact = {
+    provider: "openai",
+    modelId: nativeEntry.id,
+    modelApi: subscriptionRoute.api,
+    modelBaseUrl: subscriptionRoute.baseUrl,
+    requestTransportOverrides: "none" as const,
+    authMode: "oauth",
+    runtimeOwnerId: "codex",
+  };
+  const audioFact = {
+    ...nativeFact,
+    modelId: audioEntry.id,
+    modelApi: platformRoute.api,
+    modelBaseUrl: platformRoute.baseUrl,
+    authMode: "api-key",
+    authProfileId: "audio",
+  };
+  const materialized = {
+    ...input,
+    snapshot: catalogSnapshot([audioEntry, nativeEntry]),
+    preparedRuntimeAuthMaterializations: [audioFact, nativeFact],
+  };
+  const filtered = decisions(materialized);
+  expect(filtered.evaluateEntry(audioEntry).availability).not.toBe(true);
+  expect(filtered.evaluateEntry(nativeEntry)).toMatchObject({
+    availability: true,
+    evidence: "runtime",
+  });
+  expect(filtered.authMaterializations).toEqual([nativeFact]);
+  const pinned = decisions({
+    ...materialized,
+    pinnedProfileId: "audio",
+    profileProvider: "openai",
+  });
+  expectAvailable(pinned.evaluateEntry(audioEntry), "audio");
+  expect(pinned.authMaterializations).toEqual([audioFact, nativeFact]);
+  expect(JSON.stringify(store)).toBe(originalStore);
+});
 
 const runtimeAvailable = { availability: true, evidence: "runtime" };
 
@@ -248,10 +396,7 @@ describe("captured model decisions", () => {
     ).rejects.toThrow("changed");
     expect(prepared.snapshot.providerOutcomes).toEqual([]);
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("offers an authenticated non-CLI harness alongside the configured host runtime", async () => {
     const copilotEntry = model("github-copilot", "fixture-model");

@@ -164,11 +164,13 @@ class MainActivity : ComponentActivity() {
     val sessionKey = intent?.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() }
     val phoneNodeId = intent?.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() }
     val gatewayRoute = intent?.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    val inputId = intent?.getStringExtra(EXTRA_INPUT_ID)
     intent?.removeExtra(EXTRA_SESSION_KEY)
     intent?.removeExtra(EXTRA_PHONE_NODE_ID)
     intent?.removeExtra(EXTRA_GATEWAY_ROUTE)
+    intent?.removeExtra(EXTRA_INPUT_ID)
     if (sessionKey != null && phoneNodeId != null && gatewayRoute != null) {
-      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute)
+      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute, inputId)
     }
   }
 
@@ -176,6 +178,7 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     if (screenshotScene == null) {
       (application as WearApplication).onActivityStarted()
+      viewModel.refreshAfterReturning()
     }
   }
 
@@ -431,7 +434,8 @@ internal fun OpenClawWearApp(
       else -> interaction
     }
 
-  val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
+  val refreshBusy = state.loading || state.sending || state.contextChangeBusy
+  val actionBusy = refreshBusy || state.hasActiveStream
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
   val editor = state.copyEditor?.takeIf { it.target == target }
   val original = editor?.original ?: retryAttempt
@@ -469,7 +473,7 @@ internal fun OpenClawWearApp(
         realtimePlaying = state.realtimePlaying,
         realtimeStopping = state.talkStopping,
         realtimeMouthLevel = state.realtimeMouthLevel,
-        realtimePlaybackFailed = state.realtimePlaybackFailed || speechFailed,
+        realtimePlaybackFailure = if (speechFailed) WearTalkAudioFailure.AUDIO else state.realtimePlaybackFailure,
         microphonePermissionRequired = microphoneDenied && !microphoneGranted,
         microphoneSettingsRequired = microphoneSettingsRequired,
         onMicrophoneRecovery = {
@@ -481,6 +485,7 @@ internal fun OpenClawWearApp(
         },
         realtimeThinkingOverride = realtimeThinkingTurnId != null,
         actionBusy = actionBusy,
+        refreshEnabled = !refreshBusy,
         inputEnabled = inputEnabled,
         recoveryActions = recoveryActions.takeIf { dialogActions == null },
         draftText = draft?.text.takeUnless { state.sending },
@@ -714,7 +719,7 @@ internal fun WearReplyCompletionEffect(
         expectedAssistantKey = expectedAssistantKey,
         latestAssistantMessage = ownedMessage,
       )
-    if (reply != null || terminal?.history != null) complete(reply)
+    if (reply != null || terminal?.history != null || (awaitingReplyRunId != null && terminal == null)) complete(reply)
   }
 }
 
@@ -749,13 +754,13 @@ internal fun nextRealtimeThinkingTurnId(
   val previousFinalUserTurnIds =
     previous.realtimeTalk.conversation
       .asSequence()
-      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && !entry.streaming }
+      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && entry.finalized }
       .map { entry -> entry.id }
       .toSet()
   return next.realtimeTalk.conversation
     .lastOrNull { entry ->
       entry.role == WearRealtimeTalkRole.USER &&
-        !entry.streaming &&
+        entry.finalized &&
         entry.id !in previousFinalUserTurnIds
     }?.id ?: currentTurnId
 }

@@ -26,6 +26,7 @@ import {
   captureSessionEntryMaintenanceAgeChange,
   publishSessionEntryMaintenanceAgeChanges,
 } from "./session-accessor.sqlite-maintenance-age.js";
+import { sessionActorCommandKeys } from "./session-actor-command.js";
 import type {
   SessionActorAuthority,
   SessionActorAuthorityFacts,
@@ -69,6 +70,8 @@ export type SessionActorTransport = {
     ) => void,
     concurrentBoardReads?: "transcript-only",
     source?: Pick<SessionActorAuthority, "readCustody" | "workspaceEvidence">,
+    postgresWriter?: number,
+    chatKeys?: readonly string[],
   ): Promise<T>;
   afterCommitted?<Value extends SessionActorPhaseResults[SessionActorPhase]>(
     outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>,
@@ -122,6 +125,7 @@ export function createSqliteSessionActorExecutor(
     ) => void,
     beforeFinalGrant?: (conversationPublication: unknown) => void,
     entryReference?: () => SessionActorEntryReference | undefined,
+    admitted?: (native: NativeAdmission) => void,
   ) => {
     let actorAdmissionSeen = false;
     return (
@@ -129,6 +133,7 @@ export function createSqliteSessionActorExecutor(
       native: NativeAdmission,
       grant: () => boolean,
     ) => {
+      admitted?.(native);
       params.assertAccepted();
       authority.assertCurrent();
       const facts =
@@ -138,30 +143,42 @@ export function createSqliteSessionActorExecutor(
           ? request.facts.publication
           : request.facts;
       if (isRecord(facts) && facts.kind === "session-actor-admission") {
-        const projected = facts.snapshot;
-        if (
-          (request.stage !== "transaction" && request.stage !== "commit") ||
-          (projected !== true &&
-            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target)))
-        ) {
+        const stage = request.stage;
+        if (stage !== "transaction" && stage !== "commit") {
           throw new Error("Session actor admission belongs to another target");
         }
-        let snapshot;
-        if (projected === true) {
-          const preimage = entryReference?.();
-          if (!preimage || (!actorAdmissionSeen && request.stage === "commit")) {
-            throw new Error("Session actor admission entry reference is unavailable");
+        const resolveSnapshot = (projected: unknown, referenceAllowed: boolean) => {
+          if (
+            projected !== true &&
+            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target))
+          ) {
+            throw new Error("Session actor admission belongs to another target");
           }
-          snapshot = { target: preimage.target, entry: preimage.entry };
-        } else {
+          if (projected === true) {
+            const preimage = entryReference?.();
+            if (!preimage || !referenceAllowed) {
+              throw new Error("Session actor admission entry reference is unavailable");
+            }
+            return { target: preimage.target, entry: preimage.entry };
+          }
           // SAFETY: The paired worker constructs the snapshot for the checked target.
-          snapshot = projected as SessionActorAuthorityFacts & { writeToken?: string };
+          return projected as SessionActorAuthorityFacts & { writeToken?: string };
+        };
+        if (facts.preimage !== undefined) {
+          if (actorAdmissionSeen) {
+            throw new Error("Session actor repeated its admission preimage");
+          }
+          const preimage = resolveSnapshot(facts.preimage, true);
+          actorAdmissionSeen = true;
+          observe?.(native, undefined, "transaction", preimage);
+          authority.authorize("transaction", preimage, undefined);
         }
+        const snapshot = resolveSnapshot(facts.snapshot, actorAdmissionSeen || stage !== "commit");
         actorAdmissionSeen = true;
         const publication = facts.publication;
-        observe?.(native, publication, request.stage, snapshot);
+        observe?.(native, publication, stage, snapshot);
         authority.authorize(
-          request.stage,
+          stage,
           snapshot,
           isRecord(publication) && publication.kind === "session-actor-outcome"
             ? publication.publication
@@ -198,7 +215,10 @@ export function createSqliteSessionActorExecutor(
             let snapshot = params.replica.read();
             if (!snapshot) {
               const install = params.replica.beginRead();
-              snapshot = await scope.execute({ type: "session.actor.read", input: { target } });
+              snapshot = await scope.execute({
+                type: "session.actor.read",
+                input: { target, handoff: params.replica.postgresHandoff() },
+              });
               install(snapshot);
               snapshot = params.replica.read();
             }
@@ -304,6 +324,10 @@ export function createSqliteSessionActorExecutor(
               ...captured,
               target,
               entryReference: entryReference?.writeToken,
+              handoff: pending.handoff,
+              accountingSeed: pending.accountingSeed,
+              hotStateReference:
+                entryReference && "transcript" in entryReference ? (true as const) : undefined,
               reusePreparedAppendMessage: observer?.preparedAppendMessage
                 ? (true as const)
                 : undefined,
@@ -470,6 +494,7 @@ export function createSqliteSessionActorExecutor(
             if (result.kind === "stale-version") {
               try {
                 authority.assertCurrent();
+                result = { ...result, postimage: pending.stalePostimage(result.postimage) };
                 authority.authorize("commit", result.postimage);
                 authority.assertCurrent();
                 params.assertAccepted();
@@ -519,6 +544,9 @@ export function createSqliteSessionActorExecutor(
             conversation?.begin(receipts);
           },
           () => entryReference,
+          (admission) => {
+            native = admission;
+          },
         ),
         (name === "appendTranscriptEvent" || name === "appendToolResult") &&
           "append" in captured &&
@@ -528,6 +556,8 @@ export function createSqliteSessionActorExecutor(
           ? "transcript-only"
           : undefined,
         authority,
+        captured.expected?.postgresWriter,
+        sessionActorCommandKeys(target.sessionKey, captured),
       );
     } catch (error) {
       if (running) {

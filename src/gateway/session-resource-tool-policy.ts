@@ -3,6 +3,7 @@ import { resolveConversationCapabilityProfile } from "../agents/conversation-cap
 import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { SessionCapabilityLookup } from "../agents/subagents/spawn/subagent-session-store.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -10,7 +11,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { operatorRefusalText } from "./operator-refusal.js";
-import { resolveChatSendCallerContext } from "./server-methods/gateway-client-identity.js";
+import {
+  captureGatewayClientRequesterOrigin,
+  resolveChatSendCallerContext,
+} from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
@@ -90,10 +94,11 @@ export function resolveSessionResourceToolPolicy(params: {
     sessionId: entry.sessionId,
     preparedSessionEntry: { sessionKey: current.canonicalKey, entry },
     preparedSessionCapabilityStore: store,
-    spawnedBy: entry.spawnedBy,
+    spawnedBy: resolveSessionLimitSource(entry).sessionKey,
     modelProvider: model?.provider,
     modelId: model?.model,
     pluginMetadataSnapshot: metadata,
+    requesterOrigin: captureGatewayClientRequesterOrigin(params.client, current.canonicalKey),
     messageProvider: caller.Provider,
     messageChannel: caller.Surface,
     senderId: caller.SenderId,

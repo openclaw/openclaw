@@ -15,6 +15,7 @@ import { collectProviderDangerousNameMatchingScopes } from "../config/dangerous-
 import type { GroupPolicy } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createScopedDmSecurityResolver } from "./channel-config-helpers.js";
+export { intersectToolPolicies } from "../agents/tool-policy-shared.js";
 export type {
   GroupToolPolicyBySenderConfig,
   GroupToolPolicyConfig,

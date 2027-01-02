@@ -592,8 +592,8 @@ it.each([
           controllerSessionKey: requesterKey,
           controllerAgentId: "main",
         });
-        expect(context).toContain('run_json="nested"');
-        expect(context).toContain("requester_continuation=pending");
+        expect(context?.results).toContain('run_json="nested"');
+        expect(context?.results).toContain("requester_continuation=pending");
         expect(startedTurns).toEqual([]);
         return;
       }
@@ -605,6 +605,12 @@ it.each([
         }
         if (phase === "requester reset") {
           expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          await registryTesting.sweepOnceForTests();
+          await fixture.settle();
+          expect(subagentRuns.get("nested")?.execution.outcome).toEqual(completedNestedOutcome);
+          expect(loadSubagentRegistryFromSqlite().get("nested")?.execution.outcome).toEqual(
+            completedNestedOutcome,
+          );
         } else {
           expect(subagentRuns.has("nested")).toBe(false);
           expect(loadSubagentRegistryFromSqlite().has("nested")).toBe(false);

@@ -13,12 +13,6 @@ const XAI_OMITTED_BOUNDARY_PATHS = {
     "../packages/plugin-sdk/dist/extensions/browser/browser-maintenance.d.ts",
   ],
   ...Object.fromEntries(
-    ["channel-secret-owner-runtime", "channel-secret-tts-runtime"].map((name) => [
-      `openclaw/plugin-sdk/${name}`,
-      [`../packages/plugin-sdk/dist/src/plugin-sdk/${name}.d.ts`],
-    ]),
-  ),
-  ...Object.fromEntries(
     ["matrix/test-api", "discord/api", "slack/test-api", "telegram/api", "whatsapp/api"].map(
       (name) => [
         `@openclaw/${name}.js`,
@@ -59,7 +53,7 @@ const MEMORY_CORE_BRIDGES = [
     .map((name) => `openclaw-runtime-${name}`),
   ...(
     "search-deadline-control session-entry-render session-memory-authority " +
-    "session-reset-recall-read.worker session-transcript-corpus.worker session-transcript-stats-read"
+    "session-transcript-corpus.worker session-transcript-stats-read"
   ).split(" "),
 ].map((name) => `packages/memory-host-sdk/src/host/${name}.ts`);
 
@@ -128,7 +122,11 @@ describe("opt-in extension package boundaries", () => {
       expect(paths[specifier], specifier).toEqual(targets);
     }
     for (const entrypoint of privateLocalOnlyPluginSdkEntrypoints) {
-      expect(paths[`openclaw/plugin-sdk/${entrypoint}`], entrypoint).toEqual([
+      const specifier = `openclaw/plugin-sdk/${entrypoint}`;
+      const targets =
+        paths[specifier] ??
+        paths["openclaw/plugin-sdk/*"]?.map((target) => target.replace("*", entrypoint));
+      expect(targets, specifier).toEqual([
         `../packages/plugin-sdk/dist/src/plugin-sdk/${entrypoint}.d.ts`,
       ]);
     }

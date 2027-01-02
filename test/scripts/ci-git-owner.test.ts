@@ -44,12 +44,6 @@ const expiredReleaseAncestryPolicy = releaseAncestryPolicy.replace(
   "max_total_seconds = 0",
 );
 
-type AncestryFixture = {
-  origin: string;
-  root: string;
-  source: string;
-  target: string;
-};
 type GitReport = Awaited<ReturnType<typeof runCiGitStep>>;
 const commandArgs = (report: GitReport, name: string) =>
   report.commands.filter(({ args }) => args[0] === name).map(({ args }) => args);
@@ -104,14 +98,6 @@ function fixtureGit(cwd: string, args: string[], input?: string) {
   return result.stdout.trim();
 }
 
-function fixtureCommit(origin: string, tree: string, parent: string | undefined, label: string) {
-  return fixtureGit(
-    process.cwd(),
-    [`--git-dir=${origin}`, "commit-tree", tree, ...(parent ? ["-p", parent] : [])],
-    `${label}\n`,
-  );
-}
-
 function importCommit(ref: string, mark: number, parent?: string, message = "x\n", body = "") {
   return `commit ${ref}\nmark :${mark}\ncommitter fixture <fixture@example.invalid> ${mark} +0000\ndata ${Buffer.byteLength(message)}\n${message}${parent ? `from ${parent}\n` : ""}${body}\n`;
 }
@@ -121,10 +107,7 @@ function createAncestryFixture(
   sourceDistance: number,
   targetDistance: number,
   related = true,
-): AncestryFixture {
-  const root = command.createTempDir("openclaw-release-ancestry-");
-  const origin = join(root, "origin.git");
-  fixtureGit(root, ["init", "--quiet", "--bare", origin]);
+) {
   const commits: string[] = [];
   const commit = (ref: string, parent?: number) => {
     const mark = commits.length + 1;
@@ -133,31 +116,19 @@ function createAncestryFixture(
   };
   let source = commit(sourceRef);
   let target = related ? source : commit(mainRef);
+  if (related && targetDistance === 0) {
+    commits.push(`reset ${mainRef}\nfrom :${target}\n\n`);
+  }
   for (let index = 0; index < sourceDistance; index++) {
     source = commit(sourceRef, source);
   }
   for (let index = 0; index < targetDistance; index++) {
     target = commit(mainRef, target);
   }
-  fixtureGit(
-    origin,
-    ["fast-import", "--quiet"],
-    `${commits.join("")}reset ${sourceRef}\nfrom :${source}\n\nreset ${mainRef}\nfrom :${target}\n\n`,
-  );
-  return {
-    origin,
-    root,
-    source: fixtureGit(origin, ["rev-parse", sourceRef]),
-    target: fixtureGit(origin, ["rev-parse", mainRef]),
-  };
+  return checkoutAncestry(command, commits);
 }
 
-function createProvisionalMergeBaseFixture(
-  command: CommandFixture,
-): AncestryFixture & { base: string } {
-  const root = command.createTempDir("openclaw-release-ancestry-provisional-");
-  const origin = join(root, "origin.git");
-  fixtureGit(root, ["init", "--quiet", "--bare", origin]);
+function createProvisionalMergeBaseFixture(command: CommandFixture) {
   const commits = Array.from({ length: 341 }, (_, index) =>
     importCommit(mainRef, index + 1, index ? `:${index}` : undefined),
   );
@@ -167,33 +138,45 @@ function createProvisionalMergeBaseFixture(
     commits.push(importCommit(sourceRef, mark, `:${parent}`));
   }
   commits.push(importCommit(sourceRef, 563, ":562", "x\n", "merge :1\n"));
-  fixtureGit(origin, ["fast-import", "--quiet"], commits.join(""));
-  fixtureGit(origin, ["symbolic-ref", "HEAD", mainRef]);
-  return {
-    base: fixtureGit(origin, ["rev-parse", "refs/heads/main~221"]),
-    origin,
-    root,
-    source: fixtureGit(origin, ["rev-parse", sourceRef]),
-    target: fixtureGit(origin, ["rev-parse", mainRef]),
-  };
+  const fixture = checkoutAncestry(command, commits, true);
+  return { ...fixture, base: fixtureGit(fixture.origin, ["rev-parse", "refs/heads/main~221"]) };
 }
 
-function cloneAncestrySource(fixture: AncestryFixture, name: string) {
-  const checkout = join(fixture.root, name);
-  fixtureGit(fixture.root, [
+function checkoutAncestry(command: CommandFixture, commits: string[], provisional = false) {
+  const root = command.createTempDir(
+    provisional ? "openclaw-release-ancestry-provisional-" : "openclaw-release-ancestry-",
+  );
+  const origin = join(root, "origin.git");
+  fixtureGit(root, [
+    "init",
+    "--quiet",
+    "--bare",
+    ...(provisional ? ["--initial-branch=main"] : []),
+    origin,
+  ]);
+  fixtureGit(origin, ["fast-import", "--quiet"], commits.join(""));
+  const [source, target] = fixtureGit(origin, ["rev-parse", sourceRef, mainRef]).split("\n");
+  const checkout = join(root, "checkout");
+  fixtureGit(root, [
     "clone",
     "--quiet",
     "--depth=1",
     "--branch",
     "release-source",
-    pathToFileURL(fixture.origin).href,
+    pathToFileURL(origin).href,
     checkout,
   ]);
-  return checkout;
+  return {
+    root,
+    origin,
+    checkout,
+    source: expectDefined(source, sourceRef),
+    target: expectDefined(target, mainRef),
+  };
 }
 
 function writeGitProxy(
-  fixture: AncestryFixture,
+  fixture: ReturnType<typeof checkoutAncestry>,
   name: string,
   body: string,
 ): { binDir: string; realGit: string } {
@@ -246,7 +229,7 @@ releasePolicyIt.for([
   "hydrates $mode beyond shallow boundaries ($sourceDistance/$targetDistance)",
   ({ sourceDistance, targetDistance, mode, namedSource }, { command }) => {
     const fixture = createAncestryFixture(command, sourceDistance, targetDistance);
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(
         checkout,
@@ -265,21 +248,19 @@ releasePolicyIt.for([
 );
 
 releasePolicyIt("deepens past a provisional shallow merge base", ({ command }) => {
-  const fixture = createProvisionalMergeBaseFixture(command);
-  const checkout = cloneAncestrySource(fixture, "checkout");
+  const { checkout, source, base: expectedBase } = createProvisionalMergeBaseFixture(command);
   expectPolicySuccess(runReleaseAncestry(checkout, "merge-base"), "merge-base");
-  expect(fixtureGit(checkout, ["merge-base", fixture.source, remoteMain])).toBe(fixture.base);
+  expect(fixtureGit(checkout, ["merge-base", source, remoteMain])).toBe(expectedBase);
 });
 
 releasePolicyIt(
   "freezes the target SHA after the initial release ancestry fetch",
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 220);
-    const moved = fixtureCommit(
+    const moved = fixtureGit(
       fixture.origin,
-      fixtureGit(fixture.root, [`--git-dir=${fixture.origin}`, "mktree"], ""),
-      fixture.target,
-      "moved target",
+      ["commit-tree", `${fixture.target}^{tree}`, "-p", fixture.target],
+      "moved target\n",
     );
     const marker = join(fixture.root, "target-moved");
     const proxy = writeGitProxy(
@@ -293,7 +274,7 @@ if [[ "$status" == 0 && " $* " == *" --depth=64 "* && ! -e "$MOVE_MARKER" ]]; th
 fi
 exit "$status"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     fixtureGit(checkout, [
       "config",
       "--add",
@@ -309,9 +290,7 @@ exit "$status"`,
       }),
       "merge-base",
     );
-    expect(fixtureGit(fixture.root, [`--git-dir=${fixture.origin}`, "rev-parse", "main"])).toBe(
-      moved,
-    );
+    expect(fixtureGit(fixture.origin, ["rev-parse", "main"])).toBe(moved);
     expect(fixtureGit(checkout, ["rev-parse", remoteMain])).toBe(fixture.target);
   },
 );
@@ -332,7 +311,7 @@ releasePolicyIt(
 fi
 exec "$REAL_GIT" "$@"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(checkout, "merge-base", {
         COUNT_MARKER: marker,
@@ -356,7 +335,7 @@ releasePolicyIt(
 fi
 exec "$REAL_GIT" "$@"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(checkout, "merge-base", proxyEnvironment(proxy)),
       "merge-base",
@@ -380,7 +359,7 @@ fi
 exec "$REAL_GIT" "$@"`,
         )
       : undefined;
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     const result = runReleaseAncestry(checkout, "merge-base", proxy ? proxyEnvironment(proxy) : {});
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(stalled ? 125 : 1);
     expect(result.stdout).toContain(
@@ -564,7 +543,7 @@ it("reclaims failed supplemental-fetch locks before the next attempt", async ({ 
   const report = await runCiGitStep({
     signal,
     job: "checks-fast-core",
-    step: "Prepare release-gate merge tree",
+    step: "Prepare release-gate ratchet merge tree",
     fetchResults: ["hang", 0],
     prepare: true,
   });

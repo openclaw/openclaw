@@ -144,7 +144,7 @@ describe("chat selection popup", () => {
     });
   });
 
-  it("swaps Ask in side chat for Add to Home agent when Home sidebar is active", async () => {
+  it("passes the selected range to Home without starting a side chat", async () => {
     const thread = selection("send to home agent", 12);
     const onAddToHomeAgent = vi.fn();
     const onAddToChat = vi.fn();
@@ -153,6 +153,7 @@ describe("chat selection popup", () => {
     expect(buttons.map((button) => button.textContent)).toEqual([
       "Add to chat",
       "Add to Home agent",
+      "Ask in side chat",
       "New session",
     ]);
     buttons[1]!.click();

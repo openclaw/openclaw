@@ -180,7 +180,7 @@ describe("runReleaseCheckCommand", () => {
 
 it("reports the workspace child exit separately from clean-close output and cleanup", () => {
   const packageRoot = fixture({
-    "openclaw.mjs": 'console.error("clean-close receipt: written"); process.exitCode = 23;',
+    "openclaw.mjs": 'console.error("clean-close receipt: clean"); process.exitCode = 23;',
   });
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {

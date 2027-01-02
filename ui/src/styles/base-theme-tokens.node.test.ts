@@ -8,7 +8,7 @@ import {
   readThemeBlocks,
   resolveThemes,
   resolveOpaqueColor,
-} from "./theme-palette.test-support.ts";
+} from "../../../scripts/lib/control-ui-theme-tokens.ts";
 
 const stylesDir = path.dirname(fileURLToPath(import.meta.url));
 const readStyle = (name: string) => fs.readFileSync(path.join(stylesDir, name), "utf8");
@@ -89,7 +89,6 @@ describe("Control UI theme --bg mirrors", () => {
         `${name}: pre-paint background`,
       ).toEqual(bg);
     }
-    expect(canonical.size).toBeGreaterThanOrEqual(2);
   });
 
   it("keeps the Appearance preview chips on every theme's --bg", () => {

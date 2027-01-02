@@ -78,8 +78,13 @@ import type {
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
-import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  getPluginValueInstance,
+  pluginInstanceState,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
+import {
+  formatKnowledgeHookTiming,
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
@@ -131,6 +136,12 @@ type PluginTargetedInboundClaimOutcome =
       status: "error";
       error: string;
     };
+
+function omitConversationMessages<E extends { messages?: unknown[] }>(event: E): E {
+  const projected = { ...event };
+  delete projected.messages;
+  return projected;
+}
 
 type SyncHookName = "tool_result_persist" | "before_message_write";
 type SyncHookMessage = PluginHookToolResultPersistEvent["message"];
@@ -311,10 +322,11 @@ export function createHookRunner(
     hookName: PluginHookName;
     pluginId: string;
     error: unknown;
+    logDetail?: string;
   }): never | void => {
     const msg = `[hooks] ${params.hookName} handler from ${params.pluginId} failed: ${formatHookErrorForLog(params.error)}`;
     if (shouldCatchHookErrors(params.hookName)) {
-      logger?.error(msg);
+      logger?.error(msg + (params.logDetail ?? ""));
       return;
     }
     throw new Error(msg, { cause: params.error });
@@ -414,7 +426,7 @@ export function createHookRunner(
     hostCtx: HookContext<K>,
     optionsValue: VoidHookRunOptions = {},
     matcherToolName?: string,
-    projectContext?: VoidHookContextProjection<HookContext<K>, K>,
+    projectContext?: VoidHookContextProjection<HookContext<K>, K, HookEvent<K>>,
   ): Promise<void> {
     const ctx = projectHookRequesterDevice(hostCtx);
     const hooks = getHooksForName(registry, hookName, undefined, matcherToolName);
@@ -435,7 +447,7 @@ export function createHookRunner(
         try {
           const invoke = () =>
             (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              event,
+              projected?.event ?? event,
               projectHookTurnTaint(hookName, projected?.context ?? ctx),
             );
           const handlerPromise =
@@ -471,6 +483,16 @@ export function createHookRunner(
     <K extends PluginHookName>(hookName: K) =>
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runVoidHook(hookName, event, ctx);
+
+  const bindConversationMessagesHook =
+    <K extends "before_compaction" | "before_reset">(hookName: K) =>
+    (event: HookEvent<K>, ctx: HookContext<K>) =>
+      runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
+        context: { ...context },
+        event:
+          hook.conversationAccessAllowed === true ? { ...event } : omitConversationMessages(event),
+        dispose() {},
+      }));
 
   const bindModifyingHook =
     <K extends PluginHookName>(hookName: K, policy: ModifyingHookPolicy<K> = {}) =>
@@ -520,11 +542,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }
@@ -534,6 +554,7 @@ export function createHookRunner(
           Array.isArray(event.messages)
             ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
             : event;
+        let memoryStartedAt: number | undefined;
         try {
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
@@ -564,7 +585,8 @@ export function createHookRunner(
                 ),
               );
             outcome = budget
-              ? await budget.run(async (remainingMs) => {
+              ? await budget.run(async (remainingMs, startedAt) => {
+                  memoryStartedAt = startedAt;
                   if (!remainingMs) {
                     return await withHookTimeout(invoke(true), 1);
                   }
@@ -607,7 +629,15 @@ export function createHookRunner(
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            logDetail:
+              memoryStartedAt === undefined
+                ? undefined
+                : formatKnowledgeHookTiming(current.registrationId, memoryStartedAt),
+          });
         }
         assertActive();
       }
@@ -929,22 +959,25 @@ export function createHookRunner(
           if (acc?.block === true) {
             return acc;
           }
-          const approvalAlreadyRequested = acc?.requireApproval !== undefined;
+          let requireApproval = acc?.requireApproval;
           let params = next.params ?? acc?.params;
-          if (approvalAlreadyRequested) {
+          if (requireApproval) {
             params = acc?.params;
-          } else if (next.requireApproval && params !== undefined) {
-            params = cloneHookIsolationValue("before_tool_call", params);
+          } else if (next.requireApproval) {
+            requireApproval = { ...next.requireApproval, pluginId: reg.pluginId };
+            const owner = getPluginValueInstance(reg.handler);
+            if (owner?.pluginId === reg.pluginId) {
+              pluginInstanceState.values.setHost(requireApproval, owner);
+            }
+            if (params !== undefined) {
+              params = cloneHookIsolationValue("before_tool_call", params);
+            }
           }
           return {
             params,
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
-            requireApproval:
-              acc?.requireApproval ??
-              (next.requireApproval
-                ? { ...next.requireApproval, pluginId: reg.pluginId }
-                : undefined),
+            requireApproval,
           };
         },
         shouldStop: (result) => result.block === true,
@@ -1043,9 +1076,9 @@ export function createHookRunner(
       ctx: HookContext<"agent_end">,
       optionsLocal?: VoidHookRunOptions,
     ) => runVoidHook("agent_end", projectAgentEndEvent(event, ctx), ctx, optionsLocal),
-    runBeforeCompaction: bindVoidHook("before_compaction"),
+    runBeforeCompaction: bindConversationMessagesHook("before_compaction"),
     runAfterCompaction: bindVoidHook("after_compaction"),
-    runBeforeReset: bindVoidHook("before_reset"),
+    runBeforeReset: bindConversationMessagesHook("before_reset"),
     runBeforeChannelIngress: createChannelIngressHookRunner({
       getHooks: () => getHooksForName(registry, "before_channel_ingress"),
       run: (event, context, policy) =>
@@ -1101,6 +1134,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>
