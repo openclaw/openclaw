@@ -294,7 +294,8 @@ it("keeps history and grants through a blip without allowing offline actions", a
 
 it("offers reconnection only once the initial connection has stalled", () => {
   const p = createPage({ phase: "connecting" });
-  expect(p.page.textContent).toContain("Loading…");
+  expect(p.text(".standing-grants-empty")).toContain("Loading…");
+  expect(p.text(".settings-section:last-child")).toContain("Loading…");
   expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
   p.updateGateway({ offlineStable: true });
   expect(p.page.textContent).toContain("Reconnect to load approval history.");
