@@ -74,12 +74,16 @@ async function openChat(client: GatewayBrowserClient, delay?: number, ping = 0) 
   return ws;
 }
 
-async function expectReplacement(ws: MockWebSocket, reason = "inbound silence probe timeout") {
+async function expectReplacement(
+  ws: MockWebSocket,
+  reason = "inbound silence probe timeout",
+  sockets = 2,
+) {
   expect(ws.lastClose).toBeNull();
   await vi.advanceTimersByTimeAsync(1);
   expect(ws.lastClose).toEqual({ code: 4000, reason });
   await vi.advanceTimersByTimeAsync(1);
-  expect(wsInstances).toHaveLength(2);
+  expect(wsInstances).toHaveLength(sockets);
 }
 
 async function expectReplyTimeout(ws: MockWebSocket, rpc: Promise<unknown>, timeoutMs = 60_000) {
@@ -1008,6 +1012,32 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("gives a delayed heartbeat the configured reply check before replacing the socket", async () => {
+    const client = createClient({
+      ...webchat,
+      chatTimeouts: { idleMs: 33_000, historyMs: 30_000, replyProbeMs: 24_250 },
+    });
+    const ws = await openChat(client, 0);
+    const send = startChat(client);
+    await vi.advanceTimersByTimeAsync(20_000);
+    ws.emitMessage({ type: "event", event: "tick" });
+    await vi.advanceTimersByTimeAsync(24_000);
+    ws.emitMessage({ type: "event", event: "presence", payload: { presence: [] } });
+    await vi.advanceTimersByTimeAsync(15_999);
+    const before = probes(ws).length;
+    await expectReplyTimeout(ws, send);
+    expect(probes(ws)).toHaveLength(before + 1);
+    const ping = probes(ws)[before]!;
+    await vi.advanceTimersByTimeAsync(1_000);
+    ws.emitMessage({ type: "event", event: "tick" });
+    await vi.advanceTimersByTimeAsync(23_249);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(gatewaySuccessFrame(ping.id, {}));
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(ws.lastClose).toBeNull();
+    expect(wsInstances).toHaveLength(1);
+  });
+
   it("keeps a newer check when a ping outlives a late application reply", async () => {
     const client = createClient(webchat);
     const ws = await openChat(client, 0);
@@ -1233,11 +1263,15 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     } else if (deadline) {
       await vi.advanceTimersByTimeAsync(deadline - count * interval - 1);
       expect(ws.lastClose).toBeNull();
-      await vi.advanceTimersByTimeAsync(1);
-      const reason = deadline >= 60000 ? "gateway first reply" : "inbound silence probe";
-      expect(ws.lastClose).toEqual({ code: 4000, reason: `${reason} timeout` });
-      await vi.advanceTimersByTimeAsync(1);
-      expect(wsInstances).toHaveLength(2);
+      if (deadline >= 60_000) {
+        const before = probes(ws).length;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.lastClose).toBeNull();
+        expect(probes(ws)).toHaveLength(before + 1);
+        const silenceDeadline = late ? 62_000 : 74_000;
+        await vi.advanceTimersByTimeAsync(silenceDeadline - deadline - 1);
+      }
+      await expectReplacement(ws);
       await pending;
       expect(received).not.toHaveBeenCalled();
     } else {
@@ -1635,7 +1669,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         { key: "main", initialHistory: { cursor: "history" } },
         { timeoutMs: null },
       )
-      .catch(() => undefined);
+      .catch(asError);
     expect(JSON.parse(ws.sent.at(-1)!).method).toBe("sessions.messages.subscribe");
     await vi.advanceTimersByTimeAsync(8_000);
     expect(probes(ws)).toHaveLength(0);
@@ -1650,9 +1684,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(51_999);
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
-    await pending;
+    await expectMissedReplyProbe(ws, pending);
   });
 
   it.each([20_503, 20_654])(
@@ -1688,7 +1720,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       const olderId = JSON.parse(ws.sent.at(-1)!).id;
       await vi.advanceTimersByTimeAsync(5_250);
       expect(probes(ws)).toHaveLength(1);
-      const newer = client.request("chat.send", {}, { timeoutMs: null }).catch(() => undefined);
+      const newer = client.request("chat.send", {}, { timeoutMs: null }).catch(asError);
       vi.setSystemTime(Date.now() + shift);
       await vi.advanceTimersByTimeAsync(3_000);
       ws.emitMessage({ type: "res", id: olderId, ok: true, payload: {} });
@@ -1696,9 +1728,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await vi.advanceTimersByTimeAsync(56_999);
       expect(probes(ws)).toHaveLength(1);
       expect(ws.lastClose).toBeNull();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
-      await newer;
+      await expectMissedReplyProbe(ws, newer);
     },
   );
 
@@ -1940,13 +1970,25 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await expectReplyTimeout(ws, pending);
   });
 
-  async function expectMissedReplyProbe(ws: MockWebSocket) {
+  async function expectMissedReplyProbe(
+    ws: MockWebSocket,
+    request?: Promise<unknown>,
+    sockets = 2,
+  ) {
     const previous = probes(ws).length;
-    await vi.advanceTimersByTimeAsync(1);
+    if (request) {
+      await expectReplyTimeout(ws, request);
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+    }
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(previous + 1);
-    await advanceWithTicks(ws, 14_999);
-    await expectReplacement(ws, "gateway first reply timeout");
+    if (request) {
+      await vi.advanceTimersByTimeAsync(14_999);
+    } else {
+      await advanceWithTicks(ws, 14_999);
+    }
+    await expectReplacement(ws, "gateway first reply timeout", sockets);
   }
 
   async function beforeSilentDeadline(ws: MockWebSocket, remaining: number) {
@@ -2644,7 +2686,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await retired;
     await vi.advanceTimersByTimeAsync(1_000);
     const ws = await connect(client);
-    const pending = client.request("chat.send", {}, { timeoutMs: null }).catch(() => undefined);
+    const pending = client.request("chat.send", {}, { timeoutMs: null }).catch(asError);
     const id = JSON.parse(ws.sent.at(-1)!).id;
     await vi.advanceTimersByTimeAsync(7_000);
     old.emitMessage({ type: "res", id, ok: true, payload: {} });
@@ -2653,9 +2695,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ws.emitMessage({ type: "event", event: "tick" });
     await vi.advanceTimersByTimeAsync(49_999);
     expect(ws.lastClose).toBeNull();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
-    await pending;
+    await expectMissedReplyProbe(ws, pending, 3);
     client.stop();
     expect(vi.getTimerCount()).toBe(0);
   });

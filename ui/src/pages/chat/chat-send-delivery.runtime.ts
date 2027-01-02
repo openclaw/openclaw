@@ -275,9 +275,6 @@ export async function sendPreparedChatQueueItem(
         });
       if (options?.target) {
         const refused = refusedResets.get(host);
-        if (refused?.item.id === id) {
-          refusedResets.delete(host);
-        }
         if (
           resetRetry &&
           (refused?.target !== options.target ||
@@ -285,6 +282,9 @@ export async function sendPreparedChatQueueItem(
             (resolveDisplayedLeafEntryId(host) ?? null) !==
               (refused.item.expectedLeafEntryId ?? null))
         ) {
+          if (refused?.item.id === id) {
+            refusedResets.delete(host);
+          }
           return setState("held", t("chat.sendErrors.activeLeafChanged"))
             ? "pending"
             : storageFailed();
@@ -378,6 +378,9 @@ export async function sendPreparedChatQueueItem(
       }));
       if (!sendingItem) {
         return storageFailed();
+      }
+      if (resetRetry) {
+        refusedResets.delete(host);
       }
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()

@@ -4,6 +4,7 @@ import type { RequestFrame } from "../../../../packages/gateway-protocol/src/sch
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { startConnect, useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
 import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
@@ -28,6 +29,7 @@ const resetScenarios = [
   "lost ping",
   "lost",
   "refused",
+  "failed claim",
   "new leaf",
   "new session",
   "deferred",
@@ -79,7 +81,19 @@ it.each(resetScenarios)(
     const [{ id, params }] = sends();
     expect(params.message).toBe("/reset");
     const runId = params.idempotencyKey;
-    const refused = scenario === "refused" || deferred;
+    const claim = scenario === "failed claim";
+    const refused = scenario === "refused" || deferred || claim;
+    let rejected = 0;
+    const write = sessionStorage.setItem.bind(sessionStorage);
+    const blocked =
+      claim &&
+      vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+        if (value.includes(runId) && value.includes('"sendAttempts":2')) {
+          rejected++;
+          throw new DOMException("quota exceeded", "QuotaExceededError");
+        }
+        write(key, value);
+      });
     if (deferred) {
       chatHistoryRequests(host).subscriptionReady = Promise.resolve(false);
     }
@@ -97,6 +111,19 @@ it.each(resetScenarios)(
     await vi.advanceTimersByTimeAsync(wait);
     if (scenario === "lost ping" || scenario === "late") {
       expect(ws.sent.filter((s) => JSON.parse(s).method === "health.ping")).toHaveLength(1);
+    }
+    if (blocked) {
+      blocked.mockRestore();
+      expect(rejected).toBe(1);
+      expect(sends()).toHaveLength(1);
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+        sendRunId: runId,
+        sendAttempts: 1,
+        sendState: "waiting-reconnect",
+      });
+      void resumeStoredChatOutboxes(host);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
     }
     if (deferred) {
       expect(sends()).toHaveLength(1);

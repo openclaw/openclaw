@@ -254,7 +254,6 @@ export class GatewayBrowserClient {
   } = watchTime();
   #shownAt: WatchTime | undefined = this.#lastInboundActivityAt;
   #lastPart = this.#lastInboundActivityAt;
-  #lastTick = this.#lastInboundActivityAt;
   #silenceCheckedAt = watchTime();
   #silentSendAt: (WatchTime & { chatSent?: WatchTime; first?: true | WatchTime }) | null = null;
   #slow = false;
@@ -489,9 +488,6 @@ export class GatewayBrowserClient {
         if (this.#pendingPairing) {
           this.#handlePairingResolution(event);
           return;
-        }
-        if (event.event === "tick") {
-          this.#lastTick = this.#lastInboundActivityAt;
         }
         this.#chatEvents.dispatch(event, this.#deliverEvent);
       },
@@ -844,7 +840,7 @@ export class GatewayBrowserClient {
 
   #initializeInboundActivity(tickIntervalMs: number | undefined): void {
     this.#maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
-    this.#lastTick = this.#lastInboundActivityAt = watchTime();
+    this.#lastInboundActivityAt = watchTime();
     this.#silenceCheckedAt = watchTime();
     this.#inboundSilenceTimer = setInterval(() => {
       this.checkInboundSilence(
@@ -955,14 +951,6 @@ export class GatewayBrowserClient {
               elapsedMs(this.#lastPart, now) >= REPLY_PROBE_WINDOW_MS)) &&
           ageOf(sent) >= budget
         ) {
-          if (
-            !this.#replyProbe &&
-            gapMs >= REPLY_PROBE_WINDOW_MS &&
-            elapsedMs(this.#lastTick, now) > this.#maxInboundSilenceMs / 2 &&
-            canReplace()
-          ) {
-            return this.forceReconnect("gateway first reply timeout");
-          }
           if (sent.resetAck && !sent.done) {
             if (sent.resetAck === "pending") {
               this.#requireReplyProbe();

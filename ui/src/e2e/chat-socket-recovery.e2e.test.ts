@@ -16,7 +16,7 @@ const suite = createChatFlowE2eSuite();
 suite.define(() => {
   it.each([
     ["retries a lost acknowledgment after the socket falls silent", "silent"],
-    ["retries a lost acknowledgment on the same socket while traffic arrives", "live"],
+    ["retries a lost acknowledgment on the same socket through a delayed heartbeat", "live"],
     ["keeps one send on the original socket while its reply streams before ACK", "streaming"],
   ] as const)("%s", async (_name, mode) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
@@ -86,26 +86,29 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         return;
       }
+      const silent = mode === "silent";
+      await gateway.suspendLatest();
+      if (silent) {
+        await gateway.deferNext("progressCard.get");
+        await gateway.deferNext("cron.list");
+      }
       await advanceTo(20_503);
       expect(await gateway.getRequests("health.ping")).toHaveLength(answeredPings + 2);
-      await gateway.emitGatewayEvent("tick", {});
-      await advanceTo(21_000);
-      expect(await sockets()).toEqual(["open"]);
-      const silent = mode === "silent";
-      await advanceTo(44_000);
-      await gateway.emitGatewayEvent("presence", { presence: [] });
-      if (silent) {
-        await gateway.suspendLatest();
-        await gateway.deferNext("sessions.processes.list");
-      } else {
-        await advanceTo(59_000);
+      if (!silent) {
         await gateway.emitGatewayEvent("tick", {});
+        await advanceTo(44_000);
+        await gateway.emitGatewayEvent("presence", { presence: [] });
       }
-      await advanceTo(59_999);
+      await advanceTo(silent ? 32_999 : 59_999);
       expect(await sockets()).toEqual(["open"]);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      await advanceTo(60_000);
+      await advanceTo(silent ? 35_000 : 60_000);
       expect((await sockets())?.[0]).toBe(silent ? "closed" : "open");
+      if (!silent) {
+        await advanceTo(61_000);
+        await gateway.emitGatewayEvent("tick", {});
+        expect(await sockets()).toEqual(["open"]);
+      }
       await page.clock.resume();
 
       const retry = await gateway.waitForRequest("chat.send", { after: 1 });
