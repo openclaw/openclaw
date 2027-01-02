@@ -409,7 +409,11 @@ describe("CLI execution cancellation", () => {
       ]);
     },
   );
-  it("retains an unrecorded answer before a later commentary block", async () => {
+  it.each([
+    ["plain", [delta(" Looking. ")]],
+    ["tagged", [delta("<think>hidden</think>Looking.")]],
+    ["split tags", [delta("<thi"), delta("nk>hidden</think>"), delta("Looking.")]],
+  ] as const)("retains both answer fragments around %s commentary", async (_, commentary) => {
     context.params.emitCommentaryText = true;
     const rows = await interrupt([
       note,
@@ -418,7 +422,7 @@ describe("CLI execution cancellation", () => {
       delta("Earlier. "),
       claudeMessageStop(),
       claudeMessageStart("narration"),
-      delta(" Looking. "),
+      ...commentary,
       claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
       ...tail,
     ]);
@@ -486,9 +490,41 @@ describe("CLI execution cancellation", () => {
   ] as const)("respects visible history on restart: %s", async (_, frames, texts) => {
     expect((await interrupt(frames)).map(extractAssistantTranscriptSourceText)).toEqual(texts);
   });
-  it.for(["plugin", "settled"])(
+  it.for([
+    [
+      "interrupted",
+      [delta("Checking"), note, delta("Draft: discard"), hidden],
+      ["Checking", "Draft: discard"],
+    ],
+    [
+      "aggregate",
+      [
+        delta("Checking"),
+        note,
+        delta("Draft: discard"),
+        hidden,
+        { type: "result", result: "CheckingDraft: discard" },
+      ],
+      ["Checking", "Draft: discard"],
+    ],
+    [
+      "distinct result",
+      [delta("Checking"), note, { type: "result", result: "Done." }],
+      ["Checking", "Done."],
+    ],
+    [
+      "blocked result",
+      [delta("Checking"), note, { type: "result", result: "Draft: discard" }],
+      ["Checking", "Draft: discard"],
+    ],
+    [
+      "repeated result",
+      [delta("Checking"), note, { type: "result", result: "Checking" }],
+      ["Checking"],
+    ],
+  ] as const)(
     "passes original records through the write hook on restart: %s",
-    async (via, { onTestFinished }) => {
+    async ([name, frames, expected], { onTestFinished }) => {
       const seen: string[] = [];
       const registry = createEmptyPluginRegistry();
       const handler = ({ message }: WriteEvent) => {
@@ -504,11 +540,14 @@ describe("CLI execution cancellation", () => {
       });
       hooks.initializeGlobalHookRunner(registry);
       onTestFinished(hooks.resetGlobalHookRunner);
-      const records = [delta("Checking"), note, delta("Draft: discard"), hidden];
-      const result = { type: "result", result: "CheckingDraft: discard" };
-      const rows = await interrupt(via === "settled" ? [...records, result] : records, via);
-      expect(rows).toMatchObject([{ content: [{ text: "Checking" }] }]);
-      expect(seen).toEqual(["Checking", "Draft: discard"]);
+      const rows = await interrupt(frames, name === "interrupted" ? "plugin" : "settled");
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(
+        name === "distinct result" ? ["Checking", "Done."] : ["Checking"],
+      );
+      expect(seen).toEqual(expected);
+      if (name === "distinct result") {
+        expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+      }
     },
   );
   it.each([

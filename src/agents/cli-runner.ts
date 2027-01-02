@@ -550,12 +550,25 @@ async function runPreparedCliAgentOwned(
         preserveNativeWrites:
           privateCompletion || isHostGeneratedInputProvenance(inputProvenance) || hooked,
         deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
-        finalMessageText: restart && hooked ? undefined : reply.nativeFinalText,
+        finalMessageText: reply.nativeFinalText,
         cliSessionId,
         nativeReplies: nativeReplies.replies.values(),
         savedReplies: nativeReplies.turn.savedByReplyKey,
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
+      if (
+        restart &&
+        hooked &&
+        !output.terminalInterruption &&
+        !output.pendingNativeText &&
+        !reply.sourceReplyMirror.delivered &&
+        nativeReplies.replies.size
+      ) {
+        const final = reply.nativeFinalText;
+        const record = nativeReplies.replies.get(output.resumeCheckpointId ?? "");
+        rows.text = output.coveredNativeReplies || record?.text === final ? "" : (final ?? "");
+        delete rows.nativeIdentity;
+      }
       const safe = (s: string) =>
         sanitizeAssistantVisibleTextWithProfile(s, "history") === s && !hasCliRawToolProtocol(s);
       return persistCliAssistantTranscript({

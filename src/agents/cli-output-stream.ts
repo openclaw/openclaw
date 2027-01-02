@@ -72,6 +72,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  let pendingRawStart: number | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -125,10 +126,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const flushPendingClaudeText = (kind: "assistant" | "commentary") => {
+    if (kind === "commentary" && classifyClaudeCommentary) {
+      pendingNativeText = pendingNativeText?.slice(0, pendingRawStart);
+    }
+    pendingRawStart = undefined;
     if (!pendingClaudeText) {
       return;
     }
-    const pendingLength = pendingClaudeText.length;
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     pendingClaudeText = "";
     if (kind === "assistant") {
@@ -139,7 +143,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
-      pendingNativeText = pendingNativeText?.slice(0, -pendingLength);
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
         params.onCommentaryText?.(text);
@@ -391,6 +394,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
+        pendingRawStart = undefined;
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -608,6 +612,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {
         if (streamEvent) {
+          pendingRawStart ??= pendingNativeText?.length;
           pendingNativeText = pendingNativeText?.concat(delta);
         }
         routeTaggedReasoningDeltas(taggedReasoningRouter.push(delta));
