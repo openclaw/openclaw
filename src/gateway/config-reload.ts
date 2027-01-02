@@ -31,13 +31,20 @@ import {
   type PluginRuntimeApplication,
 } from "../plugins/lifecycle.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
-import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import {
+  capturePluginInvocationGuardScope,
+  type PluginInstanceHandle,
+} from "../plugins/plugin-instance-scope.js";
+import {
+  capturePluginLifecycleLeaseScope,
   runAfterPluginLifecycleCommit,
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
-import { createGatewayReloadWaiters } from "../process/gateway-work-admission.js";
+import {
+  createGatewayReloadWaiters,
+  retainGatewayRootWorkAdmissionContinuationScope,
+} from "../process/gateway-work-admission.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
@@ -1151,169 +1158,189 @@ export function startGatewayConfigReloader(
 
   const applyPluginLifecycleChange: PluginLifecycleRuntimeApply = (params) => {
     const operationId = randomUUID();
-    const operation: Promise<PluginRuntimeApplication> = pluginOperationTail.then(async () => {
-      params.assertInvokerOwned?.();
-      await prepared;
-      params.assertInvokerOwned?.();
-      for (;;) {
-        const reload = watcherReload;
-        if (!running || !reload) {
-          break;
-        }
-        await reload;
-      }
-      params.assertInvokerOwned?.();
-      if (stopped) {
-        throw new Error("Gateway plugin lifecycle is stopped.");
-      }
-      running = true;
-      pending ||= reloadJob !== null;
-      clearReloadTimer();
-      const retriedCandidate = retryCandidate;
-      let candidate = pendingInProcessConfig ?? retriedCandidate;
-      let committed = false;
-      let reloadOff = settings.mode === "off";
-      const earlierPending = pluginDrainRetry !== undefined;
-      try {
-        const expectedSourceConfig = params.write
-          ? params.write.persistedSourceConfig
-          : params.config;
-        source.observe(undefined, false);
-        const epoch = source.observation.revision;
-        const snapshot = await source.readSnapshot(undefined, () =>
-          opts.readSnapshot(currentRuntimeEnvSourceConfig, { allowCurrentPluginMetadata: false }),
-        );
-        params.assertInvokerOwned?.();
-        if (!snapshot.valid || !snapshot.exists) {
-          throw new Error("Plugin runtime application requires a valid persisted config.");
-        }
-        reloadOff = resolveSettings(snapshot.sourceConfig).mode === "off";
-        if (
-          !expectedSourceConfig ||
-          (params.write &&
-            (typeof params.write.persistedHash !== "string" ||
-              snapshot.hash !== params.write.persistedHash)) ||
-          diffConfigPaths(snapshot.sourceConfig, expectedSourceConfig).length > 0
-        ) {
-          throw new GatewayConfigReloadSupersededError();
-        }
-        if (pendingInProcessConfig === candidate) {
-          pendingInProcessConfig = null;
-        }
-        if (source.observation.writerRevision > epoch) {
-          throw new GatewayConfigReloadSupersededError();
-        }
-        const queued = [candidate, retryCandidate];
-        const exact = queued.find(
-          (entry) => entry && configSourceSnapshotsMatch(snapshot, entry.snapshot),
-        );
-        const observed = createObservedCandidate(
-          snapshot,
-          epoch,
-          queued.filter((entry) => entry !== exact),
-        );
-        candidate = exact ?? observed;
-        if (exact && observed) {
-          exact.carriedSshWrites = [
-            ...(exact.carriedSshWrites ?? []),
-            ...(observed.carriedSshWrites ?? []),
-          ];
-          exact.carriedApplications = [
-            ...(exact.carriedApplications ?? []),
-            ...(observed.carriedApplications ?? []),
-          ];
-        }
-        retryCandidate = null;
-        activeConfigCandidate = candidate;
-        const applied = await runWithWaitingWriters(
-          () =>
-            applySnapshot(snapshot, candidate, epoch, {
-              pluginLifecycle: {
-                pluginIds: params.pluginIds,
-                reason: params.reason,
-                operationId,
-                ...(params.waitForDrain
-                  ? { waitForDrain: true, drainSignal: params.drainSignal }
-                  : {}),
-                expectedSourceDigests: params.expectedSourceDigests,
-                reloadGroups: params.reloadGroups,
-                metadata: params.metadata,
-              },
-              onRuntimeCommitted: () => {
-                committed = true;
-              },
-              assertInvokerOwned: params.assertInvokerOwned,
-            }),
-          candidate,
-        );
-        if (!applied.runtime) {
-          throw new Error("Plugin runtime application did not produce a completed receipt.");
-        }
-        await source.acceptPaths(snapshot.includedPaths ?? []);
-        if (applied.sourceAccepted && applied.isCurrent()) {
-          await promoteAcceptedConfigSnapshot(snapshot, "plugin-lifecycle", opts);
-        }
-        return applied.runtime;
-      } catch (error) {
-        if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
-          retryCandidate = candidate;
-        }
-        const interrupted = earlierPending && !committed && !pluginDrainRetry && !reloadOff;
-        if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
-          const selfTurn =
-            error.cause instanceof PluginSelfTurnReloadDeferredError
-              ? error.cause.instances[0]
-              : undefined;
-          if (reloadOff) {
-            settleCandidateApplications(candidate, "failed");
-            const reloadIds = params.pluginIds.join(" ");
-            const message = selfTurn
-              ? `Plugin ${selfTurn.pluginId} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
-              : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
-            throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
+    const runWithLifecycleLease = capturePluginLifecycleLeaseScope();
+    const runWithInvokerPluginScope = capturePluginInvocationGuardScope();
+    const invokerRootWork = retainGatewayRootWorkAdmissionContinuationScope();
+    const assertInvokerOwned = params.assertInvokerOwned
+      ? () =>
+          invokerRootWork
+            ? invokerRootWork.runSync(() => params.assertInvokerOwned!())
+            : params.assertInvokerOwned!()
+      : undefined;
+    const operation: Promise<PluginRuntimeApplication> = runInReloadContext(() =>
+      runWithLifecycleLease(() =>
+        pluginOperationTail.then(async () => {
+          try {
+            assertInvokerOwned?.();
+            await prepared;
+            assertInvokerOwned?.();
+            for (;;) {
+              const reload = watcherReload;
+              if (!running || !reload) {
+                break;
+              }
+              await reload;
+            }
+            assertInvokerOwned?.();
+            if (stopped) {
+              throw new Error("Gateway plugin lifecycle is stopped.");
+            }
+            running = true;
+            pending ||= reloadJob !== null;
+            clearReloadTimer();
+            const retriedCandidate = retryCandidate;
+            let candidate = pendingInProcessConfig ?? retriedCandidate;
+            let committed = false;
+            let reloadOff = settings.mode === "off";
+            const earlierPending = pluginDrainRetry !== undefined;
+            try {
+              const expectedSourceConfig = params.write
+                ? params.write.persistedSourceConfig
+                : params.config;
+              source.observe(undefined, false);
+              const epoch = source.observation.revision;
+              const snapshot = await source.readSnapshot(undefined, () =>
+                opts.readSnapshot(currentRuntimeEnvSourceConfig, {
+                  allowCurrentPluginMetadata: false,
+                }),
+              );
+              assertInvokerOwned?.();
+              if (!snapshot.valid || !snapshot.exists) {
+                throw new Error("Plugin runtime application requires a valid persisted config.");
+              }
+              reloadOff = resolveSettings(snapshot.sourceConfig).mode === "off";
+              if (
+                !expectedSourceConfig ||
+                (params.write &&
+                  (typeof params.write.persistedHash !== "string" ||
+                    snapshot.hash !== params.write.persistedHash)) ||
+                diffConfigPaths(snapshot.sourceConfig, expectedSourceConfig).length > 0
+              ) {
+                throw new GatewayConfigReloadSupersededError();
+              }
+              if (pendingInProcessConfig === candidate) {
+                pendingInProcessConfig = null;
+              }
+              if (source.observation.writerRevision > epoch) {
+                throw new GatewayConfigReloadSupersededError();
+              }
+              const queued = [candidate, retryCandidate];
+              const exact = queued.find(
+                (entry) => entry && configSourceSnapshotsMatch(snapshot, entry.snapshot),
+              );
+              const observed = createObservedCandidate(
+                snapshot,
+                epoch,
+                queued.filter((entry) => entry !== exact),
+              );
+              candidate = exact ?? observed;
+              if (exact && observed) {
+                exact.carriedSshWrites = [
+                  ...(exact.carriedSshWrites ?? []),
+                  ...(observed.carriedSshWrites ?? []),
+                ];
+                exact.carriedApplications = [
+                  ...(exact.carriedApplications ?? []),
+                  ...(observed.carriedApplications ?? []),
+                ];
+              }
+              retryCandidate = null;
+              activeConfigCandidate = candidate;
+              const runApply = () =>
+                applySnapshot(snapshot, candidate, epoch, {
+                  pluginLifecycle: {
+                    pluginIds: params.pluginIds,
+                    reason: params.reason,
+                    operationId,
+                    ...(params.waitForDrain
+                      ? { waitForDrain: true, drainSignal: params.drainSignal }
+                      : {}),
+                    expectedSourceDigests: params.expectedSourceDigests,
+                    reloadGroups: params.reloadGroups,
+                    metadata: params.metadata,
+                    runWithInvokerPluginScope,
+                  },
+                  onRuntimeCommitted: () => {
+                    committed = true;
+                  },
+                  assertInvokerOwned,
+                });
+              const applied = await (invokerRootWork
+                ? invokerRootWork.run(() => runWithWaitingWriters(runApply, candidate))
+                : runWithWaitingWriters(runApply, candidate));
+              if (!applied.runtime) {
+                throw new Error("Plugin runtime application did not produce a completed receipt.");
+              }
+              await source.acceptPaths(snapshot.includedPaths ?? []);
+              if (applied.sourceAccepted && applied.isCurrent()) {
+                await promoteAcceptedConfigSnapshot(snapshot, "plugin-lifecycle", opts);
+              }
+              return applied.runtime;
+            } catch (error) {
+              if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
+                retryCandidate = candidate;
+              }
+              const interrupted = earlierPending && !committed && !pluginDrainRetry && !reloadOff;
+              if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
+                const selfTurn =
+                  error.cause instanceof PluginSelfTurnReloadDeferredError
+                    ? error.cause.instances[0]
+                    : undefined;
+                if (reloadOff) {
+                  settleCandidateApplications(candidate, "failed");
+                  const reloadIds = params.pluginIds.join(" ");
+                  const message = selfTurn
+                    ? `Plugin ${selfTurn.pluginId} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
+                    : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
+                  throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
+                }
+                pluginDrainRetry = reportConfigReloadFailure({
+                  error,
+                  candidate,
+                  retry: pluginDrainRetry,
+                  signal: lifecycle.signal,
+                  onIdle: retryDeferredPlugins,
+                  log: opts.log,
+                });
+                if (interrupted && selfTurn) {
+                  pluginDrainRetry?.abort();
+                  retryDeferredPlugins();
+                }
+              } else {
+                settleCandidateApplications(candidate, "failed");
+                if (interrupted) {
+                  retryDeferredPlugins();
+                }
+              }
+              if (error instanceof PluginRuntimeApplicationError) {
+                throw error;
+              }
+              throw new PluginRuntimeApplicationError(
+                String(error),
+                {
+                  operationId,
+                  generation: getPluginRuntimeGeneration(),
+                  pluginIds: [...params.pluginIds],
+                  phase: "prepare",
+                  committed,
+                },
+                { cause: error },
+              );
+            } finally {
+              activeConfigCandidate = null;
+              running = false;
+              if (pending || pendingInProcessConfig) {
+                pending = false;
+                schedule();
+              }
+              wakeStartupDrain();
+            }
+          } finally {
+            invokerRootWork?.release();
           }
-          pluginDrainRetry = reportConfigReloadFailure({
-            error,
-            candidate,
-            retry: pluginDrainRetry,
-            signal: lifecycle.signal,
-            onIdle: retryDeferredPlugins,
-            log: opts.log,
-          });
-          if (interrupted && selfTurn) {
-            pluginDrainRetry?.abort();
-            retryDeferredPlugins();
-          }
-        } else {
-          settleCandidateApplications(candidate, "failed");
-          if (interrupted) {
-            retryDeferredPlugins();
-          }
-        }
-        if (error instanceof PluginRuntimeApplicationError) {
-          throw error;
-        }
-        throw new PluginRuntimeApplicationError(
-          String(error),
-          {
-            operationId,
-            generation: getPluginRuntimeGeneration(),
-            pluginIds: [...params.pluginIds],
-            phase: "prepare",
-            committed,
-          },
-          { cause: error },
-        );
-      } finally {
-        activeConfigCandidate = null;
-        running = false;
-        if (pending || pendingInProcessConfig) {
-          pending = false;
-          schedule();
-        }
-        wakeStartupDrain();
-      }
-    });
+        }),
+      ),
+    );
     pluginOperationTail = operation.catch(() => {});
     trackReload(operation);
     return operation;

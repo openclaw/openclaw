@@ -130,6 +130,15 @@ export function runOutsidePluginInvocationScope<T>(run: () => T): T {
   return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));
 }
 
+export function capturePluginInvocationGuardScope(): <T>(run: () => T) => T {
+  const caller = pluginInvocationContext.getStore();
+  const call = pluginInstanceInvocation.getStore();
+  return (run) => {
+    const withCall = call ? () => pluginInstanceInvocation.run(call, run) : run;
+    return caller ? pluginInvocationContext.run(caller, withCall) : withCall();
+  };
+}
+
 export function createPluginInstanceCallRefusal(
   pluginId: string,
   accepting: boolean,

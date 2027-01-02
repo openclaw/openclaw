@@ -1,8 +1,22 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { ownedTranscriptWriteContext } from "../../config/sessions/transcript-write-context-store.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  withOwnedSessionTranscriptWrites,
+} from "../../config/sessions/transcript-write-context.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
-import { tryBeginGatewaySuspendAdmission } from "../../process/gateway-work-admission.js";
+import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayRootWorkHolders,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+  tryBeginGatewaySuspendAdmission,
+} from "../../process/gateway-work-admission.js";
 import { INGRESS_CLAIM_LEASE_MS } from "./ingress-claim-owner.js";
 import { createChannelIngressMonitor } from "./ingress-monitor.js";
 import {
@@ -58,6 +72,196 @@ async function withQueue(run: (fixture: ReturnType<typeof createFixture>) => Pro
 }
 
 describe("idle ingress admission", () => {
+  it.each([
+    { plugin: false, fast: true },
+    { plugin: false, fast: false },
+    { plugin: true, fast: true },
+    { plugin: true, fast: false },
+  ])(
+    "isolates the delivery owner (plugin=$plugin, fresh claim=$fast)",
+    async ({ plugin, fast }) => {
+      await withQueue(async ({ queue, deliver, track, ack, entered, release }) => {
+        const instance = plugin ? createOwnedTestInstance("ingress-owner") : undefined;
+        const turn = new AsyncLocalStorage<string>();
+        const targetA = {
+          agentId: "main",
+          sessionId: "A",
+          sessionKey: "agent:main:a",
+          storePath: "/tmp/ingress-sessions.json",
+        };
+        const targetB = { ...targetA, sessionId: "B", sessionKey: "agent:main:b" };
+        const complete = vi.spyOn(queue, "complete");
+        const retry = vi.spyOn(queue, "release");
+        const fused = vi.spyOn(queue, "enqueueAndClaim");
+        const adopted = vi.fn();
+        deliver.mockImplementation(async (_event, lifecycle, claim) => {
+          expect(turn.getStore()).toBeUndefined();
+          expect(ownedTranscriptWriteContext.getStore()).toBeUndefined();
+          expect(getPluginRuntimeGatewayRequestScope()?.pluginId).toBe(instance?.pluginId);
+          expect(claim.attempts).toBe(0);
+          assertOwnedTranscriptWriteCommit(targetB);
+          await lifecycle.onAdopted();
+          adopted();
+          return { kind: "deferred" };
+        });
+        const makeMonitor = () =>
+          createMonitor(fast ? queue : { ...queue, enqueueAndClaim: undefined }, deliver, {
+            pollIntervalMs: 60_000,
+            onDurableAdmission: ack,
+          });
+        const monitor = await track(instance ? instance.run(makeMonitor) : makeMonitor());
+        const admission = turn.run("installing-turn", () =>
+          withOwnedSessionTranscriptWrites(
+            {
+              sessionTarget: targetA,
+              assertCommitAllowed: () => {},
+              withTranscriptWrite: async (write) => await write(),
+            },
+            async () => {
+              assertOwnedTranscriptWriteCommit(targetA);
+              expect(() => assertOwnedTranscriptWriteCommit(targetB)).toThrow(
+                "session writer claim changed",
+              );
+              return monitor.admit(raw);
+            },
+          ),
+        );
+        try {
+          await entered;
+          expect(deliver).not.toHaveBeenCalled();
+          expect(fused).toHaveBeenCalledTimes(fast ? 1 : 0);
+          expect(fast ? await queue.listClaims() : await queue.listPending()).toEqual([
+            expect.objectContaining({ id: raw.id, attempts: 0 }),
+          ]);
+          release();
+          await admission;
+          await monitor.waitForIdle();
+          expect(deliver).toHaveBeenCalledOnce();
+          expect(adopted).toHaveBeenCalledOnce();
+          expect(complete).toHaveBeenCalledOnce();
+          expect(retry).not.toHaveBeenCalled();
+          expect(await queue.enqueue(raw.id, payload)).toMatchObject({ kind: "completed" });
+        } finally {
+          release();
+          await admission;
+        }
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "retains admitted webhook root work across detached fresh-claim dispatch (plugin=%s)",
+    async (plugin) => {
+      resetGatewayWorkAdmission();
+      try {
+        await withQueue(async ({ queue, deliver, track }) => {
+          const instance = plugin ? createOwnedTestInstance("webhook-ingress-owner") : undefined;
+          const turn = new AsyncLocalStorage<string>();
+          const targetA = {
+            agentId: "main",
+            sessionId: "A",
+            sessionKey: "agent:main:a",
+            storePath: "/tmp/webhook-ingress-sessions.json",
+          };
+          const targetB = { ...targetA, sessionId: "B", sessionKey: "agent:main:b" };
+          const deliverStarted = createDeferred();
+          const releaseDelivery = createDeferred();
+          let trackedInsideDelivery = false;
+          deliver.mockImplementation(async (_event, lifecycle, claim) => {
+            expect(turn.getStore()).toBeUndefined();
+            expect(ownedTranscriptWriteContext.getStore()).toBeUndefined();
+            expect(getPluginRuntimeGatewayRequestScope()?.pluginId).toBe(instance?.pluginId);
+            expect(claim.attempts).toBe(0);
+            assertOwnedTranscriptWriteCommit(targetB);
+            trackedInsideDelivery =
+              getActiveGatewayRootWorkCount({ excludeCurrent: true }) <
+              getActiveGatewayRootWorkCount();
+            deliverStarted.resolve();
+            await releaseDelivery.promise;
+            await lifecycle.onAdopted();
+          });
+          const makeMonitor = () => createMonitor(queue, deliver, { pollIntervalMs: 60_000 });
+          const monitor = await track(instance ? instance.run(makeMonitor) : makeMonitor());
+          const webhook = tryBeginGatewayRootWorkAdmission("http:webhook");
+          expect(webhook).not.toBeNull();
+          try {
+            await webhook!.run(() =>
+              turn.run("webhook-request", () =>
+                withOwnedSessionTranscriptWrites(
+                  {
+                    sessionTarget: targetA,
+                    assertCommitAllowed: () => {},
+                    withTranscriptWrite: async (write) => await write(),
+                  },
+                  async () => {
+                    await monitor.admit(raw);
+                  },
+                ),
+              ),
+            );
+            webhook!.release();
+            await deliverStarted.promise;
+            expect(trackedInsideDelivery).toBe(true);
+            expect(getActiveGatewayRootWorkCount()).toBe(1);
+            expect(getActiveGatewayRootWorkHolders()).toEqual(["http:webhook"]);
+            releaseDelivery.resolve();
+            await monitor.waitForIdle();
+            expect(deliver).toHaveBeenCalledOnce();
+            expect(getActiveGatewayRootWorkCount()).toBe(0);
+            expect(await queue.enqueue(raw.id, payload)).toMatchObject({ kind: "completed" });
+          } finally {
+            releaseDelivery.resolve();
+            webhook?.release();
+          }
+        });
+      } finally {
+        resetGatewayWorkAdmission();
+      }
+    },
+  );
+
+  it("acknowledges a durable fresh claim when the plugin quiesces before dispatch", async () => {
+    await withQueue(async ({ queue, deliver, track }) => {
+      const instance = createOwnedTestInstance("quiescing-ingress");
+      const append = queue.enqueueAndClaim!.bind(queue);
+      vi.spyOn(queue, "enqueueAndClaim").mockImplementationOnce(async (...args) => {
+        const result = await append(...args);
+        expect(result.freshClaim).toBeDefined();
+        instance.quiesce();
+        return result;
+      });
+      const ack = vi.fn();
+      const failure = vi.fn();
+      const monitor = await track(
+        instance.run(() =>
+          createMonitor(queue, deliver, {
+            pollIntervalMs: 60_000,
+            onDurableAdmission: ack,
+            onAdmissionFailure: failure,
+          }),
+        ),
+      );
+      try {
+        await expect(instance.run(() => monitor.admit(raw))).resolves.toMatchObject({
+          kind: "durable",
+          queueResult: { kind: "accepted" },
+        });
+        expect(ack).toHaveBeenCalledOnce();
+        expect(failure).not.toHaveBeenCalled();
+        expect(deliver).not.toHaveBeenCalled();
+        expect(await queue.listClaims()).toEqual([
+          expect.objectContaining({ id: raw.id, attempts: 0 }),
+        ]);
+        instance.resume();
+        await monitor.waitForIdle();
+        expect(deliver).toHaveBeenCalledOnce();
+        expect(await queue.enqueue(raw.id, payload)).toMatchObject({ kind: "completed" });
+      } finally {
+        instance.resume();
+      }
+    });
+  });
+
   it("persists a reconciled lane before delivering a fresh singleton", async () => {
     await withQueue(async ({ queue, deliver, track }) => {
       let deliveredLaneKeys: Array<string | undefined> = [];

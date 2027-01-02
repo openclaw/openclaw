@@ -561,10 +561,9 @@ export function createPluginReloadCleanup({
       pluginIds: ReadonlySet<string>,
       automatic = false,
       drainedPluginInstances?: ReadonlySet<PluginInstanceHandle>,
+      runWithInvokerPluginScope?: <T>(run: () => T) => T,
     ) => {
       const releases: Array<() => void> = [];
-      const caller = pluginInvocationContext.getStore();
-      const heldInstances = new Set(caller?.retainedInstances);
       const predecessors = pendingPredecessors();
       const instances = [
         ...previousInstances(pluginIds),
@@ -586,21 +585,27 @@ export function createPluginReloadCleanup({
           predecessors.map(({ registry }) => waitForPluginRegistryRetirement(registry)),
         );
       }
-      for (const instance of instances) {
-        if (instance.hasActiveCall) {
-          throw new Error(
-            `Plugin ${instance.pluginId} cannot replace itself from its own active call; retry after the call finishes.`,
-          );
+      const inInvokerScope = runWithInvokerPluginScope ?? (<T>(run: () => T) => run());
+      inInvokerScope(() => {
+        const caller = pluginInvocationContext.getStore();
+        const heldInstances = new Set(caller?.retainedInstances);
+        for (const instance of instances) {
+          if (instance.hasActiveCall) {
+            throw new Error(
+              `Plugin ${instance.pluginId} cannot replace itself from its own active call; retry after the call finishes.`,
+            );
+          }
+          if (
+            heldInstances.has(instance) &&
+            !(
+              caller?.canYieldPreparedWork?.(instance) &&
+              pluginHandsOverTurns(instance.owner?.record)
+            )
+          ) {
+            throw new PluginSelfTurnReloadDeferredError(instance);
+          }
         }
-        if (
-          heldInstances.has(instance) &&
-          !(
-            caller?.canYieldPreparedWork?.(instance) && pluginHandsOverTurns(instance.owner?.record)
-          )
-        ) {
-          throw new PluginSelfTurnReloadDeferredError(instance);
-        }
-      }
+      });
       const waitForTurns =
         automatic &&
         !waitForDrain &&

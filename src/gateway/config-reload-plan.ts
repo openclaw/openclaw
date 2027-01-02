@@ -41,6 +41,7 @@ export type GatewayReloadPlan = {
     expectedSourceDigests?: Readonly<Record<string, string>>;
     reloadGroups?: readonly (readonly string[])[];
     metadata?: PluginMetadataSnapshot;
+    runWithInvokerPluginScope?: <T>(run: () => T) => T;
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;

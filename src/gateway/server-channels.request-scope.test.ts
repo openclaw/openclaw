@@ -1,9 +1,23 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, onTestFinished } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { ChannelGatewayContext } from "../channels/plugins/types.adapters.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  withOwnedSessionTranscriptWrites,
+} from "../config/sessions/transcript-write-context.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  getLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
-import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRegistryForContext,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
@@ -34,7 +48,7 @@ function gatewayContext(gateway: string) {
   return context;
 }
 
-it.each(["operator client", "agent run", "operator tool"] as const)(
+it.each(["operator client", "agent run", "operator tool", "plugin-reload"] as const)(
   "keeps channel requests bound to their Gateway after the initiating %s ends",
   async (caller) => {
     const previousRegistry = getActivePluginRegistry();
@@ -47,20 +61,60 @@ it.each(["operator client", "agent run", "operator tool"] as const)(
     const observedGateway = createDeferred<{ gateway: string }>();
     const ownerContext = gatewayContext("channel-owner");
     const callerContext = gatewayContext("starting-client");
+    const resourceHost = new LegacyPluginSdkResourceHost();
+    onTestFinished(() => resourceHost.close());
+    const turn = new AsyncLocalStorage<string>();
+    const ownerMarker = new AsyncLocalStorage<string>();
+    const observations: unknown[] = [];
+    const targetA = {
+      agentId: "main",
+      sessionId: "A",
+      sessionKey: "agent:main:a",
+      storePath: "/tmp/channel-start-sessions.json",
+    };
+    const targetB = {
+      agentId: "main",
+      sessionId: "B",
+      sessionKey: "agent:main:b",
+      storePath: "/tmp/channel-start-sessions.json",
+    };
+    const observe = () => {
+      observations.push({
+        turn: turn.getStore(),
+        owner: ownerMarker.getStore(),
+        writer: ownedTranscriptWriteContext.getStore(),
+        host: getLegacyPluginSdkResourceHost(),
+        registry: getPluginRegistryForContext(),
+      });
+    };
     const startAccount = async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      await continueChannelRequest.promise;
-      await dispatchGatewayMethodInProcess<{ gateway: string }>(
-        "health",
-        {},
-        {
-          syntheticScopes: ["operator.read"],
-          operatorRoleActor: { kind: "system" },
-        },
-      ).then(observedGateway.resolve, observedGateway.reject);
+      try {
+        observe();
+        await continueChannelRequest.promise;
+        observe();
+        assertOwnedTranscriptWriteCommit(targetB);
+        observedGateway.resolve(
+          await dispatchGatewayMethodInProcess<{ gateway: string }>(
+            "health",
+            {},
+            {
+              syntheticScopes: ["operator.read"],
+              operatorRoleActor: { kind: "system" },
+            },
+          ),
+        );
+      } catch (error) {
+        observedGateway.reject(error);
+      }
       await waitForAbort(abortSignal);
     };
-    setActivePluginRegistry(createTestChannelRegistry(createTestPlugin({ startAccount })));
-    const manager = createTestChannelManager({ resolveGatewayContext: () => ownerContext });
+    const resolveGatewayContext = () => ownerContext;
+    bindLegacyPluginSdkResourceHost(resolveGatewayContext, resourceHost);
+    const manager = resourceHost.run(() =>
+      ownerMarker.run("gateway", () => createTestChannelManager({ resolveGatewayContext })),
+    );
+    const registry = createTestChannelRegistry(createTestPlugin({ startAccount }));
+    setActivePluginRegistry(registry);
     const callerLifetime = new AbortController();
 
     try {
@@ -76,8 +130,27 @@ it.each(["operator client", "agent run", "operator tool"] as const)(
           hasCurrentClientAuthority: () => !callerLifetime.signal.aborted,
         },
         () => {
-          const start = () => manager.startChannel("discord", DEFAULT_ACCOUNT_ID, { manual: true });
-          if (caller === "agent run") {
+          const start = () =>
+            turn.run("installing-turn", () =>
+              withOwnedSessionTranscriptWrites(
+                {
+                  sessionTarget: targetA,
+                  assertCommitAllowed: () => {},
+                  withTranscriptWrite: async (write) => await write(),
+                },
+                async () => {
+                  assertOwnedTranscriptWriteCommit(targetA);
+                  expect(() => assertOwnedTranscriptWriteCommit(targetB)).toThrow(
+                    "session writer claim changed",
+                  );
+                  return manager.startChannel("discord", DEFAULT_ACCOUNT_ID, {
+                    manual: caller !== "plugin-reload",
+                    ...(caller === "plugin-reload" ? { reason: "plugin-reload" as const } : {}),
+                  });
+                },
+              ),
+            );
+          if (caller === "agent run" || caller === "plugin-reload") {
             return withGatewayToolCallerIdentity(
               {
                 agentId: "main",
@@ -102,6 +175,10 @@ it.each(["operator client", "agent run", "operator tool"] as const)(
       });
       continueChannelRequest.resolve();
       await requestResult;
+      expect(observations).toEqual([
+        { turn: undefined, owner: "gateway", writer: undefined, host: resourceHost, registry },
+        { turn: undefined, owner: "gateway", writer: undefined, host: resourceHost, registry },
+      ]);
     } finally {
       continueChannelRequest.resolve();
       await manager.stopChannel("discord");

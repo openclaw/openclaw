@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { describeChannelAccount, resolveChannelAccount } from "../channels/account-resolution.js";
@@ -165,6 +166,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     startupTrace,
   } = opts;
 
+  const runInChannelOwnerContext = runChannelAccountStartup(() => AsyncLocalStorage.snapshot());
   const withRegistry = <T>(run: (registry: PluginRegistry) => T): T => {
     const registry = getPluginRegistry();
     return withPluginRuntimeRegistryScope(registry, () => run(registry));
@@ -922,7 +924,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   };
 
   const startChannelInternal: ChannelManager["startChannel"] = (...args) =>
-    runChannelAccountStartup(() =>
+    runInChannelOwnerContext(() =>
       withPluginRuntimeGatewayContextResolver(
         opts.resolveGatewayContext,
         () => withRegistry((registry) => startChannelProcessOwned(registry, ...args)),

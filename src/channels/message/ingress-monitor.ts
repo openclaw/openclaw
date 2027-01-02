@@ -551,6 +551,7 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
       !drainIdleWake
         ? getDrain()
         : undefined,
+    runIdleDispatch: monitorOwner.runIdleDispatch,
     recoverUntrackedClaim: (idleDrain) => {
       idleDrain.dispose();
       drain = undefined;
