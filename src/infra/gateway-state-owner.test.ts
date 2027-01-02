@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,10 +13,12 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { readProcessInstance } from "./current-process-instance.js";
+import * as lockPayload from "./gateway-lock-payload.js";
 import {
-  GatewayLockNamespaceError,
-  readGatewayLockProcessNamespace,
-} from "./gateway-lock-payload.js";
+  classifyGatewayLockProcessNamespace,
+  readGatewayLockProcessEvidence,
+} from "./gateway-lock-recovery-namespace.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
 import { readGatewayOwnerLease } from "./gateway-owner-lease.js";
 import {
@@ -41,6 +44,7 @@ import {
 } from "./gateway-state-owner.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { createCpuTrackedWorker } from "./worker-cpu.js";
 
 function gatewayOwner(databasePath: string, root: string) {
   return retain(
@@ -56,7 +60,7 @@ function ownerPayload(root: string, pid = process.pid) {
     pid,
     createdAt: new Date().toISOString(),
     configPath: path.join(root, "openclaw.json"),
-    processNamespace: readGatewayLockProcessNamespace(),
+    processNamespace: lockPayload.readGatewayLockProcessNamespace(),
   };
 }
 
@@ -104,6 +108,73 @@ function expectExistence(present: boolean, ...paths: string[]) {
 }
 
 describe("Gateway state ownership", () => {
+  it("recognizes its own maintenance record without OS boot evidence and still refuses a colliding one", async () => {
+    const worker = createCpuTrackedWorker(
+      new URL("./gateway-state-owner.process-instance.worker.test-support.mjs", import.meta.url),
+      { execArgv: [], workerData: { sourceLoaderUrl: import.meta.resolve("tsx/esm/api") } },
+    );
+    const checkFromWorker = async (ownerPath: string) => {
+      const reply = once(worker, "message");
+      worker.postMessage({ databasePath, ownerPath }, []);
+      return (await reply)[0];
+    };
+    const options = { env: { OPENCLAW_STATE_DIR: root } };
+    try {
+      // The worker already has its environment snapshot when the owner
+      // first tries to open an existing database without boot evidence.
+      databasePath = openOpenClawStateDatabase(options).path;
+      closeOpenClawStateDatabaseForTest();
+      vi.spyOn(lockPayload, "readGatewayLockProcessNamespace").mockReturnValue(null);
+      const lease = retain(
+        await acquireGatewayLock({
+          ...options,
+          allowInTests: true,
+          role: "sqlite-maintenance",
+          timeoutMs: 0,
+          lockDir: path.join(root, "custom-locks"),
+        }),
+      );
+      expect(readRecord(lease.lockPath)).toMatchObject({
+        role: "sqlite-maintenance",
+        pid: process.pid,
+        processNamespace: null,
+        processInstance: readProcessInstance(),
+      });
+      await expect(checkFromWorker(lease.lockPath)).resolves.toEqual({ allowed: true });
+      expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
+        StateDatabaseMaintenanceScopeError,
+      );
+      lease.run(() => {
+        expect(openOpenClawStateDatabase(options).path).toBe(databasePath);
+        closeOpenClawStateDatabaseForTest();
+      });
+      await lease.release();
+
+      const pathname = lease.lockPath;
+      cleanups.push(() => fs.rmSync(pathname, { force: true }));
+      for (const processInstance of ["another-process", undefined]) {
+        fs.writeFileSync(
+          pathname,
+          JSON.stringify({
+            ...ownerPayload(root),
+            processNamespace: null,
+            role: "sqlite-maintenance",
+            processInstance,
+          }),
+        );
+        await expect(checkFromWorker(pathname)).resolves.toMatchObject({
+          allowed: false,
+          message: expect.stringContaining("offline maintenance"),
+        });
+        expect(() => assertStateDatabaseAccessAllowed(databasePath)).toThrow(
+          StateDatabaseOfflineMaintenanceError,
+        );
+      }
+    } finally {
+      await worker.terminate();
+    }
+  });
+
   it("checks captured process custody without lock polling and rejects successors", async () => {
     const owner = gatewayOwner(databasePath, root);
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
@@ -691,7 +762,7 @@ describe("Gateway state ownership", () => {
             expect(() => assertStateDatabaseAccessAllowed(databasePath)).not.toThrow();
           }
           expect(() => acquireGatewayStateOwner({ databasePath })).toThrow(
-            GatewayLockNamespaceError,
+            lockPayload.GatewayLockNamespaceError,
           );
           expect(() =>
             readGatewayOwnerLease({ env: { OPENCLAW_STATE_DIR: root }, current: true }),
@@ -703,6 +774,33 @@ describe("Gateway state ownership", () => {
       }
     },
   );
+
+  it("only uses process identity for a failed boot probe at the current PID", () => {
+    const owner = { pid: process.pid, processInstance: readProcessInstance() };
+    expect(classifyGatewayLockProcessNamespace(owner)).toBe("unknown");
+    expect(
+      classifyGatewayLockProcessNamespace({
+        ...owner,
+        pid: process.pid + 1,
+        processNamespace: null,
+      }),
+    ).toBe("unknown");
+    expect(classifyGatewayLockProcessNamespace({ ...owner, processNamespace: null })).toBe("same");
+    const foreign = lockPayload.GatewayProcessNamespaceSchema.parse(
+      process.platform === "darwin"
+        ? { platform: "win32", host: "other-host" }
+        : {
+            platform: "darwin",
+            host: "other-host",
+            identity: "11111111-1111-1111-1111-111111111111",
+          },
+    );
+    expect(classifyGatewayLockProcessNamespace({ ...owner, processNamespace: foreign })).toBe(
+      "unknown",
+    );
+    vi.spyOn(lockPayload, "readGatewayLockProcessNamespace").mockReturnValue(foreign);
+    expect(readGatewayLockProcessEvidence().processInstance).toBeUndefined();
+  });
 
   it.each(["exited", "unverified"] as const)(
     "keeps a changing owner observation bounded until death is proven: %s",
