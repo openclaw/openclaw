@@ -391,9 +391,11 @@ suite.define(() => {
                 });
               }
               await pairFixture(page, instance);
-              if (scenario === "steer") {
+              if (scenario !== "follow-up") {
                 await page.goto(new URL("settings/appearance", suite.server.baseUrl).href);
-                await page.locator("[data-settings-follow-up-mode]").selectOption("steer");
+                await page
+                  .locator("[data-settings-follow-up-mode]")
+                  .selectOption(scenario === "steer" ? "steer" : "server");
               }
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
               await waitForControlUiGatewayReady(page);
