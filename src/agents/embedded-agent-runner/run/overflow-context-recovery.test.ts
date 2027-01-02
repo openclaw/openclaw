@@ -769,28 +769,31 @@ describe("request body too large (#194854)", () => {
   });
 });
 
-it("names the login instead of a context limit when the summary cannot sign in", async () => {
-  await withRecovery(
-    SessionManager.inMemory("/tmp/workspace"),
-    "run-summary-sign-in",
-    async (input) => {
-      input.contextEngine.compact = vi.fn(async () => ({
-        ok: false,
-        compacted: false,
-        reason: "401 Incorrect API key provided",
-        failure: { reason: "auth", status: 401 },
-      }));
-      const outcome = await recoverEmbeddedRunOverflow({
-        ...input,
-        promptError: new Error(
-          "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
-        ),
-        attempt: makeAttemptResult({}),
-      });
-      const text = outcome.action === "surface" ? outcome.userText : "";
-      expect(text).toContain("fixture-provider");
-      expect(text).toContain("Open Models in the OpenClaw app to sign in again");
-      expect(text).not.toMatch(/contextWindow|contextTokens/u);
-    },
-  );
-});
+it.each(["summary-login", undefined])(
+  "names only a known login when a summary cannot sign in: %s",
+  async (provider) => {
+    await withRecovery(
+      SessionManager.inMemory("/tmp/workspace"),
+      "run-summary-sign-in",
+      async (input) => {
+        input.contextEngine.compact = vi.fn(async () => ({
+          ok: false,
+          compacted: false,
+          reason: "401 Incorrect API key provided",
+          failure: { reason: "auth", provider, status: 401 },
+        }));
+        const outcome = await recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: new Error(
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+          ),
+          attempt: makeAttemptResult({}),
+        });
+        const text = outcome.action === "surface" ? outcome.userText : "";
+        expect(text).toContain(provider ?? "Couldn't sign in to summarize this conversation.");
+        expect(text).toContain("Open Models in the OpenClaw app to sign in again");
+        expect(text).not.toMatch(/contextWindow|contextTokens|fixture-provider/u);
+      },
+    );
+  },
+);

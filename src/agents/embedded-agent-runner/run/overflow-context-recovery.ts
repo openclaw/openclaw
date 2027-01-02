@@ -408,12 +408,14 @@ export async function recoverEmbeddedRunOverflow(
   const accountReason = result.failure?.reason;
   const signInText =
     accountReason === "auth" || accountReason === "auth_permanent"
-      ? renderAuthProfileFailoverCopy({
-          reason: accountReason,
-          provider,
-          allInCooldown: false,
-          recoveryHint: MODELS_SIGN_IN_HINT,
-        })
+      ? result.failure?.provider
+        ? renderAuthProfileFailoverCopy({
+            reason: accountReason,
+            provider: result.failure.provider,
+            allInCooldown: false,
+            recoveryHint: MODELS_SIGN_IN_HINT,
+          })
+        : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`
       : undefined;
   const accountFailure = ACCOUNT_FAILURES.has(accountReason ?? "");
   const reportReason = reasonClass === "unshrinkable_request" || accountFailure;
