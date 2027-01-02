@@ -2,7 +2,6 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { readChatTranscriptAttachmentSource } from "./chat-history-state.ts";
-import { resolveCappedMessageId } from "./chat-message-recovery.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
@@ -10,7 +9,10 @@ import type { ChatProps } from "./chat-view.tsx";
 import { assistantMediaPolicyKey } from "./components/chat-message-media.ts";
 import type { SessionWorkspaceArtifacts } from "./components/chat-session-workspace-types.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
-import { projectTranscriptAttachments } from "./components/chat-transcript-attachments.ts";
+import {
+  hasMissingAttachmentMedia,
+  projectTranscriptAttachments,
+} from "./components/chat-transcript-attachments.ts";
 
 function overlayAttachmentMessages(
   snapshot: NonNullable<SessionWorkspaceArtifacts["attachments"]>,
@@ -37,14 +39,8 @@ function overlayAttachmentMessages(
     }
     if (position === undefined) {
       messages.push(message);
-    } else {
-      const normalized = normalizeMessage(message);
-      if (
-        !resolveCappedMessageId(message, normalized.role) &&
-        !normalized.content.some((item) => item.type === "omitted_media")
-      ) {
-        messages[position] = message;
-      }
+    } else if (!hasMissingAttachmentMedia(message, normalizeMessage(message))) {
+      messages[position] = message;
     }
   }
   return messages;

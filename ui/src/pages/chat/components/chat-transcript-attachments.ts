@@ -1,5 +1,9 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+} from "../../../lib/chat/message-normalizer.ts";
 import { isSameOriginMediaRoute, labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
@@ -59,6 +63,19 @@ export function representedArtifactIds(
   return ids;
 }
 
+export function hasMissingAttachmentMedia(
+  message: unknown,
+  normalized: ReturnType<typeof normalizeMessage>,
+): boolean {
+  const role = normalizeRoleForGrouping(normalized.role);
+  const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
+  return (
+    normalized.content.some((item) => item.type === "omitted_media") ||
+    (role === "user" && metadata?.truncated === true && metadata.reason === "oversized") ||
+    (role === "assistant" && Boolean(resolveCappedMessageId(message, normalized.role)))
+  );
+}
+
 export function projectTranscriptAttachments(
   source: ReturnType<typeof readChatTranscriptAttachmentSource>,
   options: MessageMediaOptions & { showMessage?: (id: string) => void },
@@ -69,9 +86,7 @@ export function projectTranscriptAttachments(
   let omittedMedia = false;
   for (const row of buildMessageItems(source.messages)) {
     const normalized = normalizeMessage(row.message);
-    omittedMedia ||=
-      normalized.content.some((item) => item.type === "omitted_media") ||
-      Boolean(resolveCappedMessageId(row.message, normalized.role));
+    omittedMedia ||= hasMissingAttachmentMedia(row.message, normalized);
     const media = projectMessageMedia(row.message, normalized.content);
     const timestamp = rawMessageTimestamp(row.message) ?? undefined;
     if (media.nextPairingQrExpiresAt !== undefined) {

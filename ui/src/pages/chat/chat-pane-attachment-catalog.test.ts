@@ -82,7 +82,7 @@ it("retains the loaded tail and reports partial coverage when catalog metadata i
 it.each([false, true])(
   "keeps Files live without another request (truncated: %s)",
   async (truncated) => {
-    const { state, labels, request } = await openFiles({
+    const { state, read, labels, request } = await openFiles({
       artifacts: [],
       attachments: {
         sessionId: "attachment-session",
@@ -98,6 +98,27 @@ it.each([false, true])(
       upload(42, "new.pdf"),
     ];
     expect(labels()).toEqual(["older.pdf", "revised.pdf", "latest.pdf", "new.pdf"]);
+    state.chatMessages = [
+      untimedMessage("user", "Long prompt\n...(truncated)...", {
+        id: "message-40",
+        seq: 40,
+        truncated: true,
+        media: [{ url: "media://inbound/final.pdf", kind: "document", fileName: "final.pdf" }],
+      }),
+      ...state.chatMessages.slice(1),
+    ];
+    expect(labels()).toEqual(["older.pdf", "final.pdf", "latest.pdf", "new.pdf"]);
+    expect(read()?.omittedMedia).toBe(false);
+    const oversized = (seq: number) =>
+      untimedMessage("user", "[chat.history omitted: message too large]", {
+        id: `message-${seq}`,
+        seq,
+        truncated: true,
+        reason: "oversized",
+      });
+    state.chatMessages = [oversized(40), ...state.chatMessages.slice(1)];
+    expect(labels()).toEqual(["older.pdf", "duplicate.pdf", "latest.pdf", "new.pdf"]);
+    expect(read()?.omittedMedia).toBe(false);
     expect(request.mock.calls).toHaveLength(count);
     state.chatMessages = [
       {
@@ -108,6 +129,8 @@ it.each([false, true])(
       ...state.chatMessages.slice(1),
     ];
     expect(labels()).toEqual(["older.pdf", "duplicate.pdf", "latest.pdf", "new.pdf"]);
+    state.chatMessages = [...state.chatMessages, oversized(43)];
+    expect(read()).toMatchObject({ coverage: "partial", omittedMedia: true });
   },
 );
 

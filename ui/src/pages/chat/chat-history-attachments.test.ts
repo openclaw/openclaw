@@ -114,3 +114,30 @@ it.each(["session", "epoch", "agent"] as const)(
     }
   },
 );
+
+it("does not mark attachment coverage partial for a capped plain-text user message", async () => {
+  const cappedUser = {
+    role: "user",
+    content: "Long prompt\n...(truncated)...",
+    __openclaw: { id: "user-capped-1", truncated: true },
+  };
+  const cappedAssistant = {
+    role: "assistant",
+    content: "Long reply\n...(truncated)...",
+    __openclaw: { id: "assistant-capped-1", truncated: true },
+  };
+  const userState = createState({ sessionId: "attachment-session", messages: [cappedUser] });
+  await loadChatHistory(userState);
+  expect(
+    projectTranscriptAttachments(readChatTranscriptAttachmentSource(userState), {}, () => {}),
+  ).toMatchObject({ coverage: "complete", omittedMedia: false });
+
+  const assistantState = createState({
+    sessionId: "attachment-session",
+    messages: [cappedAssistant],
+  });
+  await loadChatHistory(assistantState);
+  expect(
+    projectTranscriptAttachments(readChatTranscriptAttachmentSource(assistantState), {}, () => {}),
+  ).toMatchObject({ coverage: "partial", omittedMedia: true });
+});
