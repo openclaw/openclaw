@@ -338,26 +338,41 @@ export class EmbeddedBlockChunker {
     }
     const wholeFence = fenceSpans[0]?.start === 0 && fenceSpans[0].end === source.length;
     const baseUnsafe = tables.length ? mergeBreakSpans([...fenceSpans, ...tables]) : fenceSpans;
-    const firstBacktick = !wholeFence ? source.indexOf("`") : -1;
-    const lastBacktick = firstBacktick >= 0 ? source.lastIndexOf("`") : -1;
-    const mayHaveInlineCode =
-      firstBacktick >= 0 && lastBacktick > firstBacktick && /`[^`]+`/u.test(source);
+    let backtickBounds: { first: number; last: number } | null | undefined = wholeFence
+      ? null
+      : undefined;
     let resolvedInlineCode: BreakSpan[] | undefined;
-    const getInlineCode = (): readonly BreakSpan[] => {
-      if (!mayHaveInlineCode) {
-        return [];
+    let lookaroundBudget = source.length;
+    const getBacktickBounds = (): { first: number; last: number } | null => {
+      if (backtickBounds !== undefined) {
+        return backtickBounds;
       }
+      const first = source.indexOf("`");
+      const last = first >= 0 ? source.lastIndexOf("`") : -1;
+      backtickBounds =
+        first >= 0 && last > first && /`[^`]+`/u.test(source) ? { first, last } : null;
+      return backtickBounds;
+    };
+    const getInlineCode = (): readonly BreakSpan[] => {
       resolvedInlineCode ??= findMarkdownCodeRegions(source).filter(
         (span) => !span.block && span.end - span.start <= maxChars,
       );
       return resolvedInlineCode;
     };
     const inlineCodeAt = (index: number): BreakSpan | undefined => {
-      if (!mayHaveInlineCode || index <= firstBacktick || index > lastBacktick) {
+      const bounds = getBacktickBounds();
+      if (!bounds || index <= bounds.first || index > bounds.last) {
         return undefined;
       }
-      if (resolvedInlineCode === undefined && !couldBeInsideInlineCode(source, index, maxChars)) {
-        return undefined;
+      if (resolvedInlineCode === undefined) {
+        if (lookaroundBudget <= 0) {
+          return findFenceSpanAt(getInlineCode(), index);
+        }
+        const lookaround = checkInlineCodeLookaround(source, index, maxChars);
+        lookaroundBudget -= lookaround.scanned;
+        if (!lookaround.possible) {
+          return undefined;
+        }
       }
       return findFenceSpanAt(getInlineCode(), index);
     };
@@ -728,22 +743,31 @@ export class EmbeddedBlockChunker {
   }
 }
 
-function couldBeInsideInlineCode(source: string, index: number, maxChars: number): boolean {
+function checkInlineCodeLookaround(
+  source: string,
+  index: number,
+  maxChars: number,
+): { possible: boolean; scanned: number } {
   if (index <= 0 || index >= source.length) {
-    return false;
+    return { possible: false, scanned: 0 };
   }
   const leftStart = Math.max(0, index - maxChars + 1);
   const prevOffset = source.slice(leftStart, index).lastIndexOf("`");
   if (prevOffset < 0) {
-    return false;
+    return { possible: false, scanned: Math.max(1, index - leftStart) };
   }
   const prevTick = leftStart + prevOffset;
+  const leftScanned = index - prevTick;
   const rightEnd = Math.min(source.length, prevTick + maxChars);
   const nextOffset = source.slice(index, rightEnd).indexOf("`");
   if (nextOffset < 0) {
-    return false;
+    return { possible: false, scanned: leftScanned + (rightEnd - index) };
   }
-  return !/\n[ \t]*\r?\n/.test(source.slice(prevTick, index + nextOffset));
+  const spanLength = index + nextOffset - prevTick;
+  return {
+    possible: !/\n[ \t]*\r?\n/.test(source.slice(prevTick, index + nextOffset)),
+    scanned: leftScanned + nextOffset + 1 + spanLength,
+  };
 }
 
 function skipLeadingNewlines(value: string, start = 0): number {

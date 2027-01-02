@@ -158,6 +158,20 @@ describe("EmbeddedBlockChunker", () => {
     },
   );
 
+  it("caps inline-code lookaround by parsing once on a wide forced sentence drain", () => {
+    const source = `Start \`a\`. ${"Short sentence. ".repeat(400)}End \`b\`.`;
+    const chunker = paragraphChunker(40, 2000, { breakPreference: "sentence" });
+    const parse = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");
+    try {
+      const { chunks, metadata } = streamChunks(chunker, source, source.length, true);
+      expectChunksWithinLength(chunks, 2000);
+      expectSourceCoverage(metadata, source);
+      expect(parse.mock.calls.length).toBe(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("emits a whole leading grapheme that exactly fills the hard cap", () => {
     const cluster = `e${"\u0301".repeat(1199)}`;
     const chunker = paragraphChunker(800, 1200);
