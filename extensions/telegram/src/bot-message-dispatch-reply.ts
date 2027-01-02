@@ -1,5 +1,4 @@
 import {
-  buildInboundReplyPayloadSendingBeforeDeliver,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   type ChannelInboundTurnPlan,
@@ -60,6 +59,7 @@ import type {
   TelegramDispatchTurn as Turn,
   TelegramReplyStateSlice,
 } from "./bot-message-dispatch.types.js";
+import { filterTelegramQuestionContext } from "./bot/delivery.hooks.js";
 import {
   appendTelegramDroppedControlFallback,
   resolveTelegramInlineButtons,
@@ -470,10 +470,12 @@ async function deliverReplyWithNormalization(
         turn.pendingQuestionContext = undefined;
         const filteredContext =
           contextPayload &&
-          (await buildInboundReplyPayloadSendingBeforeDeliver(turn.context.ctxPayload, {
-            runId: turn.transcriptMirrorRunId,
-          })(contextPayload, info));
-        if (filteredContext) {
+          (await filterTelegramQuestionContext(
+            contextPayload,
+            turn.context.ctxPayload,
+            turn.transcriptMirrorRunId,
+          ));
+        if (filteredContext && hasOutboundReplyContent(filteredContext)) {
           const normalizedContext = normalizePreparedDeliveryPayload(turn, filteredContext);
           const contextDelivery = await turn.deliverLaneText({
             laneName: "answer",
