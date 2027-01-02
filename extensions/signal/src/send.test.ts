@@ -97,6 +97,29 @@ describe("sendMessageSignal receipts", () => {
   });
 
   it.each([
+    ["dnd", SIGNAL_TEST_CFG, "default"],
+    ["default", accountConfig("external-native", "http://signal.test", "work"), "work"],
+    ["dnd", accountConfig("container", "http://127.0.0.1:8080"), "default"],
+  ])("refuses unknown account %s before any RPC", async (accountId, cfg, configured) => {
+    const opts = { cfg, accountId };
+    const error = `Unknown Signal account "${accountId}". Use a configured account: ${configured}.`;
+    await expect(sendMessageSignal(recipient, "hello", opts)).rejects.toThrow(error);
+    await expect(sendTypingSignal(recipient, opts)).rejects.toThrow(error);
+    await expect(sendReadReceiptSignal(recipient, 1234567890, opts)).rejects.toThrow(error);
+    expect(signalRpcRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the default local daemon", { channels: { signal: { account: "+15550001111" } } }, undefined],
+    ["a local daemon URL", accountConfig("external-native", "http://localhost:8080"), undefined],
+    ["an explicit base URL", SIGNAL_TEST_CFG, "http://override.test"],
+  ])("keeps sending for an unlisted account through %s", async (_name, cfg, baseUrl) => {
+    signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
+    await send("hello", { cfg, baseUrl, accountId: "dnd" });
+    expectSend({ message: "hello" }, { baseUrl: baseUrl ?? "http://127.0.0.1:8080" });
+  });
+
+  it.each([
     ["group:GroupAbC123=", { groupId: "GroupAbC123=" }, { chatId: "group:GroupAbC123=" }],
     ["signal:u:ALICE.42", { username: ["alice.42"] }, { toJid: "username:alice.42" }],
     [recipient, { recipient: [recipient] }, { toJid: recipient }],

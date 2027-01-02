@@ -4,7 +4,9 @@ const rpcMock = vi.fn();
 
 // mock-isolation: fixed account routing avoids reading operator Signal configuration.
 vi.mock("./accounts.js", () => ({
+  listSignalAccountIds: () => ["default"],
   resolveSignalAccount: () => ({
+    accountId: "default",
     baseUrl: "http://signal.local",
     transport: { kind: "managed-native" },
     config: { account: "+15550001111" },
