@@ -246,12 +246,12 @@ function stringContainsFramingFragment(value: string): boolean {
   if (!TOOL_CALL_FRAMING_FRAGMENT_RE.test(candidate)) {
     return false;
   }
-  // A close tag preceded by a matching open tag is paired literal markup
+  // A close tag with a matching open tag anywhere in the value is paired literal markup
   // (e.g. a write payload quoting <arg_value>hello</arg_value>),
   // not leakage; only unpaired close tags or bare delimiters reject.
   const opens = new Map<string, number>();
   for (const open of candidate.matchAll(FRAMING_OPEN_TAG_RE)) {
-    const name = open[0].slice(1).trimEnd().replace(/>$/, "");
+    const name = open[0].slice(1).replace(/\s|>/g, "");
     opens.set(name, (opens.get(name) ?? 0) + 1);
   }
   for (const match of candidate.matchAll(TOOL_CALL_FRAMING_FRAGMENT_GLOBAL_RE)) {
