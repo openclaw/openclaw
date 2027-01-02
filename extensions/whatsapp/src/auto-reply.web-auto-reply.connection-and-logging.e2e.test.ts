@@ -33,7 +33,7 @@ import {
   createWhatsAppReplyTransportContext,
   deliverWebReply,
 } from "./auto-reply/deliver-reply.js";
-import { whatsappLog } from "./auto-reply/loggers.js";
+import { whatsappHeartbeatLog, whatsappLog } from "./auto-reply/loggers.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import { DEFAULT_RECONNECT_POLICY } from "./reconnect.js";
@@ -244,7 +244,9 @@ it.each([
     const info = vi.spyOn(whatsappLog, "info").mockImplementation(() => {});
     try {
       await openOnce();
-      expect(info).toHaveBeenCalledWith(`Listening for WhatsApp inbound messages (DM + ${scope}).`);
+      expect(info).toHaveBeenCalledWith(
+        `[default] Listening for WhatsApp inbound messages (DM + ${scope}).`,
+      );
     } finally {
       info.mockRestore();
     }
@@ -309,7 +311,7 @@ it.for([
     "Boom 428",
     () => toErrorObject({ output: { statusCode: 428 } }, "Non-Error thrown"),
     10,
-    ["status 428", "Retry 1/2", "2/2 attempts"],
+    ["status 428", "Retry 1/2", "2/2 attempts", "login --channel whatsapp --account work"],
   ],
   [
     "unstable auth",
@@ -327,6 +329,7 @@ it.for([
 
     const { runtime, run, sleep } = startMonitor({
       listenerFactory,
+      accountId: "work",
       reconnect: { initialMs, maxMs: initialMs, maxAttempts: 2, factor: 1.1 },
     });
 
@@ -431,6 +434,7 @@ it.each([500, 515])(
 it("marks an opening-phase remote logout as a terminal disconnect", async () => {
   vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 401 } });
   const { runtime, run, listenerFactory, sleep, statuses } = startMonitor({
+    accountId: "two words",
     listenerFactory: vi.fn(async () => createMockWebListener()),
   });
 
@@ -443,7 +447,7 @@ it("marks an opening-phase remote logout as a terminal disconnect", async () => 
     ...blockedStatus("logged-out"),
     terminalDisconnect: true,
   });
-  expectErrorContaining(runtime.error, "openclaw channels login --channel whatsapp");
+  expectErrorContaining(runtime.error, "channels login --channel whatsapp --account='two words'");
 });
 
 it("drains pending deliveries while connected and stops after close", async () => {
@@ -524,7 +528,7 @@ it.each([
       messages: { messagePrefix: undefined, responsePrefix: undefined },
     });
 
-    const { run, scripted, sleep, statuses } = startMonitor({
+    const { run, runtime, scripted, sleep, statuses } = startMonitor({
       accountId,
       reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 3, factor: 1.1 },
     });
@@ -543,6 +547,12 @@ it.each([
     await expect(fs.readFile(credsPath, "utf8")).resolves.toBe(credsJson);
     expectStatus(statuses, { connected: false, healthState });
     expect(statuses.at(-1)).toMatchObject(blockedStatus(healthState));
+    expectErrorContaining(runtime.error, `[${accountId}] WhatsApp`);
+    const target = `--channel whatsapp --account ${accountId}`;
+    expectErrorContaining(runtime.error, `channels login ${target}`);
+    if (status === 440) {
+      expectErrorContaining(runtime.error, `channels logout ${target}`);
+    }
   },
 );
 
@@ -580,36 +590,53 @@ async function withWatchdog(
   return monitor;
 }
 
-it("forces reconnect when watchdog closes without onClose", async () => {
-  const { runtime, statuses } = await withWatchdog(
-    { seedInbound: true, cleanupWithoutError: true },
-    async ({ scripted }) => {
-      await vi.advanceTimersByTimeAsync(200);
-      await Promise.resolve();
-      await waitForScriptedListeners(scripted, 2, true);
-    },
-  );
-  expectErrorContaining(runtime.log, "WhatsApp Web watchdog is recovering a stale connection");
-  expect(mockStringMessages(runtime.error).join("\n")).not.toContain("status 499");
-  expectStatus(statuses, {
-    healthState: "reconnecting",
-    lifecycle: "recovering",
-    reconnectAttempts: 1,
-    lastDisconnect: expect.objectContaining({ status: 499 }),
-  });
-  expectStatus(statuses, {
-    connected: true,
-    healthState: "healthy",
-    lifecycle: "ready",
-    reconnectAttempts: 0,
-    lastDisconnect: null,
-  });
-  expect(
-    statuses.some(
-      ({ lastDisconnect }) =>
-        lastDisconnect && typeof lastDisconnect === "object" && "expected" in lastDisconnect,
-    ),
-  ).toBe(false);
+it.each(["work", "personal"])("attributes watchdog recovery to %s", async (accountId) => {
+  setLoadConfigMock({ channels: { whatsapp: { accounts: { work: {}, personal: {} } } } });
+  const heartbeatWarn = vi.spyOn(whatsappHeartbeatLog, "warn").mockImplementation(() => {});
+  const listeningInfo = vi.spyOn(whatsappLog, "info").mockImplementation(() => {});
+  try {
+    const { runtime, statuses } = await withWatchdog(
+      { accountId, seedInbound: true, cleanupWithoutError: true },
+      async ({ scripted }) => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+        await waitForScriptedListeners(scripted, 2, true);
+      },
+    );
+    expectErrorContaining(
+      runtime.log,
+      `[${accountId}] WhatsApp Web watchdog is recovering a stale connection`,
+    );
+    expect(heartbeatWarn).toHaveBeenCalledWith(
+      expect.stringContaining(`[${accountId}] WhatsApp watchdog timeout`),
+    );
+    expect(listeningInfo).toHaveBeenCalledWith(
+      expect.stringContaining(`[${accountId}] Listening for WhatsApp inbound messages`),
+    );
+    expect(mockStringMessages(runtime.error).join("\n")).not.toContain("status 499");
+    expectStatus(statuses, {
+      healthState: "reconnecting",
+      lifecycle: "recovering",
+      reconnectAttempts: 1,
+      lastDisconnect: expect.objectContaining({ status: 499 }),
+    });
+    expectStatus(statuses, {
+      connected: true,
+      healthState: "healthy",
+      lifecycle: "ready",
+      reconnectAttempts: 0,
+      lastDisconnect: null,
+    });
+    expect(
+      statuses.some(
+        ({ lastDisconnect }) =>
+          lastDisconnect && typeof lastDisconnect === "object" && "expected" in lastDisconnect,
+      ),
+    ).toBe(false);
+  } finally {
+    heartbeatWarn.mockRestore();
+    listeningInfo.mockRestore();
+  }
 });
 
 it("keeps quiet linked-device sessions open when transport frames keep arriving", async () => {
