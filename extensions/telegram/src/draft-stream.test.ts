@@ -760,6 +760,28 @@ describe("createTelegramDraftStream", () => {
     });
   });
 
+  it("edits the original preview after automatic retries run out and Telegram recovers", async () => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      api.editMessageText.mockRejectedValue(
+        Object.assign(new Error("502: Bad Gateway"), { error_code: 502 }),
+      );
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      await updateAndFlush(stream, "Hello");
+      stream.update("Hello again");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(3);
+
+      api.editMessageText.mockResolvedValue(true);
+      stream.update("Hello again, everyone");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(api.editMessageText).toHaveBeenLastCalledWith(-100123, 17, "Hello again, everyone");
+      expect(stream.lastDeliveredText()).toBe("Hello again, everyone");
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("cancels a scheduled transient edit retry when stop finalizes the preview", async () => {
     await withFakeTimers(async () => {
       vi.setSystemTime(60_000);

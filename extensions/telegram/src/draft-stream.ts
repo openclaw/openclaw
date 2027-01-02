@@ -409,8 +409,10 @@ export function createTelegramDraftStream(params: {
             if (!previewRetryTimer) {
               previewTurn.release();
             }
-          } else {
+          } else if (consecutivePreviewFailures < MAX_CONSECUTIVE_PREVIEW_FAILURES) {
             retrySkippedPreview(err);
+          } else {
+            endPreviewWork();
           }
         }
         return false;
