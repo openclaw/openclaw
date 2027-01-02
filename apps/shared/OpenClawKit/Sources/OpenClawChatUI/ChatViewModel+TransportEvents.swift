@@ -344,6 +344,7 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         if change.reason == "sharing", eventSessionKey == nil || matchesCurrentSession(eventSessionKey) {
             self.sessionAccessRevision &+= 1
+            self.sessionSharingRevision = self.sessionAccessRevision
             self.refreshSessions(limit: 50, openChatOnly: true)
         }
         #endif

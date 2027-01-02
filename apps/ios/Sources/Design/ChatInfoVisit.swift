@@ -20,6 +20,7 @@ final class ChatInfoCatalog {
     let allowsSavedThumbnails: Bool
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
+    var mediaAuthority: UInt64?
     var thumbnails: ChatInfoThumbnailStore?
     private(set) var previewID = UUID()
     private(set) var missing = Set<String>()
@@ -61,6 +62,12 @@ final class ChatInfoCatalog {
         self.scope = scope
         self.accessRevision = accessRevision
         self.allowsSavedThumbnails = allowsSavedThumbnails
+    }
+
+    func keepMedia(of previous: ChatInfoCatalog) {
+        self.media = previous.media
+        self.previewID = previous.previewID
+        self.missing = previous.missing
     }
 }
 

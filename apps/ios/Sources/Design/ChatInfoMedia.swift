@@ -144,6 +144,7 @@ extension ChatInfoCatalog {
             else { return }
             self.thumbnails = generation == app.chatPresentation.mediaGeneration ? store : nil
             self.media = media
+            self.mediaAuthority = authority
         case .failed: self.media = self.media.replaced(by: .failed)
         case .loading: break
         }
