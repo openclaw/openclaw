@@ -372,4 +372,44 @@ describe("MCP HTTP fetch helpers", () => {
 
     await fetch("https://mcp.example.com/token", { signal: controller.signal });
   });
+
+  it("propagates Request.signal and honors signal overrides for Request inputs", async () => {
+    const guardSpy = vi.spyOn(pool, "fetchWithProviderHttpGuard");
+    onTestFinished(() => {
+      guardSpy.mockRestore();
+    });
+    const requestController = new AbortController();
+    const overrideController = new AbortController();
+    const request = new Request("https://mcp.example.com/mcp", {
+      signal: requestController.signal,
+    });
+    const fetch = buildMcpHttpFetch({ resourceUrl: "https://mcp.example.com/mcp" });
+
+    await fetch(request);
+    await fetch(request, { signal: overrideController.signal });
+    await fetch(request, { signal: null });
+
+    const [inheritedGuard, overriddenGuard, detachedGuard] = guardSpy.mock.calls.map(
+      ([options]) => options,
+    );
+    expect(inheritedGuard?.signal).toBe(request.signal);
+    expect(overriddenGuard?.signal).toBe(overrideController.signal);
+    expect(detachedGuard?.signal).toBeUndefined();
+    expect(detachedGuard && "signal" in detachedGuard).toBe(false);
+
+    const [inheritedSignal, overriddenSignal, detachedSignal] = fetchCalls.map(
+      (init) => init?.signal,
+    );
+    expect(inheritedSignal?.aborted).toBe(false);
+    expect(overriddenSignal?.aborted).toBe(false);
+    expect(detachedSignal?.aborted ?? false).toBe(false);
+
+    requestController.abort();
+    expect(inheritedSignal?.aborted).toBe(true);
+    expect(overriddenSignal?.aborted).toBe(false);
+    expect(detachedSignal?.aborted ?? false).toBe(false);
+
+    overrideController.abort();
+    expect(overriddenSignal?.aborted).toBe(true);
+  });
 });
