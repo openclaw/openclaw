@@ -103,5 +103,9 @@ export async function mutateSessionGoal(
       );
     },
     "session.goal.mutate",
+    undefined,
+    "foreground",
+    undefined,
+    [input.sessionKey],
   );
 }

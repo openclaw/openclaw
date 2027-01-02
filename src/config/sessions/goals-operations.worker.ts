@@ -53,7 +53,7 @@ export function bindSqliteWorkerBackend(
     "Goal",
     ({ admit, writeTransaction }) => {
       return ({ input: request }) => {
-        return writeTransaction("session.goal.mutate", "Goal transaction", (current) => {
+        const commit = (current: OpenClawAgentDatabase) => {
           const validation = readSessionSourceValidation(current, request.sources);
           const { refusedSource } = validation;
           if (refusedSource) {
@@ -89,7 +89,21 @@ export function bindSqliteWorkerBackend(
                 : undefined,
           };
           return transferSessionEntryWorkerCandidate(current, admit, candidate);
-        });
+        };
+        const local = request.sources.every(
+          (source) =>
+            source.sessionKey === request.sessionKey &&
+            !source.transcript &&
+            !source.conversationAlternatives?.some((alternative) => alternative.length),
+        );
+        return writeTransaction(
+          "session.goal.mutate",
+          "Goal transaction",
+          commit,
+          undefined,
+          false,
+          local ? request.sessionKey : undefined,
+        );
       };
     },
     "Goal management",

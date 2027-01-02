@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
+import { mutateSessionGoal } from "../../config/sessions/goals-operations.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
@@ -15,9 +16,11 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
+import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
+import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -483,6 +486,82 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
+  it("commits a reaction and a goal while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const { sessionId: expectedSessionId, sessionKey, agentId, storePath } = b.scope;
+    const target = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId,
+      sessionKey,
+      storePath,
+      fields: ["pluginOwnerId"],
+    });
+    onTestFinished(target.release);
+    const blocked = await block(a);
+    const reaction = setSessionReactionAsync(b.scope, {
+      expectedSessionId,
+      messageId,
+      identityId: "reader",
+      emoji: "👍",
+    });
+    const goal = mutateSessionGoal({
+      ...b.scope,
+      expectedSessionId,
+      assertCurrent: target.source,
+      operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
+    });
+    const results = await Promise.all([inTime(reaction), inTime(goal)]);
+    expect(results).toMatchObject([{ changed: true }, { result: { goalId: "goal" } }]);
+    const sql = `select r.emoji, n.entry_json::jsonb->'goal'->>'objective' as objective
+      from ${b.schema}.session_nodes n join ${b.schema}.session_reactions r
+      on r.session_key=n.session_key and r.session_id=n.current_session_id
+      where n.session_key=$1 and r.message_id=$2`;
+    expect((await client.query(sql, [sessionKey, messageId])).rows).toEqual([
+      { emoji: "👍", objective: "Review" },
+    ]);
+    expect(await blocked()).toBe(1);
+  });
+  it("orders reactions and goal edits behind a goal that checks another chat", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const { agentId, sessionKey, storePath } = a.scope;
+    const source = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId,
+      sessionKey,
+      storePath,
+    });
+    onTestFinished(source.release);
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock_shared($1)", [a.key]);
+    const target = { ...b.scope, expectedSessionId: b.scope.sessionId };
+    const start = track(
+      mutateSessionGoal({
+        ...target,
+        assertCurrent: source.source,
+        operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
+      }),
+    );
+    await poll(blocked).toBe(1);
+    const reaction = track(
+      setSessionReactionAsync(b.scope, {
+        expectedSessionId: b.scope.sessionId,
+        messageId,
+        identityId: "reader",
+        emoji: "👍",
+      }),
+    );
+    const pause = track(
+      mutateSessionGoal({
+        ...target,
+        operation: { action: "pause", operationId: "pause", goalId: "goal" },
+      }),
+    );
+    await poll(pending(storePath)).toBe(2);
+    await gate!.query("ROLLBACK");
+    expect((await start).result.goal?.status).toBe("active");
+    expect((await reaction).changed).toBe(true);
+    expect((await pause).result.goal?.status).toBe("paused");
+  });
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

@@ -42,6 +42,7 @@ export async function mutateSessionGoalInWorker(
     SessionGoalManagementResult
   >({
     database,
+    chatKeys: [input.sessionKey],
     retainedExecution: execution,
     agentId,
     candidateKind: "session-goal-management",
