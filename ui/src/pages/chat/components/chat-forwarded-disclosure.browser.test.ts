@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { resolveTypefaces, syncTypefaceStylesheets } from "../../../app/typography.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
@@ -76,7 +76,9 @@ function fixture(
       longText,
       longText,
       sent ? "First line.\n\nSecond line." : "First line.\nSecond line.",
-      sent ? "One.\nTwo.\n[Three](https://example.org)" : "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
+      sent
+        ? "[One](https://example.org/one)\nTwo.\n[Three](https://example.org/three)"
+        : "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
     ].map((content, i) => ({
       key: `message-${i}`,
       hasVisibleContent: true,
@@ -141,7 +143,19 @@ it.each([
     if (sent) {
       expect(previewLines).toBeCloseTo(2, 1);
       expect(getComputedStyle(content!).maskImage).toBe("none");
-      expect(bubbles[3]!.querySelector("a")?.inert).toBe(true);
+      const [first, third] = bubbles[3]!.querySelectorAll("a");
+      const more = bubbles[3]!.querySelector<HTMLButtonElement>(
+        ".chat-message-disclosure__toggle",
+      )!;
+      first!.focus();
+      await userEvent.tab();
+      expect(document.activeElement).toBe(more);
+      more.click();
+      await expect.poll(() => third!.inert).toBe(false);
+      first!.focus();
+      await userEvent.tab();
+      expect(document.activeElement).toBe(third);
+      more.click();
     } else {
       expect(previewLines).toBeGreaterThan(4.6);
       expect(previewLines).toBeLessThan(5);

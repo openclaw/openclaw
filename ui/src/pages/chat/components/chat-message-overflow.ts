@@ -154,7 +154,7 @@ export function messageOverflowRef(
           let height = rects.length ? lastLine?.clamp : element.clientHeight;
           for (const image of text.querySelectorAll("img")) {
             const bounds = image.getBoundingClientRect();
-            if (bounds.height > element.clientHeight) {
+            if (bounds.bottom - origin > element.clientHeight + 1) {
               const limit = Math.max(element.clientHeight, bounds.top - origin);
               height = Math.min(height ?? limit, limit);
               break;
@@ -164,7 +164,8 @@ export function messageOverflowRef(
           clamp = height === undefined ? "none" : `${height}px`;
           if (height !== undefined) {
             const cutoff = origin + height;
-            clipped = Array.from(text.querySelectorAll<HTMLElement>("a, button, summary")).filter(
+            const controls = text.querySelectorAll<HTMLElement>("a, button, summary, [tabindex]");
+            clipped = Array.from(controls).filter(
               (control) => control.getBoundingClientRect().top >= cutoff,
             );
           }
