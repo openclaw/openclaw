@@ -164,71 +164,104 @@ extension OpenClawChatViewModel {
         case skipped
     }
 
-    static func runOrderedConcurrentBatch<Value: Sendable>(
+    func runOrderedConcurrentBatch<Value: Sendable>(
         count: Int,
         maxWindow: Int = maxConcurrentAttachmentPreparations,
+        preparations: [UUID?] = [],
         shouldContinue: @MainActor () -> Bool,
         step: @MainActor (Int) -> OrderedAttachmentStep<Value>,
         commit: @MainActor (Int, OrderedAttachmentOutcome<Value>) async -> Void) async
     {
         guard count > 0, maxWindow > 0 else { return }
-        await withTaskGroup(of: (Int, Value).self) { group in
-            var nextToLaunch = 0
-            var nextToCommit = 0
-            var ready: [Int: OrderedAttachmentOutcome<Value>] = [:]
+        let (stream, continuation) = AsyncStream<(Int, OrderedAttachmentOutcome<Value>)>.makeStream()
+        var tasks: [Int: Task<Void, Never>] = [:]
+        var registeredIDs: [UUID] = []
+        var nextToLaunch = 0
+        var nextToCommit = 0
+        var ready: [Int: OrderedAttachmentOutcome<Value>] = [:]
 
-            @MainActor func fillWindow() {
-                while nextToLaunch < count, nextToLaunch - nextToCommit < maxWindow {
-                    guard shouldContinue() else { return }
-                    let index = nextToLaunch
-                    nextToLaunch += 1
-                    switch step(index) {
-                    case .skip:
-                        ready[index] = .skipped
-                    case .deferSequential:
-                        ready[index] = .deferred
-                    case let .run(work):
-                        group.addTask(priority: .userInitiated) {
-                            await (index, work())
-                        }
-                    }
+        defer {
+            continuation.finish()
+            for task in tasks.values {
+                task.cancel()
+            }
+            for id in registeredIDs {
+                self.attachmentPreparationCancelHandlers.removeValue(forKey: id)
+            }
+        }
+
+        @MainActor func launchTask(at index: Int, work: @escaping @Sendable () async -> Value) {
+            let prepID = index < preparations.count ? preparations[index] : nil
+            let task = Task(priority: .userInitiated) {
+                let value = await work()
+                continuation.yield((index, .value(value)))
+            }
+            tasks[index] = task
+            if let prepID {
+                registeredIDs.append(prepID)
+                self.attachmentPreparationCancelHandlers[prepID] = {
+                    task.cancel()
+                    continuation.yield((index, .skipped))
                 }
             }
+        }
 
-            @MainActor func drainReady() async -> Bool {
-                while let outcome = ready.removeValue(forKey: nextToCommit) {
-                    let index = nextToCommit
-                    nextToCommit += 1
-                    guard shouldContinue() else { return false }
-                    await commit(index, outcome)
-                    guard shouldContinue() else { return false }
-                }
-                return shouldContinue()
-            }
-
-            @MainActor func refillAndDrain() async -> Bool {
-                while true {
-                    guard shouldContinue() else { return false }
-                    let committedBefore = nextToCommit
-                    fillWindow()
-                    guard await drainReady() else { return false }
-                    if nextToCommit == committedBefore || nextToLaunch >= count {
-                        return shouldContinue()
-                    }
+        @MainActor func fillWindow() {
+            while nextToLaunch < count, nextToLaunch - nextToCommit < maxWindow {
+                guard shouldContinue() else { return }
+                let index = nextToLaunch
+                nextToLaunch += 1
+                switch step(index) {
+                case .skip:
+                    ready[index] = .skipped
+                case .deferSequential:
+                    ready[index] = .deferred
+                case let .run(work):
+                    launchTask(at: index, work: work)
                 }
             }
+        }
 
-            guard await refillAndDrain() else {
-                group.cancelAll()
-                return
+        @MainActor func drainReady() async -> Bool {
+            while nextToCommit < count, let outcome = ready.removeValue(forKey: nextToCommit) {
+                let index = nextToCommit
+                nextToCommit += 1
+                tasks.removeValue(forKey: index)
+                if index < preparations.count, let prepID = preparations[index] {
+                    self.attachmentPreparationCancelHandlers.removeValue(forKey: prepID)
+                }
+                guard shouldContinue() else { return false }
+                await commit(index, outcome)
+                guard shouldContinue() else { return false }
             }
-            for await (index, value) in group {
-                ready[index] = .value(value)
-                guard await refillAndDrain() else {
-                    group.cancelAll()
-                    return
+            return shouldContinue()
+        }
+
+        @MainActor func refillAndDrain() async -> Bool {
+            while true {
+                guard shouldContinue() else { return false }
+                let committedBefore = nextToCommit
+                fillWindow()
+                guard await drainReady() else { return false }
+                if nextToCommit >= count || nextToCommit == committedBefore || nextToLaunch >= count {
+                    return shouldContinue()
                 }
             }
+        }
+
+        await withTaskCancellationHandler {
+            guard await refillAndDrain() else { return }
+            if nextToCommit >= count { return }
+            for await (index, outcome) in stream {
+                guard index >= nextToCommit else { continue }
+                if ready[index] == nil {
+                    ready[index] = outcome
+                }
+                guard await refillAndDrain() else { return }
+                if nextToCommit >= count { return }
+            }
+        } onCancel: {
+            continuation.finish()
         }
     }
 
@@ -417,6 +450,7 @@ extension OpenClawChatViewModel {
     public func removeAttachment(_ id: OpenClawPendingAttachment.ID) {
         preparingAttachments.removeAll { $0.id == id }
         attachments.removeAll { $0.id == id }
+        self.attachmentPreparationCancelHandlers.removeValue(forKey: id)?()
         applyDeferredExternalStateIfReady()
     }
 
@@ -577,10 +611,28 @@ extension OpenClawChatViewModel {
             id: preparation ?? UUID())
     }
 
+    private nonisolated static let maxConcurrentImageSourceBytes =
+        maxImageSourceBytes / maxConcurrentAttachmentPreparations
+
     private enum PreparedURLAttachment: Sendable {
         case image(PreparedImageOutcome, fileName: String)
-        case tooLarge(fileName: String)
+        case requiresSerial
         case unreadable(fileName: String)
+    }
+
+    nonisolated static func canPrepareImageURLConcurrently(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let hasSecurityScope = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
+        }
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true,
+              let fileSize = values.fileSize,
+              fileSize > 0,
+              fileSize <= Self.maxConcurrentImageSourceBytes
+        else { return false }
+        return true
     }
 
     private nonisolated static func prepareImageURLAttachment(url: URL) -> PreparedURLAttachment {
@@ -591,9 +643,9 @@ extension OpenClawChatViewModel {
         }
         let data: Data
         do {
-            data = try self.readBoundedData(from: url, maximumBytes: Self.maxImageSourceBytes)
+            data = try self.readBoundedData(from: url, maximumBytes: Self.maxConcurrentImageSourceBytes)
         } catch ChatAttachmentReadError.tooLarge {
-            return .tooLarge(fileName: fileName)
+            return .requiresSerial
         } catch {
             return .unreadable(fileName: fileName)
         }
@@ -614,15 +666,18 @@ extension OpenClawChatViewModel {
         var unreadable: [String] = []
         var oversized: [String] = []
         let limits = advertisedLimits ?? .legacyClientFallback
-        await Self.runOrderedConcurrentBatch(
+        await self.runOrderedConcurrentBatch(
             count: urls.count,
+            preparations: preparations,
             shouldContinue: { self.ownsAttachmentSession(expectedSession) },
             step: { index -> OrderedAttachmentStep<PreparedURLAttachment> in
                 let preparation = index < preparations.count ? preparations[index] : nil
                 if self.isAttachmentPreparationRemoved(preparation) { return .skip }
                 let url = urls[index]
                 let mimeType = Self.mimeType(for: url) ?? "application/octet-stream"
-                guard mimeType.hasPrefix("image/") else { return .deferSequential }
+                guard mimeType.hasPrefix("image/"), Self.canPrepareImageURLConcurrently(url) else {
+                    return .deferSequential
+                }
                 return .run { Self.prepareImageURLAttachment(url: url) }
             },
             commit: { index, outcome in
@@ -631,7 +686,7 @@ extension OpenClawChatViewModel {
                 switch outcome {
                 case .skipped:
                     return
-                case .deferred:
+                case .deferred, .value(.requiresSerial):
                     let url = urls[index]
                     let fileName = url.lastPathComponent
                     let mimeType = Self.mimeType(for: url) ?? "application/octet-stream"
@@ -730,13 +785,8 @@ extension OpenClawChatViewModel {
                 case nil: break
                 }
             }
-        case let .tooLarge(fileName):
-            self.recordURLAttachmentFailure(
-                .tooLarge,
-                fileName: fileName,
-                preparation: preparation,
-                oversized: &oversized,
-                unreadable: &unreadable)
+        case .requiresSerial:
+            break
         case let .unreadable(fileName):
             self.recordURLAttachmentFailure(
                 .unreadable,

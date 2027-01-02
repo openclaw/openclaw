@@ -1842,8 +1842,9 @@ extension OpenClawChatComposer {
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            await OpenClawChatViewModel.runOrderedConcurrentBatch(
+            await viewModel.runOrderedConcurrentBatch(
                 count: picks.count,
+                preparations: picks.map(\.preparation),
                 shouldContinue: { self.viewModel === viewModel && viewModel.isCurrentSession(owner.session) },
                 step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<OpenClawPhotosPick.PreparedImage> in
                     let pick = picks[index]

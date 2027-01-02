@@ -142,20 +142,78 @@ struct OpenClawRecentPhotoPick {
         self.asset.mediaType == .video
     }
 
+    private final class PhotoRequestBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requestID: PHImageRequestID = PHInvalidImageRequestID
+        private var continuation: CheckedContinuation<(Data?, String?), Never>?
+        private var cancelled = false
+
+        func start(
+            continuation: CheckedContinuation<(Data?, String?), Never>,
+            launch: () -> PHImageRequestID)
+        {
+            let alreadyCancelled = self.lock.withLock { () -> Bool in
+                if self.cancelled || Task.isCancelled { return true }
+                self.continuation = continuation
+                return false
+            }
+            if alreadyCancelled {
+                continuation.resume(returning: (nil, nil))
+                return
+            }
+            let id = launch()
+            let cancelNow = self.lock.withLock { () -> Bool in
+                self.requestID = id
+                return self.cancelled
+            }
+            if cancelNow {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+        }
+
+        func finish(data: Data?, typeIdentifier: String?) {
+            let continuation = self.lock.withLock { () -> CheckedContinuation<(Data?, String?), Never>? in
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume(returning: (data, typeIdentifier))
+        }
+
+        func cancel() {
+            let (id, continuation) = self.lock.withLock {
+                () -> (PHImageRequestID, CheckedContinuation<(Data?, String?), Never>?) in
+                self.cancelled = true
+                defer { self.continuation = nil }
+                return (self.requestID, self.continuation)
+            }
+            if id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+            continuation?.resume(returning: (nil, nil))
+        }
+    }
+
     nonisolated static func prepareImage(asset: PHAsset, baseName: String) async -> PreparedImage {
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
         options.version = .current
-        let (data, typeIdentifier) = await withCheckedContinuation { continuation in
-            typealias Handler = @Sendable (Data?, String?, CGImagePropertyOrientation, [AnyHashable: Any]?) -> Void
-            let done: Handler = { data, typeIdentifier, _, _ in
-                continuation.resume(returning: (data, typeIdentifier))
+        let box = PhotoRequestBox()
+        let (data, typeIdentifier) = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                typealias Handler = @Sendable (Data?, String?, CGImagePropertyOrientation, [AnyHashable: Any]?) -> Void
+                let done: Handler = { data, typeIdentifier, _, _ in
+                    box.finish(data: data, typeIdentifier: typeIdentifier)
+                }
+                box.start(continuation: continuation) {
+                    PHImageManager.default().requestImageDataAndOrientation(
+                        for: asset,
+                        options: options,
+                        resultHandler: done)
+                }
             }
-            PHImageManager.default().requestImageDataAndOrientation(
-                for: asset,
-                options: options,
-                resultHandler: done)
+        } onCancel: {
+            box.cancel()
         }
         guard let data else { return .loadFailed }
         let type = typeIdentifier.flatMap(UTType.init) ?? .jpeg
@@ -210,8 +268,9 @@ extension OpenClawChatViewModel {
             return pick
         }
         self.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            await Self.runOrderedConcurrentBatch(
+            await self.runOrderedConcurrentBatch(
                 count: picks.count,
+                preparations: picks.map(\.preparation),
                 shouldContinue: { self.isCurrentSession(owner.session) },
                 step: { index -> OrderedAttachmentStep<OpenClawRecentPhotoPick.PreparedImage> in
                     let pick = picks[index]
