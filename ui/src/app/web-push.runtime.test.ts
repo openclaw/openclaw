@@ -93,14 +93,13 @@ afterEach(() => {
   restorePropertyDescriptor(navigator, "serviceWorker", originalServiceWorkerDescriptor);
 });
 
-it("dismisses settled question alerts on reconnect, resolution and late delivery without clearing other alerts", async () => {
-  vi.stubGlobal("Notification", { permission: "granted" });
-  const pending = notification("pending");
-  const answered = notification("answered");
+it("dismisses resolved and late alerts while preserving pending, inaccessible and unrelated alerts", async () => {
+  const id = " backup\n" + "q".repeat(81) + " ";
+  const pending = notification(id, "gateway-a", "backup\\u{A}" + "q".repeat(68));
   const inaccessible = notification("inaccessible");
   const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
   const unmarked = { tag: "openclaw-question-unmarked", close: vi.fn() };
-  const notifications = [pending, answered, inaccessible, finished, unmarked];
+  const notifications = [pending, inaccessible, finished, unmarked];
   installNotifications(notifications);
   const { client, request } = gatewayClient();
   request.mockImplementation(async (method, params?: unknown) => {
@@ -117,19 +116,20 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
         details: { reason: "QUESTION_NOT_FOUND" },
       });
     }
-    return { question: { status: params.id === "pending" ? "pending" : "answered" } };
+    return { question: { status: params.id === id ? "pending" : "answered" } };
   });
   const { gateway, publishEvent } = createApplicationGateway(
     createApplicationGatewaySnapshot({ phase: "connected", client }),
   );
   const stop = connectWebPushQuestionNotifications(gateway);
   try {
-    await vi.waitFor(() => expect(answered.close).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(questionRequests(request)).toContainEqual({ id }));
+    await nextEventLoopTurn();
     expect(pending.close).not.toHaveBeenCalled();
     expect(inaccessible.close).not.toHaveBeenCalled();
     expect(finished.close).not.toHaveBeenCalled();
     request.mockClear();
-    publishEvent(gatewayEventFrame("question.resolved", { id: "pending", status: "cancelled" }));
+    publishEvent(gatewayEventFrame("question.resolved", { id, status: "cancelled" }));
     await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
     expect(questionRequests(request)).toHaveLength(0);
     publishEvent(gatewayEventFrame("question.resolved", { id: "unmarked", status: "answered" }));
@@ -166,40 +166,18 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   }
 });
 
-it.each([
-  {
-    name: "a sanitized, truncated and trimmed tag",
-    id: " backup\n" + "q".repeat(81) + " ",
-    tag: "backup\\u{A}" + "q".repeat(68),
-    gatewayId: "gateway-a",
-  },
-  { name: "Gateway switch", id: "foreign", tag: "foreign", gatewayId: "gateway-b" },
-])("preserves a pending question alert across $name", async ({ id, tag, gatewayId }) => {
-  vi.stubGlobal("Notification", { permission: "granted" });
-  const pending = notification(id, gatewayId, tag);
+it("preserves another Gateway’s alert when switching during a pending lookup", async () => {
+  const id = "foreign";
+  const pending = notification(id, "gateway-b");
   const settled = notification("settled");
-  const notifications = gatewayId === "gateway-a" ? [pending, settled] : [pending];
+  const notifications = [pending];
   installNotifications(notifications);
   const current = gatewayClient();
-  current.request.mockImplementation(async (method, params?: unknown) => {
-    if (method === "push.web.preferences.get") {
-      return { gatewayId: "gateway-a" };
-    }
-    if (method !== "question.get" || !params || typeof params !== "object" || !("id" in params)) {
-      throw new Error("Unexpected request");
-    }
-    if (params.id === "settled") {
-      return { question: { status: "answered" } };
-    }
-    if (gatewayId === "gateway-a" && params.id === id) {
-      return { question: { status: "pending" } };
-    }
-    throw new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Question not found",
-      details: { reason: "QUESTION_NOT_FOUND" },
-    });
-  });
+  current.request.mockImplementation(async (method) =>
+    method === "push.web.preferences.get"
+      ? { gatewayId: "gateway-a" }
+      : { question: { status: "answered" } },
+  );
   const previous = gatewayClient();
   const previousAnswer = createDeferred<{ question: { status: string } }>();
   previous.request.mockImplementation(async (method) =>
@@ -208,37 +186,28 @@ it.each([
   const fixture = createApplicationGateway(
     createApplicationGatewaySnapshot({
       phase: "connected",
-      client: gatewayId === "gateway-a" ? current.client : previous.client,
+      client: previous.client,
     }),
   );
   const stop = connectWebPushQuestionNotifications(fixture.gateway);
   try {
-    if (gatewayId !== "gateway-a") {
-      await vi.waitFor(() => expect(questionRequests(previous.request)).toContainEqual({ id }));
-      notifications.push(settled);
-      fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
-      fixture.publish(
-        createApplicationGatewaySnapshot({ phase: "connected", client: current.client }),
-      );
-      previousAnswer.resolve({ question: { status: "answered" } });
-      await nextEventLoopTurn();
-    }
+    await vi.waitFor(() => expect(questionRequests(previous.request)).toContainEqual({ id }));
+    notifications.push(settled);
+    fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
+    fixture.publish(
+      createApplicationGatewaySnapshot({ phase: "connected", client: current.client }),
+    );
+    previousAnswer.resolve({ question: { status: "answered" } });
     await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
     expect(pending.close).not.toHaveBeenCalled();
-    if (gatewayId === "gateway-a") {
-      expect(questionRequests(current.request)).toContainEqual({ id });
-      fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
-      await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
-    } else {
-      expect(questionRequests(current.request)).not.toContainEqual({ id });
-      settled.close.mockClear();
-      fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
-      fixture.publishEvent(
-        gatewayEventFrame("question.resolved", { id: "settled", status: "answered" }),
-      );
-      await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
-      expect(pending.close).not.toHaveBeenCalled();
-    }
+    expect(questionRequests(current.request)).not.toContainEqual({ id });
+    settled.close.mockClear();
+    fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
+    fixture.publishEvent(
+      gatewayEventFrame("question.resolved", { id: "settled", status: "answered" }),
+    );
+    await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
+    expect(pending.close).not.toHaveBeenCalled();
   } finally {
     stop();
   }

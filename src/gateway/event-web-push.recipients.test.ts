@@ -104,11 +104,7 @@ function askingBrowser(deviceId: string) {
   return subscription;
 }
 
-function askQuestion(
-  delivery: ReturnType<typeof createNotificationDelivery>,
-  ordinary = true,
-  id = "backup-count",
-) {
+function askQuestion(delivery: ReturnType<typeof createNotificationDelivery>, id = "backup-count") {
   const now = Date.now();
   delivery.handleEvent(
     "question.requested",
@@ -121,7 +117,7 @@ function askQuestion(
       expiresAtMs: now + 15 * 60_000,
       status: "pending",
     },
-    ordinary ? { ordinaryQuestionNotice: true } : undefined,
+    { ordinaryQuestionNotice: true },
   );
 }
 
@@ -193,45 +189,16 @@ it("uses one summary for detailed browsers and the identified copy for others", 
   );
 });
 
-it.each([
-  { ordinary: true, identityFails: false },
-  { ordinary: false, identityFails: false },
-  { ordinary: true, identityFails: true },
-])(
-  "keeps question lifetime and delivery (ordinary: $ordinary, identity failure: $identityFails)",
-  async ({ ordinary, identityFails }) => {
-    if (identityFails) {
-      const identity = vi
-        .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
-        .mockRejectedValue(new Error("Synthetic identity lookup failure"));
-      onTestFinished(() => identity.mockRestore());
-    } else if (ordinary) {
-      await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
-    }
-    setBrowsers(askingBrowser("laptop"));
-    askQuestion(
-      createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
-      ordinary,
-    );
-    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-    const {
-      payload,
-      deliveryOptions: { TTL: ttl },
-    } = mocks.send.mock.calls[0]![0];
-    expect(payload.url).toBe("ask/backup-count");
-    expect(payload.ordinaryQuestion).toBe(ordinary ? true : undefined);
-    if (ordinary) {
-      expect(ttl).toBeGreaterThan(14 * 60);
-      expect(ttl).toBeLessThanOrEqual(15 * 60);
-      if (identityFails) {
-        expect(payload.gatewayId).toBeUndefined();
-      }
-    } else {
-      expect(ttl).toBe(300);
-      expect(payload).not.toHaveProperty("gatewayId");
-    }
-  },
-);
+it("delivers questions when optional identity lookup fails", async () => {
+  const identity = vi
+    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
+    .mockRejectedValue(new Error("Synthetic identity lookup failure"));
+  onTestFinished(() => identity.mockRestore());
+  setBrowsers(askingBrowser("laptop"));
+  askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].payload.gatewayId).toBeUndefined();
+});
 
 it("distinguishes Gateway state identities when VAPID keys are shared", async () => {
   vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", "shared-test-public-key");
@@ -249,17 +216,18 @@ it("distinguishes Gateway state identities when VAPID keys are shared", async ()
       setBrowsers(askingBrowser("laptop"));
       askQuestion(
         createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
-        true,
         questionId,
       );
       await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalledOnce());
       expect(mocks.send).toHaveBeenCalledOnce();
-      const gatewayId = mocks.send.mock.calls[0]![0].payload.gatewayId;
+      const { payload, deliveryOptions } = mocks.send.mock.calls[0]![0];
+      const gatewayId = payload.gatewayId;
       expect(gatewayId).toBeTypeOf("string");
       expect(gatewayId).toBe(identity.deviceId);
-      expect(mocks.send.mock.calls[0]![0].payload.url).toBe(
-        `ask/${encodeURIComponent(questionId)}`,
-      );
+      expect(payload.url).toBe(`ask/${encodeURIComponent(questionId)}`);
+      expect(payload.ordinaryQuestion).toBe(true);
+      expect(deliveryOptions.TTL).toBeGreaterThan(14 * 60);
+      expect(deliveryOptions.TTL).toBeLessThanOrEqual(15 * 60);
       gatewayIds.push(gatewayId);
     });
   }
@@ -323,6 +291,12 @@ it.each([
   expect(mocks.send.mock.calls.map(([params]) => params.payload)).toEqual(
     send ? [expect.objectContaining({ body: "Pick a drink.", url: `ask/${question.id}` })] : [],
   );
+  if (send) {
+    const { payload, deliveryOptions } = mocks.send.mock.calls[0]![0];
+    expect(deliveryOptions.TTL).toBe(300);
+    expect(payload).not.toHaveProperty("ordinaryQuestion");
+    expect(payload).not.toHaveProperty("gatewayId");
+  }
 });
 
 it("checks pairing again after summary generation and sends only to current browsers", async () => {
