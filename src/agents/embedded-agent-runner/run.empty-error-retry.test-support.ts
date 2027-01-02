@@ -189,9 +189,9 @@ describe("runEmbeddedAgent silent-error retry", () => {
       ),
     );
 
-    await expect(run({ model: "missing-model" })).rejects.toMatchObject({
-      reason: "model_not_found",
-    });
+    await expect(run({ model: "missing-model" })).rejects.toThrow(
+      "This model was not found. Choose another model in the OpenClaw app.",
+    );
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
