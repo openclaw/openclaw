@@ -215,6 +215,13 @@ export function useSessionMenuEntries(
     );
   const groupSearchEntry = searchEntry("groups-search", () => t("sessionsView.searchGroups"));
   const chatSearchEntry = searchEntry("chats-search", () => t("sessionsView.searchChats"));
+  const noMatches = (id: string, label: string) =>
+    content(
+      id,
+      <div class="people-menu__status" role="status">
+        {label}
+      </div>,
+    );
   const matchesQuery = (label: string) => {
     const terms = groupQuery().trim().toLocaleLowerCase().normalize("NFC").split(/\s+/u);
     const text = label.toLocaleLowerCase().normalize("NFC");
@@ -235,14 +242,7 @@ export function useSessionMenuEntries(
             labelClass: "session-menu__text",
             disabled: actions.actionDisabled("hand-over"),
           }))
-        : [
-            content(
-              "chats-empty",
-              <div class="people-menu__status" role="status">
-                {t("sessionsView.noChatsMatch")}
-              </div>,
-            ),
-          ]),
+        : [noMatches("chats-empty", t("sessionsView.noChatsMatch"))]),
     ];
   }
   function groupOptions(): MenuEntry[] {
@@ -293,14 +293,7 @@ export function useSessionMenuEntries(
       ...(state.groups.length > GROUP_SEARCH_MIN_COUNT ? [groupSearchEntry] : []),
       ...(groups.length || !state.groups.length
         ? choices.map(row)
-        : [
-            content(
-              "groups-empty",
-              <div class="people-menu__status" role="status">
-                {t("sessionsView.noGroupsMatch")}
-              </div>,
-            ),
-          ]),
+        : [noMatches("groups-empty", t("sessionsView.noGroupsMatch"))]),
       ...(state.groups.length ? [groupActionsDivider] : []),
       ...commands.map(row),
     ];

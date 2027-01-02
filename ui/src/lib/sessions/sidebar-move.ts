@@ -6,17 +6,22 @@ import { resolveUiSessionPlacementParentKey } from "./sidebar-placement.ts";
 
 type MovableRow = Pick<
   GatewaySessionRow,
-  "key" | "agentId" | "sessionId" | "archived" | "incognito" | "sharingRole" | "sidebarParentKey"
-> & { sidebarRoot?: boolean; sidebarParentHidden?: boolean; snapshot?: unknown };
+  "key" | "agentId" | "sessionId" | "archived" | "sharingRole" | "sidebarParentKey"
+> & {
+  incognito?: boolean;
+  sidebarRoot?: boolean;
+  sidebarParentHidden?: boolean;
+  snapshot?: unknown;
+};
+
+const isPlaceable = (row: MovableRow) =>
+  !row.snapshot && !row.archived && !row.incognito && Boolean(row.sessionId);
 
 export const canMoveSidebarSession = (
   row: MovableRow,
   snapshot: Parameters<typeof readSessionMethodAccess>[0],
 ) =>
-  !row.snapshot &&
-  !row.archived &&
-  !row.incognito &&
-  Boolean(row.sessionId) &&
+  isPlaceable(row) &&
   readSessionMethodAccess(snapshot, {
     method: "sessions.patch",
     params: { key: row.key, sidebarParentKey: row.key },
@@ -31,10 +36,7 @@ export const canNestSidebarSession = (
 ) =>
   !isCronSessionDisplayKey(source.key) &&
   !isCronSessionDisplayKey(target.key) &&
-  !source.snapshot &&
-  !source.archived &&
-  !source.incognito &&
-  Boolean(source.sessionId) &&
+  isPlaceable(source) &&
   resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "") &&
   !areUiSessionKeysEquivalent(source.key, target.key) &&
   !areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) &&
