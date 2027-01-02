@@ -2,6 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readLiveModelCatalogString } from "../../packages/normalization-core/src/string-coerce.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
 import {
@@ -10,6 +12,10 @@ import {
   withProviderCatalogDiscoveryBudget,
 } from "../plugins/provider-catalog-expiry.js";
 import {
+  getCachedLiveCatalogValue,
+  nextLiveCatalogLoadOrder,
+} from "../plugins/provider-live-catalog-cache.js";
+import {
   isUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
   readLiveModelCatalogStringField,
@@ -17,7 +23,6 @@ import {
   type UpstreamProviderCatalogModel,
 } from "./provider-catalog-live-normalize.internal.js";
 import { LiveModelCatalogHttpError } from "./provider-catalog-live-outcome.internal.js";
-import { getCachedLiveCatalogValue } from "./provider-catalog-shared.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
 import {
   fetchWithSsrFGuard,
@@ -59,6 +64,7 @@ export type CachedLiveProviderModelRowsParams = FetchLiveProviderModelRowsParams
 };
 
 export type GetCachedUpstreamProviderCatalogParams = {
+  config?: Pick<OpenClawConfig, "timeouts">;
   endpoint: string;
   providerId: string;
   fetchGuard?: LiveModelCatalogFetchGuard;
@@ -151,20 +157,30 @@ async function readLiveModelCatalogJson(
 export async function getCachedUpstreamProviderCatalog(
   params: GetCachedUpstreamProviderCatalogParams,
 ): Promise<UpstreamProviderCatalog | undefined> {
-  const body = await withProviderCatalogDiscoveryBudget(
+  return (await acquireUpstreamProviderCatalog(params))?.provider;
+}
+
+export async function acquireUpstreamProviderCatalog(
+  params: GetCachedUpstreamProviderCatalogParams,
+): Promise<{ provider: UpstreamProviderCatalog; order: number } | undefined> {
+  const { body, order } = await withProviderCatalogDiscoveryBudget(
     params.timeoutMs === 0
       ? null
-      : (params.timeoutMs ?? getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000),
+      : (params.timeoutMs ??
+          resolveTimeoutMs(
+            "plugin-sdk.provider-catalog-live-acquisition-internal",
+            getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000,
+            params.config,
+          )),
     () =>
       getCachedLiveCatalogValue({
-        keyParts: ["upstream-provider-catalog", params.endpoint],
+        keyParts: ["upstream-provider-catalog", params.endpoint, "ordered"],
         ttlMs: params.ttlMs ?? 300_000,
         signal: params.signal,
         load: async (signal) => {
-          const budget = getProviderCatalogDiscoveryBudget();
-          const remainingMs = budget
-            ? budget.deadlineMs - performance.now()
-            : (params.timeoutMs ?? 15_000);
+          const loadOrder = nextLiveCatalogLoadOrder();
+          const remainingMs =
+            (getProviderCatalogDiscoveryBudget()?.deadlineMs ?? 0) - performance.now();
           const timeoutMs = remainingMs === Infinity ? 0 : Math.floor(remainingMs);
           if (timeoutMs <= 0 && remainingMs !== Infinity) {
             throw new Error("Upstream provider catalog acquisition deadline exceeded");
@@ -193,7 +209,7 @@ export async function getCachedUpstreamProviderCatalog(
             if (!catalog) {
               throw new Error("Upstream provider catalog response must be an object");
             }
-            return catalog;
+            return { body: catalog, order: loadOrder };
           } finally {
             await release();
           }
@@ -211,18 +227,21 @@ export async function getCachedUpstreamProviderCatalog(
     return undefined;
   }
   return {
-    id: params.providerId,
-    ...(readLiveModelCatalogStringField(provider, "api")
-      ? { api: readLiveModelCatalogStringField(provider, "api") }
-      : {}),
-    ...(readLiveModelCatalogStringField(provider, "npm")
-      ? { npm: readLiveModelCatalogStringField(provider, "npm") }
-      : {}),
-    models: Object.fromEntries(
-      Object.entries(models).filter((entry): entry is [string, UpstreamProviderCatalogModel] =>
-        isUpstreamProviderCatalogModel(entry[1]),
+    order,
+    provider: {
+      id: params.providerId,
+      ...(readLiveModelCatalogStringField(provider, "api")
+        ? { api: readLiveModelCatalogStringField(provider, "api") }
+        : {}),
+      ...(readLiveModelCatalogStringField(provider, "npm")
+        ? { npm: readLiveModelCatalogStringField(provider, "npm") }
+        : {}),
+      models: Object.fromEntries(
+        Object.entries(models).filter((entry): entry is [string, UpstreamProviderCatalogModel] =>
+          isUpstreamProviderCatalogModel(entry[1]),
+        ),
       ),
-    ),
+    },
   };
 }
 

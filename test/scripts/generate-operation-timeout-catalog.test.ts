@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
 import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
@@ -112,6 +113,8 @@ describe("operation timeout catalog", () => {
       'function unrelated(budget) { return budget("not.real", 1); }',
       '// budget("comment.only", 2);',
       'const message = \x27budget("string.only", 3)\x27;',
+      'Math.min(budget("rpc.reply", 1000), 2000);',
+      'function shadow(Math) { return Math.min(budget("rpc.reply", 1000), 5); }',
     ].join("\n");
     const files = [
       { file: "src/rpc/lifecycle.ts", text },
@@ -128,7 +131,15 @@ describe("operation timeout catalog", () => {
         key: "rpc.reply",
         unit: "ms",
         fallback: 1000,
-        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:5"],
+        maximum: 2000,
+        locations: ["src/rpc/lifecycle.ts:10"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:11", "src/rpc/lifecycle.ts:5"],
       },
       {
         surface: "operation",
@@ -163,6 +174,89 @@ describe("operation timeout catalog", () => {
       ]);
     },
   );
+
+  it("catalogs the public SDK's millisecond and whole-second resolvers", () => {
+    const cfg = { timeouts: { "example.download": 1_001, "example.poll": 1_001 } };
+    expect(resolveTimeoutMs("example.download", 5_000, cfg)).toBe(1_001);
+    expect(resolveTimeoutSeconds("example.poll", 30, cfg)).toBe(2);
+
+    const file = "extensions/example/src/requests.ts";
+    const text = [
+      'import { resolveTimeoutMs as budget, resolveTimeoutSeconds as poll } from "openclaw/plugin-sdk/time-runtime";',
+      'Math.min(8000, budget("example.download", 5000));',
+      'poll("example.poll", 30);',
+      'import { resolveTimeoutMs as js } from "openclaw/plugin-sdk/time-runtime.js";',
+      'import { resolveTimeoutSeconds as ts } from "openclaw/plugin-sdk/time-runtime.ts";',
+      'js("example.unexported-js", 5000); ts("example.unexported-ts", 30);',
+      'const time = await import("openclaw/plugin-sdk/time-runtime");',
+      'time.resolveTimeoutSeconds("example.poll", 30);',
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "operation",
+        key: "example.download",
+        unit: "ms",
+        fallback: 5000,
+        maximum: 8000,
+        locations: [file + ":2"],
+      },
+      {
+        surface: "operation",
+        key: "example.poll",
+        unit: "s",
+        fallback: 30,
+        locations: [file + ":3", file + ":8"],
+      },
+    ]);
+  });
+
+  it("records a cap only for a shipped timeout resolver", () => {
+    const file = "src/rpc/requests.ts";
+    const text = [
+      'import { resolveTimeoutMs as budget } from "../config/timeout-defaults.js";',
+      'import { resolvePackageTimeoutMs as sdk } from "openclaw/plugin-sdk/time-runtime";',
+      'import { resolveVideoOperationTimeoutMs as video } from "openclaw/plugin-sdk/video-generation";',
+      'import { resolvePackageTimeoutMs as pkg } from "@openclaw/normalization-core/timeout-defaults";',
+      'import { resolveTimeoutMs as other } from "./unrelated.js";',
+      'Math.min(5000, budget("rpc.body", 1000));',
+      'sdk("example.sdk", 1000); video("example.video", 60000);',
+      'pkg("example.package", 1000); other("example.unrelated", 123);',
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "operation",
+        key: "rpc.body",
+        unit: "ms",
+        fallback: 1000,
+        maximum: 5000,
+        locations: [file + ":6"],
+      },
+    ]);
+  });
+
+  it.each([
+    ["a computed call", 'const min = "max"; Math[min](budget("rpc.reply", 1000), 5000);'],
+    [
+      "a mutable property",
+      'const limits = { waitMs: 5000 }; limits.waitMs = 10000; Math.min(budget("rpc.reply", 1000), limits.waitMs);',
+    ],
+    ["a non-finite literal", 'Math.min(1e400, budget("rpc.reply", 1000));'],
+  ])("keeps the fallback without reporting a maximum for %s", (_, statement) => {
+    const file = "src/rpc/requests.ts";
+    const text = [
+      'import { resolveTimeoutMs as budget } from "../config/timeout-defaults.js";',
+      statement,
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: [file + ":2"],
+      },
+    ]);
+  });
 
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [

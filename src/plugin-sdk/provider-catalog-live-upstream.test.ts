@@ -4,11 +4,13 @@ import { withProviderCatalogDiscoveryBudget } from "../plugins/provider-catalog-
 import { projectUpstreamProviderCatalogModel as projectUpstream } from "./provider-catalog-live-normalize.internal.js";
 import {
   clearLiveCatalogCacheForTests,
+  createUpstreamProviderCatalog,
   getCachedUpstreamProviderCatalog,
   type LiveModelCatalogFetchGuard,
   type UpstreamProviderCatalog,
   type UpstreamProviderCatalogModel,
 } from "./provider-catalog-live-runtime.js";
+import { getCachedLiveCatalogValue } from "./provider-catalog-shared.js";
 import {
   listProviderCatalogSnapshotEntries,
   projectProviderCatalogSnapshotRows,
@@ -248,6 +250,278 @@ it("rejects upstream metadata that would redirect authenticated inference to ano
       "https://opencode.ai/zen/v1",
     ),
   ).toBeUndefined();
+});
+
+it.each([
+  { configured: undefined, explicit: undefined, parent: null, cap: 15_000 },
+  { configured: 0, explicit: undefined, parent: null, cap: 15_000 },
+  { configured: 30_000, explicit: undefined, parent: null, cap: 30_000 },
+  { configured: 700, explicit: undefined, parent: 180_000, cap: 700 },
+  { configured: 30_000, explicit: undefined, parent: 2_000, cap: 1_500 },
+  { configured: 700, explicit: 40_000, parent: null, cap: 40_000 },
+  { configured: 700, explicit: 0, parent: null, cap: 0 },
+  { configured: 700, explicit: 0, parent: 2_000, cap: 1_500 },
+])(
+  "uses the metadata budget $configured, explicit $explicit, parent $parent",
+  async ({ configured, explicit, parent, cap }) => {
+    const { fetchGuard } = buildFetchGuard({ opencode: makeProvider() });
+    vi.useFakeTimers();
+    try {
+      await withProviderCatalogDiscoveryBudget(parent, () => {
+        vi.advanceTimersByTime(500);
+        return getCachedUpstreamProviderCatalog({
+          endpoint,
+          providerId: "opencode",
+          timeoutMs: explicit,
+          config: {
+            timeouts:
+              configured === undefined
+                ? {}
+                : { "plugin-sdk.provider-catalog-live-acquisition-internal": configured },
+          },
+          fetchGuard,
+        });
+      });
+      expect(fetchGuard.mock.calls[0]?.[0].timeoutMs).toBe(cap);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+const modelsEndpoint = "https://provider.example.test/v1/models";
+
+function fixtureCatalog(create = createUpstreamProviderCatalog) {
+  return create({
+    providerId: "opencode",
+    seed: new Map(),
+    providerConfig: { api: "openai-completions", baseUrl: "https://provider.example.test/v1" },
+    metadataEndpoint: endpoint,
+    modelsEndpoint,
+    anthropicBaseUrl: "https://provider.example.test/anthropic",
+    timeoutMs: (config) => config?.timeouts?.["plugin.example.model-list"] ?? 5_000,
+    ttlMs: 60_000,
+    auditContext: "fixture-catalog",
+    starterModelAuditContext: "fixture-starter",
+    isStaticEntryActive: () => true,
+  });
+}
+
+it.each([true, false])(
+  "separates a nearly spent parent from a fresh metadata request (fresh first: %s)",
+  async (freshFirst) => {
+    vi.useFakeTimers();
+    const held = createDeferred();
+    const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>(async ({ timeoutMs }) => {
+      await held.promise;
+      if (timeoutMs === 100) {
+        throw new Error("parent expired");
+      }
+      return {
+        response: Response.json({ opencode: makeProvider() }),
+        finalUrl: endpoint,
+        release: async () => {},
+      };
+    });
+    const read = () =>
+      getCachedUpstreamProviderCatalog({
+        endpoint,
+        providerId: "opencode",
+        config: { timeouts: { "plugin-sdk.provider-catalog-live-acquisition-internal": 2_000 } },
+        fetchGuard,
+      });
+    try {
+      const start = createDeferred();
+      const spent = withProviderCatalogDiscoveryBudget(2_000, async () => {
+        await start.promise;
+        const short = read();
+        const sibling = read();
+        return [short, sibling] as const;
+      });
+      vi.advanceTimersByTime(1_900);
+      const early = freshFirst ? read() : undefined;
+      start.resolve();
+      const [short, sibling] = await spent;
+      const fresh = early ?? read();
+      const results = Promise.allSettled([short, sibling, fresh]);
+      held.resolve();
+      expect((await results).map((row) => row.status)).toEqual([
+        "rejected",
+        "rejected",
+        "fulfilled",
+      ]);
+      expect(fetchGuard.mock.calls.map(([request]) => request.timeoutMs)).toEqual(
+        freshFirst ? [2_000, 100] : [100, 2_000],
+      );
+    } finally {
+      held.resolve();
+      vi.useRealTimers();
+    }
+  },
+);
+
+const snapshotFeed = (id: string) => ({
+  opencode: {
+    id: "opencode",
+    models: { [id]: { id, limit: { context: 8192, output: 1024 } } },
+  },
+});
+
+it("keeps legacy raw feeds separate from ordered metadata", async () => {
+  const readLegacy = () =>
+    getCachedLiveCatalogValue({
+      keyParts: ["upstream-provider-catalog", endpoint],
+      load: async () => snapshotFeed("legacy"),
+    });
+  const legacy = await readLegacy();
+  const { fetchGuard } = buildFetchGuard(snapshotFeed("current"));
+  const catalog = fixtureCatalog();
+  await catalog.refreshMetadata({ fetchGuard });
+  expect([...catalog.getSnapshot().keys()]).toEqual(["current"]);
+  expect(await readLegacy()).toBe(legacy);
+});
+
+it("refreshes an expired feed warmed by a different SDK copy", async ({ onTestFinished }) => {
+  vi.resetModules();
+  const other = await import("./provider-catalog-live-runtime.js");
+  const catalog = fixtureCatalog(other.createUpstreamProviderCatalog);
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const warm = buildFetchGuard(snapshotFeed("first"));
+  const fresh = buildFetchGuard(snapshotFeed("second"));
+  const request = { endpoint, providerId: "opencode", fetchGuard: warm.fetchGuard };
+  await getCachedUpstreamProviderCatalog({ ...request, ttlMs: 0 });
+  await getCachedUpstreamProviderCatalog({ ...request, ttlMs: 1_000 });
+  await catalog.refreshMetadata({ fetchGuard: fresh.fetchGuard });
+  expect(fresh.fetchGuard).not.toHaveBeenCalled();
+  expect([...catalog.getSnapshot().keys()]).toEqual(["first"]);
+  vi.advanceTimersByTime(1_001);
+  await catalog.refreshMetadata({ fetchGuard: fresh.fetchGuard });
+  expect(fresh.fetchGuard).toHaveBeenCalledOnce();
+  expect([...catalog.getSnapshot().keys()]).toEqual(["second"]);
+});
+
+it.each(["success", "failure", "missing"] as const)(
+  "publishes the newest usable metadata when the second request ends in %s",
+  async (outcome) => {
+    const held = createDeferred();
+    const catalog = fixtureCatalog();
+    const read = (timeout: number, fetchGuard: LiveModelCatalogFetchGuard) =>
+      catalog.refreshMetadata({
+        config: { timeouts: { "plugin-sdk.provider-catalog-live-acquisition-internal": timeout } },
+        fetchGuard,
+      });
+    const fetchOlder = vi.fn<LiveModelCatalogFetchGuard>(async () => {
+      await held.promise;
+      return {
+        response: Response.json(snapshotFeed("first")),
+        finalUrl: endpoint,
+        release: async () => {},
+      };
+    });
+    const older = read(30_000, fetchOlder);
+    const newer = read(1_000, async () => {
+      if (outcome === "failure") {
+        throw new Error("newer failed");
+      }
+      return {
+        response: Response.json(outcome === "missing" ? {} : snapshotFeed("second")),
+        finalUrl: endpoint,
+        release: async () => {},
+      };
+    });
+    const joined = read(30_000, fetchOlder);
+    try {
+      if (outcome === "failure") {
+        await expect(newer).rejects.toThrow("newer failed");
+      } else if (outcome === "missing") {
+        expect(await newer).toBeUndefined();
+      } else {
+        expect((await newer)?.has("second")).toBe(true);
+      }
+    } finally {
+      held.resolve();
+    }
+    await Promise.all([older, joined]);
+    expect(fetchOlder).toHaveBeenCalledOnce();
+    expect([...catalog.getSnapshot().keys()]).toEqual([outcome === "success" ? "second" : "first"]);
+  },
+);
+
+it("resolves metadata and model-list deadlines from the current catalog request", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>(async ({ url }) => ({
+    response: Response.json(
+      url === endpoint ? { opencode: makeProvider() } : { data: [{ id: "chat" }] },
+    ),
+    finalUrl: url,
+    release: async () => {},
+  }));
+  const catalog = fixtureCatalog();
+  await catalog.buildLiveProvider({
+    apiKey: "fixture-key",
+    fetchGuard,
+    config: {
+      timeouts: {
+        "plugin-sdk.provider-catalog-live-acquisition-internal": 25_000,
+        "plugin.example.model-list": 800,
+      },
+    },
+  });
+  await expect(
+    catalog.resolveStarterModel({
+      apiKey: "fixture-key",
+      preferredModelRef: "opencode/chat",
+      fetchGuard,
+      config: { timeouts: { "plugin.example.model-list": 17_000 } },
+    }),
+  ).resolves.toBe("opencode/chat");
+  expect(fetchGuard.mock.calls.map(([{ url, timeoutMs }]) => [url, timeoutMs])).toEqual([
+    [endpoint, 25_000],
+    [modelsEndpoint, 800],
+    [modelsEndpoint, 17_000],
+  ]);
+});
+
+it("isolates pending metadata budgets and cancels only the departing caller", async () => {
+  const pending = createDeferred();
+  const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>(async () => {
+    await pending.promise;
+    return {
+      response: Response.json({ opencode: makeProvider() }),
+      finalUrl: endpoint,
+      release: async () => undefined,
+    };
+  });
+  const read = (timeout: number, signal?: AbortSignal) =>
+    getCachedUpstreamProviderCatalog({
+      endpoint,
+      providerId: "opencode",
+      config: { timeouts: { "plugin-sdk.provider-catalog-live-acquisition-internal": timeout } },
+      fetchGuard,
+      signal,
+    });
+  const controller = new AbortController();
+  const first = read(30_000, controller.signal);
+  const shared = read(30_000);
+  const shorter = read(1_000);
+  const reason = new Error("cancelled");
+  controller.abort(reason);
+  try {
+    await expect(first).rejects.toBe(reason);
+    expect(fetchGuard).toHaveBeenCalledTimes(2);
+  } finally {
+    pending.resolve();
+  }
+  expect(await shared).toMatchObject({ id: "opencode" });
+  expect(await shorter).toMatchObject({ id: "opencode" });
 });
 
 it.each([

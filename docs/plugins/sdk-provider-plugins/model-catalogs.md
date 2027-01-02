@@ -98,7 +98,8 @@ proxy, and TLS policy. Use `rows` for the original listing and `catalogRows` to 
 
 ### Custom provider configs
 
-Use `buildLiveModelProviderConfig` when the plugin builds the provider config itself. Static `models` rows only
+Bundled plugins that build their own provider config can use `buildLiveModelProviderConfig`
+from the private `provider-catalog-live-runtime` subpath. Static `models` rows only
 enrich matching IDs. To restrict the list, return `undefined` from `readModelId(row)`; the returned string is
 also the model ID. Pass `projectRows` when the API publishes richer metadata:
 
@@ -230,8 +231,9 @@ A `ready` outcome may include:
 
 ### Separate metadata feeds
 
-For a separate authoritative metadata feed, `openclaw/plugin-sdk/provider-catalog-live-runtime` exports
-`ProviderCatalogSnapshot`, which pairs each model with its lifecycle status.
+Bundled plugins with a separate authoritative metadata feed can use the private
+`openclaw/plugin-sdk/provider-catalog-live-runtime` subpath. Its `ProviderCatalogSnapshot`
+pairs each model with its lifecycle status.
 
 | Helper                                   | Use                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -239,6 +241,16 @@ For a separate authoritative metadata feed, `openclaw/plugin-sdk/provider-catalo
 | `projectProviderCatalogSnapshotRows`     | Intersect advertised IDs with active entries, in endpoint order.                                                                                                                                                                                                                                                                                                             |
 | `listProviderCatalogSnapshotEntries`     | List entries with lifecycle facts.                                                                                                                                                                                                                                                                                                                                           |
 | `createUpstreamProviderCatalog`          | Private. Owns the snapshot lifecycle from a seed, routes, endpoints, and eligibility rules, with optional `upstreamSeed` and `projectRows`. Exposes `getSnapshot`, `refreshMetadata` (`undefined` when the feed lacks the provider), `buildStaticProvider`, `buildLiveProvider`, and `resolveStarterModel` (returns the preferred reference only when the account lists it). |
+
+For `getCachedUpstreamProviderCatalog`, set
+`timeouts["plugin-sdk.provider-catalog-live-acquisition-internal"]` in milliseconds.
+An explicit `timeoutMs` takes precedence. Without either, the request uses the
+parent discovery budget or 15 seconds when called alone. Explicit `0` removes
+only the local timer. A shorter remaining parent deadline still wins.
+
+This setting covers the metadata feed, not the account's model list.
+`createUpstreamProviderCatalog` accepts a number or a function of the request's
+`config` for its model-list `timeoutMs`, including starter-model selection.
 
 Public metadata never establishes account entitlement. Omitted reasoning controls stay unspecified, an empty
 effort list means no effort control, and a native `null` effort maps to `none`.
