@@ -94,6 +94,7 @@ async function settleUpdates(): Promise<void> {
 export const harness: {
   readonly state: OpenClawTestState;
   replySpy: Mock<ReplyResolver>;
+  saveRemoteMedia: typeof saveRemoteMedia;
   transcribeFirstAudio: typeof transcribeFirstAudio;
   settleUpdates: typeof settleUpdates;
   prepareSkillCommandsForAgents: typeof prepareSkillCommandsForAgents;
@@ -103,6 +104,7 @@ export const harness: {
     return state;
   },
   replySpy,
+  saveRemoteMedia,
   transcribeFirstAudio,
   settleUpdates,
   prepareSkillCommandsForAgents,

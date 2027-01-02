@@ -230,9 +230,11 @@ describe("getReplyFromConfig message hooks", () => {
         ? "Pasted diagnostic: synthetic connection refused"
         : "voice transcript";
     mocks.resolveReplySessionPreprocessingState.mockReturnValueOnce(preprocessingState);
+    const onMediaTitleSource = vi.fn();
     mocks.applyMediaUnderstanding.mockImplementationOnce(async ({ ctx }) => {
       ctx.agentText = preparedText;
       ctx.BodyForAgent = preparedText;
+      return { extractedFileImages: [], titleSource: preparedText };
     });
     await reply(
       buildCtx({
@@ -245,7 +247,9 @@ describe("getReplyFromConfig message hooks", () => {
         ],
       }),
       mime === "audio/ogg" ? { tools: { media: { audio: { enabled: true } } } } : {},
+      { onMediaTitleSource },
     );
+    expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith(preparedText);
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
       expect.objectContaining({ processingMode: mode }),
     );
@@ -482,7 +486,9 @@ describe("getReplyFromConfig message hooks", () => {
       new Error("Cannot find module '/tmp/openclaw/dist/media-understanding/apply.runtime-old.js'"),
     );
 
-    expect(await reply(buildCtx())).toEqual({ text: "ok" });
+    const onMediaTitleSource = vi.fn();
+    expect(await reply(buildCtx(), {}, { onMediaTitleSource })).toEqual({ text: "ok" });
+    expect(onMediaTitleSource).not.toHaveBeenCalled();
     expectCalls(1, mocks.applyMediaUnderstanding, ...sessionAndDirectives);
     expect(mocks.createInternalHookEvent).toHaveBeenCalledExactlyOnceWith(
       "message",

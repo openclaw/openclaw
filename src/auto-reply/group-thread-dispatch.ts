@@ -189,6 +189,7 @@ function prepareParticipant(
         }),
         promptCacheKey: undefined,
         onSessionPrepared: undefined,
+        onMediaTitleSource: undefined,
         replyOperation: undefined,
         [REPLY_OPERATION_RUN_STATE]: undefined,
         onQueuedFollowupReplyBatch: undefined,

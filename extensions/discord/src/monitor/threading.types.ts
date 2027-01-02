@@ -61,6 +61,7 @@ export type DiscordAutoThreadContext = {
 
 export type DiscordAutoThreadReplyPlan = DiscordReplyDeliveryPlan & {
   autoThreadContext: DiscordAutoThreadContext | null;
+  onMediaTitleSource?: (source: string) => void;
 };
 
 export type MaybeCreateDiscordAutoThreadParams = {
@@ -75,7 +76,6 @@ export type MaybeCreateDiscordAutoThreadParams = {
   channelName?: string;
   channelDescription?: string;
   baseText: string;
-  combinedBody: string;
   cfg: OpenClawConfig;
   agentId: string;
 };

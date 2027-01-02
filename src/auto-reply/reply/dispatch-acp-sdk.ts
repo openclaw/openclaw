@@ -81,6 +81,7 @@ export async function tryDispatchAcpReplyHookCore(
     onReplyStart: ctx.onReplyStart,
     onAgentRunStart: ctx.onAgentRunStart,
     onPreparedAgentRunStart: ctx.onPreparedAgentRunStart,
+    onMediaTitleSource: ctx.onMediaTitleSource,
     turnAdoption: ctx.turnAdoption,
     userTurnTranscriptRecorder: ctx.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: ctx.prepareAssistantTranscriptMessage,

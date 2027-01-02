@@ -683,6 +683,9 @@ async function processDiscordMessageWithHistory(
             limit: ctx.historyLimit,
           },
       replyOptions: {
+        onMediaTitleSource: mediaList.some((item) => item.forwarded)
+          ? undefined
+          : replyPlan.onMediaTitleSource,
         pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
         ...(turnAdoptionLifecycle

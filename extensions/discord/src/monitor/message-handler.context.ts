@@ -369,7 +369,6 @@ export async function buildDiscordMessageProcessContext(params: {
     channelName: channelInfo?.name,
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
-    combinedBody,
     replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,

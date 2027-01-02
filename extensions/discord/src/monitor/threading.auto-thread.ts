@@ -1,4 +1,5 @@
 import { Routes } from "discord-api-types/v10";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { resolveChannelModelOverride } from "openclaw/plugin-sdk/model-session-runtime";
 import { generateConversationLabel } from "openclaw/plugin-sdk/reply-dispatch-runtime";
@@ -9,7 +10,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { ChannelType, createThread, getChannelMessage } from "../internal/discord.js";
+import { ChannelType, createThread, getChannel, getChannelMessage } from "../internal/discord.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import { resolveDiscordReplyDeliveryPlan, sanitizeDiscordThreadName } from "./threading.starter.js";
 import type {
@@ -130,10 +131,11 @@ export async function resolveDiscordAutoThreadReplyPlan(
   const messageChannelId = resolveTrimmedDiscordMessageChannelId(params);
   const targetChannelId = params.threadChannel?.id ?? (messageChannelId || "unknown");
   const originalReplyTarget = `channel:${targetChannelId}`;
-  const createdThreadId = await maybeCreateDiscordAutoThread({
+  const thread = await maybeCreateDiscordAutoThread({
     ...params,
     messageChannelId: messageChannelId || undefined,
   });
+  const createdThreadId = thread?.id;
   const deliveryPlan = resolveDiscordReplyDeliveryPlan({
     replyTarget: originalReplyTarget,
     replyToMode: params.replyToMode,
@@ -148,12 +150,12 @@ export async function resolveDiscordAutoThreadReplyPlan(
         parentInheritanceEnabled: params.threadParentInheritanceEnabled,
       })
     : null;
-  return { ...deliveryPlan, autoThreadContext };
+  return { ...deliveryPlan, autoThreadContext, onMediaTitleSource: thread?.onMediaTitleSource };
 }
 
 export async function maybeCreateDiscordAutoThread(
   params: MaybeCreateDiscordAutoThreadParams,
-): Promise<string | undefined> {
+): Promise<{ id: string; onMediaTitleSource?: (source: string) => void } | undefined> {
   if (!params.isGuildMessage || !params.channelConfig?.autoThread || params.threadChannel) {
     return undefined;
   }
@@ -179,7 +181,7 @@ export async function maybeCreateDiscordAutoThread(
       );
       const existingThreadId = message?.thread?.id;
       if (existingThreadId) {
-        return existingThreadId;
+        return { id: existingThreadId };
       }
     } catch {}
     return undefined;
@@ -196,8 +198,8 @@ export async function maybeCreateDiscordAutoThread(
       return undefined;
     }
 
-    const rawThreadSource = params.baseText || params.combinedBody || "Thread";
-    const threadName = sanitizeDiscordThreadName(rawThreadSource, params.message.id);
+    const rawThreadSource = params.baseText.trim();
+    const threadName = sanitizeDiscordThreadName(rawThreadSource || "Thread", params.message.id);
     const archiveDuration = params.channelConfig?.autoArchiveDuration
       ? Number(params.channelConfig.autoArchiveDuration)
       : 60;
@@ -233,10 +235,9 @@ export async function maybeCreateDiscordAutoThread(
         parentSessionKey,
       })?.model;
       const fallbackId = params.message.id;
-      void (async (): Promise<void> => {
+      const rename = async (sourceText: string): Promise<void> => {
         try {
           const fallbackName = sanitizeDiscordThreadName("", fallbackId);
-          const sourceText = rawThreadSource.trim();
           const rawChannelName = channelName;
           const rawChannelDescription = channelDescription;
           let generated: string | null = null;
@@ -286,15 +287,31 @@ export async function maybeCreateDiscordAutoThread(
           if (!nextName || nextName === threadName || nextName === fallbackName) {
             return;
           }
+          if (!rawThreadSource && (await getChannel(client.rest, createdId)).name !== threadName) {
+            return;
+          }
           await client.rest.patch(Routes.channel(createdId), {
             body: { name: nextName },
           });
         } catch (err) {
           logVerbose(`discord: autoThread rename failed for ${createdId}: ${String(err)}`);
         }
-      })();
+      };
+      if (!rawThreadSource) {
+        let started = false;
+        return {
+          id: createdId,
+          onMediaTitleSource: (source) => {
+            if (!started && source.trim()) {
+              started = true;
+              void runInDetachedAsyncContext(() => rename(source));
+            }
+          },
+        };
+      }
+      void rename(rawThreadSource);
     }
-    return createdId || undefined;
+    return createdId ? { id: createdId } : undefined;
   } catch (err) {
     logVerbose(
       `discord: autoThread creation failed for ${messageChannelId}/${params.message.id}: ${String(err)}`,

@@ -106,6 +106,7 @@ export type AcpDispatchAttemptParams = Omit<
   bypassForCommand: boolean;
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
+  onMediaTitleSource?: GetReplyOptions["onMediaTitleSource"];
   turnAdoption?: PluginHookReplyDispatchContext["turnAdoption"];
   userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;

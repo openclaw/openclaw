@@ -283,7 +283,10 @@ describe("applyMediaUnderstanding", () => {
     Object.assign(ctx, { Provider: "voicechat", From: "+10000000001", AccountId: "acc1" });
     const attachments = { mode: "all", maxAttachments: 2 } as const;
     const cfg = createGroqAudioConfig({ echoTranscript: true, attachments });
-    await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), { cfg });
+    const result = await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), {
+      cfg,
+    });
+    expect(result.titleSource).toBe("heard now.ogg");
     expect(ctx.Transcript).toContain("heard quoted.ogg");
     expect(ctx.MediaUnderstandingTranscriptText).toBe("Transcript:\nheard now.ogg");
     expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
@@ -295,8 +298,9 @@ describe("applyMediaUnderstanding", () => {
   it("keeps tiny audio-MIME text files eligible for extraction", async () => {
     const ctx = await createAudioCtx({ fileName: "note.txt", content: "recoverable file text" });
     const transcribeAudio = vi.fn(async () => ({ text: "must not run" }));
-    await applyAudio(ctx, transcribeAudio);
+    const result = await applyAudio(ctx, transcribeAudio);
 
+    expect(result.titleSource).toBe("recoverable file text");
     expect(transcribeAudio).not.toHaveBeenCalled();
     expect(ctx.Transcript).toBe(
       "[Voice note could not be transcribed because the audio attachment was too small]",
@@ -511,7 +515,10 @@ describe("applyMediaUnderstanding", () => {
       BodyForAgent: "",
     };
 
-    await applyAudio(ctx, "please check the timeout");
+    const transcribe = vi.fn(async () => ({ text: "please check the timeout" }));
+    const result = await applyAudio(ctx, transcribe);
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(result.titleSource).toBe("please check the timeout");
 
     expect(ctx).toMatchObject({
       CommandBody: "please check the timeout",
@@ -550,8 +557,9 @@ describe("applyMediaUnderstanding", () => {
       ctx.CommandBody = "/reset soft";
       ctx.commandText = ctx.CommandBody;
       const transcribeAudio = vi.fn(async () => ({ text: "unexpected transcription" }));
-      await applyAudio(ctx, transcribeAudio);
+      const result = await applyAudio(ctx, transcribeAudio);
 
+      expect(result.titleSource).toBe("/reset  soft");
       expect(transcribeAudio).not.toHaveBeenCalled();
       expect(isTranscriptCommand({ ...ctx })).toBe(!caption);
     },
@@ -578,13 +586,20 @@ describe("applyMediaUnderstanding", () => {
         BodyForAgent: "",
       };
 
-      await applyAudio(ctx, async ({ fileName }) => ({ text: `heard ${fileName}` }), {
-        cfg: mediaConfig({
-          audio: { enabled: true, attachments: { mode: "all", maxAttachments: 2 } },
-          models: [{ provider: "groq", model: "whisper-large-v3-turbo", capabilities: ["audio"] }],
-        }),
-      });
+      const result = await applyAudio(
+        ctx,
+        async ({ fileName }) => ({ text: `heard ${fileName}` }),
+        {
+          cfg: mediaConfig({
+            audio: { enabled: true, attachments: { mode: "all", maxAttachments: 2 } },
+            models: [
+              { provider: "groq", model: "whisper-large-v3-turbo", capabilities: ["audio"] },
+            ],
+          }),
+        },
+      );
 
+      expect(result.titleSource).toBe(command || undefined);
       expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
       expect(isTranscriptCommand(ctx)).toBe(own);
       expect(isTranscriptCommand({ ...ctx })).toBe(own);
@@ -608,8 +623,9 @@ describe("applyMediaUnderstanding", () => {
     ]);
     runExecMock.mockResolvedValue({ stdout: "image description\n", stderr: "" });
 
-    await applyMediaUnderstanding({ ctx, cfg, deliveredImageIndexes: new Set([0]) });
+    const result = await applyMediaUnderstanding({ ctx, cfg, deliveredImageIndexes: new Set([0]) });
 
+    expect(result.titleSource).toBe("image description");
     expect(ctx).toMatchObject({
       CommandBody: "",
       RawBody: "",
@@ -670,9 +686,10 @@ describe("applyMediaUnderstanding", () => {
     const { MediaUnderstandingSkipError } =
       await import("../../packages/media-understanding-common/src/errors.js");
     const tiny = await createAudioCtx({ fileName: "tiny.ogg" });
-    await applyAudio(tiny, async () => {
+    const result = await applyAudio(tiny, async () => {
       throw new MediaUnderstandingSkipError("tooSmall", "audio too small");
     });
+    expect(result.titleSource).toBeUndefined();
     expect(tiny.Transcript).toBeTruthy();
     expect(tiny.media?.[0]?.transcribed).not.toBe(true);
     expect(tiny.MediaUnderstandingTranscriptText).toBe("");

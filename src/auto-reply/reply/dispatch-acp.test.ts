@@ -1172,11 +1172,14 @@ describe("tryDispatchAcpReplyCore", () => {
       ctx.MediaUnderstanding = [description];
       acpAttachmentBuffers.delete(undescribedPath);
       return {
+        titleSource: description.text,
         extractedFileImages: [pdfPage],
       };
     });
 
+    const onMediaTitleSource = vi.fn();
     await runDispatch({
+      onMediaTitleSource,
       bodyForAgent: "compare described, undescribed, and extracted images",
       ctxOverrides: {
         media: [
@@ -1185,6 +1188,7 @@ describe("tryDispatchAcpReplyCore", () => {
         ],
       },
     });
+    expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("A described image.");
 
     expect(runTurnCall().attachments).toEqual([
       { mediaType: "image/jpeg", data: ACP_JPEG_IMAGE_BYTES.toString("base64") },

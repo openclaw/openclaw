@@ -180,6 +180,7 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
+  onMediaTitleSource?: (text: string) => void;
   pendingGroupHistory?: {
     owner: symbol;
     key: string;

@@ -73,6 +73,44 @@ describeTelegramDispatch("DM topic label recovery", () => {
     }
   });
   const http = useTelegramHttpFixture();
+  it.each([
+    ["", "Plan the launch", "Plan the launch"],
+    ["Review this plan", "Plan the launch", "Review this plan"],
+    ["", undefined, undefined],
+  ])(
+    "names a media topic from caption %j or prepared content %j",
+    async (caption, source, expected) => {
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      const context = topicContext(caption, "New Thread", "default", {
+        BodyForAgent: "<media:audio>",
+        Body: "[history] /private/path",
+        media: [{ kind: "audio", path: "/private/path" }],
+      });
+      generateTopicLabel.mockResolvedValueOnce("Launch plan");
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
+        async ({ dispatcherOptions, replyOptions }) => {
+          expect(generateTopicLabel).not.toHaveBeenCalled();
+          if (source) {
+            replyOptions?.onMediaTitleSource?.(source);
+          }
+          await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+          return { queuedFinal: true };
+        },
+      );
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await settleTopicLabels();
+      if (expected) {
+        expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ userMessage: expected }),
+        );
+        expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Launch plan" });
+      } else {
+        expect(generateTopicLabel).not.toHaveBeenCalled();
+        expect(edit).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockResolvedValueOnce('"no_topic".');

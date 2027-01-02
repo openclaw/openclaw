@@ -69,6 +69,7 @@ export function runReplyDispatchHook(
                   onReplyStart: params.replyOptions?.onReplyStart,
                   onAgentRunStart: params.replyOptions?.onAgentRunStart,
                   onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
+                  onMediaTitleSource: params.replyOptions?.onMediaTitleSource,
                   turnAdoption: state.turnAdoption,
                   userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
                   prepareAssistantTranscriptMessage:

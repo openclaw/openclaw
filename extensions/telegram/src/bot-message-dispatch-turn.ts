@@ -62,6 +62,7 @@ export async function runTelegramDispatchTurn(
   topic?: {
     afterRecord: () => Promise<void>;
     onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+    onMediaTitleSource: NonNullable<DispatchReplyOptions["onMediaTitleSource"]>;
   },
 ) {
   const { context } = turn;
@@ -181,6 +182,7 @@ export async function runTelegramDispatchTurn(
           },
           replyOptions: {
             onSessionPrepared: topic?.onSessionPrepared,
+            onMediaTitleSource: topic?.onMediaTitleSource,
             ...createTelegramDispatchReplyOptions(turn, {
               hasRepliedRef,
               isRoomEvent,

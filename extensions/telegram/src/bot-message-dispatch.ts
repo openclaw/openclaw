@@ -338,6 +338,7 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
+  let labelSource: string | undefined;
   const autoTopicConfig =
     isDmTopic &&
     !dispatchContext.ctxPayload.CommandSource &&
@@ -349,7 +350,20 @@ export const dispatchTelegramMessage = async (
     );
   const captureTopicSession = async () => {
     try {
-      const sessionKey = dispatchContext.ctxPayload.SessionKey;
+      const {
+        SessionKey: sessionKey,
+        RawBody,
+        BodyForAgent,
+        Body,
+        media,
+        Sticker,
+      } = dispatchContext.ctxPayload;
+      const raw = RawBody?.trim();
+      labelSource = media?.length
+        ? raw && raw !== formatMediaPlaceholderText(media)
+          ? raw
+          : Sticker?.cachedDescription?.trim()
+        : raw || BodyForAgent?.trim() || Body?.trim();
       if (sessionKey) {
         const scope = resolveTelegramTopicNameCacheScope({
           cfg,
@@ -386,6 +400,9 @@ export const dispatchTelegramMessage = async (
       autoTopicConfig
         ? {
             afterRecord: captureTopicSession,
+            onMediaTitleSource: (source) => {
+              labelSource ||= source;
+            },
             onSessionPrepared: ({ sessionKey, sessionId, lifecycleRevision }) => {
               if (topicSession && sessionKey === topicSession.sessionKey) {
                 topicSession.prepared = { sessionId, lifecycleRevision };
@@ -550,15 +567,11 @@ export const dispatchTelegramMessage = async (
     }
     const { entry, initialTopic, topicNameScope, sessionKey, prepared } = topicSession;
     const storePath = context.turn.storePath;
-    const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
-    const labelSource = RawBody?.trim() || BodyForAgent?.trim();
-    const userMessage = truncateUtf16Safe(
-      labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
-      500,
-    );
-    if (!userMessage.trim()) {
+    if (!labelSource) {
       return;
     }
+    const userMessage = truncateUtf16Safe(labelSource, 500);
+    const { media } = dispatchContext.ctxPayload;
     const topicThreadId = dispatchContext.threadSpec.id!;
     const topicNameBeforeLabel =
       initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
