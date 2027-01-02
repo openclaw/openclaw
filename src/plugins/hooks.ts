@@ -578,7 +578,7 @@ export function createHookRunner(
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
             const timeoutOptions = policy.promptHookWait && {
-              startedAtMs: Date.now(),
+              startedAt: { monotonicMs: performance.now(), wallMs: Date.now() },
               promptHookWait: policy.promptHookWait,
             };
             const invoke = (cacheOnly = false) =>

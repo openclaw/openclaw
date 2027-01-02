@@ -455,6 +455,7 @@ describe("prompt hook invocation", () => {
     async (outcome) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       vi.setSystemTime(0);
+      const monotonic = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
       const watchdog = createSessionControllerWatchdog({
         startedAtMs: 0,
         readPhase: () => "active",
@@ -489,6 +490,7 @@ describe("prompt hook invocation", () => {
       } finally {
         finish.resolve();
         watchdog.close();
+        monotonic.mockRestore();
         vi.useRealTimers();
       }
     },
@@ -741,6 +743,44 @@ describe("before_prompt_build dispatch", () => {
         );
       } finally {
         late.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    { elapsedMs: 0.25, timely: true },
+    { elapsedMs: 1, timely: false },
+  ])(
+    "uses elapsed time for a cache-only Knowledge hook crossing a clock tick ($elapsedMs ms)",
+    async ({ elapsedMs, timely }) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let now = 0;
+      const monotonic = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        const budget = new ProjectMemoryBudget();
+        await budget.run(async () => {
+          now = 1_000.875;
+        });
+        vi.setSystemTime(1_000);
+        const wait = capturePromptWaits();
+        const runner = promptRunner([
+          {
+            pluginId: "knowledge",
+            registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
+            handler: () => {
+              now += elapsedMs;
+              vi.setSystemTime(1_001);
+              return { appendSystemContext: "Pinned index" };
+            },
+          },
+        ]);
+        const result = await runner.runBeforePromptBuild(phaseEvent, {}, budget, wait);
+        expect(result?.appendSystemContext).toBe(timely ? "Pinned index" : undefined);
+        expect(wait.watchdog.beginWait.mock.calls[0]?.[0].deadlineAtMs).toBe(1_001);
+        expect(wait.close).toHaveBeenCalledExactlyOnceWith(timely);
+      } finally {
+        monotonic.mockRestore();
         vi.useRealTimers();
       }
     },
