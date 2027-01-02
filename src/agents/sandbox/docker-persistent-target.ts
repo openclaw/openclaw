@@ -40,7 +40,10 @@ export function dockerPersistentTargetFromEngineTarget(
 export function bindDockerPersistentTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngine {
-  const parsed = parseDockerPersistentExecTarget(target);
+  return bindDockerEndpoint(parseDockerPersistentExecTarget(target).endpoint);
+}
+
+export function bindDockerEndpoint(endpoint: string): SandboxContainerEngine {
   const baseEnv = { ...process.env };
   for (const key of [
     "DOCKER_CONTEXT",
@@ -51,14 +54,10 @@ export function bindDockerPersistentTarget(
   ]) {
     delete baseEnv[key];
   }
-  return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", parsed.endpoint], baseEnv };
+  return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", endpoint], baseEnv };
 }
 
-export async function captureDockerPersistentTarget(): Promise<
-  DockerPersistentExecTarget | undefined
-> {
-  using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.docker_context");
-  const signal = AbortSignal.timeout(30_000);
+export async function resolveLocalDockerEndpoint(signal: AbortSignal): Promise<string | undefined> {
   const context = process.env.DOCKER_CONTEXT?.trim();
   let endpoint = context ? undefined : process.env.DOCKER_HOST?.trim();
   if (!endpoint) {
@@ -79,7 +78,16 @@ export async function captureDockerPersistentTarget(): Promise<
     }
     endpoint = parsed.Host;
   }
-  if (!endpoint.startsWith("unix:///")) {
+  return endpoint.startsWith("unix:///") ? endpoint : undefined;
+}
+
+export async function captureDockerPersistentTarget(): Promise<
+  DockerPersistentExecTarget | undefined
+> {
+  using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.docker_context");
+  const signal = AbortSignal.timeout(30_000);
+  const endpoint = await resolveLocalDockerEndpoint(signal);
+  if (!endpoint) {
     return undefined;
   }
   const provisional = parseDockerPersistentExecTarget({

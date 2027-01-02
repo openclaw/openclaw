@@ -48,12 +48,14 @@ describe("desktop protocol schemas", () => {
       resize.rejects({ ...result, canResize: "true" });
     },
   );
-  it("accepts host, environment and node sources with scoped credentials", () => {
+  it("accepts desktop sources with source-scoped credentials", () => {
     const observe = validation(validateDesktopObserveParams);
     observe.accepts(
       { source: host, control: true },
       { source: host, credentials },
       { source: environment },
+      { source: { kind: "sandbox", sessionKey: "agent:main:sandbox" } },
+      { source: { kind: "sandbox", sessionKey: "global", agentId: "research" } },
       { source: node },
       { source: node, credentials },
       { source: node, credentials: { password: "secret" } },
@@ -61,6 +63,8 @@ describe("desktop protocol schemas", () => {
     observe.rejects(
       { source: { kind: "node", nodeId: "" } },
       { source: { kind: "future" } },
+      { source: { kind: "sandbox", sessionKey: "" } },
+      { source: { kind: "sandbox", sessionKey: "agent:main:sandbox" }, credentials },
       { source: environment, credentials: { password: "secret" } },
       { source: host, credentials: { ...credentials, username: "" } },
       { source: { ...host, environmentId: "one" } },

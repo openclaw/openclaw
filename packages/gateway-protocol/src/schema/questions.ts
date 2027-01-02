@@ -1,7 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { DesktopSourceSchema } from "./desktop.js";
+import { QuestionDesktopSourceSchema } from "./desktop.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -76,7 +76,7 @@ const QuestionInputFields = {
     withSince(
       "2026.11",
       closedObject({
-        source: DesktopSourceSchema,
+        source: QuestionDesktopSourceSchema,
       }),
     ),
   ),

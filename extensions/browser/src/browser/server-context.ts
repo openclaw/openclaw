@@ -166,7 +166,15 @@ function createProfileContext(
     listTabs: (options) =>
       withLease(options?.signal, (signal) => rawTabOps.listTabs({ ...options, signal })),
     openTab: (url, options) =>
-      withLease(options?.signal, (signal) => rawTabOps.openTab(url, { ...options, signal })),
+      withLease(options?.signal, async (signal) => {
+        const tab = await rawTabOps.openTab(url, { ...options, signal });
+        if (state().showOpenedTabs) {
+          await rawSelection
+            .focusTab(tab.targetId, { signal })
+            .catch(() => signal.throwIfAborted());
+        }
+        return tab;
+      }),
     labelTab: (targetId, label) =>
       withLease(undefined, (signal) => rawTabOps.labelTab(targetId, label, { signal })),
     focusTab: (targetId, options) =>

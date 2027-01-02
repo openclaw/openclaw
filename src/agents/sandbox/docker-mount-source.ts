@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
@@ -19,7 +20,6 @@ export type InspectedSandboxMount = {
   writable: boolean;
 };
 
-const SELF_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_SELF_CANDIDATES = 8;
 const SELF_IDENTITY_PROBE =
   'const fs=require("node:fs");process.stdout.write(JSON.stringify([fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),fs.readlinkSync("/proc/self/ns/mnt")]));';
@@ -105,7 +105,7 @@ async function discoverSourceNamespace(
     return undefined;
   }
   const candidates = [...new Set([os.hostname(), ...ids])].slice(0, MAX_SELF_CANDIDATES);
-  const signal = AbortSignal.timeout(SELF_INSPECT_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.mount-inspect", 5_000));
   let lastError: unknown;
   try {
     const identity = JSON.stringify([
@@ -175,7 +175,8 @@ export async function resolveDockerSourceNamespace(
   if (engine.id !== "docker" || process.platform !== "linux") {
     return undefined;
   }
-  const key = JSON.stringify([engine, process.env.DOCKER_HOST, process.env.DOCKER_CONTEXT]);
+  const { DOCKER_HOST, DOCKER_CONTEXT } = engine.baseEnv ?? process.env;
+  const key = JSON.stringify([engine.globalArgs, DOCKER_HOST, DOCKER_CONTEXT]);
   if (sourceNamespace?.key === key) {
     return await sourceNamespace.mounts;
   }

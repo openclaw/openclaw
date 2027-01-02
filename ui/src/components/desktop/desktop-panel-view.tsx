@@ -13,12 +13,15 @@ import {
   createAttachedSessionName,
   DesktopAttachedSessions,
 } from "./desktop-attached-sessions.tsx";
+import { desktopSourceForEnvironment } from "./desktop-inventory.ts";
 import {
   DesktopConnectionRail,
   DesktopOpenWindow,
+  DesktopSandboxToggle,
   DesktopSizing,
   type DesktopConnectionControls,
   type DesktopConnectionRailOptions,
+  type DesktopSandboxChoice,
 } from "./desktop-panel-rail.tsx";
 import type { DesktopPanelState } from "./desktop-panel-state.ts";
 import {
@@ -26,7 +29,6 @@ import {
   DesktopStatusSurface,
   DesktopViewerHint,
 } from "./desktop-panel-status.tsx";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 export { DesktopSizing } from "./desktop-panel-rail.tsx";
@@ -58,15 +60,23 @@ export function DesktopPanelView(props: {
   content: Omit<Parameters<typeof DesktopPanelContent>[0], "connection">;
   connection: Omit<Parameters<typeof DesktopConnection>[0], "state">;
 }) {
+  const sandboxRow = () =>
+    props.connection.sandboxChoice && (
+      <div class="desktop-sandbox-row">
+        <DesktopSandboxToggle choice={props.connection.sandboxChoice} class="desktop-button" />
+      </div>
+    );
   const statusRail = () =>
     props.connection.rail &&
-    (props.connection.rail.machine || props.connection.rail.openWindowHref) && (
+    (props.connection.rail.machine || props.connection.rail.openWindowHref) ? (
       <DesktopConnectionRail
         {...props.connection}
         recovery
         state={props.content.state}
         options={props.connection.rail}
       />
+    ) : (
+      sandboxRow()
     );
   return (
     <section
@@ -130,7 +140,7 @@ export function DesktopPanelView(props: {
         {...props.content}
         credentials={() => (
           <>
-            {props.desktopPresentation && statusRail()}
+            {props.desktopPresentation ? statusRail() : !props.mobilePresentation && sandboxRow()}
             {props.content.credentials()}
           </>
         )}
@@ -371,6 +381,7 @@ export function DesktopCredentials(props: {
   onSubmit: (event: SubmitEvent) => void;
   presentation?: "desktop" | "mobile";
   machineName?: string;
+  sandboxChoice: DesktopSandboxChoice | null;
   onBack?: () => void;
 }) {
   return (
@@ -387,6 +398,8 @@ export function DesktopCredentials(props: {
             />
           )}
           <span title={props.machineName}>{props.machineName}</span>
+          <span class="desktop-toolbar__spacer" />
+          <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-toolbar-action" />
         </div>
       )}
       <div class="desktop-status">
@@ -479,6 +492,7 @@ function DesktopConnection(
               </For>
             </div>
           )}
+          <DesktopSandboxToggle choice={props.sandboxChoice} class="desktop-button" />
           <span class="desktop-toolbar__spacer" />
           {props.controlling ? (
             <button

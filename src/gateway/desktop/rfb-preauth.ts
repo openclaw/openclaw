@@ -1,5 +1,6 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 
 export const RFB_VERSION_BYTES = 12;
@@ -12,7 +13,6 @@ const RFB_SECURITY_VNC = 2;
 const RFB_SECURITY_ARD = 30;
 const MAX_ARD_KEY_BYTES = 1024;
 const MAX_REASON_BYTES = 64 * 1024;
-const DEFAULT_PREAUTH_TIMEOUT_MS = 10_000;
 
 export type RfbPreauthDescriptor =
   | {
@@ -439,7 +439,7 @@ export async function preauthenticateRfb(params: {
   const browser = currentPeer(params.browser);
   const timeout = setTimeout(
     () => controller.abort(new RfbPreauthTimeoutError()),
-    DEFAULT_PREAUTH_TIMEOUT_MS,
+    resolveTimeoutMs("gateway.desktop-connect", 10_000),
   ).unref();
   try {
     await Promise.all([

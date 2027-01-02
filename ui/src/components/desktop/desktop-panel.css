@@ -193,6 +193,7 @@ openclaw-desktop-panel {
     display: flex;
     flex: 1;
     min-width: 0;
+    align-self: stretch;
     align-items: center;
     gap: 8px;
     font-size: 13px;
@@ -217,6 +218,7 @@ openclaw-desktop-panel {
     gap: 2px;
   }
   .desktop-rail__name {
+    min-height: 1lh;
     overflow: hidden;
     white-space: nowrap;
   }
@@ -310,6 +312,39 @@ openclaw-desktop-panel {
   .desktop-connection-rail[data-presentation="desktop"] .desktop-rail__cursor {
     transform: translate(0.5px, 0.5px);
   }
+  .desktop-sandbox-toggle {
+    display: inline-flex;
+    flex: none;
+  }
+  .desktop-sandbox-row {
+    display: flex;
+    padding: 8px 10px;
+  }
+  .desktop-sandbox-toggle--reserved {
+    visibility: hidden;
+  }
+  .desktop-sandbox-toggle > .desktop-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .desktop-sandbox-toggle svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .desktop-sandbox-toggle > .desktop-touch-action > svg {
+    width: 18px;
+    height: 18px;
+  }
+  .desktop-sandbox-toggle > button[aria-pressed="true"]:not(:disabled) {
+    color: var(--accent);
+  }
+  .desktop-connection-rail .desktop-sandbox-toggle__label,
+  .desktop-credentials-rail .desktop-sandbox-toggle__label,
+  .desktop-touch-toolbar .desktop-sandbox-toggle__label {
+    display: none;
+  }
   .desktop-rail__overflow-tools,
   .desktop-rail__overflow-window {
     display: none;
@@ -399,7 +434,8 @@ openclaw-desktop-panel {
   .desktop-presentation--fullscreen .desktop-rail__identity {
     position: absolute;
     left: 12px;
-    max-width: calc(50% - 225px);
+    align-self: center;
+    max-width: calc(50% - 245px);
   }
   @container (max-width: 900px) {
     .desktop-presentation--fullscreen .desktop-rail__identity {
@@ -780,6 +816,7 @@ openclaw-desktop-panel {
     justify-content: center;
     text-align: center;
     color: var(--muted);
+    overflow-wrap: anywhere;
   }
   .desktop-credentials {
     display: flex;
@@ -982,7 +1019,7 @@ openclaw-desktop-panel {
       flex-shrink: 0;
     }
     .desktop-touch-toolbar .desktop-audio-button:disabled,
-    .desktop-touch-toolbar .desktop-picture-in-picture-button:disabled {
+    .desktop-touch-toolbar .desktop-picture-in-picture-button[data-supported="false"] {
       display: none;
     }
     .desktop-document .desktop-touch-toolbar select.desktop-sizing {

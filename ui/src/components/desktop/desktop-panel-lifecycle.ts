@@ -25,6 +25,7 @@ function readInputs(host: DesktopPanelInputs) {
     documentMode: host.documentMode,
     requestedSource: host.requestedSource,
     sessionKey: host.sessionKey,
+    sessionAgentId: host.sessionAgentId,
     documentControl: host.documentControl,
     suppliedEnvironments: host.suppliedEnvironments,
     embedded: host.embedded,

@@ -133,9 +133,12 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `doctor.backup-folder`              | 5000 ms   | On macOS, Doctor reports and skips slow backup folders after this wait. During updates, it skips scanning recorded backup folders.         |
 | `gateway.chat-history-wait`         | 3000 ms   | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                                         |
 | `gateway.cron-add-naming`           | 5000 ms   | An unnamed automation is saved with its prompt-derived name if the model has not answered.                                                 |
+| `gateway.desktop-connect`           | 10000 ms  | How long Desktop waits to connect and sign in to a screen or sandbox browser viewer when a view starts.                                    |
 | `gateway.discussion-title-wait`     | 10000 ms  | The discussion opens without waiting any longer for a title. Title generation can finish later.                                            |
+| `gateway.sandbox-desktop-probe`     | 1000 ms   | How long Desktop checks that a sandbox browser viewer answers before it starts a view.                                                     |
 | `gateway.session-file-stat-probe`   | 2000 ms   | Shared budget for passive `sessions.files.stat` file-availability probes in one request. A probe that cannot finish returns `unknown`.     |
 | `projects.project-checkout-wait`    | 30000 ms  | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                          |
+| `sandbox.browser-lookup`            | 5000 ms   | How long Desktop waits for Docker to find a sandbox browser. The check of its mounts has its own limit, `sandbox.mount-inspect`.           |
 | `sessions.transcript-rebuild-stall` | 180000 ms | How long a chat history rebuild can go without progress before it is stopped and tried again.                                              |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.

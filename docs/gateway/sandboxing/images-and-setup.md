@@ -94,8 +94,8 @@ For slower hosts, use [operation timeouts](/gateway/configuration-reference#oper
 `sandbox.skill-runtime-admission` allows 30,000 ms for qualification, including staging.
 Cancellation stops queued work. An active filesystem operation finishes cleanup before
 another turn can use the same directory.
-`sandbox.mount-inspect` allows 5,000 ms for each mount check. An earlier caller deadline
-still applies. When building from source, `sandbox.skill-runtime-download` allows 120,000 ms
+`sandbox.mount-inspect` allows 5,000 ms for each mount check, and for a Gateway in Docker to
+find its own mounts. An earlier caller deadline still applies. When building from source, `sandbox.skill-runtime-download` allows 120,000 ms
 to fetch each required Node archive, including its body. Set it in `OPENCLAW_TIMEOUTS`
 in the build environment.
 

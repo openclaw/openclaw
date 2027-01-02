@@ -11,6 +11,7 @@ import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { createDockLayout } from "../dock-layout.ts";
 import type { DesktopPanelToggleDetail } from "../panel-toggle-contract.ts";
 import * as desktopTransport from "./desktop-client.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import {
   DesktopConnectionHandoff,
   releaseDesktopObservation,
@@ -28,7 +29,7 @@ import {
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import { projectDesktopPanelView } from "./desktop-panel-view-data.ts";
 import { DesktopSessionOwner } from "./desktop-session-owner.ts";
-import { desktopSourceForEnvironment, sameDesktopTarget } from "./desktop-source.ts";
+import { sameDesktopTarget } from "./desktop-source.ts";
 import { createDesktopHostSetupOwner } from "./host-desktop-setup.ts";
 
 registerDesktopEnglish();
@@ -120,7 +121,7 @@ export function createDesktopPanel(
 
   const audioTarget = () => ({
     connected: phase === "connected",
-    reconnect: () => void connectEnvironment(currentId, controlling),
+    reconnect,
   });
 
   function detach(): void {
@@ -155,6 +156,7 @@ export function createDesktopPanel(
       next.embedded !== previous?.embedded ||
       next.documentMode !== previous?.documentMode ||
       next.sessionKey !== previous?.sessionKey ||
+      next.sessionAgentId !== previous?.sessionAgentId ||
       next.documentControl !== previous?.documentControl ||
       (!sameDesktopTarget(next.requestedSource, previous?.requestedSource ?? null) &&
         (!host.embedded || host.suppliedEnvironments !== null || usesAutomaticSource()));
@@ -202,14 +204,15 @@ export function createDesktopPanel(
       void refreshEnvironments();
     }
     dockLayout.syncReservation();
+    const sandbox = currentSource?.kind === "sandbox";
     host.onFocusTargetChange?.({
       kind: "desktop",
-      control: controlling,
+      control: !sandbox && controlling,
       ...(selection === "picker"
         ? {}
-        : selection === "explicit" || host.sessionKey === null
+        : sandbox || selection === "explicit" || host.sessionKey === null
           ? { source: currentId }
-          : { session: host.sessionKey }),
+          : { session: host.sessionKey, agentId: host.sessionAgentId }),
     });
   }
 
@@ -310,6 +313,7 @@ export function createDesktopPanel(
     notify();
     let refreshed = false;
     let requestedSource: string | undefined;
+    let notice: string | undefined;
     if (host.suppliedEnvironments !== null) {
       environments = [...host.suppliedEnvironments];
       loading = false;
@@ -333,10 +337,21 @@ export function createDesktopPanel(
       const inventory = await inventoryRequest.result;
       if (inventory && inventoryRequest.isCurrent()) {
         requestedSource = inventory.selectedSource;
+        notice = inventory.notice;
         hostSetup.set(usesAutomaticSource() ? (inventory.hostSetup ?? null) : null);
-        environments = inventory.environments;
+        const listed = inventory.environments;
+        environments = listed;
         notify();
         refreshed = true;
+        void inventory.findOtherSource?.().then(
+          (other) => {
+            if (other && environments === listed) {
+              environments = [...listed, other];
+              notify();
+            }
+          },
+          () => undefined,
+        );
       }
     } catch (error) {
       if (inventoryRequest.isCurrent()) {
@@ -355,9 +370,12 @@ export function createDesktopPanel(
       if (requestedSource !== undefined) {
         selection = "resolved";
         notify();
-        await connectEnvironment(requestedSource, host.documentControl);
+        await connectEnvironment(
+          requestedSource,
+          host.documentControl && !sandboxDesktopSource(requestedSource),
+        );
       } else if (host.requestedSource !== null || host.sessionKey !== null) {
-        noticeText = hostSetup.view() ? null : t("desktop.sourceUnavailable");
+        noticeText = notice ?? (hostSetup.view() ? null : t("desktop.sourceUnavailable"));
         notify();
       }
     }
@@ -392,6 +410,15 @@ export function createDesktopPanel(
       return;
     }
     void connectEnvironment(environmentId, false);
+  }
+
+  function takeControl(): void {
+    lifecycle.surface()?.closest<HTMLElement>(".desktop-content")?.focus({ preventScroll: true });
+    void connectEnvironment(currentId, true);
+  }
+
+  function reconnect(): void {
+    void connectEnvironment(currentId, controlling && currentSource?.kind !== "sandbox");
   }
 
   async function connectEnvironment(
@@ -519,6 +546,10 @@ export function createDesktopPanel(
             handoff.markConnected();
             phase = "connected";
             notify();
+            const focused = target.ownerDocument.activeElement;
+            if (pending.observed.control && focused === target.closest(".desktop-content")) {
+              desktopTransport.desktopCanvas(target)?.focus({ preventScroll: true });
+            }
           }
         },
         onDisconnect: (detail) => {
@@ -617,6 +648,11 @@ export function createDesktopPanel(
     }
     connectionFailure = clean ? "closed" : "lost";
     phase = "disconnected";
+    if (code === 4006 && currentSource?.kind === "sandbox") {
+      disconnectedReason = t("desktop.sandboxViewEnded");
+      notify();
+      return;
+    }
     disconnectedReason =
       formatUiExternalText(reason, code ? t("desktop.closeCode", { code: String(code) }) : "") ||
       (!clean ? t("desktop.errors.connectionFailed") : null);
@@ -675,6 +711,11 @@ export function createDesktopPanel(
             notify();
             void connectEnvironment(environmentId, false);
           },
+          onSandboxToggle: (environmentId) => {
+            selection = sandboxDesktopSource(environmentId) ? "explicit" : "resolved";
+            notify();
+            void connectEnvironment(environmentId, false);
+          },
           onCredentialsSubmit: handleCredentialsSubmit,
           onBack: selection === "explicit" ? () => returnToPicker() : undefined,
           onRetry: () => {
@@ -689,15 +730,16 @@ export function createDesktopPanel(
               void connectRequestedEnvironment(currentId);
               return;
             }
-            void connectEnvironment(currentId, controlling);
+            reconnect();
           },
           onSizingChange: (mode) => {
             sizingMode = mode;
             notify();
             handoff.setSizingMode(mode);
           },
-          onControlToggle: () => void connectEnvironment(currentId, !controlling),
-          onTakeControl: () => void connectEnvironment(currentId, true),
+          onControlToggle: () =>
+            controlling ? void connectEnvironment(currentId, false) : takeControl(),
+          onTakeControl: takeControl,
           onLaunch: (app) => controls.launcher.launch(app),
           onClose: closePanel,
           onDocumentClose: () => host.onDocumentClose?.(),

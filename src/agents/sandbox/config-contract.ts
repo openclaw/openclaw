@@ -1,5 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SandboxDockerConfig, SandboxScope } from "./types.js";
+import type {
+  SandboxConfig,
+  SandboxDockerConfig,
+  SandboxScope,
+  SandboxWorkspaceAccess,
+} from "./types.js";
 
 export const CORE_SANDBOX_BACKEND_IDS: ReadonlySet<string> = new Set(["docker", "podman", "ssh"]);
 
@@ -35,6 +40,18 @@ export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): Sand
       npm_config_store_dir: storeDir,
       PNPM_CONFIG_STORE_DIR: storeDir,
     },
+  };
+}
+
+export function resolveManagedWorktreeSandboxConfig(
+  cfg: SandboxConfig,
+  configuredWorkspaceAccess: SandboxWorkspaceAccess,
+): SandboxConfig {
+  return {
+    ...cfg,
+    scope: "session",
+    docker: resolveSandboxDependencyStore(cfg.docker),
+    workspaceAccess: configuredWorkspaceAccess === "ro" ? "ro" : "rw",
   };
 }
 

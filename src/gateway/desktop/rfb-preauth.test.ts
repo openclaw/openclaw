@@ -2,13 +2,16 @@ import { createDecipheriv, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { type Duplex, duplexPair } from "node:stream";
 import { setImmediate } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   preauthenticateRfb,
   type RfbPreauthDescriptor,
   type RfbPreauthPeer,
+  RfbPreauthTimeoutError,
 } from "./rfb-preauth.js";
+
+afterEach(() => vi.useRealTimers());
 
 const DH = { generator: 5n, modulus: 7919n, privateKey: 7n };
 const VERSION_3_8 = Buffer.from("RFB 003.008\n", "ascii");
@@ -272,4 +275,21 @@ describe("RFB server-side pre-authentication", () => {
       },
     });
   });
+});
+
+it.each([
+  [undefined, 10_000],
+  [0, 10_000],
+  [5_000, 5_000],
+  [45_000, 45_000],
+] as const)("limits a silent server to the configured %s ms", async (configured, expected) => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.desktop-connect": configured }));
+  vi.useFakeTimers();
+  const settled = vi.fn();
+  const attempt = runPreauth({ serverScript: async () => {} }).catch(settled);
+  await vi.advanceTimersByTimeAsync(expected - 1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await attempt;
+  expect(settled).toHaveBeenCalledWith(expect.any(RfbPreauthTimeoutError));
 });

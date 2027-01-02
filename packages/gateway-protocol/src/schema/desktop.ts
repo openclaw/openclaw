@@ -3,10 +3,21 @@ import { closedObject } from "./closed-object.js";
 import { WorkerDesktopAppIdSchema } from "./environments.js";
 import { NonEmptyString } from "./primitives.js";
 
-export const DesktopSourceSchema = Type.Union([
+const SandboxDesktopSourceSchema = closedObject({
+  kind: Type.Literal("sandbox"),
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+});
+
+export const QuestionDesktopSourceSchema = Type.Union([
   closedObject({ kind: Type.Literal("host") }),
   closedObject({ kind: Type.Literal("environment"), environmentId: NonEmptyString }),
   closedObject({ kind: Type.Literal("node"), nodeId: NonEmptyString }),
+]);
+
+export const DesktopSourceSchema = Type.Union([
+  ...QuestionDesktopSourceSchema.anyOf,
+  SandboxDesktopSourceSchema,
 ]);
 
 const DesktopObserveCredentialsSchema = closedObject({
@@ -28,6 +39,10 @@ export const DesktopObserveParamsSchema = Type.Union([
     source: closedObject({ kind: Type.Literal("node"), nodeId: NonEmptyString }),
     control: Type.Optional(Type.Boolean()),
     credentials: Type.Optional(DesktopObserveCredentialsSchema),
+  }),
+  closedObject({
+    source: SandboxDesktopSourceSchema,
+    control: Type.Optional(Type.Boolean()),
   }),
 ]);
 

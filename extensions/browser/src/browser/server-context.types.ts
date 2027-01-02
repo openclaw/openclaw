@@ -41,6 +41,7 @@ export type BrowserServerState = {
   server?: Server | null;
   port: number;
   resolved: ResolvedBrowserConfig;
+  showOpenedTabs?: boolean;
   profiles: Map<string, ProfileRuntimeState>;
   extensionRelays?: Map<string, ExtensionRelayResource>;
   stopUnhandledRejectionHandler?: () => void;

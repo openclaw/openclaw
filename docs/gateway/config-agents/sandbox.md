@@ -220,7 +220,7 @@ See [OpenShell](/gateway/openshell) for setup and troubleshooting.
 | `cdpSourceRange`   | CIDR range allowed to reach CDP, such as `172.21.0.1/32`.                                                              |
 | `binds`            | Host directories for the browser container. When set, even to `[]`, it replaces `docker.binds` there.                  |
 
-noVNC access is password-protected and opens through a one-time authenticated URL.
+An `operator.admin` can watch a running browser from the session's **Desktop** pane, or choose **Take control**. This needs `headless: false` and `noVncEnabled: true`. See [Sandboxed browser](/gateway/sandboxing/docker-backend#sandboxed-browser).
 
 If an older config has `browser.network: "none"`, `openclaw doctor --fix` disables the affected browser and restores the default network.
 

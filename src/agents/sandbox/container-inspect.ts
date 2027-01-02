@@ -144,14 +144,22 @@ export async function dockerContainerState(name: string) {
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
-  options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
+  options: {
+    strict?: boolean;
+    includePaused?: boolean;
+    includeObserverDetails?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
   const result = await execContainer(
     engine,
     [
       "inspect",
       "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}' +
+        (options.includeObserverDetails
+          ? ',"Ports":{{json .NetworkSettings.Ports}},"Env":{{json .Config.Env}}}'
+          : "}"),
       name,
     ],
     { allowFailure: true, signal: options.signal },
@@ -169,7 +177,12 @@ export async function containerState(
     }
     return { exists: false as const, running: false };
   }
-  const data: unknown = JSON.parse(result.stdout);
+  let data: unknown;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Container inspect did not return valid JSON.");
+  }
   if (!isRecord(data) || typeof data.Id !== "string" || !/^[a-f0-9]{64}$/u.test(data.Id)) {
     throw new Error("Container inspect did not return an immutable container ID.");
   }
@@ -180,12 +193,22 @@ export async function containerState(
   ) {
     throw new Error("Container inspect did not return runtime state.");
   }
-  const configHash = isRecord(data.Labels) ? data.Labels["openclaw.configHash"] : null;
+  const labels = isRecord(data.Labels) ? data.Labels : undefined;
+  const configHash = labels?.["openclaw.configHash"];
   return {
     exists: true as const,
     running: data.State.Running,
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
     id: data.Id,
+    ...(options.includeObserverDetails
+      ? {
+          labels,
+          ports: isRecord(data.Ports) ? data.Ports : undefined,
+          env: Array.isArray(data.Env)
+            ? data.Env.filter((value): value is string => typeof value === "string")
+            : [],
+        }
+      : {}),
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),

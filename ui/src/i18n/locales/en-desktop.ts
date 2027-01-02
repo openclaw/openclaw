@@ -23,6 +23,9 @@ const enDesktop = {
     pickerTitle: "Desktop sources",
     availableDesktops: "Available desktops",
     thisMachine: "This computer",
+    sandboxBrowser: "Sandbox browser",
+    sandboxViewEnded:
+      "The conversation was reset, or your access changed. Reconnect to open its current browser.",
     refresh: "Refresh",
     refreshing: "Refreshing…",
     loading: "Loading desktop sources…",

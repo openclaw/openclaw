@@ -184,5 +184,35 @@ are under `agents.defaults.sandbox.browser`:
 | `cdpSourceRange`     | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
 | `allowHostControl`   | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
 
-You can watch the browser through noVNC. It is protected by a password, and OpenClaw gives you
-a short-lived link.
+To watch a running browser, open **Desktop** in its session. If [Host Desktop](/gateway/config-browser-ui-desktop)
+is on, it opens first, and a **Sandbox browser** button in the controls switches between the two.
+Otherwise the pane opens the sandbox browser. While a worker is attached to the session, Desktop
+shows that worker instead.
+The browser opens view-only. Choose **Take control** to use the keyboard and pointer. This needs
+`operator.admin`, `headless: false`, and `noVncEnabled: true`.
+
+- Opening Desktop does not start a browser. Let the agent open a page first, then open or reopen
+  Desktop.
+- Desktop checks the session, its settings and the browser again when a view starts. When they no
+  longer allow the view, **Reconnect** names the reason.
+- A tab that the agent opens comes to the front. After the agent closes its tabs, the pane shows an
+  empty tab.
+- Taking control does not pause the agent. Stop its run first if it is still working.
+- After a change to the sandbox settings, a browser in recent use keeps running with the old ones, and
+  Desktop shows the reason instead of the browser. The browser is replaced at the next agent turn that
+  uses it after every agent that shares it was idle for more than five minutes. To replace all
+  browsers at once, stop the Gateway and run
+  [`openclaw sandbox recreate --browser --all`](/cli/sandbox#openclaw-sandbox-recreate).
+- A browser that matches the settings but lacks the viewer or the mounts that Desktop expects is not
+  replaced by itself. Desktop then gives the command that removes only that container, from the Docker
+  daemon that the Gateway uses.
+- Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. When a
+  remote `DOCKER_HOST` or Docker context has a running browser, Desktop shows the reason instead of
+  the browser.
+- When the local Docker does not answer, Desktop shows Host Desktop, or its setup steps together with
+  the reason when Host Desktop is off.
+- When a remote Docker does not answer, Desktop does not offer the browser. It shows Host Desktop, or
+  its setup steps when Host Desktop is off, and the reason is in the Gateway log.
+- A Gateway in a bridge-networked container cannot reach the browser's viewer, so Desktop shows an
+  error instead of the browser. Run the Gateway on the Docker host, or give its container host
+  networking.
