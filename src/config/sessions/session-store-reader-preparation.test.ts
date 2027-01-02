@@ -480,6 +480,44 @@ it("rechecks capacity when competing session reads wake for the same slot", asyn
   }
 });
 
+it("keeps one deadline and abort listener when a session read loses repeated capacity races", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const waitMs = 1_234;
+  const controller = new AbortController();
+  const subscribe = vi.spyOn(controller.signal, "addEventListener");
+  const schedule = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const blocked = createDeferredCore();
+    const recheck = vi
+      .fn()
+      .mockReturnValueOnce({ message: "tasks", capacityAvailable: Promise.resolve() })
+      .mockReturnValue({ message: "bytes", capacityAvailable: blocked.promise });
+    const run = vi.fn().mockRejectedValue(
+      new WorkerTaskError("full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: recheck,
+      }),
+    );
+    const pending = preparation.runSessionReadWithCapacityWait(run, waitMs, controller.signal);
+    const outcome = pending.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recheck).toHaveBeenCalledTimes(2);
+    const reason = new Error("read no longer needed");
+    controller.abort(reason);
+    expect(await outcome).toBe(reason);
+    blocked.resolve();
+    await vi.advanceTimersByTimeAsync(waitMs);
+    expect(run).toHaveBeenCalledOnce();
+    expect(schedule.mock.calls.filter(([, delay]) => delay === waitMs)).toHaveLength(1);
+    expect(subscribe).toHaveBeenCalledOnce();
+  } finally {
+    controller.abort();
+    schedule.mockRestore();
+    subscribe.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it("bounds the capacity wait and keeps the pool's retry hint", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {

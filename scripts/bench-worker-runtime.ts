@@ -7,6 +7,7 @@ import { createHistogram, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { runSessionReadWithCapacityWait } from "../src/config/sessions/session-transcript-worker-resources.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../src/infra/worker-cpu.js";
 import {
   captureRetainedNativeWorkerSource,
@@ -27,7 +28,7 @@ import {
 import { startGatewayBenchDiagnostics } from "./lib/gateway-bench-diagnostics.js";
 
 type Transport = "ordinary" | "retained";
-type Scenario = "roundtrip" | "saturated" | "host-exchange";
+type Scenario = "roundtrip" | "saturated" | "host-exchange" | "session-capacity";
 type Options = {
   transport: Transport | "both";
   scenario: Scenario | "all";
@@ -59,6 +60,7 @@ Usage:
 Options:
   --transport <name>    ordinary, retained, or both (default: both)
   --scenario <name>     roundtrip, saturated, host-exchange, or all (default: all)
+                       session-capacity is opt-in and limits pending tasks to the worker count
   --workers <n>         Worker limit (default: 2; maximum: 32)
   --concurrency <n>     In-flight producer limit except roundtrip (default: 8; maximum: 128)
   --tasks <n>           Measured warm tasks per sample (default: 500)
@@ -116,6 +118,7 @@ function parseOptions(): Options {
           "roundtrip",
           "saturated",
           "host-exchange",
+          "session-capacity",
           "all",
         ]);
       },
@@ -156,6 +159,9 @@ function parseOptions(): Options {
   );
   if (Math.max(parsed.workers, parsed.concurrency) * parsed.payloadBytes > 256 * 1024 * 1024) {
     throw new Error("workers/concurrency × payload-bytes must fit the 256 MiB admission budget");
+  }
+  if (parsed.scenario === "session-capacity" && parsed.concurrency <= parsed.workers) {
+    throw new Error("session-capacity requires more concurrent readers than workers");
   }
   if (parsed.servicePasses > 0 && parsed.transport === "ordinary") {
     throw new Error("--service-passes requires retained transport");
@@ -220,7 +226,10 @@ async function runPhase(
   count: number,
   concurrency: number,
   exchanges: number,
+  waitForCapacity?: typeof runSessionReadWithCapacityWait,
 ) {
+  let submissions = 0;
+  let preparedInputs = 0;
   const latency = createHistogram({ lowest: 1, highest: 3_600_000_000, figures: 3 });
   const threads = new Set<number>();
   const receipts = { inputs: 0, executions: 0, requests: 0, responses: 0 };
@@ -231,6 +240,7 @@ async function runPhase(
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
   const producer = async () => {
+    const signal = waitForCapacity ? new AbortController().signal : undefined;
     while (!failed && submitted < count) {
       const id = ++submitted;
       const taskOptions: WorkerTaskOptions<Input> = {
@@ -256,7 +266,19 @@ async function runPhase(
       };
       const taskStarted = performance.now();
       try {
-        const output = await pool.run(() => inputFor(id, options, exchanges), taskOptions);
+        const output = waitForCapacity
+          ? await waitForCapacity(
+              () => {
+                submissions++;
+                return pool.run(() => {
+                  preparedInputs++;
+                  return inputFor(id, options, exchanges);
+                }, taskOptions);
+              },
+              undefined,
+              signal,
+            )
+          : await pool.run(() => inputFor(id, options, exchanges), taskOptions);
         latency.record(Math.max(1, Math.round((performance.now() - taskStarted) * 1000)));
         verifyOutput(output, id, options, exchanges);
         threads.add(output.threadId);
@@ -284,9 +306,13 @@ async function runPhase(
   const processCpuMs = cpuDelta(cpuBefore);
   const memoryAfter = process.memoryUsage();
   assert.equal(completed, count);
+  if (waitForCapacity) {
+    assert.equal(preparedInputs, count, "capacity retries prepared extra inputs");
+  }
   assert.deepEqual(receipts, {
     inputs: exchanges > 0 ? count : 0,
-    executions: count,
+    // Refused submissions also receive an execution settlement.
+    executions: waitForCapacity ? submissions : count,
     requests: count * exchanges,
     responses: count * exchanges,
   });
@@ -296,6 +322,7 @@ async function runPhase(
   return {
     tasks: count,
     concurrency,
+    ...(waitForCapacity ? { submissions, preparedInputs } : {}),
     exchangesPerTask: exchanges,
     workersUsed: threads.size,
     elapsedMs,
@@ -384,6 +411,15 @@ async function measureEmptyService(pool: Pool, options: Options) {
 }
 
 async function runSample(options: Options, transport: Transport, scenario: Scenario, run: number) {
+  const waitForCapacity =
+    scenario === "session-capacity"
+      ? (await import("../src/config/sessions/session-transcript-worker-resources.js"))
+          .runSessionReadWithCapacityWait
+      : undefined;
+  if (waitForCapacity) {
+    // Let Node report any TypeScript loader worker before measuring pool ownership.
+    await setImmediate();
+  }
   const source =
     transport === "retained"
       ? captureRetainedNativeWorkerSource({ runtimeGeneration: undefined })
@@ -392,7 +428,10 @@ async function runSample(options: Options, transport: Transport, scenario: Scena
     {
       workerUrl,
       maxWorkers: options.workers,
-      maxPendingTasks: Math.max(options.workers, options.concurrency),
+      maxPendingTasks:
+        scenario === "session-capacity"
+          ? options.workers
+          : Math.max(options.workers, options.concurrency),
       maxPendingBytes: 256 * 1024 * 1024,
       idleTimeoutMs: 0,
       sharedCompute: false,
@@ -401,10 +440,13 @@ async function runSample(options: Options, transport: Transport, scenario: Scena
   );
   const exchanges = scenario === "host-exchange" ? options.exchanges : 0;
   const concurrency = scenario === "roundtrip" ? 1 : options.concurrency;
+  const measure = (count: number, width: number) =>
+    measurePhase(pool, options, count, width, exchanges, waitForCapacity);
   const baselineWorkers = getTrackedWorkerLifecycleSnapshot().workerCount;
   const sample = await withJoinedCleanup(
     async () => {
-      const cold = await measurePhase(pool, options, options.workers, options.workers, exchanges);
+      const coldWave = scenario === "session-capacity" ? concurrency : options.workers;
+      const cold = await measure(coldWave, coldWave);
       assert.equal(
         cold.workersUsed,
         options.workers,
@@ -415,8 +457,8 @@ async function runSample(options: Options, transport: Transport, scenario: Scena
         options.workers,
         "cold wave replaced workers",
       );
-      await measurePhase(pool, options, options.warmup, concurrency, exchanges);
-      const warm = await measurePhase(pool, options, options.tasks, concurrency, exchanges);
+      await measure(options.warmup, concurrency);
+      const warm = await measure(options.tasks, concurrency);
       const emptyService =
         source && options.servicePasses > 0 ? await measureEmptyService(pool, options) : undefined;
       assert.equal(
