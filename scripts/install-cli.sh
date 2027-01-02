@@ -1211,6 +1211,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
+  installer_warn_blank_npm_version "$OPENCLAW_VERSION"
   local requested="${OPENCLAW_VERSION:-latest}"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then
