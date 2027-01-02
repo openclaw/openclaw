@@ -1,7 +1,9 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as deviceIdentity from "../infra/device-identity-async.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
@@ -12,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   paired: vi.fn(),
   send: vi.fn(),
   publicationFinished: vi.fn(),
+  canReceive: vi.fn(),
   target: null as null | Record<string, unknown>,
 }));
 
@@ -64,7 +67,7 @@ vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
 }));
 vi.mock("./session-sharing.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-sharing.js")>()),
-  canReceiveSessionEvent: () => true,
+  canReceiveSessionEvent: mocks.canReceive,
 }));
 
 function browser(
@@ -92,6 +95,29 @@ function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
       }
       return pairedOperator(deviceId, scopes);
     }),
+  );
+}
+
+function askingBrowser(deviceId: string) {
+  const subscription = browser(deviceId, "identified");
+  subscription.devicePreferences.categories = { agentQuestion: true };
+  return subscription;
+}
+
+function askQuestion(delivery: ReturnType<typeof createNotificationDelivery>, id = "backup-count") {
+  const now = Date.now();
+  delivery.handleEvent(
+    "question.requested",
+    {
+      id,
+      agentId: "research",
+      sessionKey: "agent:research:main",
+      questions: [{ question: "How many backups should I keep?" }],
+      createdAtMs: now,
+      expiresAtMs: now + 15 * 60_000,
+      status: "pending",
+    },
+    { ordinaryQuestionNotice: true },
   );
 }
 
@@ -137,6 +163,7 @@ beforeEach(() => {
   mocks.target = null;
   mocks.send.mockResolvedValue([]);
   mocks.publicationFinished.mockReset();
+  mocks.canReceive.mockReturnValue(true);
 });
 
 it("uses one summary for detailed browsers and the identified copy for others", async () => {
@@ -150,6 +177,7 @@ it("uses one summary for detailed browsers and the identified copy for others", 
   const sent = await finish(summarize);
 
   expect(summarize).toHaveBeenCalledTimes(1);
+  expect(mocks.send.mock.calls.map(([call]) => call.deliveryOptions.TTL)).toEqual([300, 300]);
   expect(sent).toEqual(
     expect.arrayContaining([
       { body: "Finished its response.", devices: ["laptop"] },
@@ -159,6 +187,75 @@ it("uses one summary for detailed browsers and the identified copy for others", 
       },
     ]),
   );
+});
+
+it("delivers questions when optional identity lookup fails", async () => {
+  const identity = vi
+    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
+    .mockRejectedValue(new Error("Synthetic identity lookup failure"));
+  onTestFinished(() => identity.mockRestore());
+  setBrowsers(askingBrowser("laptop"));
+  askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].payload.gatewayId).toBeUndefined();
+});
+
+it("distinguishes Gateway state identities when VAPID keys are shared", async () => {
+  vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", "shared-test-public-key");
+  vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", "shared-test-private-key");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const gatewayIds: unknown[] = [];
+  const questionId = ` ${"q".repeat(81)} `;
+  for (let index = 0; index < 2; index++) {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
+      mocks.send.mockClear();
+      mocks.publicationFinished.mockClear();
+      setBrowsers(askingBrowser("laptop"));
+      askQuestion(
+        createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
+        questionId,
+      );
+      await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalledOnce());
+      expect(mocks.send).toHaveBeenCalledOnce();
+      const { payload, deliveryOptions } = mocks.send.mock.calls[0]![0];
+      const gatewayId = payload.gatewayId;
+      expect(gatewayId).toBeTypeOf("string");
+      expect(gatewayId).toBe(identity.deviceId);
+      expect(payload.url).toBe(`ask/${encodeURIComponent(questionId)}`);
+      expect(payload.ordinaryQuestion).toBe(true);
+      expect(deliveryOptions.TTL).toBeGreaterThan(14 * 60);
+      expect(deliveryOptions.TTL).toBeLessThanOrEqual(15 * 60);
+      gatewayIds.push(gatewayId);
+    });
+  }
+  expect(gatewayIds[0]).not.toBe(gatewayIds[1]);
+});
+
+it("keeps incognito questions limited to a browser currently approved as admin", async () => {
+  const { canReceiveSessionEvent } =
+    await vi.importActual<typeof import("./session-sharing.js")>("./session-sharing.js");
+  mocks.canReceive.mockImplementation(canReceiveSessionEvent);
+  mocks.target = {
+    agentId: "research",
+    storePath: "/sessions",
+    canonicalKey: "agent:research:main",
+    entry: { sessionId: "private-chat", incognito: true },
+  };
+  const admin = askingBrowser("admin");
+  setBrowsers(admin, askingBrowser("member"), askingBrowser("unapproved"));
+  const memberScopes = ["operator.read", "operator.questions"];
+  mocks.paired.mockReturnValue([
+    pairedOperator("admin", ["operator.admin"]),
+    pairedOperator("member", memberScopes),
+    { ...pairedOperator("unapproved", ["operator.admin"]), approvedScopes: memberScopes },
+  ]);
+  const destination = createWebPushNotificationDestination(() => ({}));
+  askQuestion(createNotificationDelivery([destination]));
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].subscriptions).toEqual([admin]);
 });
 
 it.each([
@@ -194,6 +291,12 @@ it.each([
   expect(mocks.send.mock.calls.map(([params]) => params.payload)).toEqual(
     send ? [expect.objectContaining({ body: "Pick a drink.", url: `ask/${question.id}` })] : [],
   );
+  if (send) {
+    const { payload, deliveryOptions } = mocks.send.mock.calls[0]![0];
+    expect(deliveryOptions.TTL).toBe(300);
+    expect(payload).not.toHaveProperty("ordinaryQuestion");
+    expect(payload).not.toHaveProperty("gatewayId");
+  }
 });
 
 it("checks pairing again after summary generation and sends only to current browsers", async () => {

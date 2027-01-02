@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import pLimit from "p-limit";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import {
   isWebPushQuietHours,
   normalizeWebPushDisplayLabel,
@@ -32,6 +33,7 @@ import {
 } from "./notification-authority.js";
 import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
+import { ADMIN_SCOPE } from "./operator-scopes.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 import {
@@ -84,7 +86,19 @@ export function createWebPushNotificationDestination(
     }
   >();
   return {
-    deliver(intent: NotificationIntent) {
+    deliver(notification: NotificationIntent) {
+      let intent = notification;
+      if (intent.question?.sessionKey) {
+        const sessionKeys = [intent.question.sessionKey];
+        const canReceive = intent.canReceive;
+        intent = {
+          ...intent,
+          sessionKeys,
+          visibilityScopes: [ADMIN_SCOPE],
+          visibilityFromDevice: true,
+          canReceive: (access) => canReceive({ ...access, sessionKeys }),
+        };
+      }
       let stage = "subscriptions";
       return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
@@ -120,6 +134,13 @@ export function createWebPushNotificationDestination(
         const publish = async (summary?: { value: string | undefined }) => {
           stage = "sender";
           const sender = await limitPreparation(prepareWebPushNotificationSender);
+          const gatewayId = intent.question
+            ? (
+                await limitPreparation(loadOrCreateProcessDeviceIdentityAsync).catch(
+                  () => undefined,
+                )
+              )?.deviceId
+            : undefined;
           stage = "authority";
           const preparedIcon =
             intent.category === "human-mentioned"
@@ -151,6 +172,7 @@ export function createWebPushNotificationDestination(
                 ...authority,
                 requiredScopes: intent.requiredScopes,
                 ...(intent.visibilityScopes ? { visibilityScopes: intent.visibilityScopes } : {}),
+                ...(intent.visibilityFromDevice ? { visibilityFromDevice: true } : {}),
               });
               const agentIcon = currentWebPushAgentIcon(cfg, preparedIcon);
               const agentName = readNotificationAgentName(intent, cfg);
@@ -232,7 +254,10 @@ export function createWebPushNotificationDestination(
                 .slice(0, 32);
               return {
                 start: () => {
-                  if (intent.questionPending?.() === false) {
+                  const ttlSeconds = intent.question
+                    ? Math.ceil((intent.question.expiresAtMs - Date.now()) / 1_000)
+                    : EVENT_PUSH_TTL_SECONDS;
+                  if (intent.questionPending?.() === false || ttlSeconds <= 0) {
                     return [];
                   }
                   const groups = new Map<
@@ -281,13 +306,14 @@ export function createWebPushNotificationDestination(
                         payload: {
                           title: group.title,
                           body: group.body,
+                          ...(intent.question ? { ordinaryQuestion: true, gatewayId } : {}),
                           ...(group.icon ? { icon: group.icon } : {}),
                           tag: intent.tag,
                           renotify: false,
                           url: group.url,
                         },
                         deliveryOptions: {
-                          TTL: EVENT_PUSH_TTL_SECONDS,
+                          TTL: ttlSeconds,
                           urgency: intent.urgency,
                           topic,
                         },

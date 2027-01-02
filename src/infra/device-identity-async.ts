@@ -26,6 +26,13 @@ function readProcessDeviceIdentity(cacheKey: string): DeviceIdentity | undefined
   return identities.get(cacheKey);
 }
 
+export function getProcessDeviceIdentity(
+  options: DeviceIdentityStoreOptions = {},
+): DeviceIdentity | undefined {
+  const { databasePath, identityKey } = resolveDeviceIdentityStore(options);
+  return readProcessDeviceIdentity(databasePath + "\0" + identityKey);
+}
+
 function getChatRequestIdentityKey(identity: DeviceIdentity): Buffer {
   const cached = chatRequestKeys.get(identity);
   if (cached) {

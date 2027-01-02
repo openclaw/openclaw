@@ -7,7 +7,11 @@ import { createChannelNotificationDestination } from "./channel-notification-des
 import { readChannelNotificationUnreachableReason } from "./channel-notification-reachability.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
-import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
+import {
+  openclawIdAttentionIntent,
+  resolveEventNotificationIntent,
+  type NotificationIntent,
+} from "./notification-intent.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
@@ -247,6 +251,51 @@ describe("channel notification destination", () => {
         },
       ],
     });
+  });
+
+  it("preserves linked-chat question alerts when the question chat is viewed", async () => {
+    link("alice", SLACK);
+    mocks.memberAccountId = "synthetic-question-recipient";
+    setOpenClawIdMemberAccountLookup((id) => id === mocks.memberAccountId);
+    onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+    enable("alice", [
+      [SLACK, { enabled: true, categories: { agentQuestion: true }, sessionScope: "all" }],
+    ]);
+    const questionConfig: OpenClawConfig = {
+      gateway: {
+        publicOrigin: "https://claw.example",
+        roles: {
+          definitions: {
+            member: {
+              sessions: { others: "none" },
+              agents: "*",
+              scopes: ["operator.read", "operator.questions"],
+            },
+          },
+        },
+      },
+    };
+    const intent = resolveEventNotificationIntent(
+      "question.requested",
+      {
+        id: "backup-count",
+        agentId: "research",
+        sessionKey: "agent:research:thread.1",
+        questions: [{ question: "How many backups should I keep?" }],
+        expiresAtMs: Date.now() + 60_000,
+      },
+      { ordinaryQuestionNotice: true },
+    )!;
+
+    await deliver(intent, { viewed: true, getRuntimeConfig: () => questionConfig });
+
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        channel: "slack",
+        to: "user:U1",
+        payloads: [expect.objectContaining({ text: expect.stringContaining("ask/backup-count") })],
+      }),
+    );
   });
 
   it.each([

@@ -941,10 +941,23 @@ self.addEventListener("push", (event) => {
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
+      ...(data.ordinaryQuestion === true
+        ? { ordinaryQuestion: true, gatewayId: data.gatewayId }
+        : {}),
     },
   };
 
-  event.waitUntil(self.registration.showNotification(data.title || "OpenClaw", options));
+  event.waitUntil(
+    self.registration.showNotification(data.title || "OpenClaw", options).then(async () => {
+      if (data.ordinaryQuestion !== true) {
+        return;
+      }
+      const clients = await self.clients.matchAll({ type: "window" });
+      for (const client of clients) {
+        client.postMessage({ type: "openclaw:question-notification" }, []);
+      }
+    }),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {

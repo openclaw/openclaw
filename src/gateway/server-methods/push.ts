@@ -9,6 +9,7 @@ import {
   validateWebPushUnsubscribeParams,
   validateWebPushVapidPublicKeyParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { getProcessDeviceIdentity } from "../../infra/device-identity-async.js";
 import {
   clearApnsRegistrationIfCurrent,
   loadApnsRegistration,
@@ -364,6 +365,7 @@ export const pushHandlers = {
           true,
           {
             durableIdentity: Boolean(currentProfileId),
+            gatewayId: getProcessDeviceIdentity()?.deviceId,
             user,
             device: subscription.devicePreferences,
             effective: resolveEffectiveWebPushPreferences({

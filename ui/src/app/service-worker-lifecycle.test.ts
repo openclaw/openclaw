@@ -387,6 +387,8 @@ type NotificationClickScenario = {
 type ServiceWorkerPushPayload = {
   title: string;
   body: string;
+  ordinaryQuestion?: boolean;
+  gatewayId?: string;
   renotify?: boolean;
   tag?: string;
   url?: string;
@@ -425,6 +427,7 @@ function createNotificationServiceWorker(
     return {
       url,
       focus,
+      postMessage: vi.fn(),
       navigate: vi.fn(async (_url: string) => {
         if (options.rejectNavigation) {
           throw new Error("Window is controlled by a previous service worker");
@@ -521,6 +524,34 @@ function createNotificationServiceWorker(
 }
 
 describe("notification avatars", () => {
+  it("notifies open pages after a question alert arrives without changing other alerts", async () => {
+    const worker = createNotificationServiceWorker("https://gateway.example.test/control/", [
+      "https://gateway.example.test/control/chat",
+    ]);
+    const notification = await worker.dispatchPush({
+      title: "Question",
+      body: "Waiting",
+      tag: "openclaw-question-backups",
+      ordinaryQuestion: true,
+      gatewayId: "gateway-a",
+    });
+    expect(notification.options.data).toMatchObject({
+      ordinaryQuestion: true,
+      gatewayId: "gateway-a",
+    });
+    expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "openclaw:question-notification" },
+      [],
+    );
+    await worker.dispatchPush({ title: "Agent finished", body: "Done" });
+    await worker.dispatchPush({
+      title: "Secret request",
+      body: "Waiting",
+      tag: "openclaw-question-secret",
+    });
+    expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["data:image/png;base64,iVBORw0KGgo=", true],
     ["https://example.test/avatar.png", false],

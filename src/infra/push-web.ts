@@ -235,6 +235,8 @@ export async function clearBoundWebPushSubscription(params: {
 type WebPushPayload = {
   title: string;
   body?: string;
+  ordinaryQuestion?: boolean;
+  gatewayId?: string;
   renotify?: boolean;
   tag?: string;
   url?: string;

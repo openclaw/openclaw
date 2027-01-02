@@ -6,6 +6,7 @@ import type { ShellOwner } from "./app-host.tsx";
 import type { ApplicationContext } from "./context.ts";
 import { connectControlUiFavicon } from "./control-ui-favicon-status.runtime.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
+import { connectWebPushQuestionNotifications } from "./web-push-question-notifications.ts";
 
 const chatMenuWarmup = lazyModule(() => import("../pages/chat/chat-menu-warmup.ts"));
 
@@ -310,6 +311,7 @@ export function connectShellIdle(
     }
   };
   const stops = [
+    connectWebPushQuestionNotifications(gateway),
     router.subscribe(schedule),
     gateway.subscribe(schedule),
     context.theme.subscribe(schedule),

@@ -59,6 +59,8 @@ Without a signed-in profile, these settings apply only to this browser.
 
 Selecting a notification opens its approval, question, conversation, or automation run. You always approve or answer in the Control UI.
 
+An ordinary question can reach an offline browser while it is still waiting for an answer. When answered, cancelled, or expired, its browser alert closes while the Control UI is connected, without another notification. If the app is closed or disconnected, the alert is checked when it reconnects. If its status cannot be confirmed, the alert stays until it can be checked again or you dismiss it. No background dismissal push is sent: Chrome can replace a silent dismissal with its own generic alert when no app tab is visible. Other notifications and linked chat messages are unchanged. Some alerts received before updating OpenClaw may need to be dismissed manually.
+
 ### Message detail
 
 | Level          | What a notification shows                                                                                                                                  |

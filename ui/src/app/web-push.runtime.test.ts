@@ -1,14 +1,18 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
+import { connectWebPushQuestionNotifications } from "./web-push-question-notifications.ts";
 import {
   createWebPushCapabilityRuntime,
   getExistingSubscription,
@@ -27,7 +31,7 @@ function installServiceWorker(
 ): void {
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
-    value: { ready, getRegistration },
+    value: Object.assign(new EventTarget(), { ready, getRegistration }),
   });
 }
 
@@ -47,12 +51,36 @@ function existingSubscription(): PushSubscription {
 }
 
 function gatewayClient() {
-  const request = vi.fn(async (method: string) =>
-    method === "push.web.vapidPublicKey"
-      ? { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") }
-      : {},
+  const request = vi.fn(
+    async (method: string, _params?: unknown, _options?: unknown): Promise<unknown> =>
+      method === "push.web.vapidPublicKey"
+        ? { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") }
+        : {},
   );
   return { client: { request } as unknown as GatewayBrowserClient, request };
+}
+
+function questionRequests(request: ReturnType<typeof gatewayClient>["request"]) {
+  return request.mock.calls
+    .filter(([method]) => method === "question.get")
+    .map(([, params]) => params);
+}
+
+function notification(id: string, gatewayId = "gateway-a", tag = id) {
+  return {
+    tag: `openclaw-question-${tag}`,
+    data: { ordinaryQuestion: true, url: `ask/${encodeURIComponent(id)}`, gatewayId },
+    close: vi.fn(),
+  };
+}
+
+function installNotifications(notifications: { tag: string }[]) {
+  const registered = Object.assign(registration(existingSubscription()), {
+    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
+      notifications.filter((item) => !options?.tag || options.tag === item.tag),
+    ),
+  });
+  installServiceWorker(Promise.resolve(registered));
 }
 
 function grantPermission() {
@@ -63,6 +91,145 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   restorePropertyDescriptor(navigator, "serviceWorker", originalServiceWorkerDescriptor);
+});
+
+it("dismisses resolved and late alerts while preserving pending, inaccessible and unrelated alerts", async () => {
+  const id = " backup\n" + "q".repeat(81) + " ";
+  const pending = notification(id, "gateway-a", "backup\\u{A}" + "q".repeat(68));
+  const inaccessible = notification("inaccessible");
+  const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
+  const unmarked = { tag: "openclaw-question-unmarked", close: vi.fn() };
+  const notifications = [pending, inaccessible, finished, unmarked];
+  installNotifications(notifications);
+  const { client, request } = gatewayClient();
+  let registered = false;
+  request.mockImplementation(async (method, params?: unknown) => {
+    if (method === "push.web.vapidPublicKey") {
+      return { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") };
+    }
+    if (method === "push.web.subscribe") {
+      registered = true;
+      return {};
+    }
+    if (method === "push.web.preferences.get") {
+      if (!registered) {
+        throw new Error("subscription is not bound to this device");
+      }
+      return { gatewayId: "gateway-a" };
+    }
+    if (!params || typeof params !== "object" || !("id" in params)) {
+      throw new Error("Unexpected request");
+    }
+    if (params.id === "inaccessible") {
+      throw new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "question 'inaccessible' was not found",
+        details: { reason: "QUESTION_NOT_FOUND" },
+      });
+    }
+    return { question: { status: params.id === id ? "pending" : "answered" } };
+  });
+  const { gateway, publishEvent } = createApplicationGateway(
+    createApplicationGatewaySnapshot({ phase: "connected", client }),
+  );
+  const stop = connectWebPushQuestionNotifications(gateway);
+  try {
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("push.web.preferences.get", {
+        endpoint: existingSubscription().endpoint,
+      }),
+    );
+    expect(questionRequests(request)).toHaveLength(0);
+    grantPermission();
+    await subscribeToWebPush(client, () => {});
+    await vi.waitFor(() => expect(questionRequests(request)).toContainEqual({ id }));
+    await nextEventLoopTurn();
+    expect(pending.close).not.toHaveBeenCalled();
+    expect(inaccessible.close).not.toHaveBeenCalled();
+    expect(finished.close).not.toHaveBeenCalled();
+    request.mockClear();
+    publishEvent(gatewayEventFrame("question.resolved", { id, status: "cancelled" }));
+    await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
+    expect(questionRequests(request)).toHaveLength(0);
+    publishEvent(gatewayEventFrame("question.resolved", { id: "unmarked", status: "answered" }));
+    const late = notification("late");
+    notifications.push(late);
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "openclaw:question-notification" } }),
+    );
+    await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+    expect(unmarked.close).not.toHaveBeenCalled();
+    expect(finished.close).not.toHaveBeenCalled();
+    expect(inaccessible.close).not.toHaveBeenCalled();
+    const delayed = notification("delayed");
+    notifications.push(delayed);
+    const entered = createDeferred();
+    const answer = createDeferred<{ question: { status: string } }>();
+    request.mockImplementation(async (method) => {
+      if (method === "push.web.preferences.get") {
+        return { gatewayId: "gateway-a" };
+      }
+      entered.resolve();
+      return answer.promise;
+    });
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "openclaw:question-notification" } }),
+    );
+    await entered.promise;
+    stop();
+    answer.resolve({ question: { status: "answered" } });
+    await nextEventLoopTurn();
+    expect(delayed.close).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+});
+
+it("preserves another Gateway’s alert when switching during a pending lookup", async () => {
+  const id = "foreign";
+  const pending = notification(id, "gateway-b");
+  const settled = notification("settled");
+  const notifications = [pending];
+  installNotifications(notifications);
+  const current = gatewayClient();
+  current.request.mockImplementation(async (method) =>
+    method === "push.web.preferences.get"
+      ? { gatewayId: "gateway-a" }
+      : { question: { status: "answered" } },
+  );
+  const previous = gatewayClient();
+  const previousAnswer = createDeferred<{ question: { status: string } }>();
+  previous.request.mockImplementation(async (method) =>
+    method === "push.web.preferences.get" ? { gatewayId: "gateway-b" } : previousAnswer.promise,
+  );
+  const fixture = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      phase: "connected",
+      client: previous.client,
+    }),
+  );
+  const stop = connectWebPushQuestionNotifications(fixture.gateway);
+  try {
+    await vi.waitFor(() => expect(questionRequests(previous.request)).toContainEqual({ id }));
+    notifications.push(settled);
+    fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
+    fixture.publish(
+      createApplicationGatewaySnapshot({ phase: "connected", client: current.client }),
+    );
+    previousAnswer.resolve({ question: { status: "answered" } });
+    await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
+    expect(pending.close).not.toHaveBeenCalled();
+    expect(questionRequests(current.request)).not.toContainEqual({ id });
+    settled.close.mockClear();
+    fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
+    fixture.publishEvent(
+      gatewayEventFrame("question.resolved", { id: "settled", status: "answered" }),
+    );
+    await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
+    expect(pending.close).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
 });
 
 it("returns no subscription without waiting for an unregistered service worker", async () => {

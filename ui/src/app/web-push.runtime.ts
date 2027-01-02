@@ -154,6 +154,7 @@ async function registerPushSubscription(
     endpoint: json.endpoint,
     keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
   });
+  window.dispatchEvent(new Event("openclaw:push-registered"));
   return { state: "registered", subscription };
 }
 

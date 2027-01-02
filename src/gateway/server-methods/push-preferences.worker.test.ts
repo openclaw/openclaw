@@ -1,6 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as credentials from "../../infra/client-credential-async.js";
+import * as deviceIdentity from "../../infra/device-identity-async.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
 import * as preferences from "../../state/user-preferences.js";
@@ -18,7 +21,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("runs web-push preference get and set without preparing SQLite on the calling thread", async () => {
+it("reads preferences without initializing or waiting for the process identity", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -46,7 +49,10 @@ it("runs web-push preference get and set without preparing SQLite on the calling
     ),
     respond,
     isWebchatConnect: () => false,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}), broadcastToConnIds: vi.fn() }),
+    context: createDirectChatContext({
+      getRuntimeConfig: () => ({}),
+      broadcastToConnIds: vi.fn(),
+    }),
   };
   options.context.getClientConnIds = (predicate) =>
     options.client && (!predicate || predicate(options.client))
@@ -81,14 +87,63 @@ it("runs web-push preference get and set without preparing SQLite on the calling
     { scope: "user", preferences: options.params.preferences },
     undefined,
   ]);
-  await pushHandlers["push.web.preferences.get"]({
+  const readOptions: Parameters<(typeof pushHandlers)["push.web.preferences.get"]>[0] = {
     ...options,
     req: { ...options.req, method: "push.web.preferences.get" },
     params: { endpoint },
-  });
+    client: pushClient(
+      profileId,
+      "preferences-reader",
+      new AbortController().signal,
+      "browser-device",
+      ["operator.read"],
+    ),
+  };
+  expect(deviceIdentity.getProcessDeviceIdentity()).toBeUndefined();
+  const identityWork = createDeferred<never>();
+  const operate = credentials.runClientCredentialOperationAsync;
+  const worker = vi
+    .spyOn(credentials, "runClientCredentialOperationAsync")
+    .mockImplementation((env, operation) =>
+      operation.kind === "identity.create" ? identityWork.promise : operate(env, operation),
+    );
+  respond.mockClear();
+  const reading = Promise.all([
+    pushHandlers["push.web.preferences.get"](readOptions),
+    pushHandlers["push.web.preferences.get"]({
+      ...readOptions,
+      params: { endpoint: endpoint + "/unbound" },
+    }),
+  ]);
+  try {
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+    expect(respond.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          true,
+          expect.objectContaining({
+            gatewayId: undefined,
+            user: expect.objectContaining({ detailLevel: "detailed" }),
+          }),
+          undefined,
+        ],
+        [false, undefined, expect.objectContaining({ code: "FORBIDDEN" })],
+      ]),
+    );
+    expect(worker.mock.calls.some(([, operation]) => operation.kind === "identity.create")).toBe(
+      false,
+    );
+  } finally {
+    identityWork.reject(new Error("Identity worker unavailable"));
+    await identityWork.promise.catch(() => {});
+    await reading;
+    worker.mockRestore();
+  }
+  const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
+  await pushHandlers["push.web.preferences.get"](readOptions);
   expect(respond.mock.calls.at(-1)).toMatchObject([
     true,
-    { durableIdentity: true, user: { detailLevel: "detailed" } },
+    { gatewayId: identity.deviceId },
     undefined,
   ]);
   expect(native).not.toHaveBeenCalled();
