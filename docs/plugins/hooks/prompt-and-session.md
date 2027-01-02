@@ -446,7 +446,8 @@ The hook also needs conversation access and prompt modification, like
 Blocking or masking a request doesn't remove the original text from chat history.
 If your scanner blocks follow-ups, start a new session.
 Unscreened requests can still include that text. To redact it on write,
-use `tool_result_persist` or `before_message_write`.
+use `tool_result_persist` or `before_message_write`, which
+[do not cover every runtime](/plugins/hooks/tool-policy#tool-result-persistence).
 </Warning>
 
 ### Session extensions and next-turn injections

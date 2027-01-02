@@ -169,7 +169,9 @@ A session continues until you reset it or a reset policy does:
 - **Manual reset**: send `/new` or `/reset`. `/new <model>` also switches the model, and `/new default` clears a pinned model.
 
 If both daily and idle resets are configured, the first one to expire wins. The message
-that triggers a reset continues in the new conversation.
+that triggers a reset continues in the new conversation. If the Control UI lost its
+connection while a chat was open, for example because the computer slept, the first
+message after it reconnects continues that chat instead of triggering a reset.
 
 ```json5
 {

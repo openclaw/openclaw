@@ -834,6 +834,12 @@ export function applyTriggerNoFireResult(
     job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt, "quiet");
     resolveFailureIncident(job, { triggerOnly: true });
+    if (isOwnerAccessMissing(new Error(job.state.lastError))) {
+      delete job.state.lastError;
+      delete job.state.lastErrorReason;
+      delete job.state.lastRunStatus;
+      delete job.state.lastStatus;
+    }
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {
     job.state.nextRunAtMs = previousNextRunAtMs;
