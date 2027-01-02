@@ -9,7 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
-import { refusedResets } from "./chat-commands.ts";
+import { isChatCommandTargetCurrent, refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -426,9 +426,10 @@ export async function settleDeliverySettings(
     current = readQueuedMessageById(host, item.id);
     if (
       repair &&
-      (!options?.refreshTarget ||
+      ((options?.refreshTarget
+        ? !matchesChatSendTarget(host, options.refreshTarget.history)
+        : !options?.target || !isChatCommandTargetCurrent(host, options.target)) ||
         !host.connected ||
-        !matchesChatSendTarget(host, options.refreshTarget.history) ||
         !current ||
         !sameQueuedDeliveryVersion(current, item) ||
         isQueuedMessageBeingEdited(host, item.id))

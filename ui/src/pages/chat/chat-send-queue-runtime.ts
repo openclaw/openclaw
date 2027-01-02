@@ -185,14 +185,9 @@ export function settleQueuedChatSendFailure(
           }))
         : setState("waiting-reconnect");
     const target = options?.target;
-    if (
-      target &&
-      confirmedReset &&
-      err instanceof GatewayProtocolRequestTimeoutError &&
-      err.method === "chat.send" &&
-      !err.requestSent &&
-      (!retained || retained.sendState === "waiting-reconnect")
-    ) {
+    const notSent = err instanceof GatewayProtocolRequestTimeoutError && !err.requestSent;
+    const canResume = !retained || retained.sendState === "waiting-reconnect";
+    if (target && confirmedReset && notSent && err.method === "chat.send" && canResume) {
       const item: ChatQueueItem = { ...confirmedReset, sendState: "waiting-reconnect" };
       refusedResets.set(host, { item, target });
     }

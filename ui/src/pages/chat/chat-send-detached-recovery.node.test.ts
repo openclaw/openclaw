@@ -5,6 +5,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { startConnect, useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
 import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
@@ -43,6 +44,8 @@ const resetScenarios = [
   "settings rejected during storage failure",
   "settings and new leaf",
   "settings then branch switch to new leaf",
+  "repair then branch switch to new leaf",
+  "repair then branch switch to same leaf",
   "settings interrupted",
 ];
 it.each(resetScenarios)(
@@ -71,12 +74,23 @@ it.each(resetScenarios)(
     if (regular) {
       await vi.advanceTimersByTimeAsync(16_000);
     }
+    const changedSession = scenario === "new session";
+    const repair =
+      scenario.startsWith("repair") || changedSession
+        ? {
+            key: host.sessionKey,
+            kind: "direct" as const,
+            sessionId: changedSession ? "replacement-chat" : "existing-chat",
+            modelProvider: "openai",
+            model: "sample-model",
+            cyberAccessProgram: "standard" as const,
+          }
+        : undefined;
     const settings = scenario.startsWith("settings") ? Promise.withResolvers<void>() : undefined;
     const rejectedSettings = scenario === "settings rejected during storage failure";
     const branch = scenario.includes("branch switch") ? Promise.withResolvers<object>() : undefined;
     const rejectedSwitch = scenario === "branch switch rejected during storage failure";
     const changedLeaf = scenario.endsWith("new leaf");
-    const changedSession = scenario === "new session";
     const refresh = scenario === "deferred" || changedLeaf || Boolean(settings || branch);
     const deferred = refresh || changedSession;
     if (refresh) {
@@ -154,6 +168,19 @@ it.each(resetScenarios)(
       const requests = chatHistoryRequests(host);
       const ready = Promise.withResolvers<boolean>();
       requests.subscriptionReady = ready.promise;
+      if (repair) {
+        host.sessionsResult = sessionListResult(0, [
+          { ...repair, cyberAccessProgram: "daybreak_blue" },
+        ]);
+        host.chatModelCatalog = [
+          {
+            id: repair.model,
+            provider: repair.modelProvider,
+            name: "Sample model",
+            availableAccessPrograms: { cyber: ["standard"] },
+          },
+        ];
+      }
       if (settings) {
         vi.spyOn(host.sessions, "patch").mockImplementationOnce(async () => {
           await settings.promise;
@@ -179,7 +206,7 @@ it.each(resetScenarios)(
           changedLeaf || rejectedSwitch ? "another-branch" : "confirmed-branch",
         );
       };
-      let history = refresh && !settings ? refreshHistory() : undefined;
+      let history = refresh && !settings && !repair ? refreshHistory() : undefined;
       requests.resumeOutboxOnSubscription?.();
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
@@ -191,7 +218,34 @@ it.each(resetScenarios)(
       ready.resolve(true);
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
-      if (settings && (scenario === "settings storage failure" || rejectedSettings)) {
+      if (changedSession) {
+        expect(frames("sessions.patch")).toHaveLength(0);
+      } else if (repair) {
+        const [patch] = frames("sessions.patch");
+        expect(patch?.params).toMatchObject({
+          key: host.sessionKey,
+          cyberAccessProgram: "standard",
+        });
+        history = refreshHistory();
+        ws.emitMessage(
+          gatewaySuccessFrame(patch.id, {
+            ok: true,
+            path: "",
+            key: host.sessionKey,
+            entry: repair,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const [list] = frames("sessions.list");
+        ws.emitMessage(gatewaySuccessFrame(list.id, sessionListResult(1, [repair])));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sends()).toHaveLength(1);
+        expect(host.chatQueue[0]).toMatchObject({
+          sendRunId: runId,
+          sendAttempts: 1,
+          sendState: "waiting-reconnect",
+        });
+      } else if (settings && (scenario === "settings storage failure" || rejectedSettings)) {
         const failure = blockWrite();
         settings.resolve();
         await vi.advanceTimersByTimeAsync(0);
@@ -258,6 +312,9 @@ it.each(resetScenarios)(
         await vi.advanceTimersByTimeAsync(0);
         expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
       }
+    }
+    if (repair && !changedSession) {
+      expect(frames("sessions.patch")).toHaveLength(1);
     }
     const held = changedLeaf || changedSession || rejectedSettings || rejectedSwitch;
     if (held) {

@@ -193,7 +193,8 @@ export async function sendPreparedChatQueueItem(
       if (typeof prepared === "string") {
         return prepared;
       }
-      if (refreshTarget && !settingsPrepared) {
+      const sameSession = (host.currentSessionId ?? null) === (prepared.sessionId ?? null);
+      if (!settingsPrepared && (resetRetry ? sameSession : refreshTarget)) {
         const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
         settingsPrepared = true;
         if (repair) {
