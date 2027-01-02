@@ -59,9 +59,7 @@ no-scalar-leaf-wrapper extensions/xiaomi/model-profiles/mimo-2-5.yml	1
 no-scalar-leaf-wrapper extensions/xiaomi/model-profiles/mimo-2-6-flash.yml	1
 no-scalar-leaf-wrapper extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml	1
 no-scalar-leaf-wrapper extensions/xiaomi/model-profiles/mimo-2-6-pro.yml	1
-no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-3.yml	1
-no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
@@ -85,5 +83,5 @@ profile-leaf-count-ratchet extensions/vercel-ai-gateway/model-profiles	1
 profile-leaf-count-ratchet extensions/vllm/model-profiles	1
 profile-leaf-count-ratchet extensions/xai/model-profiles	2
 profile-leaf-count-ratchet extensions/xiaomi/model-profiles	5
-profile-leaf-count-ratchet extensions/zai/model-profiles	4
+profile-leaf-count-ratchet extensions/zai/model-profiles	2
 profile-leaf-count-ratchet src/agents/model-profiles	2
