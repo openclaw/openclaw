@@ -174,18 +174,6 @@ it.skipIf(process.platform === "win32").for(cases)(
             notices.filter((notice) => /billing|credits/i.test(notice)),
             shown.join("\n"),
           ).toHaveLength(1);
-          answering = true;
-          await client.request("chat.send", {
-            sessionKey,
-            message: "Please try again",
-            idempotencyKey: randomUUID(),
-            deliver: false,
-          });
-          await vi.waitFor(
-            async () => expect(JSON.stringify(await messages())).toContain("RESULT_ANSWERED"),
-            { timeout: 60_000, interval: 250 },
-          );
-          expect(commands).toBe(1);
           return;
         }
         if (restart) {

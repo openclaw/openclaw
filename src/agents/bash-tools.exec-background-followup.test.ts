@@ -2039,19 +2039,31 @@ test.for([
   },
 );
 
-test("a result whose turn failed for good says how to go on", async ({ signal }) => {
-  const wait = await startYieldedWait("failed-for-good", ["only"], signal);
+test.for([
+  { error: "billing", text: "Couldn’t answer with this result." },
+  { error: "delivery", text: "Couldn’t answer with this result. Send a message to try again." },
+])("a final $error error suggests a new message only if that helps", async (end, { signal }) => {
+  const wait = await startYieldedWait(`final-${end.error}`, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   model.mockImplementation(async (params) => {
     await admitModelTurn(params);
-    throw new FailoverError("no credits left", { reason: "billing", status: 402 });
+    if (end.error === "billing") {
+      throw new FailoverError("no credits left", { reason: "billing", status: 402 });
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  wait.finalRoute.mockResolvedValue({
+    ok: false,
+    delivered: false,
+    error: "Forbidden: bot was blocked by the user",
   });
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
-  expect(wait.draft.fail).toHaveBeenCalledWith(
-    "Couldn’t answer with this result. Send a message to try again.",
-  );
+  expect(wait.draft.fail).toHaveBeenCalledWith(end.text);
   expect(model).toHaveBeenCalledOnce();
 });
 

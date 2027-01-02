@@ -25,7 +25,7 @@ export type ExecWakeProgress = {
 
 const ENDING_TEXT = {
   failed: "Couldn’t answer with this result. Send a message to try again.",
-  unread: "Couldn’t answer with this result.",
+  blocked: "Couldn’t answer with this result.",
   unclear: "The result may not have reached you. Send a message to ask for it again.",
 };
 
@@ -83,7 +83,7 @@ function track(live: LiveDraft, runId: string): boolean {
         live.draft.push(projectCommand(session, "wait ended"));
       }
       if (!quiet && !adopted) {
-        live.ending ??= "unread";
+        live.ending ??= "blocked";
       }
       settle(live);
     });
