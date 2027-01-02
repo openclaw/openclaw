@@ -3,6 +3,7 @@ import type {
   ModelDecisionCapabilities,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { isKnownModelCatalogProvider } from "../../agents/model-catalog-known-provider.js";
 import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -118,34 +119,21 @@ export function createModelsListProviderFilter(params: {
   const { config, metadataSnapshot, catalog } = params;
   const normalizeProvider = createPreparedModelCatalogProviderNormalizer(metadataSnapshot, config);
   const providerFilter = params.provider ? normalizeProvider(params.provider) : undefined;
-  if (providerFilter) {
-    const decisionProviderIds = (
-      metadataSnapshot.owners.contracts.get("decisionProviders") ?? []
-    ).flatMap(
-      (pluginId) => metadataSnapshot.byPluginId.get(pluginId)?.contracts?.decisionProviders ?? [],
+  if (
+    params.provider &&
+    providerFilter &&
+    !isKnownModelCatalogProvider({
+      provider: params.provider,
+      config,
+      metadataSnapshot,
+      catalog,
+      pluginRegistry: params.pluginRegistry,
+      normalizeProvider,
+    })
+  ) {
+    throw new UnknownModelCatalogProviderError(
+      `Unknown model catalog provider ${JSON.stringify(params.provider)}. Run openclaw models list --all to list models and their provider IDs.`,
     );
-    const knownProviders = new Set(
-      [
-        ...metadataSnapshot.owners.providers.keys(),
-        ...metadataSnapshot.owners.modelCatalogProviders.keys(),
-        ...decisionProviderIds,
-        ...Object.keys(config.models?.providers ?? {}),
-        ...catalog.map((entry) => entry.provider),
-      ].map(normalizeProvider),
-    );
-    if (
-      !knownProviders.has(providerFilter) &&
-      !(
-        config.plugins?.enabled !== false &&
-        params.pluginRegistry?.agentHarnesses.some(({ harness }) =>
-          harness.modelCatalogProviderIds?.some((id) => normalizeProvider(id) === providerFilter),
-        )
-      )
-    ) {
-      throw new UnknownModelCatalogProviderError(
-        `Unknown model catalog provider ${JSON.stringify(params.provider)}. Run openclaw models list --all to list models and their provider IDs.`,
-      );
-    }
   }
   return {
     normalizeProvider,

@@ -9,6 +9,7 @@ import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
+import { isKnownModelCatalogProvider } from "../model-catalog-known-provider.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import {
   modelTransportRoutesMatch,
@@ -263,7 +264,9 @@ export async function resolveModelAsync(
         return finishModel(suppressedRuntimeModel);
       }
       return {
-        error: explicitModel.error ?? buildUnknownModelError(registryParams),
+        error:
+          explicitModel.error ??
+          buildUnknownModelError({ ...registryParams, preparedModelRuntime }),
         authStorage,
         modelRegistry,
       };
@@ -364,7 +367,7 @@ export async function resolveModelAsync(
       return finishModel(model, refreshed);
     }
     return {
-      error: buildUnknownModelError(registryParams),
+      error: buildUnknownModelError({ ...registryParams, preparedModelRuntime }),
       ...(options?.deferProviderDynamicModelPreparation &&
       providerOwnsDynamicModelPreparation({
         provider: normalizedRef.provider,
@@ -389,6 +392,7 @@ function buildUnknownModelError(params: {
   agentDir?: string;
   workspaceDir?: string;
   runtimeHooks?: ProviderRuntimeHooks;
+  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
 }): string {
   const suppressed = buildSuppressedBuiltInModelError({
     provider: params.provider,
@@ -416,9 +420,26 @@ function buildUnknownModelError(params: {
         modelId: params.modelId,
       },
     }) ?? buildMissingProviderModelRegistrationHint(params);
-  return hint
-    ? `${base}. ${hint}`
-    : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;
+  if (hint) {
+    return `${base}. ${hint}`;
+  }
+  const prepared = params.preparedModelRuntime;
+  if (
+    prepared &&
+    !isKnownModelCatalogProvider({
+      provider: params.provider,
+      config: params.cfg ?? prepared.config,
+      metadataSnapshot: prepared.metadataSnapshot,
+      catalog: [
+        ...prepared.modelCatalog.entries,
+        ...(prepared.readFullModelCatalog?.()?.entries ?? []),
+      ],
+      pluginRegistry: prepared.pluginRegistry,
+    })
+  ) {
+    return `${base}. OpenClaw has no model provider named "${params.provider}". Run \`openclaw models list --all\` to list models and their provider IDs, then retry with one of them.`;
+  }
+  return `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;
 }
 
 function buildMissingProviderModelRegistrationHint(params: {
