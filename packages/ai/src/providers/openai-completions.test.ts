@@ -899,13 +899,20 @@ describe("openai-completions chat-completions exec framing guard (issue #238596)
     expect(result.content.some((block) => block.type === "toolCall")).toBe(false);
   });
 
-  it("rejects an exec close tag preceding any opener", async () => {
+  it("executes a here-document carrying a closing tag as literal data", async () => {
+    const command = `cat <<'XML'\n${CLOSER}\nXML`;
     mockChunksRef.chunks = [
-      makeToolCallChunk(
-        "call_1",
-        "exec",
-        JSON.stringify({ command: `start ${CLOSER} then <arg_value temp` }),
-      ),
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("rejects the confirmed framing signature: close tag together with the delimiter", async () => {
+    const command = `true ${CLOSER}   ${DELIM}  title${"</arg_value>"}  Test exec`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
       makeFinishChunk("tool_calls"),
     ];
     const result = await request().result();

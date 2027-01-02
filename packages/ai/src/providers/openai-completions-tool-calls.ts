@@ -13,82 +13,18 @@ import { projectProviderError } from "../utils/provider-error.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 
-const FRAMING_TAG_NAMES = ["arg_key", "arg_value", "tool_call"] as const;
+const FRAMING_CLOSE_TAG_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/;
+const FRAMING_DELIMITER = "<!==";
 const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
   "Provider completed tool call with leaked tool-call framing markup in arguments";
 
-const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
-
-function execCommandHasBareFramingCloseTag(command: string): boolean {
-  const withoutTrailingSuffix = command.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
-  const segments = splitShellQuoteSegments(withoutTrailingSuffix);
-  const bareText = segments
-    .filter((segment) => segment.quoted === false)
-    .map((segment) => segment.text)
-    .join(" ");
-  if (bareText.includes("<!==")) {
-    return true;
-  }
-  return FRAMING_TAG_NAMES.some((name) => {
-    const closeRe = new RegExp(`<\\s*/\\s*${name}\\s*/?>`, "g");
-    const openRe = new RegExp(`<\\s*${name}(?:\\s|>)`, "g");
-    const closeTags = bareText.match(closeRe);
-    if (!closeTags) {
-      return false;
-    }
-    const firstClose = bareText.search(new RegExp(`<\\s*/\\s*${name}\\s*/?>`));
-    const firstOpen = bareText.search(openRe);
-    if (firstOpen === -1 || firstClose < firstOpen) {
-      return true;
-    }
-    const openCount = (bareText.match(openRe) ?? []).length;
-    return closeTags.length > openCount;
-  });
-}
-
-function splitShellQuoteSegments(command: string): Array<{ quoted: boolean; text: string }> {
-  const segments: Array<{ quoted: boolean; text: string }> = [];
-  let current = "";
-  let quoted: "'" | '"' | null = null;
-  let escaped = false;
-  for (const char of command) {
-    if (escaped) {
-      current += char;
-      escaped = false;
-      continue;
-    }
-    if (char === "\\") {
-      current += char;
-      escaped = true;
-      continue;
-    }
-    if (quoted === null && (char === "'" || char === '"')) {
-      if (current) {
-        segments.push({ quoted: false, text: current });
-      }
-      current = "";
-      quoted = char;
-      continue;
-    }
-    if (quoted !== null && char === quoted) {
-      if (current) {
-        segments.push({ quoted: true, text: current });
-      }
-      current = "";
-      quoted = null;
-      continue;
-    }
-    current += char;
-  }
-  if (current) {
-    segments.push({ quoted: false, text: current });
-  }
-  return segments;
+function execCommandHasConfirmedFramingCorruption(command: string): boolean {
+  return FRAMING_CLOSE_TAG_RE.test(command) && command.includes(FRAMING_DELIMITER);
 }
 
 function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {
   const command = argumentsValue["command"];
-  if (typeof command !== "string" || !execCommandHasBareFramingCloseTag(command)) {
+  if (typeof command !== "string" || !execCommandHasConfirmedFramingCorruption(command)) {
     return;
   }
   throw malformedTerminalArgumentsError(command, false, LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE);
