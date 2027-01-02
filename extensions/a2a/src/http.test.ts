@@ -325,14 +325,15 @@ describe("A2A HTTP agent discovery", () => {
     }
   });
 
-  it("derives the advertised interface origin from the request Host", async () => {
+  it("does not publish a Host header that is not this socket", async () => {
     const harness = await startHttpHarness({
       config: { agents: { entries: { main: {} } } },
     });
     const response = await harness.get("/.well-known/agent-card.json");
     const card = (await response.json()) as { supportedInterfaces: Array<{ url: string }> };
 
-    expect(card.supportedInterfaces[0]?.url).toBe(`${harness.baseUrl}/a2a/v1`);
+    expect(card.supportedInterfaces[0]?.url).toBe("http://localhost/a2a/v1");
+    expect(card.supportedInterfaces[0]?.url).not.toContain("gateway.example.test");
   });
 
   it.each([
@@ -340,13 +341,13 @@ describe("A2A HTTP agent discovery", () => {
       name: "trusted proxy accepts forwarded HTTPS via CIDR",
       socket: { remoteAddress: "172.18.0.5" },
       forwardedProto: "https",
-      expectedUrl: "https://gateway.example.test/a2a/v1",
+      expectedUrl: "https://localhost/a2a/v1",
     },
     {
       name: "untrusted peer cannot upgrade to HTTPS",
       socket: { remoteAddress: "203.0.113.10" },
       forwardedProto: "https",
-      expectedUrl: "http://gateway.example.test/a2a/v1",
+      expectedUrl: "http://localhost/a2a/v1",
     },
     {
       name: "explicit advertised URL takes precedence over forwarded HTTPS",
@@ -359,13 +360,13 @@ describe("A2A HTTP agent discovery", () => {
       name: "direct TLS ignores forwarded HTTP downgrade",
       socket: { remoteAddress: "172.18.0.5", encrypted: true },
       forwardedProto: "http",
-      expectedUrl: "https://gateway.example.test/a2a/v1",
+      expectedUrl: "https://localhost/a2a/v1",
     },
     {
       name: "list-valued forwarded proto does not upgrade",
       socket: { remoteAddress: "172.18.0.5" },
       forwardedProto: "https, http",
-      expectedUrl: "http://gateway.example.test/a2a/v1",
+      expectedUrl: "http://localhost/a2a/v1",
     },
   ])("$name", async ({ socket, forwardedProto, a2aConfig, expectedUrl }) => {
     const harness = await startHttpHarness({
@@ -387,13 +388,13 @@ describe("A2A HTTP agent discovery", () => {
     });
     await expectReply(
       harness.get("/.well-known/agent-card.json", { headers: { "x-forwarded-proto": " HTTPS " } }),
-      { supportedInterfaces: [{ url: "https://gateway.example.test/a2a/v1" }] },
+      { supportedInterfaces: [{ url: "https://localhost/a2a/v1" }] },
     );
 
     harness.runtime.config.current = () => ({});
     await expectReply(
       harness.get("/.well-known/agent-card.json", { headers: { "x-forwarded-proto": "https" } }),
-      { supportedInterfaces: [{ url: "http://gateway.example.test/a2a/v1" }] },
+      { supportedInterfaces: [{ url: "http://localhost/a2a/v1" }] },
     );
   });
 });
