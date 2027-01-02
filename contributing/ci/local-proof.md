@@ -440,6 +440,12 @@ or `ssh://git@github.com/`, with an optional trailing `.git` or slash.
 The checker keeps each original spelling as a separate cache key,
 including the checkout used to read its manifest.
 
+The checker also looks up extra remote hooks in the same store. It reads
+each protected manifest to resolve inherited aliases, stages and dependencies.
+Each dependency list needs its own checkout, even when the hook is skipped.
+For example, an extra Python hook with `alias: actionlint` uses its own Python
+environment. It does not need to install another actionlint executable.
+
 On Windows, the checker asks the installed pre-commit command to write a
 [temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)
 to identify its own Python interpreter. It reads the template without executing it

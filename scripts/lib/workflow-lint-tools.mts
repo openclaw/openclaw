@@ -1048,7 +1048,7 @@ function hookEnvironment({ tool, languageVersion }: HookCache) {
   return { prefix, name };
 }
 
-function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment>) {
+function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
@@ -1062,7 +1062,12 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
         const child = join(file, name);
-        if (file === dir && environment && name.startsWith(environment.prefix)) {
+        if (
+          file === dir &&
+          environment &&
+          environment !== "all" &&
+          name.startsWith(environment.prefix)
+        ) {
           if (!lstatSync(child).isDirectory()) {
             return false;
           }
@@ -1518,7 +1523,11 @@ function onCheckoutDrive(path: string) {
   return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
 
-type ConfiguredHook = Omit<HookCache, "languageVersion"> & {
+export type ConfiguredHook = Omit<HookCache, "languageVersion"> & {
+  language?: string;
+  resolveManifest?: (
+    text: string,
+  ) => Pick<ConfiguredHook, "requirement" | "dependencies"> | undefined;
   requirement: "checkout" | "script" | "environment";
   languageVersion?: unknown;
   check?: CheckHook;
@@ -1769,8 +1778,21 @@ function indexedCheckout(
     protectedGitMetadata(checkout);
   if (trusted) {
     const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
-    if (head.status !== 0 || head.stdout.trim() !== revision) {
+    if (head.status !== 0) {
       return undefined;
+    }
+    if (head.stdout.trim() !== revision) {
+      const ref = "refs/tags/" + revision;
+      if (
+        /^[a-f0-9]{40}$/u.test(revision) ||
+        hookGit(checkout, ["check-ref-format", ref]).status !== 0
+      ) {
+        return undefined;
+      }
+      const tag = hookGit(checkout, ["rev-parse", "--verify", ref + "^{commit}"]);
+      if (tag.status !== 0 || tag.stdout.trim() !== head.stdout.trim()) {
+        return undefined;
+      }
     }
   } else {
     const head = join(checkout, ".git", "HEAD");
@@ -1784,6 +1806,12 @@ function indexedCheckout(
     }
   }
   return { checkout, trusted, recordedPath: row.path };
+}
+
+function hasHookInstallation(dir: string) {
+  return [".install_state_v1", ".install_state_v2"].some((marker) =>
+    lstatSync(join(dir, marker), { throwIfNoEntry: false }),
+  );
 }
 
 function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string) {
@@ -1802,7 +1830,8 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
   return withHookIndex({ ...first, home }, "execute", (db, root) => {
     const bases = new Map<string, NonNullable<ReturnType<typeof indexedCheckout>>>();
     const checkedTrees = new Set<string>();
-    for (const hook of hooks) {
+    for (const request of hooks) {
+      let hook = request;
       const key = JSON.stringify([hook.repo, hook.revision]);
       let base = bases.get(key);
       if (!base) {
@@ -1822,6 +1851,18 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
         }
         bases.set(key, base);
       }
+      if (hook.resolveManifest) {
+        if (base === "uncloned") {
+          return undefined;
+        }
+        const resolved = hook.resolveManifest(
+          readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"),
+        );
+        if (!resolved) {
+          return undefined;
+        }
+        hook = { ...hook, ...resolved };
+      }
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
       if (!row || (!home && row === "uncloned")) {
         return undefined;
@@ -1835,7 +1876,12 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (hook.requirement === "checkout") {
         continue;
       }
-      const environment = hook.requirement === "environment" ? hookEnvironment(hook) : undefined;
+      const environment =
+        hook.requirement === "environment"
+          ? hook.resolveManifest
+            ? "all"
+            : hookEnvironment(hook)
+          : undefined;
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
         if (!protectedCacheTree(row.checkout, environment)) {
@@ -1843,13 +1889,21 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
         }
         checkedTrees.add(tree);
       }
-      if (environment) {
-        for (const name of hookEnvironments(row.checkout, hook)) {
-          const installed = [".install_state_v1", ".install_state_v2"].some((marker) =>
-            lstatSync(join(row.checkout, name, marker), { throwIfNoEntry: false }),
-          );
+      if (environment === "all") {
+        for (const entry of readdirSync(row.checkout, { withFileTypes: true })) {
+          const dir = join(row.checkout, entry.name);
           if (
-            installed &&
+            entry.isDirectory() &&
+            hasHookInstallation(dir) &&
+            !completedHook(dir, root, "execute", hook.dependencies)
+          ) {
+            return undefined;
+          }
+        }
+      } else if (environment) {
+        for (const name of hookEnvironments(row.checkout, hook)) {
+          if (
+            hasHookInstallation(join(row.checkout, name)) &&
             !readCachedHook(row, root, hook, "execute", hook.check ?? (() => true), [name])?.command
           ) {
             return undefined;

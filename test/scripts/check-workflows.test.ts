@@ -1784,6 +1784,82 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
+      if (go && !extras) {
+        const companion = {
+          repo: "https://example.com/companion",
+          rev: "a".repeat(40),
+          hooks: [{ id: "lint-other" }],
+        };
+        const root = path.join(home, "repo-companion");
+        const installation = path.join(home, "repo-companion-deps");
+        const environment = path.join(installation, "py_env-default");
+        const tools = path.join(environment, "bin");
+        for (const location of [root, installation]) {
+          mkdirSync(path.join(location, ".git"), { recursive: true, mode: 0o700 });
+          writeFileSync(path.join(location, ".git/HEAD"), companion.rev + "\n");
+        }
+        mkdirSync(tools, { recursive: true, mode: 0o700 });
+        const script = path.join(tools, "lint-other");
+        writeCommand(tools, "lint-other", ["exit 17"]);
+        const companionState = path.join(environment, ".install_state_v1");
+        const extraDeps = ["one", "two"];
+        writeFileSync(companionState, JSON.stringify({ additional_dependencies: extraDeps }));
+        const definition = path.join(root, ".pre-commit-hooks.yaml");
+        writeFileSync(
+          definition,
+          stringify([
+            {
+              id: "lint-other",
+              alias: tool,
+              language: "python",
+              entry: "lint-other",
+              additional_dependencies: extraDeps,
+            },
+          ]),
+        );
+        settings.repos.push(companion);
+        const index = new DatabaseSync(path.join(home, "db.db"));
+        const warmed = "warmed " + realpathSync(home);
+        try {
+          const add = index.prepare("INSERT INTO repos VALUES (?, ?, ?)");
+          add.run(companion.repo, companion.rev, root);
+          expect(run()).toMatch(/^private /u);
+          add.run(companion.repo + ":one,two", companion.rev, installation);
+          expect(run()).toBe(warmed);
+          chmodSync(script, 0o770);
+          expect(run()).toMatch(/^private /u);
+          const overrides = (values: Record<string, unknown>) => {
+            companion.hooks = [{ id: "lint-other", ...values }];
+            return run();
+          };
+          expect(overrides({ stages: ["manual"] })).toBe(warmed);
+          expect(overrides({ alias: "elsewhere" })).toBe(warmed);
+          expect(overrides({})).toMatch(/^private /u);
+          expect(run(dependencies, language, undefined, undefined, "zizmor,lint-other")).toBe(
+            warmed,
+          );
+          chmodSync(script, 0o700);
+          expect(overrides({ additional_dependencies: [] })).toBe(warmed);
+          expect(overrides({ additional_dependencies: ["two", "one"] })).toMatch(/^private /u);
+          writeFileSync(
+            companionState,
+            JSON.stringify({ additional_dependencies: ["two", "one"] }),
+          );
+          expect(overrides({})).toMatch(/^private /u);
+          expect(overrides({ stages: ["manual"] })).toBe(warmed);
+          const valid = readFileSync(definition);
+          for (const invalid of ["[", "- id: *missing", "- id: other"]) {
+            writeFileSync(definition, invalid);
+            expect(run()).toMatch(/^private /u);
+          }
+          writeFileSync(definition, valid);
+          chmodSync(definition, 0o664);
+          expect(run()).toMatch(/^private /u);
+        } finally {
+          index.close();
+          settings.repos.pop();
+        }
+      }
       if (extras) {
         const ssh = repo.repo.replace("https://github.com/", "git@github.com:");
         const other = { ...repo, repo: ssh + ".git", hooks: [hook] };

@@ -13,11 +13,13 @@ import {
   type SchemaOptions,
   stringify,
   visit,
+  YAMLParseError,
 } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
+  type ConfiguredHook,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -189,8 +191,8 @@ function scalarTag(node: Scalar) {
   return stringTag;
 }
 
-function readWorkflowConfig() {
-  const document = parseDocument(readFileSync(configPath, "utf8"), {
+function readWorkflowDocument(contents: string) {
+  const document = parseDocument(contents, {
     ...hookSchema,
     merge: true,
     uniqueKeys(left, right) {
@@ -219,6 +221,11 @@ function readWorkflowConfig() {
       }
     },
   });
+  return document;
+}
+
+function readWorkflowConfig() {
+  const document = readWorkflowDocument(readFileSync(configPath, "utf8"));
   const config = workflowConfig.parse(document.toJS());
 
   visit(document, {
@@ -273,6 +280,7 @@ function workflowPlan(
   const { repos, ...settings } = config;
   const matches: typeof repos = [];
   const pinned: typeof repos = [];
+  const companions: { repo: string; revision: string; hook: z.infer<typeof hookSettings> }[] = [];
   let reuseScannerCache = true;
   const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
   const sources = source.get("repos") as Map<unknown, unknown>[];
@@ -298,11 +306,15 @@ function workflowPlan(
       if (!selects(hook) && !resolveManifest) {
         return [];
       }
-      if (
-        !(upstream === pinnedRepo && hook.id === tool) &&
-        !(entry.repo === "local" && checkoutLanguages.has(hook.language ?? ""))
-      ) {
-        reuseScannerCache = false;
+      if (upstream !== pinnedRepo || hook.id !== tool) {
+        if (entry.repo !== "local" && entry.repo !== "meta" && entry.rev) {
+          companions.push({ repo: entry.repo, revision: entry.rev, hook });
+        } else if (
+          entry.repo !== "meta" &&
+          !(entry.repo === "local" && checkoutLanguages.has(hook.language ?? ""))
+        ) {
+          reuseScannerCache = false;
+        }
       }
       return [i];
     });
@@ -325,20 +337,22 @@ function workflowPlan(
     throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
   }
   const { repo, hooks } = pinned[0]!;
-  const runsAtCommit = (hook: z.infer<typeof hookSettings>) => {
+  const requirementFor = (hook: z.infer<typeof hookSettings>, language: string) => {
     const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-    return !stages || stages.includes("pre-commit") || stages.includes("commit");
+    const runsAtCommit =
+      !stages?.length || stages.includes("pre-commit") || stages.includes("commit");
+    const skipped = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
+    return hookCacheRequirement(language, selects(hook) && runsAtCommit && !skipped);
   };
-  const caches = pinned.flatMap((entry) =>
+  const caches: ConfiguredHook[] = pinned.flatMap((entry) =>
     entry.hooks.map((hook) => {
-      const skip = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
       return {
         tool,
         repo: entry.repo,
         revision,
         language,
-        requirement: hookCacheRequirement(language, runsAtCommit(hook) && !skip),
+        requirement: requirementFor(hook, language),
         args: hook.args ?? undefined,
         dependencies: hook.additional_dependencies ?? undefined,
         languageVersion:
@@ -348,6 +362,46 @@ function workflowPlan(
       };
     }),
   );
+  // A projected repository may have many hooks. Resolve the same protected manifest
+  // once per plan, without carrying its settings into a different checkout.
+  const manifests = new Map<string, z.infer<typeof hookSettings>[]>();
+  for (const { repo, revision, hook } of companions) {
+    caches.push({
+      repo,
+      revision,
+      tool,
+      requirement: "checkout",
+      resolveManifest(text) {
+        let definitions = manifests.get(text);
+        if (!definitions) {
+          try {
+            definitions = z.array(hookSettings).safeParse(readWorkflowDocument(text).toJS()).data;
+          } catch (error) {
+            if (error instanceof YAMLParseError || error instanceof ReferenceError) {
+              return undefined;
+            }
+            throw error;
+          }
+          if (!definitions) {
+            return undefined;
+          }
+          manifests.set(text, definitions);
+        }
+        const defaults = definitions.findLast((entry) => entry.id === hook.id);
+        if (!defaults) {
+          return undefined;
+        }
+        const merged = { ...defaults, ...hook };
+        if (!merged.language) {
+          return undefined;
+        }
+        return {
+          requirement: requirementFor(merged, merged.language),
+          dependencies: merged.additional_dependencies ?? undefined,
+        };
+      },
+    });
+  }
   if (
     isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
     !Object.keys(settings).length
