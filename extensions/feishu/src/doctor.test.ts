@@ -332,6 +332,73 @@ describe("Feishu doctor state repair", () => {
     await expect(readTranscript(session)).resolves.toEqual([]);
   });
 
+  it.each([
+    { change: "session ID", timing: "before" },
+    { change: "session ID", timing: "after" },
+    { change: "updatedAt", timing: "before" },
+    { change: "updatedAt", timing: "after" },
+  ])(
+    "preserves a session whose $change changes $timing the repair reread",
+    async ({ change, timing }) => {
+      const original = await seedSession("sess-stale", blankUserMessages);
+      const inspected = readStoreEntries(original.storePath)[original.sessionKey]!;
+      let current = original;
+      let currentEntry: SessionEntry | undefined;
+      let currentTranscript: Awaited<ReturnType<typeof readTranscript>> | undefined;
+      const mutate = async () => {
+        if (change === "session ID") {
+          current = await seedSession("sess-replacement", ["healthy replacement"], {
+            entry: { updatedAt: inspected.updatedAt, modelOverride: "fixture-model" },
+          });
+        } else {
+          await appendSessionTranscriptMessageByIdentity({
+            ...original,
+            message: { role: "user", content: "arrived after inspection" },
+          });
+          await upsertSessionEntry({
+            ...original,
+            entry: { ...inspected, updatedAt: inspected.updatedAt + 1 },
+          });
+        }
+        currentEntry = readStoreEntries(current.storePath)[current.sessionKey];
+        expect(currentEntry).toMatchObject({
+          sessionId: current.sessionId,
+          updatedAt: change === "session ID" ? inspected.updatedAt : inspected.updatedAt + 1,
+        });
+        currentTranscript = await readTranscript(current);
+        expect(currentTranscript.length).toBeGreaterThan(1);
+      };
+      const getEntry = sessionStoreRuntime.getSessionEntryAsync;
+      const reread = vi
+        .spyOn(sessionStoreRuntime, "getSessionEntryAsync")
+        .mockImplementationOnce(async (params) => {
+          if (timing === "before") {
+            await mutate();
+          }
+          const entry = await getEntry(params);
+          if (timing === "after") {
+            await mutate();
+          }
+          return entry;
+        });
+      try {
+        const result = await runDoctor(true);
+        expect(reread).toHaveBeenCalledTimes(1);
+        expect(currentEntry).toBeDefined();
+        expect(readStoreEntries(current.storePath)[current.sessionKey]).toEqual(currentEntry);
+        await expect(readTranscript(current)).resolves.toEqual(currentTranscript);
+        expect(result.warningNotes).toEqual([]);
+        expectNotes(
+          result.changeNotes,
+          "Removed 0 Feishu-scoped session entries",
+          "Archived 0 session artifact files",
+        );
+      } finally {
+        reread.mockRestore();
+      }
+    },
+  );
+
   it("backs up a live custom SQLite store without sidecars before repairing it", async () => {
     const agentId = "support";
     const target = path.join(stateDir(), "custom-sessions", "sessions.json");

@@ -16,6 +16,7 @@ import {
   listSessionEntriesAsync,
   loadTranscriptEvents,
   resolveStorePath,
+  type SessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
@@ -64,7 +65,7 @@ type FeishuDoctorSessionEntry = {
   key: string;
   storePath: string;
   agentId: string;
-  entry: FeishuSessionEntry;
+  entry: SessionEntry;
 };
 
 type FeishuDoctorInspection = Awaited<ReturnType<typeof inspectFeishuDoctorState>>;
@@ -577,6 +578,8 @@ async function repairFeishuDoctorState(inspection: FeishuDoctorInspection) {
           agentId,
           archiveTranscript: true,
           backupDir: storeBackupDir,
+          expectedSessionId: entry.entry.sessionId ?? null,
+          expectedUpdatedAt: entry.entry.updatedAt,
           sessionKey: key,
           storePath,
         });
