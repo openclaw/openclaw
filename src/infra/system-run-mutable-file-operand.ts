@@ -492,8 +492,13 @@ function isRubyExecutable(executable: string): boolean {
 }
 
 function isRubyStandaloneOption(token: string): boolean {
+  if (/^-[^-]/u.test(token)) {
+    const unrecognized = token
+      .slice(1)
+      .replace(/[acdlnpsUvw]|0[0-7]{0,3}|W(?:[0-7]|:[\w-]+$)?|K[EeSsUuNnAa]|E.+$|F.*$/gu, "");
+    return unrecognized === "";
+  }
   return (
-    /^-(?:[acdlnpsUvw]+|W(?:[012]|:[\w-]+)?|E.+)$/u.test(token) ||
     /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
       token,
     ) ||
