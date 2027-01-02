@@ -13,7 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { unwritablePackageAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
+import { formatErrorMessage, formatUncaughtError, hasErrnoCode } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -200,8 +200,9 @@ export async function prepareUpdate(params: {
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
+  let lock: Awaited<ReturnType<typeof acquireUpdateLock>> | undefined;
   try {
-    const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
+    lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
@@ -689,6 +690,13 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
+    if (!lock && ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))) {
+      return await fail(
+        "prefix-not-writable",
+        `OpenClaw couldn’t write to ${path.join(prefix, "releases")}. Check the folder’s permissions and whether the drive is read-only, then retry.`,
+        formatErrorMessage(error),
+      );
+    }
     return await fail(
       "update-failed",
       "The update failed. No new version was activated.",

@@ -223,13 +223,18 @@ struct TalkModeManagerTests {
             sink.interrupt = { manager._test_stopSpeaking() }
             await manager._test_playAssistant(text: #"{"voice":"acceptedVoice"}"# + "\nSwitch.")
             sink.interrupt = nil
+            #expect(manager.statusText == String(localized: "Speaking…"))
             await manager._test_playAssistant(text: #"{"voice":"temporaryVoice","once":true}"# + "\nOnce.")
             await manager._test_playAssistant(text: "Resume.")
             let generation = manager._test_beginIncrementalSpeechOwnership()
-            _ = await manager._test_handleIncrementalAssistantFinal(
+            let spokeStreamedReply = await manager._test_handleIncrementalAssistantFinal(
                 text: #"{"voice":"deletedVoice"}"# + "\nTry.", speechGeneration: generation)
+            #expect(spokeStreamedReply)
+            #expect(manager.statusText == String(localized: "Speaking (System)…"))
             await manager._test_playAssistant(text: "Continue.")
+            #expect(manager.statusText == String(localized: "Speaking…"))
             await manager._test_playAssistant(text: #"{"voice":"deletedVoice"}"# + "\nRetry.")
+            #expect(manager.statusText == String(localized: "Speaking (System)…"))
             await manager._test_playAssistant(text: "Continue.")
             let persistent = manager._test_beginIncrementalSpeechOwnership()
             _ = await manager._test_handleIncrementalAssistantFinal(

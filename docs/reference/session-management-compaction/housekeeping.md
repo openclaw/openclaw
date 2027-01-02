@@ -19,7 +19,7 @@ An agent can end a background turn without sending the user a message. To do tha
 
 Before automatic compaction, OpenClaw can run a silent turn that saves important context through the selected memory provider. Memory Core writes `memory/YYYY-MM-DD.md` in the agent workspace. Other providers can use their own storage.
 
-The flush runs after the reply is delivered, so it does not delay the answer. It normally runs in the turn before the one that compacts. Its prompts and replies do not appear in the conversation. A provider that rejects an oversized prompt also triggers one flush attempt before recovery compaction.
+The flush runs after the turn, so it does not delay the answer. One-off commands wait for it. It normally runs in the turn before the one that compacts. If a turn compacts first, the session keeps a mark that notes are due, and the flush runs after that turn. While the prompt cache is alive, it reads the history the checkpoint replaced; later it reads the checkpoint and the recent messages. A failed flush is tried again after the next turn. Its prompts and replies do not appear in the conversation. A provider that rejects an oversized prompt also triggers one flush attempt before recovery compaction.
 
 Config (`agents.defaults.compaction.memoryFlush`), full reference at [Agent defaults: compaction](/gateway/config-agents/heartbeat-compaction-and-streaming#agents-defaults-compaction):
 

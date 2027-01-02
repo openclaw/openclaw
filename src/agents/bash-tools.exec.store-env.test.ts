@@ -177,6 +177,32 @@ it("preserves stored Docker config but rejects command overrides before dispatch
   expect(mocks.spawnInputs).toHaveLength(1);
 });
 
+it("preserves an operator-stored rsync shell for Gateway execution", async () => {
+  await writeEntries({ RSYNC_RSH: "/operator/shell" });
+  await runGateway({ command: "echo ok" });
+  expect(mocks.spawnInputs).toHaveLength(1);
+  expect(mocks.spawnInputs[0]?.env?.RSYNC_RSH).toBe("/operator/shell");
+});
+
+it("rejects a requested rsync shell override before Gateway dispatch", async () => {
+  await expect(
+    runGateway({ command: "echo ok", env: { RSYNC_RSH: "/request/shell" } }),
+  ).rejects.toThrow("RSYNC_RSH");
+  expect(mocks.gatewayParams).toHaveLength(0);
+  expect(mocks.spawnInputs).toHaveLength(0);
+});
+
+it("does not forward Gateway store env to node execution", async () => {
+  await writeEntries({ RSYNC_RSH: "/operator/shell" });
+  const read = vi.spyOn(secretStore, "readSecretStoreExecEnvironment");
+  const tool = createExecTool({ host: "node", security: "full", ask: "off" });
+  await tool.execute("node-store-env", { command: "echo ok", host: "node", yieldMs: 120_000 });
+  expect(read).toHaveBeenCalledOnce();
+  expect(mocks.nodeHostParams).toHaveLength(1);
+  expect(mocks.nodeHostParams[0]?.requestedEnv).toBeUndefined();
+  expect(mocks.nodeHostParams[0]?.env).not.toHaveProperty("RSYNC_RSH");
+});
+
 it("strips malformed XML arg-value suffixes from exec command and routing options", async () => {
   const workdir = tempDirs.make("openclaw-exec-xml-");
   const tool = createExecTool({ host: "gateway", security: "full", ask: "off" });

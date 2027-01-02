@@ -18,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   GROUP_POLICY_BLOCKED_LABEL,
   resolveAllowlistProviderRuntimeGroupPolicy,
@@ -27,7 +28,6 @@ import {
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/status-helpers";
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -88,6 +88,7 @@ export async function monitorIrcProvider(
 ): Promise<{ stop: () => Promise<void> }> {
   const core = getIrcRuntime();
   const cfg = opts.config ?? (core.config.current() as CoreConfig);
+  const readConfig = createRuntimeConfigReader(cfg);
   const account = resolveIrcAccount({
     cfg,
     accountId: opts.accountId,
@@ -128,6 +129,19 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
+      const current = readConfig();
+      const routingCfg: CoreConfig = {
+        ...cfg,
+        agents: current.agents,
+        bindings: current.bindings,
+        session: {
+          ...cfg.session,
+          dmScope: current.session?.dmScope,
+          groupScope: current.session?.groupScope,
+          identityLinks: current.session?.identityLinks,
+          mainKey: current.session?.mainKey,
+        },
+      };
       const activeClient = client;
       if (!activeClient || stopped || abortSignal.aborted) {
         return {
@@ -246,7 +260,7 @@ export async function monitorIrcProvider(
           : `#${message.target}`;
       const peerId = message.isGroup ? channelTarget : message.senderNick;
       const route = resolveAgentRoute({
-        cfg,
+        cfg: routingCfg,
         channel: CHANNEL_ID,
         accountId: account.accountId,
         peer: {
@@ -379,7 +393,10 @@ export async function monitorIrcProvider(
       }
 
       const fromLabel = message.isGroup ? message.target : senderDisplay;
-      const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg, route });
+      const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
+        cfg: routingCfg,
+        route,
+      });
       const body = buildEnvelope({
         channel: "IRC",
         from: fromLabel,
@@ -387,7 +404,6 @@ export async function monitorIrcProvider(
         body: rawBody,
       });
 
-      const groupSystemPrompt = normalizeOptionalString(groupMatch.groupConfig?.systemPrompt);
       const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(account.config);
 
       const ctxPayload = core.channel.inbound.buildContext({
@@ -420,15 +436,14 @@ export async function monitorIrcProvider(
         },
         extra: {
           GroupSubject: message.isGroup ? message.target : undefined,
-          GroupSystemPrompt: message.isGroup ? groupSystemPrompt : undefined,
         },
       });
 
       await core.channel.inbound.dispatch({
-        cfg,
+        cfg: routingCfg,
         channel: CHANNEL_ID,
         accountId: account.accountId,
-        route: { agentId: route.agentId, sessionKey: route.sessionKey },
+        route: { agentId: route.agentId, dmScope: route.dmScope, sessionKey: route.sessionKey },
         ctxPayload,
         delivery: {
           deliver: async (payload) => {

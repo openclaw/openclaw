@@ -7,6 +7,7 @@ import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
@@ -99,6 +100,7 @@ async function invokeSession(
           broadcastToConnIds,
           dedupe: new Map(),
           getSessionEventSubscriberConnIds: () => subscribedConnIds,
+          trackExecution: trackAsyncWork,
           loadGatewayModelCatalog: async () => ({ providers: [] }),
           loadGatewayModelCatalogSnapshot: () => mutationCatalogSnapshot([]),
         }),
@@ -559,7 +561,15 @@ test("sessions.changed mutation events include session management metadata", asy
   expect(requireRecord(staleRead.responsePayload.entry, "stale read entry").markedUnreadAt).toBe(
     marker,
   );
-  await markRead({ expectedMarkedUnreadAt: marker });
+  const newer = await markUnread();
+  const superseded = await invokeSessionMutation({
+    key: "discord:group:dev",
+    unread: false,
+    expectedMarkedUnreadAt: marker,
+  });
+  expect(superseded.broadcastToConnIds).not.toHaveBeenCalled();
+  expect(superseded.responsePayload.entry).toMatchObject({ markedUnreadAt: newer.markedUnreadAt });
+  await markRead({ expectedMarkedUnreadAt: newer.markedUnreadAt });
   await markUnread();
   await markRead();
 });

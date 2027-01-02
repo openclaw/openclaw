@@ -32,6 +32,10 @@ import {
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
 import {
+  resolvePowerShellInvocation,
+  trimShellBoundaryWhitespace,
+} from "./shell-inline-command.js";
+import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
   DENO_RUN_OPTIONS_WITH_VALUE,
@@ -93,6 +97,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
+  powerShell: ReturnType<typeof resolvePowerShellInvocation>;
   launchers: string[];
 } {
   let current = argv;
@@ -100,6 +105,9 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let opaqueMultiplexerSeen = false;
   let uncertainCwd = false;
   let unboundLauncher = false;
+  let unboundPosix = false;
+  let unboundPowerShell = false;
+  let changedLookup = false;
   let ambiguousUtility = false;
   const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
@@ -113,13 +121,12 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       }
       next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
       if (prelude.usesModifiers) {
-        unboundLauncher ||=
-          prelude.splitArgv !== undefined ||
-          !current
-            .slice(current[1] === "--" ? 2 : 1, prelude.commandIndex)
-            .every(isLookupPreservingAssignment);
-        unboundLauncher ||=
-          !isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain;
+        unboundLauncher ||= prelude.splitArgv !== undefined;
+        const modifiers = current.slice(current[1] === "--" ? 2 : 1, prelude.commandIndex);
+        unboundPosix ||=
+          !modifiers.every(isLookupPreservingAssignment) ||
+          (!isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain);
+        changedLookup ||= Boolean(invocation.changesLookup);
       }
     } else {
       const dispatch = unwrapKnownDispatchWrapperInvocation(current);
@@ -134,6 +141,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
         next = wrapper.argv;
       } else {
         next = unwrapKnownPackageManagerExecInvocation(current);
+        unboundPowerShell ||= next !== null;
       }
     }
     if (!next) {
@@ -141,15 +149,21 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     }
     launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
+    unboundPowerShell ||= changedLookup && !path.isAbsolute(next[0] ?? "");
     baseIndex += current.length - next.length;
     current = next;
   }
+  const powerShell = resolvePowerShellInvocation(current);
   return {
     argv: current,
     baseIndex,
     opaqueMultiplexerSeen,
     uncertainCwd,
-    unboundLauncher: ambiguousUtility || (unboundLauncher && isPosixScriptShell(current[0] ?? "")),
+    unboundLauncher:
+      ambiguousUtility ||
+      ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
+      ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
+    powerShell,
     launchers,
   };
 }
@@ -359,6 +373,13 @@ function hasNodeFileLoadingOption(argv: string[]): boolean {
   });
 }
 
+function isInformationalInvocation(argv: string[]): boolean {
+  return (
+    argv.length === 2 &&
+    ["--help", "--version", "-h", "-v"].includes(argv[1]?.trim().toLowerCase() ?? "")
+  );
+}
+
 export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
   const unwrapped = unwrapArgvForMutableOperand(argv);
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
@@ -380,10 +401,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   if (detectInlineEvalArgv(unwrapped.argv)) {
     return true;
   }
-  return (
-    unwrapped.argv.length === 2 &&
-    ["--help", "--version", "-h", "-v"].includes(unwrapped.argv[1]?.trim().toLowerCase() ?? "")
-  );
+  return isInformationalInvocation(unwrapped.argv);
 }
 
 function isMutableScriptRunner(executable: string): boolean {
@@ -509,7 +527,8 @@ async function shellPayloadNeedsStableBinding(
 ): Promise<boolean> {
   const needsLiteralCheck =
     /[;&|<>]/u.test(shellCommand) ||
-    (/[\r\n]/u.test(shellCommand) && hasTopLevelShellControlOperator(shellCommand));
+    (/[\r\n]/u.test(shellCommand) &&
+      hasTopLevelShellControlOperator(trimShellBoundaryWhitespace(shellCommand)));
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }
@@ -701,7 +720,15 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+  | {
+      ok: true;
+      argvIndex: number | null;
+      programFile?: string;
+      powerShellFile?: string;
+      powerShellReceiver?: string;
+      consoleFile?: { argvIndex: number; token: string };
+    }
+  | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
@@ -744,6 +771,38 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   if (unwrapped.unboundLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const { powerShell } = unwrapped;
+  if (
+    powerShell?.kind === "ambiguous" &&
+    !(executable === "pwsh" && isInformationalInvocation(unwrapped.argv))
+  ) {
+    return {
+      ok: false,
+      message: "SYSTEM_RUN_DENIED: approval cannot safely bind PowerShell startup",
+    };
+  }
+  if (powerShell?.kind === "file") {
+    const { startupFile } = powerShell;
+    if (typeof startupFile === "string" || (startupFile && unwrapped.opaqueMultiplexerSeen)) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot bind PowerShell startup files. If the script can run without them, omit the startup file option and retry with -NoProfile -File.",
+      };
+    }
+    if (!unwrapped.opaqueMultiplexerSeen) {
+      return {
+        ok: true,
+        argvIndex: unwrapped.baseIndex + powerShell.index,
+        powerShellFile: powerShell.token,
+        powerShellReceiver: unwrapped.argv[0],
+        consoleFile: startupFile && {
+          argvIndex: unwrapped.baseIndex + startupFile.index,
+          token: startupFile.token,
+        },
+      };
+    }
   }
   const mawk =
     executable === "mawk"

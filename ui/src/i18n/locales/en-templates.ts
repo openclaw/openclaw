@@ -15,6 +15,8 @@ const enTemplates = {
     invalidArchive: "Choose a nonempty Template .tgz archive up to 1 MiB.",
     reviewingArchive: "Reviewing template…",
     importingArchive: "Importing…",
+    importUnconfirmed:
+      "The connection was lost. The agent may have been added. Check Agents before importing again.",
     incompleteImport: "Installation did not complete. Inspect the agent before retrying.",
     exploreDescription: "Ready-made Claws that get the job done",
     title: "Templates",

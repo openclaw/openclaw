@@ -27,6 +27,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { createSessionTranscriptHeader } from "../../config/sessions/transcript-header.js";
 import { assertMemoryAudienceSession } from "../../plugins/memory-audience.js";
 import { clearMemoryPluginState } from "../../plugins/memory-state.test-fixtures.js";
@@ -230,6 +231,75 @@ describe("provider-owned memory flush", () => {
       totalTokensFresh: false,
       memoryFlush: { kind: "succeeded", compactionCount: 1 },
     });
+  });
+
+  it.each([
+    { chat: "the chat still holds them", rewound: false },
+    { chat: "the chat was rewound", rewound: true },
+  ])("quotes messages an idle summary replaced only while $chat", async ({ rewound }) => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const scope = { ...overrides, agentId: "main", sessionId: entry.sessionId };
+    const transcript = SessionManager.fromEntries([
+      createSessionTranscriptHeader({ cwd: rootDir, sessionId: entry.sessionId }),
+    ]);
+    const summarized = "Ship the Cedar project on Friday.";
+    const recent = "Rename it tomorrow.";
+    await transcript.appendMessageAsync({ role: "user", content: summarized, timestamp: 1 });
+    await transcript.appendMessageAsync(
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: "Acknowledged" }],
+        stopReason: "stop",
+        errorMessage: undefined,
+      }),
+    );
+    const recentId = await transcript.appendMessageAsync({
+      role: "user",
+      content: recent,
+      timestamp: 2,
+    });
+    if (!recentId) {
+      throw new Error("Missing recent message");
+    }
+    await transcript.appendCompactionAsync("Summary", recentId, 100);
+    await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+    await waitForSessionTranscriptProjection(scope);
+    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: recentId });
+    if (!source) {
+      throw new Error("Missing summarized history");
+    }
+    if (rewound) {
+      transcript.resetLeaf();
+      await transcript.appendMessageAsync({ role: "user", content: recent, timestamp: 3 });
+      await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+      await waitForSessionTranscriptProjection(scope);
+    }
+    entry.idleSummary = {
+      source,
+      route: { provider: "fixture", model: "active" },
+      expiresAt: 1,
+      endedAt: 1,
+      applied: true,
+      result: { summary: "Summary", firstKeptEntryId: recentId, tokensBefore: 100 },
+    };
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      const find = params.memoryFlushTools?.resolveUserMessageExcerpt;
+      expect(find?.(recent)).toBe(recent);
+      expect(find?.(summarized)).toBe(rewound ? undefined : summarized);
+      return await persist(params);
+    });
+
+    const result = await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
+
+    expect(result.outcome).toBe("completed");
+
+    entry.idleSummary = undefined;
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(persist);
+    await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
+    expect(requireEmbeddedAgentCall(1).memoryFlushTools?.flushId).not.toBe(
+      requireEmbeddedAgentCall(0).memoryFlushTools?.flushId,
+    );
   });
 
   it("does not flush empty history for a large pending input with fresh usage", async () => {
@@ -458,6 +528,42 @@ describe("provider-owned memory flush", () => {
     expect(result.outcome).toBe("failed");
     expect(loadSessionEntry(overrides)?.memoryFlush).toMatchObject({ kind: "failed" });
   });
+
+  it.each([
+    { chatType: "direct", senderIsOwner: false, outcome: "failed" },
+    { chatType: "direct", senderIsOwner: true, outcome: "skipped" },
+    { chatType: "group", senderIsOwner: false, outcome: "skipped" },
+  ] as const)(
+    "offers notes from before a reset to a $chatType chat with owner $senderIsOwner: $outcome",
+    async ({ chatType, senderIsOwner, outcome }) => {
+      const { entry, overrides } = await createToolsFlushFixture({
+        chatType,
+        idleSummary: {
+          route: { provider: "anthropic", model: "claude-opus-4-6" },
+          source: {
+            agentId: "main",
+            sessionId: "10000000-0000-4000-8000-000000000001",
+            sessionKey: "agent:main:main",
+            storePath: path.join(rootDir, "sessions.json"),
+            generation: "before-the-reset",
+            entryId: "deleted-reply",
+            rawSeq: 1,
+            effectiveParentId: null,
+            activeMessagePosition: 1,
+          },
+          endedAt: 1,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          applied: true,
+          notesOwed: true,
+          result: { summary: "Old chat", firstKeptEntryId: "deleted-reply", tokensBefore: 1 },
+        },
+      });
+      overrides.followupRun.run.senderIsOwner = senderIsOwner;
+      const result = await runDefaultMemoryFlush(entry, overrides);
+      expect(result.outcome).toBe(outcome);
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("skips tools flush without a source memory audience", async () => {
     const { entry, overrides } = await createToolsFlushFixture({ chatType: undefined });

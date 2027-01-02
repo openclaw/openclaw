@@ -11,7 +11,8 @@ struct AutomationDetail: View {
     @Environment(NodeAppModel.self) private var app
     @State private var job: AutomationGateway.Definition?
     @State private var runs: [AutomationGateway.Runs.Entry]?
-    @State private var models: [OpenClawChatModelChoice] = []
+    @State private var runsLoad: Task<Void, Never>?
+    @State private var catalog: (agent: String?, models: [OpenClawChatModelChoice])?
     @State private var editing: AutomationGateway.Definition?
     @State private var deletion: AutomationGateway.Definition?
     @State private var advanced = false
@@ -118,14 +119,16 @@ struct AutomationDetail: View {
                 }
                 ForEach(Array(runs.prefix(3).enumerated()), id: \.offset) { _, entry in
                     NavigationLink {
-                        AutomationRunDetail(entry: entry, model: entry.model.map { self.modelName($0) })
+                        AutomationRunDetail(
+                            entry: entry,
+                            model: entry.model.map { self.modelName($0, provider: entry.provider) })
                     } label: { AutomationRunRow(entry: entry) }
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }
             NavigationLink {
-                AutomationRuns(gateway: self.gateway, jobID: job.id, modelName: { self.modelName($0) })
+                AutomationRuns(gateway: self.gateway, jobID: job.id, modelName: self.modelName)
             } label: { Text("Run history").font(OpenClawType.body) }
         } header: { Text("Recent runs").font(OpenClawType.footnote) }
     }
@@ -190,10 +193,10 @@ struct AutomationDetail: View {
         }
     }
 
-    /// The catalog's display name when the Gateway lists the model, otherwise the configured reference.
-    private func modelName(_ reference: String?) -> String {
+    private func modelName(_ reference: String?, provider: String? = nil) -> String {
         guard let reference else { return String(localized: "Agent default") }
-        return self.models.first { $0.selectionID == reference || $0.modelID == reference }?.name ?? reference
+        let choices = self.catalog?.agent == self.job?.agentId ? self.catalog?.models : nil
+        return ChatModelDisplayName.name(reference, provider: provider, choices: choices ?? [])
     }
 
     // MARK: - Actions
@@ -205,27 +208,34 @@ struct AutomationDetail: View {
                 "cron.get",
                 ["id": .init(self.id)])
             self.job = job
-            await self.loadSupplements(job)
+            self.runsLoad?.cancel()
+            self.runsLoad = Task { await self.loadRuns(job) }
+            if self.catalog == nil || self.catalog?.agent != job.agentId { Task { await self.loadModels(job) } }
         }
     }
 
     /// Runs and model names are secondary: a failure leaves the rest of the screen usable.
-    private func loadSupplements(_ job: AutomationGateway.Definition) async {
-        if let page = try? await self.gateway.read(
+    private func loadRuns(_ job: AutomationGateway.Definition) async {
+        let page = try? await self.gateway.read(
             AutomationGateway.Runs.self,
             "cron.runs",
             ["id": .init(job.id), "offset": .init(0), "limit": .init(3), "view": .init("summary")])
-        {
+        guard !Task.isCancelled else { return }
+        if let page {
             self.runs = page.entries
         } else if self.runs == nil {
             self.runs = []
         }
+    }
+
+    private func loadModels(_ job: AutomationGateway.Definition) async {
         var params = AutomationGateway.Params()
         if let agent = job.agentId { params["agentId"] = .init(agent) }
         if let data = try? await self.gateway.request("models.list", params),
-           let models = try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(data)
+           let models = try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(data),
+           self.job?.agentId == job.agentId
         {
-            self.models = models
+            self.catalog = (job.agentId, models)
         }
     }
 
@@ -496,7 +506,7 @@ private struct AutomationRunDetail: View {
 struct AutomationRuns: View {
     let gateway: AutomationGateway
     let jobID: String
-    var modelName: (String) -> String = { $0 }
+    let modelName: (String?, String?) -> String
     @State private var entries: [AutomationGateway.Runs.Entry] = []
     @State private var nextOffset: Int?
     @State private var loaded = false
@@ -517,7 +527,7 @@ struct AutomationRuns: View {
             }
             ForEach(Array(self.entries.enumerated()), id: \.offset) { _, entry in
                 NavigationLink {
-                    AutomationRunDetail(entry: entry, model: entry.model.map(self.modelName))
+                    AutomationRunDetail(entry: entry, model: entry.model.map { self.modelName($0, entry.provider) })
                 } label: { AutomationRunRow(entry: entry) }
             }
             if let offset = self.nextOffset {

@@ -12,6 +12,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
@@ -171,22 +172,41 @@ export function createSessionActions(context: SessionActionContext) {
       const nextAgentId =
         state.agents[0]?.id ?? normalizeAgentId(result.defaultId ?? state.currentAgentId);
       if (nextAgentId !== state.currentAgentId) {
-        applySessionSelection(resolveSessionSelection(undefined, nextAgentId));
-        return;
+        return nextAgentId;
       }
     }
     updateHeader();
     updateFooter();
+    return undefined;
   };
+
+  let rosterRequest = 0;
+  let appliedRoster = 0;
+  let configRevision = 0;
+  const prefetchAgents = () => ({ revision: ++rosterRequest, result: client.listAgents() });
 
   const refreshAgents = async (
     ownsRefresh: () => boolean = () => true,
-    prefetched?: Promise<TuiAgentsList>,
+    options?: { prefetched?: ReturnType<typeof prefetchAgents>; event?: "config.changed" },
   ): Promise<boolean> => {
     try {
-      const result = await (prefetched ?? client.listAgents());
-      if (ownsRefresh()) {
-        applyAgentsResult(result);
+      const request = options?.prefetched ?? prefetchAgents();
+      if (options?.event === "config.changed") {
+        configRevision = request.revision;
+      }
+      const result = await request.result;
+      if (!ownsRefresh() || request.revision < appliedRoster) {
+        return true;
+      }
+      const configChanged = configRevision > appliedRoster;
+      appliedRoster = request.revision;
+      const replacement = applyAgentsResult(result);
+      if (replacement) {
+        if (configChanged && !options?.prefetched) {
+          await setSession("", replacement);
+        } else {
+          applySessionSelection(resolveSessionSelection(undefined, replacement));
+        }
       }
       return true;
     } catch (error) {
@@ -232,6 +252,7 @@ export function createSessionActions(context: SessionActionContext) {
     defaults?: SessionInfoDefaults | null;
     force?: boolean;
     clearMissingUsage?: boolean;
+    snapshot?: boolean;
   }) => {
     const hasEntryUpdate = "entry" in params;
     const entry = params.entry ?? undefined;
@@ -274,6 +295,7 @@ export function createSessionActions(context: SessionActionContext) {
       "displayName",
       "updatedAt",
     ]);
+    const acpSession = isAcpSessionKey(entry?.key ?? state.currentSessionKey);
     if (entry?.thinkingLevels !== undefined || defaults?.thinkingLevels !== undefined) {
       next.thinkingLevels = entry?.thinkingLevels ?? defaults?.thinkingLevels;
     }
@@ -299,12 +321,24 @@ export function createSessionActions(context: SessionActionContext) {
     if (hasEntryUpdate) {
       next.goal = entry?.goal;
     }
-    if (entry?.contextTokens !== undefined || defaults?.contextTokens !== undefined) {
-      next.contextTokens =
-        entry?.contextTokens ?? defaults?.contextTokens ?? state.sessionInfo.contextTokens;
+    if (acpSession) {
+      if (entry && (params.snapshot === true || entry.contextTokens !== undefined)) {
+        next.contextTokens = entry.contextTokens;
+      }
+      if (
+        entry &&
+        (params.snapshot === true || entry.modelProvider !== undefined || entry.model !== undefined)
+      ) {
+        next.modelProvider = entry.modelProvider;
+        next.model = entry.model;
+      }
+    } else {
+      if (entry?.contextTokens !== undefined || defaults?.contextTokens !== undefined) {
+        next.contextTokens =
+          entry?.contextTokens ?? defaults?.contextTokens ?? state.sessionInfo.contextTokens;
+      }
+      copyDefinedSessionInfo(next, resolveModelSelection(entry), ["modelProvider", "model"]);
     }
-
-    copyDefinedSessionInfo(next, resolveModelSelection(entry), ["modelProvider", "model"]);
 
     const previous = state.sessionInfo;
     const uiChanged = !sessionInfoUiEquals(previous, next);
@@ -346,6 +380,7 @@ export function createSessionActions(context: SessionActionContext) {
       applySessionInfo({
         entry,
         defaults: result.defaults,
+        snapshot: true,
       });
     } catch (err) {
       if (!isCurrentRefresh()) {
@@ -363,7 +398,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
     adoptSessionKey(row.key);
-    applySessionInfo({ entry: row });
+    applySessionInfo({ entry: row, snapshot: true });
     return true;
   };
 
@@ -375,16 +410,22 @@ export function createSessionActions(context: SessionActionContext) {
     }
     adoptSessionKey(result.key);
     const resolved = result.resolved;
+    const pinned = "modelOverride" in result.entry && Boolean(result.entry.modelOverride);
+    const keepShownModel = isAcpSessionKey(state.currentSessionKey) && !pinned;
+    const patched = keepShownModel
+      ? { ...result.entry, modelProvider: undefined, model: undefined, contextTokens: undefined }
+      : result.entry;
     const entry = resolved
       ? {
-          ...result.entry,
+          ...patched,
           modelProvider: resolved.modelProvider ?? result.entry.modelProvider,
           model: resolved.model ?? result.entry.model,
+          ...(keepShownModel ? { modelProvider: undefined, model: undefined } : {}),
           ...(resolved.agentRuntime ? { agentRuntime: resolved.agentRuntime } : {}),
           ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
           ...(resolved.thinkingLevels ? { thinkingLevels: resolved.thinkingLevels } : {}),
         }
-      : result.entry;
+      : patched;
     applySessionInfo({ entry, force: true });
   };
 
@@ -494,6 +535,7 @@ export function createSessionActions(context: SessionActionContext) {
         },
         defaults: record.defaults,
         clearMissingUsage: Boolean(historySessionInfo),
+        snapshot: Boolean(historySessionInfo),
       });
       if (!sessionInfo) {
         await refreshSessionInfo();
@@ -797,6 +839,7 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   return {
+    prefetchAgents,
     refreshAgents,
     applySessionSelection,
     refreshSessionInfo,

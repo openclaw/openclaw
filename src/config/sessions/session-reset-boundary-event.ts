@@ -29,6 +29,15 @@ type SessionResetBoundaryEvent = {
   firstKeptEntryId?: string;
 };
 
+export function isConversationClear(event: unknown): boolean {
+  const record = asOptionalRecord(event);
+  return (
+    record?.type === "reset" &&
+    (record.reason === "new" || record.reason === "reset") &&
+    record.firstKeptEntryId === undefined
+  );
+}
+
 function recordId(record: unknown): string | undefined {
   return readNonBlankString(asOptionalRecord(record)?.id);
 }

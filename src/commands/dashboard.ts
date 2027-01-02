@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { normalizeProfileName } from "../cli/profile-name.js";
@@ -29,7 +29,7 @@ const quietRuntime: RuntimeEnv = {
 const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
 
 function cli(command: string) {
-  return `\`${formatCliCommand(command)}\``;
+  return `\`${formatRecoveryCommand(command)}\``;
 }
 
 async function resolveDashboardTarget() {

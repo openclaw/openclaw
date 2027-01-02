@@ -5,6 +5,9 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { readToolCheckpointSource } from "../../agents/embedded-agent-runner/session-tool-checkpoint.js";
+import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
@@ -29,6 +32,7 @@ import {
 import {
   assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
+  openSummarizedHistory,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
@@ -45,6 +49,8 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   compactionCount: number;
@@ -74,8 +80,11 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
-  if (params.recoveryContextTokenBudget !== undefined) {
+  if (params.recoveryContextTokenBudget !== undefined && !params.reuseChatPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
+  }
+  if (params.onlyAccount) {
+    maintenanceRun.modelSelectionLocked = true;
   }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
@@ -168,7 +177,43 @@ export async function prepareMemoryFlushAttempt(params: {
   };
   try {
     params.assertCurrent();
+    const owed = sessionEntry.idleSummary;
+    const chatWasReset = owed?.expiresAt === Number.MAX_SAFE_INTEGER;
+    if (
+      chatWasReset &&
+      sessionEntry.chatType === "direct" &&
+      sourceAudience?.audience.kind === "conversation"
+    ) {
+      throw new Error("Notes from before the reset can only be saved for the owner of this chat.");
+    }
+    const warm =
+      params.recoveryContextTokenBudget === undefined &&
+      owed !== undefined &&
+      Date.now() < owed.expiresAt &&
+      owed.route.provider === selection.provider &&
+      owed.route.model === selection.model;
+    const summarized =
+      warm || chatWasReset || isToolsMemoryFlushPlan(plan)
+        ? await openSummarizedHistory(
+            sessionEntry,
+            followupRun.run.workspaceDir,
+            params.abortSignal,
+          )
+        : undefined;
+    if (chatWasReset && summarized === null) {
+      release();
+      return null;
+    }
+    if (chatWasReset && !summarized) {
+      throw new Error("Notes are due for a history before the reset that cannot be read.");
+    }
+    const cached =
+      warm &&
+      summarized &&
+      readToolCheckpointSource(summarized[sessionManagerReadTranscriptBranch]()).pin !== undefined;
+    params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
+      ...((cached || chatWasReset) && summarized ? { history: summarized } : {}),
       admission: params.preflightAdmission,
       source: {
         agentId,
@@ -207,11 +252,12 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: params.compactionCount,
+            summarizedThrough: readOwedNotesSource(sessionEntry)?.entryId,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            Array.from(
-              iterateSessionContextMessages(
-                memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
+            [memorySession.sessionManager, ...(summarized ? [summarized] : [])].flatMap((manager) =>
+              Array.from(
+                iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]()),
               ),
             ),
           ),
@@ -237,7 +283,11 @@ export async function prepareMemoryFlushAttempt(params: {
       memorySession: {
         ...memorySession,
         ...(params.recoveryContextTokenBudget !== undefined
-          ? { disableCompactionRecovery: true as const }
+          ? {
+              disableCompactionRecovery: true as const,
+              reuseChatPrompt: params.reuseChatPrompt,
+              onlyAccount: params.onlyAccount,
+            }
           : {}),
       },
       memoryAudience: delegated?.audience,

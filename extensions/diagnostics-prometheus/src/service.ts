@@ -707,6 +707,7 @@ export function createDiagnosticsPrometheusExporter() {
           {
             exclude: ["log.record", "worker.request", "gateway.ws.event"],
             includePromptStats: false,
+            includeOutputTiming: false,
           },
           {
             includePrivateData: false,

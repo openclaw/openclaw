@@ -23,6 +23,7 @@ final class IOSChatViewModelOwner {
         /// A checkout may exist without a branch name.
         struct Checkout: Equatable {
             let branch: String?
+            let hasActiveRun: Bool
         }
 
         let target: OpenClawChatSessionTarget
@@ -41,8 +42,9 @@ final class IOSChatViewModelOwner {
             self.header = active.map(Header.init)
             if let current, current.worktree != nil || current.repository != nil {
                 self
-                    .checkout = Checkout(branch: current.worktree?.branch ?? current.repository?["branch"]?
-                        .value as? String)
+                    .checkout = Checkout(
+                        branch: current.worktree?.branch ?? current.repository?["branch"]?.value as? String,
+                        hasActiveRun: current.hasActiveRun == true)
             } else {
                 self.checkout = nil
             }
@@ -69,16 +71,33 @@ final class IOSChatViewModelOwner {
     private var routingContract = ""
     @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
 
+    @ObservationIgnored private(set) var mediaGeneration: UInt64 = 0
+
+    func clearInfoMedia() {
+        self.mediaGeneration &+= 1
+        for catalog in self.infoCatalogs {
+            catalog.clearPreviews()
+        }
+        ChatInfoThumbnails.clear()
+    }
+
     func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let row = visit.model.activeSessionEntry()
         let scope = ChatInfoCatalog.Scope(
             target: visit.catalogTarget,
             isProfile: visit.isProfile,
-            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
-                .sessionId,
+            sessionID: visit.model.sessionId ?? row?.sessionId,
+            lifecycleRevision: row?.lifecycleRevision,
             profileID: profileID,
             gatewayID: visit.catalogGatewayID)
-        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
-        let catalog = ChatInfoCatalog(scope: scope)
+        let revision = visit.model.sessionAccessRevision
+        let allowsSaved = visit.model.allowsSavedSessionMedia
+        if let index = self.infoCatalogs.firstIndex(where: { $0.scope == scope }) {
+            let existing = self.infoCatalogs[index]
+            if existing.accessRevision == revision, existing.allowsSavedThumbnails == allowsSaved { return existing }
+            self.infoCatalogs.remove(at: index)
+        }
+        let catalog = ChatInfoCatalog(scope: scope, accessRevision: revision, allowsSavedThumbnails: allowsSaved)
         if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
         self.infoCatalogs.append(catalog)
         return catalog
@@ -123,6 +142,7 @@ final class IOSChatViewModelOwner {
             }
             viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
             viewModel.syncSession(to: appModel.chatSessionKey)
+            appModel.handOpenedMessage(to: viewModel)
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
             } else {
@@ -195,13 +215,22 @@ final class IOSChatViewModelOwner {
                 appModel?.focusChatSession(sessionKey)
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
+        viewModel.recentPageForSelection = { [weak appModel] key in
+            appModel?.liveRecentPage(for: key, ownerID: ownerID)
+        }
+        viewModel.confirmedRecentPage = { [weak appModel] key in
+            await appModel?.confirmedRecentPage(for: key, ownerID: ownerID)
+        }
         if let previousPresentation {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
+        appModel.handOpenedMessage(to: viewModel)
+        viewModel.agentPresentation = appModel.chatAgentPresentation()
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.onCurrentSessionArchived = { [weak appModel] in appModel?.openChatWasArchived() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

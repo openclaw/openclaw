@@ -28,6 +28,7 @@ type GroupThreadScope = {
   recordReply: (payload: ReplyPayload) => void;
   formatReply?: (text: string, participant: GroupThreadParticipant) => string;
   adopt?: (lifecycle: TurnAdoptionLifecycle) => Promise<void>;
+  observeInboundMedia?: (source: string) => void;
   dispatch?: { ctx: FinalizedMsgContext; runState: GroupThreadRunState };
 };
 
@@ -60,6 +61,11 @@ export async function captureGroupThreadToolReply<T>(
   const capture: ToolReplyCapture = { observed: false, source };
   const result = await toolReplies.run(capture, run);
   return { result, observed: capture.observed, text: capture.text };
+}
+
+export function bindGroupThreadToolReply<T>(run: () => T): () => T {
+  const capture = toolReplies.getStore();
+  return capture ? () => toolReplies.run(capture, run) : run;
 }
 
 export function finalizeGroupThreadToolReply(
@@ -116,13 +122,24 @@ export async function adoptGroupThreadRoot(
   }
 }
 
-export function bindGroupThreadDispatchContext(ctx: FinalizedMsgContext): GroupThreadRunState {
+export function bindGroupThreadDispatchContext(
+  ctx: FinalizedMsgContext,
+  observeInboundMedia?: (source: string) => void,
+): GroupThreadRunState {
   const runState: GroupThreadRunState = {};
   const scope = currentScope();
   if (scope) {
     scope.dispatch = { ctx, runState };
+    scope.observeInboundMedia = observeInboundMedia;
   }
   return runState;
+}
+
+export function observeGroupThreadMedia(ctx: FinalizedMsgContext, source: string): void {
+  const scope = currentScope();
+  if (scope?.dispatch?.ctx === ctx) {
+    scope.observeInboundMedia?.(source);
+  }
 }
 
 export function getGroupThreadDispatchContext(): GroupThreadScope["dispatch"] {

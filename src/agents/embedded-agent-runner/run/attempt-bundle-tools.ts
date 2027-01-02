@@ -7,6 +7,7 @@ import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import {
   listSessionMcpNamespaces,
   loadSessionMcpConfig,
@@ -29,6 +30,7 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
+import { toolPolicyNames } from "../../tool-operation-identity.js";
 import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
 import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
@@ -37,6 +39,9 @@ import {
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
 import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-tool-creator-cap.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { isBuiltInMobileUiTool } from "../../tools/mobile-ui-tool-name.js";
+import { hasMobileUiNodeCapabilities } from "../../tools/mobile-ui-tool.js";
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -50,6 +55,15 @@ import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedToolBase = Awaited<ReturnType<typeof prepareEmbeddedAttemptToolBase>>;
+
+async function readLocalOfferNodes() {
+  const context = getGatewayToolCallerIdentity()?.gatewayContextResolver?.();
+  if (!context || context.localEmbedded) {
+    return undefined;
+  }
+  const { readKnownNodeCatalog } = await import("../../../gateway/node-catalog-read.js");
+  return (await readKnownNodeCatalog(context.nodeRegistry).catch(() => undefined))?.nodes;
+}
 
 export async function prepareEmbeddedAttemptBundleTools(params: {
   agentDir: string;
@@ -67,6 +81,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     inheritedToolAllowlist,
     childToolPolicyCapture,
     additionalInheritedToolNamesRef,
+    sessionEventToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
     toolsEnabled,
@@ -100,6 +115,20 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const tools = await withRuntimeToolSchemaQuarantine((record) =>
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
+  const replaysToolListing =
+    params.attempt.memoryFlushPin ||
+    params.attempt.sessionForkRequest?.pin ||
+    params.attempt.sessionForkRequest?.preparedRequest;
+  const offerNodes =
+    !replaysToolListing &&
+    tools.some((tool) => isBuiltInMobileUiTool(tool) || getPluginToolMeta(tool)?.nodeToolOffer)
+      ? await readLocalOfferNodes()
+      : undefined;
+  const absentMobileUiRoute =
+    offerNodes && tools.some(isBuiltInMobileUiTool) && !offerNodes.some(hasMobileUiNodeCapabilities)
+      ? { otherwiseCallable: false }
+      : undefined;
+  const absentPluginNodeOffers = new Map<string, boolean>();
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
@@ -221,6 +250,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     accountId: attempt.agentAccountId,
     requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
   };
+  const reservedToolNames = [
+    ...tools.map((tool) => tool.name),
+    ...(clientTools?.map((tool) => tool.function.name) ?? []),
+  ];
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -243,6 +276,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               questionDelivery: {
                 onBlockReply: params.attempt.onBlockReply,
                 onPartialReply: params.attempt.onPartialReply,
+                onToolResult: params.attempt.onToolResult,
               },
             }
           : {}),
@@ -250,10 +284,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           const { followMcpTask } = await import("../../mcp-task-background.js");
           return await followMcpTask(taskDefaults, ...task);
         },
-        reservedToolNames: [
-          ...tools.map((tool) => tool.name),
-          ...(clientTools?.map((tool) => tool.function.name) ?? []),
-        ],
+        reservedToolNames,
       })
     : undefined;
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
@@ -270,8 +301,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           abortSignal: params.attempt.abortSignal,
           manifestRegistry: bundleManifestRegistry,
           reservedToolNames: [
-            ...tools.map((tool) => tool.name),
-            ...(clientTools?.map((tool) => tool.function.name) ?? []),
+            ...reservedToolNames,
             ...(bundleMcpRuntime?.tools.map((tool) => tool.name) ?? []),
           ],
         })
@@ -319,6 +349,32 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
+    const bundledToolNames = new Set(
+      [bundleMcpRuntime, bundleLspRuntime].flatMap(
+        (runtime) => runtime?.tools.map((tool) => tool.name) ?? [],
+      ),
+    );
+    const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
+    const signInTools = signIn
+      ? applyBundlePolicy(
+          applyRuntimeAllowlist(
+            signIn.authorizedServerNames.flatMap((server) =>
+              buildBundleMcpToolsFromCatalog({
+                catalog: {
+                  ...signIn.catalog,
+                  tools: signIn.catalog.tools.filter(({ serverName }) => serverName === server),
+                },
+                reservedToolNames: [
+                  ...reservedToolNames,
+                  ...(bundleMcpRuntime?.tools ?? [])
+                    .filter((tool) => getPluginToolMeta(tool)?.mcp?.serverName !== server)
+                    .map((tool) => tool.name),
+                ],
+              }),
+            ),
+          ),
+        )
+      : [];
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -333,6 +389,28 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      if (absentMobileUiRoute) {
+        absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
+      }
+      absentPluginNodeOffers.clear();
+      if (offerNodes) {
+        for (const tool of schemaProjection.tools) {
+          const requirement = getPluginToolMeta(tool)?.nodeToolOffer;
+          if (
+            requirement &&
+            !offerNodes.some((node) => {
+              const platform = node.platform?.toLowerCase().split(/\s/u, 1)[0];
+              return (
+                (!requirement.platform || !platform || platform === requirement.platform) &&
+                (!node.commands ||
+                  requirement.commands.every((command) => node.commands?.includes(command)))
+              );
+            })
+          ) {
+            absentPluginNodeOffers.set(tool.name, isAgentToolExecutionAvailable(tool));
+          }
+        }
+      }
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -369,9 +447,43 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable
+      return params.preparedToolBase.messageToolAvailable &&
+        !absentMobileUiRoute &&
+        absentPluginNodeOffers.size === 0
         ? schemaProjection.tools
-        : schemaProjection.tools.filter((tool) => tool.name !== "message");
+        : schemaProjection.tools.filter(
+            (tool) =>
+              (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
+              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)) &&
+              !absentPluginNodeOffers.has(tool.name),
+          );
+    };
+    const readCoreGrant = () =>
+      sessionEventToolNamesRef.map((name) => ({
+        name,
+        source: toolsRaw.find((tool) => toolPolicyNames(tool).includes(name)),
+      }));
+    let coreGrant = readCoreGrant();
+    const settleSessionEventTools = (callable: typeof toolsRaw, toolsAllow?: string[]) => {
+      const callableNames = new Set(callable.flatMap(toolPolicyNames));
+      const allowed = new Set(
+        applyEmbeddedToolGrant(coreGrant, toolsAllow, {
+          toolMeta: ({ source }) => source && getPluginToolMeta(source),
+        }).map(({ name }) => name),
+      );
+      const coreNames = coreGrant
+        .filter(
+          ({ name, source }) =>
+            allowed.has(name) || callableNames.has(name) || (name === "web_search" && !source),
+        )
+        .map(({ name }) => name);
+      const bundledNames = [
+        ...callable.filter(
+          (tool) => bundledToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
+        ),
+        ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
+      ].flatMap(toolPolicyNames);
+      sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...bundledNames);
     };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
@@ -380,11 +492,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
+      ...(absentMobileUiRoute ? { absentMobileUiRoute } : {}),
+      ...(offerNodes ? { absentPluginNodeOffers } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,
       uncompactedEffectiveTools,
+      settleSessionEventTools,
       refreshTools: (recordQuarantine: RuntimeToolSchemaQuarantineRecorder) => {
+        coreGrant = readCoreGrant();
         const nextTools = normalizeTools(toolsEnabled ? toolsRaw : [], recordQuarantine);
         tools.splice(0, tools.length, ...nextTools);
         const nextEffectiveTools = projectTools(tools, recordQuarantine);

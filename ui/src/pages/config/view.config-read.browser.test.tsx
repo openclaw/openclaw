@@ -25,6 +25,8 @@ it("renders and retries a failed initial configuration read", async () => {
   });
   const { container, props } = renderConfigView({
     schema,
+    connected: false,
+    configReadAccess: "connecting",
     configLoaded: false,
     configRead: failed.promise,
     onRetryConfig,
@@ -32,6 +34,10 @@ it("renders and retries a failed initial configuration read", async () => {
     formValue: null,
     forceShowAdvanced: true,
   });
+  expect(container.querySelector(".config-loading")).not.toBeNull();
+  props.connected = true;
+  props.configReadAccess = "available";
+  renderConfigInto(props, container);
   expect(container.querySelector(".config-loading")).not.toBeNull();
   expect(container.querySelector(".config-content input")).toBeNull();
   failed.resolve({ ok: false, error: "Configuration request failed" });

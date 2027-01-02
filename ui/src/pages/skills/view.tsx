@@ -193,7 +193,16 @@ export function Skills(props: SkillsProps) {
               </>
             }
           >
-            <SkillDiscovery {...props} />
+            <SkillDiscovery
+              {...props}
+              inventoryFailed={Boolean(
+                props.state.skillsRead &&
+                !props.state.skillsReport &&
+                props.state.skillsError &&
+                !isPending(read) &&
+                latest(read).error,
+              )}
+            />
             <Show when={!pageOpen()}>{props.library}</Show>
           </Show>
         </SettingsPage>

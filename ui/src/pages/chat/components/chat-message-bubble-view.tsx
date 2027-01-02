@@ -106,10 +106,31 @@ export function GroupedMessage(props: {
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
-  const initialMessageKey = untrack(() => props.messageKey);
+  let registeredKey = untrack(() => props.messageKey);
+  let entry = messageElements?.forKey(registeredKey);
+  let element: Element | undefined;
+  const createEntryRef = () =>
+    elementRef((current) => {
+      element = current;
+      entry?.(current);
+      return () => {
+        if (element === current) {
+          entry?.(undefined);
+          element = undefined;
+        }
+      };
+    });
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
     ([owner, key, expiresAt]) => {
+      if (key !== registeredKey) {
+        entry?.(undefined);
+        registeredKey = key;
+        entry = messageElements?.forKey(key);
+        if (element) {
+          entry?.(element);
+        }
+      }
       if (expiresAt === undefined) {
         return undefined;
       }
@@ -129,17 +150,14 @@ export function GroupedMessage(props: {
         fallback={
           <Show when={!state().empty}>
             {(_visible) => {
-              const entryRef = messageElements?.forKey(initialMessageKey);
-              const bindEntry = elementRef((element) => {
-                entryRef?.(element);
-                return () => entryRef?.(undefined);
-              });
+              const bindEntry = createEntryRef();
               return (
                 <>
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
                     data-message-id={props.messageKey}
+                    data-steering={props.options.isSteering ? "true" : undefined}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
                     data-message-text={state().actionText || undefined}
@@ -226,6 +244,11 @@ export function GroupedMessage(props: {
                         {t("chat.composer.runInterrupted")}
                       </div>
                     </Show>
+                    <Show when={props.options.steeringAnnouncement}>
+                      <span class="sr-only" role="status">
+                        {t("chat.pendingInputs.steering")}
+                      </span>
+                    </Show>
                     {props.reactions}
                   </div>
                   <Show
@@ -251,11 +274,7 @@ export function GroupedMessage(props: {
         }
       >
         {(conflict) => {
-          const entryRef = messageElements?.forKey(initialMessageKey);
-          const bindEntry = elementRef((element) => {
-            entryRef?.(element);
-            return () => entryRef?.(undefined);
-          });
+          const bindEntry = createEntryRef();
           return (
             <WorkspaceConflictTranscriptMessage
               conflict={conflict()}
@@ -346,7 +365,7 @@ function MessageText(props: ContentProps) {
             props.state().imageRenderOptions.openInlineImage(index, item.src)
           }
           markdown={prepared().text ?? ""}
-          messageKey={props.messageKey}
+          messageKey={props.options.markdownKey ?? props.messageKey}
           options={prepared().options}
           markdownOptions={props.state().markdownRenderOptions}
           media={prepared().media}
@@ -423,6 +442,7 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
       <MarkdownText
         class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
         inert={!open()}
+        incremental
         content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
           codeBlockInteraction: "interactive",
         })}

@@ -162,6 +162,7 @@ export class DiscordVoiceManager {
       destroyed: () => this.destroyed,
       getTranscripts: this.getTranscripts,
       membership: this.membership,
+      updateChannelNames: (channels) => this.updateChannelNames(channels),
       onLeaveFollowState: (guildId) => this.following.clearFollowedGuild(guildId),
       onSessionStopped: (entry, reason, selfStopped) => {
         const lifecycle = this.guildLifecycles.get(entry.guildId);
@@ -188,6 +189,24 @@ export class DiscordVoiceManager {
       receive: this.receive,
       sessions: this.sessions,
     });
+  }
+
+  updateChannelNames(channels: ReadonlyArray<{ id: string; name?: string | null }>): void {
+    const names = new Map(channels.map(({ id, name }) => [id, name]));
+    for (const entry of this.sessions.values()) {
+      const session = entry.agentSessionContext;
+      const sessionChannelId = session.groupParentId ?? session.groupId ?? "";
+      for (const id of [entry.channelId, sessionChannelId]) {
+        if (names.get(id)) {
+          entry.renamedChannelIds.add(id);
+        }
+      }
+      entry.channelName = names.get(entry.channelId) ?? entry.channelName;
+      if (entry.voiceSession) {
+        entry.voiceSession.agentSessionContext.groupChannel = entry.channelName;
+      }
+      session.groupChannel = names.get(sessionChannelId) ?? session.groupChannel;
+    }
   }
 
   refreshGuildRoster(guildId: string): void {

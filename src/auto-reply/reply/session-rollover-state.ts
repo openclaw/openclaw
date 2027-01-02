@@ -1,3 +1,4 @@
+import { keepOwedNotes } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { SessionLifecycleTimestamps } from "../../config/sessions/lifecycle.types.js";
 import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import {
@@ -27,6 +28,14 @@ export function resolveReplySessionRolloverState(
     reasoningLevel: entry.reasoningLevel,
     ttsAuto: entry.ttsAuto,
     responseUsage: entry.responseUsage,
+    fastMode: entry.fastMode,
+    contextWindow: entry.contextWindow,
+    toolOverrides: entry.toolOverrides,
+    sendPolicy: entry.sendPolicy,
+    queueMode: entry.queueMode,
+    queueDebounceMs: entry.queueDebounceMs,
+    queueCap: entry.queueCap,
+    queueDrop: entry.queueDrop,
     ...selectSessionModelOverride(preservedSelection),
     communication: preservedSelection.communication,
     cyberAccessProgram: preservedSelection.cyberAccessProgram,
@@ -42,6 +51,7 @@ export function resolveReplySessionRolloverState(
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
     $sidebarParentKey: entry.$sidebarParentKey,
+    $reportsToParent: entry.$reportsToParent,
     deviceFolder: entry.deviceFolder ? { ...entry.deviceFolder } : undefined,
     ...(preserveSpawnLineage
       ? {
@@ -76,6 +86,7 @@ export function resolveReplySessionRolloverState(
     ...preserveCreationStamp({}, entry),
     permissionMode: entry.permissionMode,
     sandboxMode: entry.sandboxMode,
+    idleSummary: keepOwedNotes(entry),
   };
 }
 

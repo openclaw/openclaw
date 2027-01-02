@@ -1046,6 +1046,13 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.status).not.toHaveBeenCalledWith("idle");
   });
 
+  it("says nothing when a new message replaced the waiting reply", () => {
+    const h = createHarness({ activeChatRunId: "run-replaced" });
+    h.chat(h.runId, { state: "aborted", stopReason: "superseded" });
+    expect(h.log.addSystem).not.toHaveBeenCalled();
+    expect(h.state.activeChatRunId).toBeNull();
+  });
+
   it("ignores an attachment final that arrives after the run was aborted", () => {
     const h = createHarness({ activeChatRunId: "run-abort-late-final" });
     const message = { role: "assistant", content: [{ type: "image", data: "secret-image" }] };

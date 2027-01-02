@@ -11,6 +11,10 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
+import {
+  currentSkillsSection,
+  skillsPromptSections,
+} from "../../test/helpers/skills-prompt-section.js";
 import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
@@ -191,19 +195,20 @@ function expectSkillRefresh(
   const nextTurn = withLeadingSystemMessage(raw[3]);
   assertStableProviderPrefix(before, sameTurn, { label: "same turn after skill write" });
   assertStableProviderPrefix(turnEnd, nextTurn, { label: "next turn after skill write" });
-  const catalogEntries = (item: string) =>
-    extractFirstTextBlock(JSON.parse(item))
-      ?.match(/<available_skills>\n([\s\S]*?)\n<\/available_skills>/u)?.[1]
+  const texts = (items: string[]) =>
+    items.flatMap((item) => extractFirstTextBlock(JSON.parse(item)) ?? []);
+  const catalogEntries = (sent: string[]) =>
+    currentSkillsSection(sent)
+      .match(/<available_skills>\n([\s\S]*?)\n<\/available_skills>/u)?.[1]
       ?.split("\n")
-      .filter((line) => line.startsWith("- "));
-  const previous = [turnEnd.system, ...turnEnd.history].map(catalogEntries).findLast(Boolean) ?? [];
-  const updates = nextTurn.history
-    .slice(turnEnd.history.length)
-    .filter((item) => item.includes("System prompt update."))
-    .map(catalogEntries)
-    .filter(Boolean);
-  expect(updates).toHaveLength(1);
-  const entries = updates[0]!;
+      .filter((line) => line.startsWith("- ")) ?? [];
+  const sent = texts([turnEnd.system, ...turnEnd.history]);
+  const updates = texts(nextTurn.history.slice(turnEnd.history.length)).filter((text) =>
+    text.includes("System prompt update."),
+  );
+  expect(skillsPromptSections(updates)).toHaveLength(1);
+  const previous = catalogEntries(sent);
+  const entries = catalogEntries([...sent, ...updates]);
   const added = `- ${JSON.stringify(name)}`;
   expect(previous).not.toContain(added);
   expect(entries.filter((entry) => entry === added)).toEqual([added]);

@@ -398,11 +398,6 @@ async function runGuidedOnboardingFlow(
     activate,
   });
   const skippedInference = resultLines === null;
-  const resolveNextStepCommands = async () => ({
-    onboardCommand: await formatUserCliCommand("onboard"),
-    channelsCommand: await formatUserCliCommand("channels add"),
-    dashboardCommand: await formatUserCliCommand("dashboard"),
-  });
   if (localOnboarding && (resumingSetup || (!existingConfig.gateway && !detection.setupComplete))) {
     const { withConfigMutationExclusive } = await import("../config/config.js");
     await withConfigMutationExclusive(async (sourceConfig) => claimLocalSetup(sourceConfig));
@@ -415,26 +410,41 @@ async function runGuidedOnboardingFlow(
   let persistedConfig = persistedSnapshot.valid
     ? (persistedSnapshot.sourceConfig ?? persistedSnapshot.config)
     : acknowledgedConfig;
+  const showSkippedAiNextSteps = async (nextStepsWorkspace: string) => {
+    const { resolveConfiguredPrimaryModelForAgent } = await import("../agents/utility-model.js");
+    const modelKept =
+      !deps.detect &&
+      Boolean(
+        resolveConfiguredPrimaryModelForAgent({
+          cfg: persistedConfig,
+          agentId: handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId,
+        }),
+      );
+    await prompter.note(
+      t(modelKept ? "wizard.guided.nextSteps" : "wizard.guided.nextStepsWithoutAi", {
+        workspace: nextStepsWorkspace,
+        onboardCommand: await formatUserCliCommand("onboard"),
+        channelsCommand: await formatUserCliCommand("channels add"),
+        dashboardCommand: await formatUserCliCommand("dashboard"),
+      }),
+      t("wizard.guided.nextStepsTitle"),
+    );
+    return modelKept;
+  };
   const importMemories = async () => {
     const runMemoryImport =
       deps.runSetupMemoryImportStep ??
       (await import("../wizard/setup.memory-import.js")).runSetupMemoryImportStep;
     await runMemoryImport({
       config: persistedConfig,
+      agentId: resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).agentId,
       prompter,
       runtime,
-      ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
     });
   };
   if (!custodianMode) {
     if (skippedInference) {
-      await prompter.note(
-        t("wizard.guided.nextStepsWithoutAi", {
-          workspace,
-          ...(await resolveNextStepCommands()),
-        }),
-        t("wizard.guided.nextStepsTitle"),
-      );
+      await showSkippedAiNextSteps(workspace);
       return null;
     }
     if (wantsDiscovery) {
@@ -624,14 +634,10 @@ async function runGuidedOnboardingFlow(
     ? resolveOnboardingAgentTarget(persistedConfig, handoffAgentId).workspaceDir
     : appliedWorkspace;
   if (skippedInference) {
-    await prompter.note(
-      t("wizard.guided.nextStepsWithoutAi", {
-        workspace: agentWorkspace,
-        ...(await resolveNextStepCommands()),
-      }),
-      t("wizard.guided.nextStepsTitle"),
+    const modelKept = await showSkippedAiNextSteps(agentWorkspace);
+    await prompter.outro(
+      t(modelKept ? "wizard.guided.completeModelKept" : "wizard.guided.completeWithoutAi"),
     );
-    await prompter.outro(t("wizard.guided.completeWithoutAi"));
     return null;
   }
   const { runMemorySetupFlow } = await import("../flows/memory-setup.js");

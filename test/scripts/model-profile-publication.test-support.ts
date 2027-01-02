@@ -21,6 +21,7 @@ import {
   serializeModelCatalogBundle,
   serializeVersionedModelCatalogBundle,
 } from "../../scripts/publish-model-catalog.mts";
+import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
@@ -73,7 +74,8 @@ export async function expectPublishedProfileDefaults(
         ProfileCatalog,
         "pluginDir" | "provider" | "modelId" | "providerCatalogEntry" | "expectedDefaults"
       > & { bundled: true; profileId: string })
-  ) & { profileFile: string },
+  ) &
+    ({ profileFile: string } | { profileSource: "compiled" }),
 ): Promise<void> {
   const root = path.join(repoRoot, "extensions", params.pluginDir);
   const sourceBytes = fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
@@ -81,13 +83,26 @@ export async function expectPublishedProfileDefaults(
   assert(isRecord(raw));
   const rawBefore = structuredClone(raw);
   const level = expectDefined(params.expectedDefaults[params.modelId], "expected profile default");
-  const profile = parseAgentProfileV2Yaml(
-    fs.readFileSync(path.join(root, params.profileFile), "utf8"),
-  );
-  expect(profile.spec.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
-  expect("bundled" in params ? params.profileId : params.installedProfiles[params.modelId]).toBe(
-    `${profile.metadata.namespace}/${profile.metadata.name}`,
-  );
+  const profileId =
+    "bundled" in params ? params.profileId : params.installedProfiles[params.modelId];
+  if ("profileFile" in params) {
+    const profile = parseAgentProfileV2Yaml(
+      fs.readFileSync(path.join(root, params.profileFile), "utf8"),
+    );
+    expect(profile.spec.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+    expect(`${profile.metadata.namespace}/${profile.metadata.name}`).toBe(profileId);
+  } else {
+    const {
+      modelProfile: { resolved },
+    } = prepareCandidateModelProfile({
+      provider: params.provider,
+      modelId: params.modelId,
+      wireModelId: params.modelId,
+      runtime: "openclaw",
+    });
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+  }
   await using referenceCache = createPluginCache();
   const reference = withPluginCache(referenceCache, () => loadPluginManifest(root));
   assert(reference.ok);

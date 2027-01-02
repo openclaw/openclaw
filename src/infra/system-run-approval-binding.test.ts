@@ -1374,15 +1374,18 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "rechecks the shell behind a modified env invocation separately from its script",
-    async () => {
+  it.runIf(process.platform !== "win32").each([
+    { name: "sh", args: ["./job.sh", "report"] },
+    { name: "pwsh", args: ["-NoProfile", "-File", "./job.ps1", "report"] },
+  ])(
+    "rechecks $name behind a modified env invocation separately from its script",
+    async ({ name, args }) => {
       await withTempDir("openclaw-env-launcher-", async (cwd) => {
-        const launcher = path.join(cwd, "sh");
+        const launcher = path.join(cwd, name);
         fs.writeFileSync(launcher, "# initial", { mode: 0o755 });
-        fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
+        fs.writeFileSync(path.join(cwd, name === "sh" ? "job.sh" : "job.ps1"), "# script");
         fs.writeFileSync(launcher + " ", "# distinct", { mode: 0o755 });
-        const ambiguous = ["env", "LANG=C", "./sh ", "./job.sh", "report"];
+        const ambiguous = ["env", "LANG=C", `./${name} `, ...args];
         const ambiguousResolution = await resolveCommandResolutionFromArgv(ambiguous, cwd);
         expect(
           (
@@ -1395,9 +1398,9 @@ describe("mutable file operand binding", () => {
             })
           ).ok,
         ).toBe(false);
-        const command = "command env LANG=C ./sh ./job.sh report";
+        const argv = ["env", "LANG=C", `./${name}`, ...args];
+        const command = `command ${argv.join(" ")}`;
         const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
-        const argv = ["env", "LANG=C", "./sh", "./job.sh", "report"];
         const resolution = await resolveCommandResolutionFromArgv(argv, cwd);
         const direct = expectOk(
           await prepareSystemRunExecutableIdentityBinding({
@@ -1462,9 +1465,21 @@ describe("mutable file operand binding", () => {
     async () => {
       await withTempDir("openclaw-script-words-", async (rawCwd) => {
         const cwd = fs.realpathSync(rawCwd);
-        for (const name of ["pipefail", "pipefail2", "-x", "-x[1]", "-x'[1]'"]) {
+        for (const name of ["pipefail", "pipefail2", "-x", "-x1", "-x'[1]'"]) {
           fs.writeFileSync(path.join(cwd, name), "# inert");
         }
+        const quoted = { kind: "shell", text: "sh - -x'[1]' report" } as const;
+        expect(await prepareSystemRunMutableFileBinding({ command: quoted, cwd })).toMatchObject({
+          ok: false,
+        });
+        const literal = path.join(cwd, "-x[1]");
+        fs.writeFileSync(literal, "# selected");
+        const binding = await bind(quoted, cwd);
+        expect(scriptPaths(binding)).toEqual([literal]);
+        fs.writeFileSync(path.join(cwd, "-x'[1]'"), "# unrelated");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(literal, "# replacement");
+        await expectRevalidation(binding, cwd, false);
         for (const text of [
           "bash -o pipefail* - -x report",
           "command bash -o pipefail* - -x report",
@@ -1472,7 +1487,7 @@ describe("mutable file operand binding", () => {
           "bash -o pipefail* -c 'sh - -x report'",
           "/bin/bash -o pipefail* -c 'echo okay'",
           "bash -o pipefail*",
-          "sh - -x'[1]' report",
+          "sh - -x[1] report",
         ]) {
           expect(
             await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),

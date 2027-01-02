@@ -24,6 +24,7 @@ import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
   formatToolExecutionGatedMessage,
+  readToolAllowlistIntersection,
 } from "../../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import {
@@ -46,6 +47,7 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
+import { MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool-name.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -66,7 +68,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   attempt: EmbeddedRunAttemptParams;
   setup: EmbeddedAttemptSetup;
   preparedToolBase: PreparedToolBase;
-  bundleTools: Pick<PreparedBundleTools, "clientTools" | "uncompactedEffectiveTools">;
+  bundleTools: Pick<
+    PreparedBundleTools,
+    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute" | "absentPluginNodeOffers"
+  >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
@@ -193,6 +198,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         executeTool: input.executeCodeModeTool,
         codeModeSkills,
         preserveToolNames: localModelLeanPreserveToolNames,
+        sessionPermissionPolicy: preparedToolBase.sessionPermissionPolicy,
+        sandboxedWorkspace: input.setup.sandbox?.enabled,
+        scheduledExecTarget: attempt.scheduledToolPolicy?.execTarget,
+        execOverrides: preparedToolBase.editorExecPolicy ?? attempt.execOverrides,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        pinnedTools:
+          preparedToolBase.toolSurfaceRuntime.plan.editorPreference && pinToolListing
+            ? (readToolPin?.() ?? [])
+            : undefined,
       },
     });
     const toolSearch = compacted.catalog;
@@ -253,6 +267,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       agentPolicy,
       agentProviderPolicy,
       groupPolicy,
+      senderPolicy,
       sandboxPolicy,
       subagentPolicy,
       inheritedToolPolicy,
@@ -398,10 +413,28 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         attempt.disableTools === true ||
         preparedToolBase.effectiveToolsAllow?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
-      const sources = toolsIntentionallyDisabled
-        ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
-        : explicitToolAllowlistSources;
-      if (sources.length === 0 || hasCallableTools) {
+      const hasLinkedLists =
+        toolsEnabled &&
+        [groupPolicy, senderPolicy, inheritedToolPolicy].some(
+          (policy) => policy?.allow && readToolAllowlistIntersection(policy.allow),
+        );
+      const sources =
+        toolsIntentionallyDisabled || hasLinkedLists
+          ? explicitToolAllowlistSources.filter(
+              (source) => source.enforceWhenToolsDisabled === true,
+            )
+          : explicitToolAllowlistSources;
+      const canExecute = attempt.toolExecutionAllow
+        ? createToolExecutionMatcher(attempt.toolExecutionAllow)
+        : () => true;
+      const onlyNodeRouteMissing =
+        !toolsIntentionallyDisabled &&
+        ((input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
+          canExecute(MOBILE_UI_TOOL_NAME)) ||
+          [...(input.bundleTools.absentPluginNodeOffers ?? [])].some(
+            ([name, otherwiseCallable]) => otherwiseCallable && canExecute(name),
+          ));
+      if (sources.length === 0 || hasCallableTools || onlyNodeRouteMissing) {
         return null;
       }
       const requested = sources
@@ -437,6 +470,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return legacyRefusalAliases;
       },
       catalogToolHookContext,
+      hiddenEditors: compacted.hiddenEditors,
+      deferredEditors: compacted.deferredEditors,
       deferredDirectoryToolsCallable,
       effectiveTools,
       emptyExplicitToolAllowlistError,
@@ -460,6 +495,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     refreshListing = true,
   ) => {
     const next = buildCatalog(recordQuarantine, refreshListing);
+    current.hiddenEditors = next.hiddenEditors;
+    current.deferredEditors = next.deferredEditors;
     current.effectiveTools.splice(0, current.effectiveTools.length, ...next.effectiveTools);
     for (const key of [...promptPlanKeys, "replayAllowedToolNames"] as const) {
       const target = current.toolSearchRunPlan[key];
@@ -492,7 +529,13 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       readBindings = readSavedBindings;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const restored = restorePinPlacement(tools);
-      let catalogChanged = restored.aliasesRequireRefresh;
+      let catalogChanged =
+        restored.aliasesRequireRefresh ||
+        Boolean(
+          current.hiddenEditors?.size &&
+          (!current.deferredEditors ||
+            readToolPin?.()?.some((tool) => current.hiddenEditors?.has(tool.name))),
+        );
       if (catalogRef?.current) {
         const entries = catalogRef.current.entries;
         const previous = catalogRef.sessionPinnedToolNames;

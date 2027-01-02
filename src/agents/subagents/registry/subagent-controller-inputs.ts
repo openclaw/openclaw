@@ -7,12 +7,14 @@ import {
   sessionControllerMailboxes,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
+import { hasReplyOperationExecutionStarted } from "../../../sessions/session-controller.state.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
 } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { getHeldSubagentReply, joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { prepareRequesterSettleWakeBatchKey } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
@@ -109,6 +111,19 @@ function* subagentControllerInputs(
 
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
+
+export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
+  const question = entry.requesterSettleWake?.pauseNotice?.acknowledgment;
+  const undelivered =
+    question &&
+    isSubagentPausedByYield(entry) &&
+    !entry.waitForMessage &&
+    ![...subagentControllerInputs(entry)].some(
+      ({ claim, injection }) =>
+        injection || (claim?.operation && hasReplyOperationExecutionStarted(claim.operation)),
+    );
+  return joinHeldSubagentReply(getHeldSubagentReply(entry), undelivered ? question : undefined);
+}
 
 export function settleRetiredSubagentControllerInput(input: SessionControllerInput): void {
   const isCurrent = () =>

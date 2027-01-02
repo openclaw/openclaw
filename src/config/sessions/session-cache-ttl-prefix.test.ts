@@ -1,5 +1,6 @@
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { bindCacheTtlProjectionPrefixes } from "../../agents/sessions/session-manager-codec.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -156,6 +157,46 @@ it.each([
     });
   },
 );
+
+it("reads the branch only once when missing cache-TTL anchors need rebinding", () => {
+  const entries = [checkpoint("marker", null, frozenData("before"))];
+  const indexed = { anchorIds: ["omitted", "leaf"], entries };
+  const bounded = {
+    activeLeafEntryId: "leaf",
+    parents: new Map([
+      ["leaf", "gap"],
+      ["retained", "anchor"],
+      ["anchor", null],
+    ]),
+    opaqueParents: new Map([
+      ["gap", "retained"],
+      ["anchor", "unreachable"],
+    ]),
+    cacheTtlProjectionPrefixes: [indexed],
+  };
+  const visible = [{ id: "retained" }, { id: "leaf" }];
+  const view = {
+    getBranch: vi.fn(() => visible),
+    getEntry: (id: string) => visible.find((entry) => entry.id === id),
+  };
+
+  expect(bindCacheTtlProjectionPrefixes(bounded, view)).toEqual([indexed]);
+  expect(view.getBranch).not.toHaveBeenCalled();
+
+  const rebound = bindCacheTtlProjectionPrefixes(
+    {
+      ...bounded,
+      cacheTtlProjectionPrefixes: [
+        indexed,
+        { anchorIds: ["anchor"], entries },
+        { anchorIds: ["unreachable"], entries },
+      ],
+    },
+    view,
+  );
+  expect(rebound).toEqual([indexed, { anchorIds: ["retained"], entries }]);
+  expect(view.getBranch).toHaveBeenCalledTimes(1);
+});
 
 it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

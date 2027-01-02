@@ -18,8 +18,10 @@ import {
   sessionParticipantIdentityKey,
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
+import { readSentTo } from "../../lib/chat/sent-session-messages.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { isPendingSendMessage, persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
@@ -34,7 +36,7 @@ import {
   readAutomationRun,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
 import { extractToolMessageRefs } from "./tool-stream-identity.ts";
 
@@ -285,6 +287,12 @@ export function groupPreparedChatMessages(
           }
         }
       }
+      const sentTo = readSentTo(item.messages[0]?.message);
+      if (sentTo) {
+        item.recipientSession = sentTo.recipient;
+        directAnswer = undefined;
+        continue;
+      }
       if (shared) {
         item.replyShared = true;
       }
@@ -471,7 +479,17 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    const userTurnIdentity = role === "user" ? userTurnRunId(item.message) : null;
+    const steerTarget = role === "user" ? steerTargetRunId(item.message) : undefined;
+    const isPendingSteer =
+      role === "user" && readPendingSendStatus(item.message)?.state === "steering";
+    const userTurnIdentity =
+      role === "user"
+        ? steerTarget
+          ? `steer:${steerTarget}`
+          : isPendingSteer
+            ? "steer:pending"
+            : userTurnRunId(item.message)
+        : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
@@ -487,10 +505,11 @@ function groupChatItemSegment(
     const splitsAssistantKind =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
-      preparation.assistantMessageKind(
-        currentGroup.messages[0]?.message,
-        currentGroup.visibleContent,
-      ) !== preparation.assistantMessageKind(item.message, visibleContent);
+      (Boolean(readSentTo(item.message) ?? readSentTo(currentGroup.messages[0]?.message)) ||
+        preparation.assistantMessageKind(
+          currentGroup.messages[0]?.message,
+          currentGroup.visibleContent,
+        ) !== preparation.assistantMessageKind(item.message, visibleContent));
 
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;
@@ -502,6 +521,15 @@ function groupChatItemSegment(
         (ref) =>
           ref.id === view.toolCallId && ref.runId === transcriptRunId(nextMessage?.item.message),
       );
+
+    const sameSteerTarget =
+      Boolean(steerTarget || isPendingSteer) && currentUserTurnIdentity === userTurnIdentity;
+    const ignorePendingSourceClientDiff =
+      sameSteerTarget &&
+      ((isPendingSendMessage(item.message) && !normalized.sourceClients?.length) ||
+        (Boolean(currentGroup) &&
+          !currentGroup!.sourceClients?.length &&
+          isPendingSendMessage(currentGroup!.messages[0]?.message)));
 
     if (
       !currentGroup ||
@@ -521,13 +549,15 @@ function groupChatItemSegment(
       currentUserTurnIdentity !== userTurnIdentity ||
       (role === "assistant" && currentReplyTargetKey !== replyTargetKey) ||
       splitsAssistantKind ||
-      messageClientSourcesKey(currentGroup.sourceClients ?? []) !==
-        messageClientSourcesKey(normalized.sourceClients ?? []) ||
+      (!ignorePendingSourceClientDiff &&
+        messageClientSourcesKey(currentGroup.sourceClients ?? []) !==
+          messageClientSourcesKey(normalized.sourceClients ?? [])) ||
       (shouldSplitBySender &&
         ((!sender?.identity && currentGroup.senderLabel !== senderLabel) ||
           currentGroup.senderSession?.sessionKey !== normalized.senderSession?.sessionKey ||
           currentGroup.senderSession?.label !== normalized.senderSession?.label ||
           currentGroup.senderSession?.agentId !== normalized.senderSession?.agentId ||
+          currentGroup.sender?.nativeDirectThreadId !== sender?.nativeDirectThreadId ||
           senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender) ||
           senderIdentityKey(currentGroup.suggestedBy) !== senderIdentityKey(suggestedBy)))
     ) {
@@ -554,6 +584,9 @@ function groupChatItemSegment(
         ...(runId ? { runId } : {}),
       };
     } else {
+      if (!currentGroup.sourceClients?.length && normalized.sourceClients?.length) {
+        currentGroup.sourceClients = normalized.sourceClients;
+      }
       if (visibleContent === "non-text" || currentGroup.visibleContent === "none") {
         currentGroup.visibleContent = visibleContent;
       }

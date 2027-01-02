@@ -119,6 +119,58 @@ describe("createApplicationGateway connection ownership", () => {
     expect(client.request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(2);
   });
 
+  it("rejects early listings without a request origin and uses the next connect's own clock", async () => {
+    vi.useFakeTimers();
+    const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+    ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
+    gateway.start();
+    const { testOptions } = current();
+    const client = gateway.snapshot.client!;
+    const stable = { id: "grok-4.7", provider: "xai", name: "Stable" };
+    const beta = { id: "grok-5-beta", provider: "xai", name: "Beta", listingValidForMs: 1_000 };
+    const publish = () =>
+      testOptions.onEvent?.(
+        createGatewayEvent("models.snapshot", {
+          target: scope,
+          scope,
+          catalog: { models: [stable, beta] },
+        }),
+      );
+    testOptions.onHello?.(HELLO, scope);
+    publish();
+    expect(peekModelCatalog(client, scope)?.models).toEqual([stable]);
+    testOptions.onClose?.({ code: 1006, reason: "reconnect", willRetry: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(testOptions.modelCatalog).toEqual(scope);
+    await vi.advanceTimersByTimeAsync(500);
+    testOptions.onHello?.({ ...HELLO });
+    publish();
+    expect(peekModelCatalog(client, scope)?.models).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(peekModelCatalog(client, scope, { allowStale: true })?.models).toEqual([stable]);
+  });
+
+  it("charges the full connect delay against a snapshot listing", async () => {
+    vi.useFakeTimers();
+    const scope = { agentId: "main", sessionKey: "agent:main:catalog" };
+    ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
+    gateway.start();
+    expect(current().testOptions.modelCatalog).toEqual(scope);
+    await vi.advanceTimersByTimeAsync(400);
+    current().testOptions.onHello?.(HELLO);
+    await vi.advanceTimersByTimeAsync(200);
+    const catalog = {
+      models: [{ id: "grok-5-beta", provider: "xai", name: "Beta", listingValidForMs: 1_000 }],
+    };
+    current().testOptions.onEvent?.(
+      createGatewayEvent("models.snapshot", { target: scope, scope, catalog }),
+    );
+    const client = gateway.snapshot.client!;
+    expect(peekModelCatalog(client, scope)?.models).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(peekModelCatalog(client, scope, { allowStale: true })?.models).toEqual([]);
+  });
+
   it.each([false, true])(
     "waits for a connect catalog only when the peer advertises it: %s",
     async (advertised) => {
@@ -139,6 +191,7 @@ describe("createApplicationGateway connection ownership", () => {
         pendingDeviceTokenRetry: false,
       });
       expect(plan.params.modelCatalog).toEqual(advertised ? scope : undefined);
+      expect(plan.params.caps).toContain("model-listing-ttl");
       current().testOptions.onHello?.(HELLO);
       current().request.mockResolvedValue(catalog);
       const read = loadModelCatalog(gateway.snapshot.client!, scope).catch(
@@ -721,6 +774,40 @@ describe("createApplicationGateway connection ownership", () => {
 
     gateway.connect({ token: "replacement-token" });
     expect(gateway.connectionRevision).toBe(1);
+  });
+
+  it.each([
+    ["hello", "required-update"],
+    ["required", "required-update"],
+    ["protocol", "refused-handshake"],
+    ["remote", "required-update"],
+  ])("binds the %s reload to the current page", (source, reason) => {
+    if (source === "remote") {
+      gateway.connect({ gatewayUrl: "ws://localhost:18789" });
+    } else {
+      gateway.start();
+    }
+    if (source === "hello") {
+      current().testOptions.onHello?.({
+        ...HELLO,
+        server: { version: "2026.7.19", buildId: "replacement-build", connId: "local" },
+      });
+    } else {
+      current().testOptions.onClose?.(
+        unavailable(
+          "update",
+          {
+            code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
+            gatewayBuildId: "replacement-build",
+            reloadRequired: source !== "protocol",
+          },
+          1008,
+        ),
+      );
+    }
+    const options = scheduleStaleChunkReloadMock.mock.calls[0]?.[0];
+    expect(options?.reason).toBe(reason);
+    expect(options?.canReload?.()).toBe(source !== "remote");
   });
 
   it("keeps reload-required ahead of retryable startup presentation", () => {

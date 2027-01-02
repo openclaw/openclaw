@@ -8,7 +8,12 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventMetadata,
   type DiagnosticEventPayload,
+  waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import {
   prepareGatewaySuspend,
@@ -473,6 +478,22 @@ describe("runExecProcess PTY fallback", () => {
     },
   );
 
+  it("keeps the launch trace when a background process exits outside the tool call", async () => {
+    const exit = createDeferred<RunExit>();
+    supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) =>
+      managedExit(input, () => exit.promise),
+    );
+    const { events } = captureCompletions();
+    const trace = createDiagnosticTraceContext();
+    const handle = await runWithDiagnosticTraceContext(trace, () => runTestExecProcess());
+    markBackgrounded(handle.session);
+    exit.resolve(createRunExit());
+    await handle.promise;
+    await waitForDiagnosticEventsDrained();
+
+    expect(events.map((event) => event.trace)).toEqual([trace]);
+  });
+
   it("emits bounded process diagnostics without command text", async () => {
     supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) =>
       runtimeManagedRun(input, "ok"),
@@ -492,6 +513,7 @@ describe("runExecProcess PTY fallback", () => {
     await nextImmediate();
 
     const event = expectDefined(events[0], "Expected exec process completed event");
+    expect(event.trace).toBeUndefined();
     expect(metadata.get(event)).toMatchObject({ trusted: false, trustedTraceContext: true });
     expect(event).toMatchObject({
       type: "exec.process.completed",

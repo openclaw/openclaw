@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
@@ -8,6 +7,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
@@ -19,9 +19,7 @@ import {
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isMemoryFlushPlanNativeProviderOwned } from "../../plugins/memory-state.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { ReplyPayload } from "../types.js";
@@ -43,16 +41,17 @@ import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
   buildRunEntryThinking,
+  resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
+import { resolveMemoryFlushCycle } from "./memory-flush-cycle.js";
 import {
   buildVisibleMemoryFlushFailure,
   resolveVisibleMemoryFlushErrorPayloads,
 } from "./memory-flush-errors.js";
 import { recordMemoryFlushFailure, recordMemoryFlushSuccess } from "./memory-flush-outcome.js";
 import {
-  isToolsMemoryFlushPlan,
   memoryFlushResultIsSilent,
-  resolveMemoryFlushPlanForRun,
+  resolveChatMemoryFlushPlan,
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
@@ -91,16 +90,12 @@ export async function runMemoryFlushIfNeeded(
   const entry =
     params.sessionEntry ??
     (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
-  if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
-    return { sessionEntry: entry, outcome: "skipped" };
-  }
   const runtimeParams = { ...params, sessionEntry: entry };
   const runtimeId = resolveFollowupAgentRuntimeId(runtimeParams);
   const isCli =
     followupUsesCliRuntime(runtimeParams, runtimeId) ||
     followupOwnsNativeCompaction(runtimeParams, runtimeId);
-  const canAttemptFlush = (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) && !isCli;
-  if (!canAttemptFlush) {
+  if (isCli) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
@@ -115,16 +110,7 @@ export async function runMemoryFlushIfNeeded(
   };
   let compactionCount = entry?.compactionCount ?? 0;
   const resolveCycle = async () => {
-    const { contextBoundary } = await readSessionLogSnapshot({
-      ...transcriptSource,
-      includeByteSize: false,
-      includeContextBoundary: true,
-      includeUsage: false,
-    });
-    if (contextBoundary) {
-      const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
-      compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
-    }
+    compactionCount = await resolveMemoryFlushCycle(transcriptSource, compactionCount);
   };
   const recordFailure = (error: unknown) =>
     recordMemoryFlushFailure(error, params, compactionCount, entry);
@@ -134,7 +120,13 @@ export async function runMemoryFlushIfNeeded(
   );
   let memoryFlushResolution: MemoryFlushPlanForRunResolution | null;
   try {
-    memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
+    memoryFlushResolution = resolveChatMemoryFlushPlan({
+      cfg: params.cfg,
+      contextWindowTokens,
+      sessionKey: params.sessionKey,
+      incognito: entry?.incognito,
+      writable: memoryFlushWritable,
+    });
   } catch (error) {
     await resolveCycle();
     return await recordFailure(error);
@@ -143,9 +135,6 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const memoryFlushPlan = memoryFlushResolution.plan;
-  if (!isToolsMemoryFlushPlan(memoryFlushPlan) && !memoryFlushWritable) {
-    return { sessionEntry: entry, outcome: "skipped" };
-  }
 
   if (!entry) {
     return { sessionEntry: entry, outcome: "skipped" };
@@ -325,7 +314,10 @@ export async function runMemoryFlushIfNeeded(
           trigger: "memory",
         }),
       },
-      selection: buildRunEntrySelection(selection, params.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, params.followupRun.run),
+        ...(params.onlyAccount ? { fallbacksOverride: [] } : {}),
+      },
       identity: {
         runId: flushRunId,
         agentId: params.followupRun.run.agentId,
@@ -353,6 +345,7 @@ export async function runMemoryFlushIfNeeded(
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
+        const { servedSpeed } = params;
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
         const keepPin =
           !sessionRuntimeOverride ||
@@ -362,6 +355,20 @@ export async function runMemoryFlushIfNeeded(
             ...maintenanceRun,
             thinkLevel: runOptions.plan.thinkLevel,
             thinkingExplicit: runOptions.plan.thinkingExplicit,
+            ...(servedSpeed?.provider === provider && servedSpeed.model === model
+              ? { fastMode: servedSpeed.fastMode }
+              : resolveRunFastModeForFallbackCandidate({
+                  run: maintenanceRun,
+                  config: params.cfg,
+                  provider,
+                  model,
+                  sessionEntry: entry,
+                  sessionModel: resolveSessionSpeedModelRef(
+                    params.cfg,
+                    entry,
+                    maintenanceRun.agentId,
+                  ),
+                })),
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
@@ -378,6 +385,7 @@ export async function runMemoryFlushIfNeeded(
           requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
+          ...(params.onlyAccount ? { allowAuthProfileFallback: false } : {}),
           ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({

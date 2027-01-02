@@ -29,6 +29,7 @@ import { whatsappDoctor } from "./doctor.js";
 import { resolveWhatsAppConfigPath } from "./group-config-path.js";
 import {
   resolveWhatsAppGroupRequireMention,
+  resolveWhatsAppGroupSystemPrompt,
   resolveWhatsAppGroupToolPolicy,
 } from "./group-policy.js";
 import { resolveLegacyGroupSessionKey } from "./group-session-contract.js";
@@ -168,6 +169,8 @@ export function createWhatsAppPluginBase() {
       noopPrefixes: [
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
+        "channels.whatsapp.accounts.*.groups",
+        "channels.whatsapp.accounts.*.direct",
         "messages.inbound",
         "messages.ackReactionScope",
       ],
@@ -203,6 +206,7 @@ export function createWhatsAppPluginBase() {
     groups: {
       resolveRequireMention: resolveWhatsAppGroupRequireMention,
       resolveToolPolicy: resolveWhatsAppGroupToolPolicy,
+      resolveSystemPrompt: resolveWhatsAppGroupSystemPrompt,
     },
   });
   return {

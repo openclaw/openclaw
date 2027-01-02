@@ -98,6 +98,7 @@ import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-sourc
 import { isOperatorScope } from "./operator-scopes.js";
 import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
+import { hasDirectSenderLostAccess } from "./scheduled-direct-sender.js";
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
@@ -215,7 +216,8 @@ type Facts = (
         profileId: string;
         gatewayAccessGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
       };
-      operation?: "activity-summary";
+      operation?: "activity-summary" | "automation-chat";
+      scopeLimit?: readonly string[];
     }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
@@ -862,7 +864,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     if (role) {
       scopes = intersectOperatorScopes(scopes, role.scopes);
     } else if (facts.kind === "person" && profileId !== GATEWAY_OWNER_PROFILE_ID) {
-      scopes = [];
+      scopes = facts.operation === "automation-chat" && profile ? ["operator.write"] : [];
+    }
+    if (facts.kind === "person" && facts.scopeLimit) {
+      scopes = intersectOperatorScopes(scopes, facts.scopeLimit);
     }
     const agents = role?.agents ?? (!identity ? live?.rolePolicy?.agents : undefined);
     if (facts.agentId && agents && agents !== "*" && !agents.includes(facts.agentId)) {
@@ -988,6 +993,34 @@ function limitScheduledRequester(
   };
 }
 
+function resolveScheduledAccess(
+  profileId: string,
+  config: OpenClawConfig,
+  startScope: "operator.cron" | "operator.write" | null,
+  grant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+) {
+  try {
+    return resolveGatewayOperatorAccessAuthority(profileId, config, {
+      grant,
+      requireLivePolicySet: grant !== undefined,
+    });
+  } catch (error) {
+    if (
+      error instanceof GatewayOperatorAccessDeniedError &&
+      (error.accessCause === "grant-revoked" || error.accessCause === "access-record-inactive")
+    ) {
+      throw new OperatorRefusalError("requester-access-ended", {
+        action: "run this automation",
+        cause: error,
+      });
+    }
+    if (startScope) {
+      throw error;
+    }
+    return null;
+  }
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
@@ -1051,6 +1084,9 @@ export async function admitScheduledRequesterGrant(
         recoveryGrant,
       );
       if (linked.state === "unlinked") {
+        if (await hasDirectSenderLostAccess(config, requester.requester)) {
+          throw new OperatorRefusalError("channel-access-ended", { action: "run this automation" });
+        }
         return undefined;
       }
       if (linked.state === "denied") {
@@ -1059,16 +1095,18 @@ export async function admitScheduledRequesterGrant(
       facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
     } else {
       const { profileId } = requester;
-      const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
-      enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      const unsavedOwner =
+        profileId === GATEWAY_OWNER_PROFILE_ID && !readResidentUserProfileId(profileId);
+      const current = unsavedOwner
+        ? { profileId }
+        : captureResidentUserProfileAccess(profileId).readCurrentFacts();
+      enforced = !unsavedOwner && isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      const access =
+        enforced && startScope
+          ? null
+          : resolveScheduledAccess(current.profileId, config, startScope, recoveryGrant);
       if (!enforced) {
-        const access =
-          startScope &&
-          resolveGatewayOperatorAccessAuthority(current.profileId, config, {
-            grant: recoveryGrant,
-            requireLivePolicySet: recoveryGrant !== undefined,
-          });
-        const gatewayAccessGrant = access ? access.gatewayAccessGrant : null;
+        const gatewayAccessGrant = startScope && access ? access.gatewayAccessGrant : null;
         return requester.scopeLimit
           ? limitScheduledRequester(current.profileId, requester.scopeLimit, gatewayAccessGrant)
           : {
@@ -1089,9 +1127,8 @@ export async function admitScheduledRequesterGrant(
     );
     admitted.release();
     if (
-      startScope &&
       admitted.authority.rolePolicy &&
-      !operatorScopeSatisfied(startScope, admitted.authority.scopes)
+      !operatorScopeSatisfied(startScope ?? "operator.cron", admitted.authority.scopes)
     ) {
       throw new OperatorRefusalError("role-denies", { action: "run this automation" });
     }

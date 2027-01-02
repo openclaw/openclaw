@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { recordLiveCatalogExpiry } from "../plugins/provider-catalog-expiry.js";
 import type {
   ProviderCatalogContext,
   ProviderCatalogOutcome,
@@ -108,6 +109,7 @@ export type BuildLiveModelProviderConfigParams<T extends ModelDefinitionConfig> 
     ttlMs?: number;
     cacheKeyParts?: readonly unknown[];
     projectRows?: LiveModelRowProjection<T>;
+    shouldCacheModels?: (models: readonly ModelDefinitionConfig[]) => boolean;
     fallbackToAnonymousOnUnauthorized?: boolean;
   };
 
@@ -179,6 +181,12 @@ async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
           : undefined,
       shouldCacheRows: (candidateRows) => {
         projected = params.projectRows(candidateRows, params.fallback);
+        if (params.shouldCacheModels?.(projected) === false) {
+          if (params.ttlMs && params.ttlMs > 0) {
+            recordLiveCatalogExpiry(Date.now() + params.ttlMs);
+          }
+          return false;
+        }
         return projected.length > 0 || params.discoveryMode === "strict";
       },
     });

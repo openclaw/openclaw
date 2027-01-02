@@ -91,6 +91,17 @@ it("rejects tampered native bytes before copying or fetching", async () => {
   expect(f.fetch).not.toHaveBeenCalled();
 });
 
+it("names the package and the reason when its download fails", async () => {
+  const f = await fixture();
+  f.fetch.mockImplementation(() => {
+    throw new TypeError("terminated", { cause: new Error("Body Timeout Error") });
+  });
+  await expect(prepareWorkerDarwinNativeAssets(f.snapshot, f.manifest)).rejects.toThrow(
+    /Could not download @openclaw\/fs-safe-darwin-\w+@1\.2\.3: TypeError: terminated \(Error: Body Timeout Error\)/u,
+  );
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(2));
+});
+
 it("optionally copies only the complete pinned set", async () => {
   const f = await fixture();
   await fs.writeFile(path.join(f.cache, "unrelated-private.tgz"), "must not copy");

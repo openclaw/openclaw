@@ -8,6 +8,7 @@ import {
   readPersistedMediaFacts,
   type MediaFact,
 } from "../../media/media-facts.js";
+import { readPersistedMediaImageLayout } from "../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../media/session-media-local-roots.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -15,10 +16,7 @@ import {
   detectAndLoadPromptImages,
   materializeCurrentInputAudio,
 } from "../embedded-agent-runner/run/images.js";
-import {
-  readPersistedImageBlockFactIndexes,
-  readPersistedMediaImageLayout,
-} from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import { readPersistedImageBlockFactIndexes } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { AgentMessage } from "../runtime/index.js";

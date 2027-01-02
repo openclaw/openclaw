@@ -8,6 +8,7 @@ import type {
   SessionPendingInputRow,
   SessionInputCompletion,
 } from "./session-pending-input.types.js";
+import type { RecordingLeaf } from "./transcript-entry-anchor.js";
 
 type PendingInputIdentity = {
   sessionKey: string;
@@ -58,11 +59,13 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: RecordingLeaf;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
       originSourceJson?: string;
       absorbedIdempotencyKeys?: readonly string[];
+      replacesIdempotencyKey?: string;
     })
   | (PendingInputSettlementIdentity & {
       kind: "complete";

@@ -67,6 +67,8 @@ function run(options: {
   tools?: string[];
   summaryTokenBudget?: number;
   fileOps?: CompactionPreparation["fileOps"];
+  unseenImageMessages?: string[];
+  lastingFacts?: boolean;
 }) {
   return runCheckpointCompaction({
     preparation: {
@@ -74,8 +76,13 @@ function run(options: {
       summaryTokenBudget: options.summaryTokenBudget,
       fileOps: options.fileOps ?? preparation.fileOps,
     },
-    source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
+    source: {
+      messages: options.messages ?? region,
+      previousSummary: options.previousSummary,
+      unseenImageMessages: options.unseenImageMessages,
+    },
     toolNames: new Set(options.tools ?? []),
+    lastingFacts: options.lastingFacts,
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
     signal: options.signal ?? new AbortController().signal,
@@ -207,6 +214,31 @@ describe("checkpoint compaction", () => {
     expect(
       estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
     ).toBeLessThanOrEqual(summaryTokenBudget);
+  });
+
+  it("names removed images without a completed reply, without carrying the note into the next summary", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
+    const ids = Array.from({ length: 12 }, (_, index) => `photo-${index}`);
+
+    const first = await run({ warm, unseenImageMessages: ids });
+    const second = await run({ warm, previousSummary: first.summary });
+
+    expect(first.summary).toContain("[images omitted, 2 earlier messages]");
+    expect(first.summary).not.toContain("message photo-1]");
+    expect(first.summary).toContain("[image omitted, message photo-11]");
+    expect(warm.mock.calls[1]![0]).not.toContain("image omitted");
+    expect(second.summary).not.toContain("image omitted");
+  });
+
+  it.each([
+    ["with", "\n\n## Lasting facts\n- Allergic to peanuts."],
+    ["without", ""],
+  ])("accepts a checkpoint %s the optional lasting facts", async (_name, facts) => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(`${checkpointText({})}${facts}`));
+    const { summary } = await run({ warm, lastingFacts: true });
+    expect(warm).toHaveBeenCalledOnce();
+    expect(warm.mock.calls[0]![0]).toContain("## Lasting facts");
+    expect(summary.includes("Allergic to peanuts.")).toBe(facts !== "");
   });
 
   it("regenerates once with the concrete structural problem", async () => {
@@ -1688,6 +1720,20 @@ describe("checkpoint compaction", () => {
           timestamp: 2,
         },
       },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-2",
+          toolName: "browser",
+          content: [{ type: "image", mimeType: "image/png", omitted: true }],
+          isError: false,
+          timestamp: 3,
+        },
+      },
     ] as SessionEntry[];
     let sent: AgentMessage[] = [];
     const streamFn: StreamFn = (model, context) => {
@@ -1728,6 +1774,9 @@ describe("checkpoint compaction", () => {
     });
     expect(sent[1]).toMatchObject({
       content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+    expect(sent[2]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e2]" }],
     });
   });
 
@@ -1789,6 +1838,144 @@ describe("checkpoint inputs", () => {
       { ref: 3, origin: "User", text: "  web ask \n\n\n more\n\n", entryId: "e1" },
       { ref: 4, origin: "Inter-session input", text: "child result", entryId: "e2" },
     ]);
+  });
+
+  it("keeps what a short reply answers", async () => {
+    const user = (content: string) => ({ role: "user", content, timestamp: 1 });
+    const says = (text: string, more: object[] = [], fields: object = {}) => ({
+      role: "assistant",
+      content: [{ type: "text", text }, ...more],
+      timestamp: 1,
+      ...fields,
+    });
+    const send = {
+      type: "toolCall",
+      id: "send",
+      name: "message",
+      arguments: { action: "send", message: "Wipe the disk?" },
+    };
+    const messages = [
+      user("x".repeat(300)),
+      says("Shall I put env=staging in each file?"),
+      user("Agreed, from now on."),
+      user("Next one."),
+      says("Delete the logs?"),
+      says("NO_REPLY"),
+      says("<final>NO_REPLY</final>"),
+      user("Yes"),
+      says("Use port 80?"),
+      says("Hidden note", [], { display: false }),
+      user("Sure"),
+      says("Use port 90?"),
+      user("y".repeat(201)),
+      says("Keep the backup?", [send]),
+      says("Sent."),
+      user("Go on"),
+      says("Use the usual port?", [{ ...send, arguments: { action: "read" } }]),
+      user("OK"),
+      says("Use production?"),
+      { ...user("Yes"), __openclaw: { replyToId: "an-older-message" } },
+      says("Use production now?"),
+      { ...user("Yes"), __openclaw: { externalReply: { messageId: "an-older-message" } } },
+      says("Use production today?"),
+      { ...user("Yes"), __openclaw: { transport: { replyToId: "an-older-message" } } },
+      says("Use port 70?", [{ ...send, arguments: { action: "react", emoji: "👍" } }]),
+      user("Fine"),
+      says(`Staging only. ${"z".repeat(700)} Apply this?`),
+      user("Do it"),
+    ] as AgentMessage[];
+    const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
+
+    const collected = collectCheckpointMessages(
+      entries,
+      { messagesToSummarize: messages, turnPrefixMessages: [] },
+      (message) => entries.find((entry) => entry.message === message),
+    );
+
+    expect(collected.map(({ ref, answered }) => [ref, answered])).toEqual([
+      [1, undefined],
+      [3, "Shall I put env=staging in each file?"],
+      [4, undefined],
+      [8, "Delete the logs?"],
+      [11, "Use port 80?"],
+      [13, undefined],
+      [16, undefined],
+      [18, "Use the usual port?"],
+      [20, undefined],
+      [22, undefined],
+      [24, undefined],
+      [26, "Use port 70?"],
+      [28, `Staging only. ${"z".repeat(186)} … ${"z".repeat(388)} Apply this?`],
+    ]);
+
+    const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
+    const quote =
+      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  > (in reply to: Shall I put env=staging in each file?)\n";
+    const first = await run({ warm, messages: collected });
+    expect(first.summary).toContain(quote);
+    const second = await run({ warm, messages: [], previousSummary: first.summary });
+    expect(second.summary).toContain(quote);
+
+    const uncited = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: ["Use port 80?", "Delete the logs?"].map((answered, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text: "Yes",
+        answered,
+      })),
+    });
+    expect(uncited.summary).toContain("[m:1 User] Yes\n(in reply to: Use port 80?)");
+    expect(uncited.summary).toContain("[m:2 User] Yes\n(in reply to: Delete the logs?)");
+
+    const literal = "Keep this wording\n(in reply to: staging only)";
+    const typed = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- Wording [m:1]" })),
+      messages: [1, 2].map((ref) => ({ ref, origin: "User", text: `${literal} ${ref}` })),
+    });
+    const reread = await run({ warm, messages: [], previousSummary: typed.summary });
+    for (const { summary } of [typed, reread]) {
+      expect(summary).toContain("[m:2 User] Keep this wording\n  (in reply to: staging only) 2");
+    }
+    expect(typed.summary).toContain("Keep this wording\n  >   (in reply to: staging only) 1");
+    expect(reread.summary).toContain("Keep this wording\n  (in reply to: staging only) 1");
+
+    const crowded = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [
+        { ref: 1, origin: "User", text: "Opening" },
+        { ref: 2, origin: "User", text: "Yes", answered: "word ".repeat(20_000) },
+      ],
+    });
+    expect(crowded.summary).toMatch(/\[m:2 User\] Yes$/m);
+  });
+
+  it("never drops a user message to make room for what another one answers", async () => {
+    const replies = Array.from({ length: 200 }, (_, index) => ({
+      ref: index + 1,
+      origin: "User",
+      text: index % 2 ? "Yes" : `Take ${index}. ${"y".repeat(150)}`,
+      answered: `Proposal ${index} ${"z".repeat(560)}`,
+    }));
+    const warm = async () => reply(checkpointText({ Decisions: "- Kept [m:1] [m:3] [m:5]" }));
+    const quoted = (summary: string) =>
+      replies.filter(({ text }) => text !== "Yes" && summary.includes(text)).length;
+
+    const first = await run({ warm, messages: replies });
+    expect(quoted(first.summary)).toBe(100);
+    expect(first.summary).toContain("(in reply to: Proposal 199 ");
+
+    const later = Array.from({ length: 7 }, (_, index) => ({
+      ref: 201 + index,
+      origin: "User",
+      text: `Later ${index} ${"word ".repeat(1_000)}`,
+    }));
+    const plain = replies.map(({ answered: _answered, ...message }) => message);
+    const before = await run({ warm, messages: plain });
+    const expected = await run({ warm, messages: later, previousSummary: before.summary });
+    const second = await run({ warm, messages: later, previousSummary: first.summary });
+    expect(quoted(second.summary)).toBe(quoted(expected.summary));
+    expect(quoted(second.summary)).toBeGreaterThan(0);
   });
 
   it("shortens every tool result before it stubs the oldest", () => {
@@ -1962,7 +2149,7 @@ describe("checkpoint inputs", () => {
         role: "toolResult",
         toolCallId: "call-1",
         toolName: "read",
-        content: [{ type: "text", text: "file body" }],
+        content: [{ type: "text", text: "file body".repeat(1_000) }],
         isError: false,
         timestamp: 1,
       } as AgentMessage,
@@ -1975,6 +2162,19 @@ describe("checkpoint inputs", () => {
     const orphan = fitColdHistory([result, ...later], Number.POSITIVE_INFINITY);
 
     expect(splitTurn).toEqual({ messages: [lead, call.message, result.message], dropped: false });
+    const pairBudget =
+      estimateMessageTokenPressure(call.message) + estimateMessageTokenPressure(result.message);
+    expect(fitColdHistory([call, result], pairBudget)).toMatchObject({
+      messages: [
+        lead,
+        call.message,
+        {
+          toolCallId: "call-1",
+          content: [{ text: expect.stringMatching(/^file body.*characters omitted\]/s) }],
+        },
+      ],
+      dropped: false,
+    });
     expect(midTurn).toEqual({
       messages: [lead, earlier.message, ...later.map(({ message }) => message)],
       dropped: false,

@@ -47,7 +47,7 @@ import {
   mergeAttemptToolMediaPayloads,
 } from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { toNormalizedUsage } from "./usage-accumulator.js";
+import { buildRunToolSummary, toNormalizedUsage } from "./usage-accumulator.js";
 
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
@@ -63,6 +63,7 @@ const deliveryByHandoff = new WeakMap<
     successfulToolNames: Set<string>;
     delivered: AttemptDeliveryState;
     precedingReplies: ReplyPayload[];
+    inputProgress: InputProgress;
     sourceInput: ReturnType<typeof readSourceReplyProgress>;
   }
 >();
@@ -144,6 +145,38 @@ function captureInputSends(receipts: InputDelivery) {
   };
 }
 
+export function attachInputSends(payloads: ReplyPayload[], attempt: InputDelivery) {
+  const segments = attempt.answerSegments;
+  if (!segments?.length) {
+    return;
+  }
+  const { previous, current } = splitInputSends(attempt);
+  for (const payload of payloads) {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputSends) {
+      continue;
+    }
+    const input = metadata?.precedingInputAnswer
+      ? segments.findIndex(({ messageEnd }) => (metadata.assistantMessageIndex ?? 0) <= messageEnd)
+      : segments.length;
+    setReplyPayloadMetadata(payload, {
+      precedingInputSends: captureInputSends(previous[input] ?? current),
+      ...(attempt.toolMediaUrls?.length
+        ? {
+            carriedMediaSends: [
+              ...(metadata?.carriedMediaSends ?? []),
+              {
+                sources: attempt.toolMediaUrls,
+                messagingToolSentTargets: attempt.messagingToolSentTargets,
+                messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
+              },
+            ],
+          }
+        : {}),
+    });
+  }
+}
+
 function splitInputMedia(state: {
   answerSegments?: Attempt["answerSegments"];
   toolMediaUrls?: readonly string[];
@@ -182,9 +215,12 @@ function attachCompletedMedia(
   return mergeAttemptToolMediaPayloads({ payloads, ...carry.takeForAnswer() }) ?? payloads;
 }
 
+type InputProgress = { firstInputSeen: boolean };
+
 function currentInputSends(
   state: InputDelivery,
   precedingReplies: ReplyPayload[],
+  inputProgress: InputProgress,
   params: RunEmbeddedAgentParamsWithSessionFile,
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
   inherited?: AttemptDeliveryState,
@@ -195,6 +231,8 @@ function currentInputSends(
   const inputMedia = splitInputMedia(state);
   let start = 0;
   for (const [i, raw] of previous.entries()) {
+    const beforeFirstInput = !inputProgress.firstInputSeen;
+    inputProgress.firstInputSeen = true;
     const segment = segments[i];
     const end = segment?.textEnd ?? start;
     if (segment?.replyRetained || (!segment && !raw.messagingToolSourceReplyPayloads.length)) {
@@ -237,7 +275,11 @@ function currentInputSends(
     }
     for (const item of completed) {
       const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
-      setReplyPayloadMetadata(reply, { precedingInputAnswer: true, precedingInputSends });
+      setReplyPayloadMetadata(reply, {
+        precedingInputAnswer: true,
+        ...(beforeFirstInput ? { beforeFirstInput: true as const } : {}),
+        precedingInputSends,
+      });
       precedingReplies.push(reply);
     }
   }
@@ -259,7 +301,7 @@ function currentInputSends(
 
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
   return source === "reload"
-    ? "A plugin was reloaded while you were working. Continue the current task from the transcript; do not repeat completed actions or the original user request."
+    ? "A plugin reload was requested. Use the tools available in this step. Continue the current task from the transcript; do not repeat completed actions or the original user request."
     : "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.";
 }
 
@@ -276,6 +318,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   // These unsent answers must survive the cap on confirmed send history.
   // Terminal delivery takes ownership of the whole list.
   const precedingReplies = inherited?.precedingReplies ?? [];
+  const inputProgress = inherited?.inputProgress ?? { firstInputSeen: false };
   let delivered = inherited?.delivered;
   let sourceInput = inherited?.sourceInput;
   const currentInput = () => readSourceReplyProgress(callbacks.replyOperation);
@@ -305,7 +348,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       attempt.answerSegments?.length
         ? {
             ...attempt,
-            ...currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia),
+            ...currentInputSends(
+              attempt,
+              precedingReplies,
+              inputProgress,
+              callbacks,
+              pendingToolMedia,
+            ),
           }
         : attempt,
     );
@@ -315,6 +364,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         successfulToolNames,
         delivered,
         precedingReplies,
+        inputProgress,
         sourceInput,
       });
     }
@@ -367,10 +417,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
     };
+    const toolSummary = buildRunToolSummary(usage, undefined);
     return {
       meta: {
         durationMs: Date.now() - runInput.startedAtMs,
         terminalReply: { disposition: "empty" },
+        ...(toolSummary ? { toolSummary } : {}),
         agentMeta: {
           sessionId: session.sessionId,
           provider: input.provider,
@@ -448,6 +500,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           const current = currentInputSends(
             normalized,
             precedingReplies,
+            inputProgress,
             callbacks,
             pendingToolMedia,
             delivered,
@@ -461,7 +514,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         }
         delivered = {
           ...delivered,
-          ...currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia),
+          ...currentInputSends(
+            delivered,
+            precedingReplies,
+            inputProgress,
+            callbacks,
+            pendingToolMedia,
+          ),
           sourceReplyDeliveryState: undefined,
         };
       }

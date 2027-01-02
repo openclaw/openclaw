@@ -1,4 +1,3 @@
-import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
@@ -20,15 +19,9 @@ import {
 } from "../lib/sessions/drag.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSessionRowAgentId,
-  canToggleSessionPin,
-} from "../lib/sessions/session-key.ts";
-import {
-  resolveUiSessionPlacementParentKey,
-  canPromoteSidebarSession,
-} from "../lib/sessions/sidebar-placement.ts";
+import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import { canNestSidebarSession } from "../lib/sessions/sidebar-move.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,
@@ -260,16 +253,9 @@ export class SessionOrganizer {
     const drop = event.type === "drop";
     const allowed =
       eligible &&
-      !isCronSessionDisplayKey(source.key) &&
-      !isCronSessionDisplayKey(target.key) &&
-      !source.snapshot &&
-      !source.archived &&
-      !source.incognito &&
-      source.sessionId &&
-      resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "") &&
-      !areUiSessionKeysEquivalent(source.key, target.key) &&
-      !areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) &&
-      !findSidebarSessionInTree(source.children, (row) => row.key === target.key);
+      canNestSidebarSession(source, target, () =>
+        Boolean(findSidebarSessionInTree(source.children, (row) => row.key === target.key)),
+      );
     data.dropEffect = allowed ? "move" : "none";
     if (allowed) {
       event.preventDefault();

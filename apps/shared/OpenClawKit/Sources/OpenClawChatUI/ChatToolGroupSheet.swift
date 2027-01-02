@@ -116,8 +116,12 @@ struct ChatToolGroupPresentation: View {
                 row.workMessage?.workPresentationParts.map(ChatTranscriptRow.message) ?? [row]
             }
             // Same owner as the transcript; a later "Worked" disclosure must not widen this open stretch.
-            let shown = ChatTranscriptRow.hidingProgressUpdates(in: parts, options: self.displayOptions)
-            for row in ChatTranscriptRow.coalescingActivityRuns(shown) {
+            let activeRunIDs = self.viewModel.liveLocalRunIDs.union(self.viewModel.liveAdvertisedRunIDs)
+            let shown = ChatTranscriptRow.hidingProgressUpdates(
+                in: parts, options: self.displayOptions, activeRunIDs: activeRunIDs)
+            let grouped = ChatTranscriptRow.coalescingActivityRuns(
+                shown, isMessageVisible: { self.displayOptions.isMessageVisible($0, activeRunIDs: activeRunIDs) })
+            for row in grouped {
                 if case let .completedWork(work) = row, work.messages.contains(where: {
                     $0.presentationID == selected.anchorID || ($0.workRunID == run && anchorCall != nil &&
                         $0.content.contains { $0.isToolCall && $0.id == anchorCall })
@@ -157,7 +161,6 @@ struct ChatToolGroupRow: View {
         Button(action: self.open) {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .font(OpenClawChatTypography.callout)
             }
             .chatActionRow()
             .contentShape(Rectangle())

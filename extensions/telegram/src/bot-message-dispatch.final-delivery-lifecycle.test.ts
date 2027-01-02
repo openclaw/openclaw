@@ -1,4 +1,4 @@
-import { Bot } from "grammy";
+import { Bot, GrammyError } from "grammy";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -382,6 +382,39 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     },
   );
 
+  it.each([
+    { mode: "off", refused: "Answer one" },
+    { mode: "off", refused: "Answer two" },
+    { mode: "partial", refused: "Answer one" },
+    { mode: "partial", refused: "Answer two" },
+  ] as const)(
+    "reports a refused reply next to a delivered one: $refused, streaming $mode",
+    async ({ mode, refused }) => {
+      const { bot, messages, sendMessage } = await observeTransport();
+      const send = sendMessage.getMockImplementation();
+      sendMessage.mockImplementation(async (...args) => {
+        if (args[1] === refused) {
+          throw new GrammyError(
+            "sendMessage failed",
+            { ok: false, error_code: 400, description: "Bad Request: message refused" },
+            "sendMessage",
+            {},
+          );
+        }
+        return await send!(...args);
+      });
+      const answers = ["Answer one", "Answer two"];
+      resolveReply(async () => answers.map((text) => ({ text })));
+
+      await dispatchTurn(bot, { streamMode: mode });
+
+      expect([...messages.values()]).toEqual([
+        ...answers.filter((text) => text !== refused),
+        "I couldn't deliver one of my replies. Please ask again.",
+      ]);
+    },
+  );
+
   it("does not retry or erase an accepted final after late cancellation", async () => {
     const { bot, messages, sendMessage, deliver } = await observeTransport();
     const status = createReactions();
@@ -425,6 +458,52 @@ const buttons = [[{ text: "Continue", callback_data: "ask:continue" }]];
 const settled = "The question has settled.";
 
 describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
+  it.each(["progress", "partial", "block", "off"] as const)(
+    "keeps the preceding context separate from a question with streaming %s",
+    async (streamMode) => {
+      vi.useFakeTimers();
+      const context =
+        "Ann asked to move the viewing to Friday. Proposed reply: Friday at 10 works.";
+      const register = vi
+        .spyOn(questionGatewayRuntime, "registerChannelDelivery")
+        .mockImplementation(() => {});
+      try {
+        const { bot, messages } = await observeTransport();
+        let visibleWhileWaiting: string[] = [];
+        dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions, replyOptions }) => {
+          await replyOptions?.onPartialReply?.({ text: context });
+          await replyOptions?.onItemEvent?.({
+            kind: "preamble",
+            itemId: "decision-context",
+            phase: "end",
+            progressText: context,
+          });
+          await toolStart(replyOptions, "ask_user", "decision");
+          await dispatcherOptions.deliver(
+            { ...question, channelData: { ...question.channelData, telegram: { buttons } } },
+            { kind: "tool" },
+          );
+          await vi.advanceTimersByTimeAsync(5_000);
+          visibleWhileWaiting = [...messages.values()];
+          await replyOptions?.onAssistantMessageStart?.();
+          await dispatcherOptions.deliver({ text: settled }, { kind: "final" });
+          return { queuedFinal: true };
+        });
+        await dispatchTurn(bot, {
+          streamMode,
+          cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
+        });
+        await vi.runOnlyPendingTimersAsync();
+        expect(visibleWhileWaiting).toEqual([context, question.text]);
+        expect([...messages.values()]).toEqual([context, question.text, settled]);
+      } finally {
+        register.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delivers a question once while an in-flight progress draft is retired", async () => {
     vi.useFakeTimers();
     const editStarted = createDeferred<void>();

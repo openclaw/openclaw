@@ -74,7 +74,7 @@ async function collectCliUsage(purpose: IsolatedCompletionPurpose, costUsd?: num
   return events;
 }
 
-it("keeps rejected primary and fallback usage in one fresh trace per background completion", async () => {
+it("keeps utility attempts under the operation owner and starts fresh traces only for observers", async () => {
   const { runUtilityCompletion } = await import("./utility-completion.js");
   mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
   mocks.runCliAgent.mockResolvedValue({
@@ -84,7 +84,12 @@ it("keeps rejected primary and fallback usage in one fresh trace per background 
   const ambient = createDiagnosticTraceContext();
   const traceIds = new Set([ambient.traceId]);
   await runWithDiagnosticTraceContext(ambient, async () => {
-    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+    for (const purpose of [
+      "session-observer",
+      "session-activity-summary",
+      "conversation-label",
+      "skill-diet",
+    ] as const) {
       events.length = 0;
       await runUtilityCompletion({
         ...fixtures.isolatedRequest({ purpose }),
@@ -102,8 +107,12 @@ it("keeps rejected primary and fallback usage in one fresh trace per background 
       expect(events.map((e) => e.purpose)).toEqual([purpose, purpose]);
       const root = events[0]?.trace;
       assert(root?.parentSpanId);
-      expect(traceIds.has(root.traceId)).toBe(false);
-      traceIds.add(root.traceId);
+      if (purpose === "conversation-label" || purpose === "skill-diet") {
+        expect(root).toMatchObject({ traceId: ambient.traceId, parentSpanId: ambient.spanId });
+      } else {
+        expect(traceIds.has(root.traceId)).toBe(false);
+        traceIds.add(root.traceId);
+      }
       expect(events[1]?.trace).toMatchObject({
         traceId: root.traceId,
         parentSpanId: root.parentSpanId,

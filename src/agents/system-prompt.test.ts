@@ -9,7 +9,13 @@ import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
 import * as contextFiles from "./system-prompt-context-files.js";
-import { buildAgentSystemPrompt } from "./system-prompt.js";
+import { buildSystemPromptToolLines } from "./system-prompt-tool-list.js";
+import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
+
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  resolveRuntimeServiceBuildProvenance: () => null,
+}));
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
@@ -45,6 +51,52 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("lists prototype keys without inherited summaries in the prompt", () => {
+    const prompt = renderPrompt({ toolNames: ["constructor", "__proto__"] });
+    expectPromptText(
+      prompt,
+      ["- constructor\n", "- __proto__\n"],
+      ["function Object()", "[object Object]"],
+    );
+    const core = renderPrompt({ toolNames: ["read", "write"] });
+    expect(core).toContain("- read: Read files\n- write: Write files\n");
+  });
+
+  it("renders mixed-case prototype keys as bare tool lines", () => {
+    const names = ["toString", "valueOf", "hasOwnProperty"];
+    const lines = buildSystemPromptToolLines({
+      visibleTools: new Map(names.map((name) => [name, name])),
+      availableTools: new Set(names),
+      promptSurface: "openclaw_main",
+      acpSpawnRuntimeEnabled: false,
+    });
+    expect(lines).toEqual(["- hasOwnProperty", "- toString", "- valueOf"]);
+  });
+
+  it("keeps approval guidance when a provider customizes tool narration", () => {
+    const narration = "Describe the expected change before running a tool.";
+    const params: PromptParams = {
+      workspaceDir: "/workspace",
+      toolNames: ["exec", "read"],
+      promptContribution: {
+        sectionOverrides: { tool_call_style: "## Tool Call Style\n" + narration },
+      },
+      runtimeInfo: { channel: "telegram", capabilities: ["inlineButtons"] },
+    };
+
+    const withExec = buildAgentSystemPromptParts(params);
+    expect(withExec.systemPrompt).toContain(narration);
+    expect(withExec.systemPrompt).toContain("Only the user sends `/approve`");
+    expect(withExec.systemPrompt).toContain("Let policy decide approval.");
+    expect(withExec.systemPrompt).not.toContain("approval is pending");
+    expect(withExec.turnEnvironment).toContain("rely on the native card or buttons");
+
+    const noExec = buildAgentSystemPromptParts({ ...params, toolNames: ["read"] });
+    expect(noExec.systemPrompt).toContain(narration);
+    expect(noExec.systemPrompt).not.toContain("## Exec Approvals");
+    expect(noExec.turnEnvironment).not.toContain("Exec approvals:");
+  });
+
   it("rerenders evicted large prefixes while keeping the newest warm", () => {
     const params = (label: string) => ({
       contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
@@ -257,8 +309,9 @@ describe("buildAgentSystemPrompt", () => {
         "## Provider Stable\n\nStable guidance.",
         "## Provider Dynamic\n\nDynamic guidance.",
         "## Tool Call Style\nProvider-specific tool call guidance.",
+        "Only the user sends `/approve`",
+        "## Exec Approvals",
       ],
-      ["## Exec Approvals"],
     ],
     [
       "sanitizes runtime cwd before rendering directory roles",

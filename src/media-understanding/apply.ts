@@ -34,6 +34,8 @@ import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from 
 
 export type ApplyMediaUnderstandingResult = {
   extractedFileImages: ExtractedFileImage[];
+  titleSource?: string;
+  renderMediaBody?: (body: string) => string;
   enableLocalPathSelfServe?: (
     contexts: MsgContext[],
     stagedPaths?: ReadonlyMap<number, string>,
@@ -184,6 +186,7 @@ export async function applyMediaUnderstanding(params: {
     }
 
     const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
+    let titleSource: string | undefined;
     const prepared = ctx.MediaUnderstandingTranscriptText;
     const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
     if (audioOutputs.length > 0 || preflight) {
@@ -204,13 +207,13 @@ export async function applyMediaUnderstanding(params: {
             resolveAttachmentKind(attachment) === "audio" &&
             media[attachment.index]?.source === "quote",
         );
-      const current = formatAudioTranscripts(
-        audioOutputs.filter(
-          (output) =>
-            audioAttachmentIndexes.has(output.attachmentIndex) &&
-            media[output.attachmentIndex]?.source !== "quote",
-        ),
+      const currentAudio = audioOutputs.filter(
+        (output) =>
+          audioAttachmentIndexes.has(output.attachmentIndex) &&
+          media[output.attachmentIndex]?.source !== "quote",
       );
+      const current = formatAudioTranscripts(currentAudio);
+      titleSource = (quoted ? undefined : preflight) || currentAudio[0]?.text.trim();
       ctx.MediaUnderstandingTranscriptText = [
         prepared,
         formatAudioTranscriptForDisplay({
@@ -263,7 +266,7 @@ export async function applyMediaUnderstanding(params: {
     }
     const fileContext =
       params.processingMode === "audio-only"
-        ? { blocks: [], images: [], localPathSelfServeUpgrades: [] }
+        ? { blocks: [], images: [], extractedTexts: [], localPathSelfServeUpgrades: [] }
         : await extractFileContext({
             attachments,
             cache,
@@ -277,6 +280,17 @@ export async function applyMediaUnderstanding(params: {
               ? () => assertMediaExecutionCurrent(params.execution)
               : undefined,
           });
+    titleSource ||=
+      outputs
+        .find(
+          (output) =>
+            output.kind !== "audio.transcription" &&
+            media[output.attachmentIndex]?.source !== "quote",
+        )
+        ?.text.trim() ||
+      fileContext.extractedTexts
+        .find((file) => media[file.attachmentIndex]?.source !== "quote" && file.text.trim())
+        ?.text.trim();
     const processedCapabilities = new Set(decisions.map((decision) => decision.capability));
     const markerDecisions = ctx.MediaUnderstandingDecisions ?? [];
     const deliveredImageIndexes = params.deliveredImageIndexes;
@@ -312,6 +326,7 @@ export async function applyMediaUnderstanding(params: {
       return text ? [{ text, consumesMarkerBudget: true }] : [];
     });
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
+    let renderMediaBody: ApplyMediaUnderstandingResult["renderMediaBody"];
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
       const enrich = (body?: string, suffix = fileSuffix) => {
@@ -322,6 +337,7 @@ export async function applyMediaUnderstanding(params: {
         const base = typeof formatted === "string" ? formatted.trim() : "";
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
+      renderMediaBody = enrich;
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
       if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
@@ -336,6 +352,8 @@ export async function applyMediaUnderstanding(params: {
 
     return {
       extractedFileImages: fileContext.images,
+      titleSource,
+      renderMediaBody,
       ...(fileContext.localPathSelfServeUpgrades.length > 0
         ? {
             enableLocalPathSelfServe: (

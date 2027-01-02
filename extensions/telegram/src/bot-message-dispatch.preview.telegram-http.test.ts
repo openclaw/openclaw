@@ -58,6 +58,99 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       progressText,
     });
   }
+  it.each(["redact", "cancel", "cancel-payload", "stale", "send-failure"] as const)(
+    "preserves question delivery policy for %s context",
+    async (scenario) => {
+      const context = "Decision detail: fixture-private-marker";
+      const question = "Should I continue?";
+      const final = "Finished: fixture-private-marker";
+      if (scenario === "redact" || scenario === "cancel-payload") {
+        installHook({
+          hookName: "reply_payload_sending",
+          handler: ({ payload }: PluginHookReplyPayloadSendingEvent) =>
+            scenario === "cancel-payload"
+              ? payload.text === context
+                ? { cancel: true }
+                : undefined
+              : {
+                  payload: {
+                    ...payload,
+                    text: payload.text?.replaceAll("fixture-private-marker", "filtered"),
+                  },
+                },
+        });
+      } else if (scenario === "cancel") {
+        installHook({
+          hookName: "message_sending",
+          handler: ({ content }: { content: string }) =>
+            content === context ? { cancel: true } : undefined,
+        });
+      } else if (scenario === "send-failure") {
+        http.respondToCall = (call) =>
+          call.method === "sendMessage" && call.fields.text === context
+            ? { error_code: 400, description: "Bad Request: explanation rejected" }
+            : undefined;
+      }
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          await replyOptions?.onAssistantMessageStart?.();
+          await emitPreamble(replyOptions, context);
+          if (scenario === "stale") {
+            await tool(replyOptions, "read", "earlier-lookup");
+            await replyOptions?.onAssistantMessageStart?.();
+          }
+          dispatcher.sendToolResult({
+            text: question,
+            channelData: {
+              askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" },
+              telegram: { buttons: [[{ text: "Continue", callback_data: "continue" }]] },
+            },
+          });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({ text: final });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+        { mode: "off", allowErrors: scenario === "send-failure" },
+      );
+      expect(http.texts()).toContain(question);
+      if (scenario === "redact") {
+        expect(JSON.stringify(acceptedCalls)).not.toContain("fixture-private-marker");
+        expect(http.texts()).toEqual(["Decision detail: filtered", question, "Finished: filtered"]);
+      } else {
+        expect(http.texts()).toEqual([question, final]);
+      }
+    },
+  );
+  it("keeps one question explanation when verbose progress owns commentary without previews", async () => {
+    const context = "Decision detail: continue with the proposal.";
+    const question = "Should I continue?";
+    const final = "Decision complete.";
+    installHook({
+      hookName: "reply_payload_sending",
+      handler: ({ payload }: PluginHookReplyPayloadSendingEvent) => ({ payload }),
+    });
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        await replyOptions?.onVerboseProgressVisibilityAsync?.(async () => true);
+        await replyOptions?.onAssistantMessageStart?.();
+        await emitPreamble(replyOptions, context);
+        dispatcher.sendToolResult({ text: `💬 ${context}` });
+        await dispatcher.waitForIdle();
+        dispatcher.sendToolResult({
+          text: question,
+          channelData: {
+            askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" },
+            telegram: { buttons: [[{ text: "Continue", callback_data: "continue" }]] },
+          },
+        });
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply({ text: final });
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+      { mode: "progress" },
+    );
+    expect(http.texts()).toEqual([expect.stringContaining(context), question, final]);
+  });
   function tool(
     options: Parameters<typeof emitToolStart>[0],
     name: string,

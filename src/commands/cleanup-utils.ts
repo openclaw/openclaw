@@ -22,7 +22,7 @@ import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
-import { resolveWindowsGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
+import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -31,7 +31,9 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { JsonFileReadError } from "../infra/json-files.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
 import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
@@ -741,8 +743,8 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
-function ignoreLauncherLoop(error: unknown): undefined {
-  if (!hasNodeErrorCode(error, "ELOOP")) {
+function ignoreUnavailableLauncher(error: unknown): undefined {
+  if (!isMissingPathError(error) && !hasNodeErrorCode(error, "ELOOP")) {
     throw error;
   }
 }
@@ -752,6 +754,7 @@ async function resolveStateCleanupWorkspaces(
   cleanup: StateCleanupPaths,
   opts?: StateRemovalOptions,
 ) {
+  let selectRelease: (() => Promise<void>) | undefined;
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -809,12 +812,43 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
-  if (process.platform === "win32" && opts?.preserveInstallation) {
-    for (const installation of await resolveWindowsGatewayTerminalCliInstallationPaths({
+  if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
+    const env = {
       ...(cleanup.env ?? process.env),
       OPENCLAW_STATE_DIR: stateDir,
-    })) {
+    };
+    const terminal = resolveGatewayTerminalCliInstallationPaths(env);
+    const installations = await (process.platform === "linux"
+      ? terminal.catch(ignoreUnavailableLauncher)
+      : terminal);
+    for (const installation of installations ?? []) {
       paths.add(installation);
+    }
+    if (process.platform === "linux") {
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const { readTrial, resolvePrefix, switchLink } = await import("../update/store.js");
+      const prefix = resolvePrefix(env);
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      if (await isManagedReleaseLauncher(launcher, env).catch(() => false)) {
+        const slot = servingGitReleaseSlot(prefix);
+        paths.add(launcher);
+        paths.add(slot);
+        const trial = await readTrial(prefix).catch((error: unknown) => {
+          if (error instanceof JsonFileReadError && error.reason === "parse") {
+            return null;
+          }
+          throw error;
+        });
+        if (trial?.v === 2 && (trial.phase === "restoring" || trial.phase === "trial")) {
+          const selected = await fs.realpath(slot);
+          paths.add(selected);
+          const previous = await fs.realpath(path.resolve(prefix, trial.previous));
+          paths.add(previous);
+          if (selected !== previous) {
+            selectRelease = () => switchLink(previous, prefix);
+          }
+        }
+      }
     }
   }
   const launcher = path.join(stateDir, "bin", "openclaw");
@@ -824,7 +858,7 @@ async function resolveStateCleanupWorkspaces(
   if (
     path.dirname(prefix) === tools &&
     isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-    (await lstatIfExists(launcher).catch(ignoreLauncherLoop))?.isFile() &&
+    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
     (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
   ) {
     paths.add(launcher);
@@ -888,6 +922,7 @@ async function resolveStateCleanupWorkspaces(
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
     configuredTargets,
+    selectRelease,
     subtrees: [...new Set(subtrees)],
     requiresConfigForRetry,
     entries: [
@@ -1169,6 +1204,7 @@ export async function removeStateAndLinkedPaths(
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(workspaces, removals, selected);
     admission.assertCurrent();
+    await workspaces.selectRelease?.();
     const stateRemoval = await removePathPreserving(
       stateDir,
       [...preservePaths, ...lockPaths],

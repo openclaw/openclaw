@@ -6,7 +6,8 @@ extension ChatTranscriptRow.CompletedWork {
     func disclosureRows(options: OpenClawChatDisplayOptions) -> [ChatTranscriptRow] {
         let parts = self.messages.flatMap(\.workPresentationParts).map(ChatTranscriptRow.message)
         return ChatTranscriptRow.coalescingActivityRuns(
-            ChatTranscriptRow.hidingProgressUpdates(in: parts, options: options))
+            ChatTranscriptRow.hidingProgressUpdates(in: parts, options: options),
+            isMessageVisible: { options.isMessageVisible($0, activeRunIDs: []) })
     }
 }
 #endif
@@ -45,7 +46,7 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
         } label: {
             Text(ChatCompletedWorkSummary.label(work: self.work))
                 #if os(iOS)
-                    .font(OpenClawChatTypography.callout)
+                    .font(OpenClawChatTypography.transcriptWork)
                 #else
                     .font(OpenClawChatTypography.caption)
                     .fixedSize(horizontal: false, vertical: true)
@@ -67,19 +68,19 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(group.messages, id: \.presentationID, content: self.messageContent)
             }
-            .padding(.leading, commands ? 32 : 0)
+            .padding(.leading, commands ? 24 : 0)
             .overlay(alignment: .leading) {
                 if commands {
                     Rectangle().fill(Color(uiColor: .separator))
                         .frame(width: 1.5)
-                        .padding(.leading, 10)
+                        .padding(.leading, 7)
                         .padding(.vertical, 8)
                         .accessibilityHidden(true)
                 }
             }
         } label: {
             Text(verbatim: ChatCompletedWorkSummary.headline(items))
-                .font(OpenClawChatTypography.callout)
+                .font(OpenClawChatTypography.transcriptWork)
         }
         .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .activity))
     }

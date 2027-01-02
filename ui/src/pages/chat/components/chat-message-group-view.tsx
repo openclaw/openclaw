@@ -8,6 +8,7 @@ import { messageClientSourcesLabel } from "../../../lib/chat/message-client-sour
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
+import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
@@ -48,6 +49,7 @@ import type { MessageActionDetails } from "./chat-message-markdown.types.ts";
 import { GroupMessageReactions } from "./chat-message-reaction-chips-view.tsx";
 import { messageReactionOptions } from "./chat-message-reaction-model.ts";
 import { ChatSendStatus } from "./chat-message-send-status-view.tsx";
+import { ownChannelProfile } from "./chat-message-sender.ts";
 import { StreamGroupParts } from "./chat-message-stream-view.tsx";
 import type { AssistantMessageDisclosure } from "./chat-message-text-view.tsx";
 import { MessageMeta } from "./chat-message-timestamp-view.tsx";
@@ -107,7 +109,7 @@ function RowReactions(props: {
   );
 }
 
-function PreparedMessage(props: {
+export function PreparedMessage(props: {
   group: MessageGroupData;
   item: GroupMessage;
   index: number;
@@ -280,6 +282,9 @@ function GroupAvatar(props: {
 }) {
   const frame = () => props.frame;
   const options = () => frame().options;
+  const avatarSender = createMemo(
+    () => ownChannelProfile(frame().group.sender, options()) ?? frame().group.sender,
+  );
   const agentSenderId = () => {
     const identity = frame().group.sender?.identity;
     return identity?.type === "agent" ? identity.id : undefined;
@@ -304,7 +309,7 @@ function GroupAvatar(props: {
                 ? { name: options().userName ?? null, avatar: options().userAvatar ?? null }
                 : undefined
             }
-            sender={frame().group.sender}
+            sender={avatarSender()}
             channelAvatar={options().channelAvatar}
           />
         }
@@ -321,6 +326,12 @@ function GroupAvatar(props: {
 
 function SenderIdentity(props: { frame: MessageGroupFrame }) {
   const frame = () => props.frame;
+  const channel = createMemo(() => {
+    const identity = frame().group.sender?.identity;
+    return frame().isOwnGroup && identity?.type === "observation" && identity.pluginId
+      ? formatSessionChannelLabel(identity.pluginId)
+      : null;
+  });
   const activityLink = createMemo(() => {
     const current = frame();
     const identity = current.group.sender?.identity;
@@ -333,6 +344,7 @@ function SenderIdentity(props: { frame: MessageGroupFrame }) {
       <Show when={frame().showSenderName}>
         <PersonName label={frame().who} link={activityLink()} class="chat-sender-name" />
       </Show>
+      <Show when={channel()}>{(label) => <span class="chat-message-source">{label()}</span>}</Show>
       <Show when={frame().suggestedByLabel}>
         <span class="chat-message-source">{frame().suggestedByLabel}</span>
       </Show>
@@ -392,24 +404,29 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
       : resolveMessageReplyLine(
           prepared().source.normalizedMessage,
           frame().options.resolveReplyPreview,
-          frame().options.userId,
+          frame().options,
           frame().isPeerGroup || frame().group.replyShared,
         ),
   );
   const peerHoldsRow = () => frame().isPeerGroup && line().state !== "hidden";
   const avatar = () => <GroupAvatar frame={props.frame} />;
-  const options = createMemo(() => ({
-    ...frame().options,
-    isForwarded: frame().forwardedSource,
-    replyLine: frame().isPeerGroup ? undefined : line(),
-    avatar:
-      !peerHoldsRow() &&
-      frame().inlineUserAvatar &&
-      (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
-      frame().hasAvatar
-        ? avatar
-        : undefined,
-  }));
+  const options = createMemo(() => {
+    const isBubbleSteering = prepared().pendingSend?.state === "steering";
+    return {
+      ...frame().options,
+      isForwarded: frame().forwardedSource,
+      isSteering: isBubbleSteering,
+      steeringAnnouncement: isBubbleSteering && props.index < frame().lastMessageIndex,
+      replyLine: frame().isPeerGroup ? undefined : line(),
+      avatar:
+        !peerHoldsRow() &&
+        frame().inlineUserAvatar &&
+        (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
+        frame().hasAvatar
+          ? avatar
+          : undefined,
+    };
+  });
   const showActions = () =>
     prepared().ownsActions &&
     (hasMessageActionButtons(prepared().actions, frame().options) ||
@@ -536,6 +553,7 @@ function FramedMessageGroup(props: {
       }
       data-chat-row-key={props.group.key}
       data-chat-streaming={props.group.isStreaming ? "true" : undefined}
+      data-steering={frame().hasSteering ? "true" : undefined}
       data-file-session-key={frame().sessionKey}
     >
       <Show when={!frame().inlineUserAvatar}>
@@ -582,7 +600,7 @@ function FramedMessageGroup(props: {
           >
             <RowReactions frame={frame()} details={frame().footerActionDetails} />
             <Show when={!options().activeContinuation}>
-              <Show when={!frame().isPeerGroup}>
+              <Show when={!frame().isPeerGroup && !frame().isSteering}>
                 <UserFooterActions frame={frame()} />
               </Show>
               <div class="chat-group-footer__meta">

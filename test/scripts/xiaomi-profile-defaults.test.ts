@@ -1,6 +1,7 @@
 import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, expect, it } from "vitest";
+import { configureAiTransportRuntimeHost } from "../../src/agents/ai-transport-runtime-host.js";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -169,6 +170,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   expect(low).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
   expect(resolveThinkingSelection({ ...configured, level: "off" })).toStrictEqual(off);
 
+  configureAiTransportRuntimeHost();
   const wire = makeProviderModelFixture<"openai-completions">({
     provider,
     id: modelId,
@@ -176,6 +178,14 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     baseUrl: providerConfig.baseUrl,
     reasoning: row.reasoning,
   });
+  const wireContext = {
+    systemPrompt: "Stable MiMo fixture.",
+    messages: [{ role: "user" as const, content: "hello", timestamp: 0 }],
+  };
+  const promptBytes = JSON.stringify([
+    { role: "system", content: wireContext.systemPrompt },
+    { role: "user", content: wireContext.messages[0]!.content },
+  ]);
   const requests: unknown[] = [];
   for (const { level } of [ordinary, maximum, explicit, low]) {
     const wrapped = owner.wrapStreamFn?.({
@@ -190,7 +200,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
       },
     });
     assert(wrapped);
-    await wrapped(wire, { messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+    await wrapped(wire, wireContext);
   }
   expect(requests).toMatchObject([
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
@@ -199,4 +209,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     { model: modelId, thinking: { type: "enabled" }, reasoning_effort: "high" },
   ]);
   expect(requests[2]).not.toHaveProperty("reasoning_effort");
+  for (const request of requests) {
+    expect(JSON.stringify(request)).toContain(`"messages":${promptBytes}`);
+  }
 });

@@ -22,6 +22,7 @@ import { formatHelpExamples } from "../help-format.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import type { GatewayDiscoverOpts } from "./discover.js";
 import { gatewayAction } from "./gateway-action.js";
 import { isGatewayMachineOutput } from "./output-mode.js";
@@ -486,6 +487,11 @@ export function registerGatewayCli(program: Command) {
             });
             return;
           }
+          if (opts.output !== undefined) {
+            defaultRuntime.error(
+              "Warning: --output is ignored without --export. Add --export to write a ZIP file.",
+            );
+          }
           if (bundleTarget) {
             const {
               readDiagnosticStabilityBundleFileSync,
@@ -609,6 +615,7 @@ export function registerGatewayCli(program: Command) {
   const diagnostics = gateway
     .command("diagnostics")
     .description("Export local support diagnostics");
+  applyParentDefaultHelpAction(diagnostics.helpCommand(true));
   diagnostics
     .command("export")
     .description("Write a shareable, payload-free diagnostics .zip")

@@ -376,6 +376,7 @@ export const zh_TW = {
       appliedTitle: "推理已就緒",
       localSetupTitle: "本機設定",
       complete: "OpenClaw 已準備就緒。",
+      completeModelKept: "OpenClaw 設定已儲存。你的 AI 模型設定保持不變。",
       completeWithoutAi: "OpenClaw 設定已儲存。連接 AI 後再開啟聊天。",
       detected: "AI 偵測完成。",
       detectedCandidate: "{label} — {detail}{recommended}",
@@ -421,7 +422,7 @@ export const zh_TW = {
       invalidConfigUnknown: "- 無法解析設定。",
       manualChoice: "你想如何連接 AI？",
       nextSteps:
-        "工作區：{workspace}\n新增頻道：`openclaw channels add`\n偏好聊天？執行 `openclaw setup`，然後說 `connect telegram`（或 `connect slack`）。\n開啟 dashboard：`openclaw dashboard`\n稍後聊天：`openclaw`",
+        "工作區：{workspace}\n變更 AI：重新執行 `{onboardCommand}`\n新增頻道：`{channelsCommand}`\n開啟 dashboard：`{dashboardCommand}`",
       nextStepsWithoutAi:
         "工作區：{workspace}\n稍後新增 AI：重新執行 `{onboardCommand}`\n連接 AI 後新增頻道：`{channelsCommand}`\n開啟 dashboard：`{dashboardCommand}`",
       nextStepsTitle: "下一步",
@@ -1129,7 +1130,7 @@ export const zh_TW = {
       helpCopyToken: "3. 複製 token（以 'oauth:' 開頭）和 Client ID",
       helpCreateApp: "1. 在 https://dev.twitch.tv/console 建立 Twitch 應用",
       helpEnvVars: "支援環境變數：OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. 產生帶 chat:read 和 chat:write scopes 的 token",
+      helpGenerateToken: "2. 產生帶 chat:read 和 chat:edit scopes 的 token",
       helpRequiresBot: "Twitch 需要一個帶 OAuth token 的 bot 帳號。",
       helpTokenTools: "   可使用 https://twitchtokengenerator.com/ 或 https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token（oauth:...）",

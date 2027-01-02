@@ -22,6 +22,7 @@ OpenClaw people page: https://www.openclaw.org/people
 3. **Refactor-only PRs** → Don't open a PR. We are not accepting refactor-only changes unless a maintainer explicitly asks for them as part of a concrete fix.
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
+6. **Third-party hosting and model provider docs** → We close issues and PRs proposing new vendor guides, listings, or one-click deployment templates or links outside the [documented exceptions](VISION.md#third-party-hosting-and-model-provider-docs). Publish these in the provider's own docs instead. If an exception applies, cite the Foundation's decision or the integration OpenClaw maintains. Corrections to existing guides, listings, templates, and links are welcome.
 
 ## Cloning
 
@@ -58,7 +59,11 @@ Do not guess who to tag. Let issue forms, labels/automation, and `.github/CODEOW
 
 ## PR Limits
 
-We cap at **20 open PRs per author**. If you exceed this, the `r: too-many-prs` label is added and your PR is auto-closed. This is a hard limit.
+We cap at **20 active PRs per author**, with up to **10 oldest verified maintainer-ready handoffs** protected from that count. For example, 20 open PRs with eight verified handoffs count as 12 active, leaving eight slots; 30 open PRs with 15 verified handoffs count as 20 active, leaving none.
+
+A protected handoff must match the latest commit, carry ClawSweeper’s authenticated passing review and proof decision, have passing current checks, and have no outstanding contributor work. A label alone is not enough. Drafts and work awaiting CI authorisation or a maintainer proof decision do not qualify. Existing exemptions, overrides and manual holds remain in place.
+
+Barnacle checks current capacity before acting on a new submission or reopening. It does not close existing work just because protection is lost or an old event is replayed. Incomplete evidence is left for reconciliation rather than guessed allowance or closure. The quota label is advisory, not closure authority. Notices show counts and next steps: keep finished fixes open and ask a maintainer about an unverified handoff instead of closing useful work to free a slot.
 
 For coordinated change sets that genuinely need more than 20 PRs, join the **#clawtributors** channel in Discord and talk to maintainers first.
 
@@ -170,6 +175,7 @@ changes generally require a repository admin or an active member of
 
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
+- `/allow-schema-floor-change` for database changes that can stop people from going back to an older release. Only a user with the `maintain` or `admin` role who did not work on the PR can approve, and no author is exempt. Make the change additive instead whenever you can. See [schema floor review](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#schema-floor-review).
 
 Maintain authors also qualify when all dependency-sensitive edits update, remove,
 or reuse existing direct dependencies, update existing workspace override

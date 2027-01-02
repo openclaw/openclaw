@@ -4,6 +4,7 @@ import { sessionsResult as sessionListFixture } from "../../lib/sessions/session
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
+import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatInputHistoryKey, recordNonTranscriptInputHistory } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -50,6 +51,7 @@ it.each([
       sourceClient: host.client,
       recoveryScope: host.client?.recoveryScope,
       ...abortTarget,
+      sessionStop: true,
       conversation: { sessionKey: "agent:main" },
     });
     expect(host.request).not.toHaveBeenCalled();
@@ -168,3 +170,34 @@ it.each([
     expect(host.request).not.toHaveBeenCalled();
   }
 });
+
+it.each(["same chat", "other chat", "nothing waiting", "already ended"] as const)(
+  "says when Stop could not pause the waiting messages: %s",
+  async (view) => {
+    const response = Promise.withResolvers<unknown>();
+    const host = makeChatHost({
+      requestHandlers: { "sessions.abort": response.promise },
+      chatRunId: "run-a",
+    });
+    host.hello = { ...host.hello!, features: { capabilities: ["session-queue-control"] } };
+    const waiting = view === "nothing waiting" ? 0 : 1;
+    applyChatPendingInputs(host, { items: [], total: waiting, queuedCount: waiting });
+    const stopping = handleAbortChat(host, { scope: "session" });
+    expect(host.request).toHaveBeenCalledWith("sessions.abort", {
+      ...sessionAbort,
+      pauseQueued: true,
+    });
+    host.chatRunId = "run-of-someone-else";
+    if (view === "other chat") {
+      host.sessionKey = "agent:main:other";
+    }
+    const status = view === "already ended" ? "no-active-run" : "aborted";
+    response.resolve({ status, queuePaused: false });
+    await stopping;
+    if (view === "same chat") {
+      expect(host.chatError).toContain("couldn’t be paused");
+    } else {
+      expect(host.chatError).toBeFalsy();
+    }
+  },
+);

@@ -57,6 +57,9 @@ export class Role<IsPartial extends boolean = false> extends PartialEntity<APIRo
 }
 
 export class Guild<IsPartial extends boolean = false> extends PartialEntity<APIGuild, IsPartial> {
+  get rawData() {
+    return this.rawDataValue;
+  }
   get name() {
     return this.rawDataValue?.name ?? "";
   }

@@ -575,6 +575,7 @@ it.each([
 
 it.each([
   ["_repair complete_", "repair complete"],
+  ["_repair complete_", "repair _ complete"],
   ["repair_complete", "repair_complete"],
 ])("keeps stronger prefix matches separated by underscores: %s", async (prefix, query) => {
   const { db, search } = createKeywordSearch();
@@ -645,4 +646,15 @@ it("keeps a complete short line ahead of a partial long-line window after a dotl
   insertKeywordFixture(db, { id: "mixed", path: "memory/log.md", text });
   const [hit] = await search("kir sir", { snippetMaxChars: 700 });
   expect(hit).toMatchObject({ snippet: text.slice(0, 700), displaySnippet: "kir sir verified" });
+});
+
+it.each([
+  ["kir", "kır"],
+  ["kır", "kir"],
+])("shows the matching short line for %s after a %s decoy", async (query, decoy) => {
+  const { db, search } = createKeywordSearch();
+  const text = `${decoy} pending\n${"notes\n".repeat(120)}${query} verified`;
+  insertKeywordFixture(db, { id: "short-lines", path: "memory/log.md", text });
+  const [hit] = await search(query, { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: text.slice(0, 700), displaySnippet: `${query} verified` });
 });

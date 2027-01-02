@@ -1,6 +1,7 @@
+import { getPriority, setPriority } from "node:os";
 import { isPromise } from "node:util/types";
 import { deserialize, serialize } from "node:v8";
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
 import { routeLogsToStderr, setConsoleTimestampPrefix } from "../logging/console.js";
@@ -675,6 +676,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = readProcessTimeMs();
+      if (transactions?.postgresTiming) {
+        reply.postgresTiming = transactions.postgresTiming;
+      }
       if (transactions?.count) {
         timing.admissionWaitMs = transactions.admissionWaitMs;
         timing.lockWaitMs = transactions.lockWaitMs;
@@ -730,5 +734,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
 }
 
 if (!isSharedWorkerHostIsolate()) {
+  if (isRecord(workerData) && workerData.lowerPostgresWriterPriority === true) {
+    try {
+      setPriority(0, Math.min(19, getPriority(0) + 2));
+    } catch {}
+  }
   startHostedWorker();
 }

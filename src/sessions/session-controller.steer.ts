@@ -290,15 +290,21 @@ function queuedSteerRejectionReason(
   }
 }
 
+export function readScheduledReplyAutomation(operation: ReplyOperation | undefined) {
+  const claim =
+    operation && !operation.result
+      ? getSessionControllerEntryForOperation(operation).mailbox?.claim
+      : undefined;
+  return claim?.operation === operation
+    ? claim?.sources.find((source) => source.run.scheduledAutomation)?.run.scheduledAutomation
+    : undefined;
+}
+
 export function hasScheduledReplyOwner(operation: ReplyOperation | undefined): boolean {
+  if (readScheduledReplyAutomation(operation)) {
+    return true;
+  }
   if (operation && !operation.result) {
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    if (
-      claim?.operation === operation &&
-      claim.sources.some((source) => source.run.scheduledAutomation)
-    ) {
-      return true;
-    }
     for (const id of getOperationBackendRunIds(operation) ?? []) {
       if (readAutomationDisplayState(id) !== "ordinary") {
         return true;
@@ -347,9 +353,14 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
+  const resumed = input.paused === true && !input.mailbox.owner.active;
+  if (resumed) {
+    input.paused = undefined;
+  }
   if (
     steer.timing === "after-tool" &&
     steer.requestedAtSequence === undefined &&
+    !input.paused &&
     !steer.waitsForAutomation?.()
   ) {
     steer.requestedAtSequence = ++input.mailbox.nextSequence;
@@ -358,6 +369,9 @@ export async function sendSessionControllerSteer(
     }
     input.steerOutcome = undefined;
     notifySessionControllerInputSteering(input);
+  }
+  if (resumed) {
+    input.mailbox.wake();
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
