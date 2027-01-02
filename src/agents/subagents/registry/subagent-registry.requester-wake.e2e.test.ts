@@ -1153,6 +1153,23 @@ describe("requester settle wake product flow", () => {
     liveTurn.restore();
     const settle = vi.spyOn(requesterYield, "settleRequesterTurnAfterSessionSpawns");
     onTestFinished(() => settle.mockRestore());
+    const setStopped = async (abortedLastRun: boolean) => {
+      const entry = { ...sessionStore[MAIN_REQUESTER_SESSION_KEY]!, abortedLastRun };
+      sessionStore[MAIN_REQUESTER_SESSION_KEY] = entry;
+      await replaceSessionEntry(
+        { agentId: "main", storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY },
+        entry,
+      );
+    };
+    await setStopped(true);
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    expect(getRequesterWakeCalls()).toHaveLength(0);
+    expect(registry.getSubagentRunByRunId(stuck.runId)).toMatchObject({
+      requesterTurnYielded: true,
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    await setStopped(false);
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();
     await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));

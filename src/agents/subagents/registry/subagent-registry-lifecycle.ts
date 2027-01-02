@@ -15,6 +15,8 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
+import { isRequesterStopped } from "../announce/subagent-announce.requester-settle-state.js";
 import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
@@ -620,10 +622,17 @@ export class SubagentLifecycleController {
     if (abandoned) {
       void this.runRequesterSettleWake(
         entry,
-        () => this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore"),
-        () =>
-          !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry)) &&
-          readAbandonedRequesterYield(this.options.runs, entry) !== undefined,
+        async () => {
+          const { requesterSessionKey, requesterAgentId } = abandoned;
+          const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
+          if (
+            !isRequesterStopped(requester) &&
+            !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
+          ) {
+            await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
+          }
+        },
+        () => true,
       ).catch((error: unknown) => {
         if (!isGatewayRestartDrainError(error)) {
           this.options.warn("failed to settle an abandoned requester yield", { runId, error });
