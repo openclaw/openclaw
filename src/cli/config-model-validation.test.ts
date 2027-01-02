@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { checkTouchedTextModelRefs as checkTouchedTextModelRefsRaw } from "./config-model-validation.js";
@@ -35,6 +39,61 @@ type ResolverInput = {
 describe("config model validation", () => {
   const resolveModelRef = vi.fn(async (_params: ResolverInput) => undefined);
   beforeEach(() => resolveModelRef.mockClear());
+
+  it("validates a fallback with only the matching active provider key and preserves the authored ref", async () => {
+    const apiKey = { source: "file", provider: "fixture", id: "/key" } as const;
+    const router = { apiKey, baseUrl: "https://router.invalid", models: [] };
+    const source = {
+      agents: { defaults: { model: { primary: "router/main" } } },
+      secrets: { providers: { fixture: { source: "file" as const, path: "/fixture.json" } } },
+      models: { providers: { router } },
+    };
+    const key = "synthetic-router-credential";
+    setRuntimeConfigSnapshot(
+      { ...source, models: { providers: { router: { ...router, apiKey: key } } } },
+      source,
+    );
+    try {
+      const candidate = {
+        ...source,
+        agents: {
+          entries: { main: {} },
+          defaults: { model: { primary: "router/main", fallbacks: ["router/backup"] } },
+        },
+      };
+      const validate = (input: OpenClawConfig, deny = false) =>
+        checkTouchedTextModelRefsRaw({
+          config: input,
+          previousConfig: source,
+          touchedPaths: [["agents", "defaults", "model", "fallbacks"]],
+          resolveModelRef: async ({ config }) => {
+            const credential = config.models?.providers?.router?.apiKey;
+            if (credential !== key) {
+              return "missing key";
+            }
+            return deny ? `catalog denied ${credential}` : undefined;
+          },
+        });
+      expect(await validate(candidate)).toEqual({ refsChecked: 1, refsTotal: 1, errors: [] });
+      const result = await validate(candidate, true);
+      expect(result.errors).toEqual([
+        expect.stringContaining("Unable to resolve authored model reference"),
+      ]);
+      expect(result.errors.join("\n")).not.toContain(key);
+      expect(candidate.models.providers.router.apiKey).toEqual(apiKey);
+      const changes: OpenClawConfig[] = [
+        { models: { providers: { router: { ...router, baseUrl: "https://other.invalid" } } } },
+        { models: { providers: { router: { ...router, apiKey: { ...apiKey, id: "/other" } } } } },
+        { secrets: { providers: { fixture: { source: "file", path: "/other.json" } } } },
+      ];
+      for (const change of changes) {
+        const rejected = await validate({ ...candidate, ...change });
+        expect(rejected.errors).toEqual([expect.stringContaining("missing key")]);
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("rejects an auth-qualified malformed primary before runtime resolution", async () => {
     const primary = "provider/@work";
