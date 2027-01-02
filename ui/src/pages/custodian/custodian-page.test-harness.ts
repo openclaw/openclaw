@@ -12,6 +12,7 @@ import * as uuid from "../../lib/uuid.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
+  normalizeApplicationContext,
 } from "../../test-helpers/application-context-fixtures.ts";
 import {
   createApplicationContextProvider,
@@ -217,7 +218,7 @@ export function createContext(
     replace: vi.fn(),
   } as unknown as ApplicationContext;
   return {
-    context,
+    context: normalizeApplicationContext(context),
     setPathname: (pathname) => {
       window.history.replaceState({}, "", pathname);
       for (const listener of routeListeners) {

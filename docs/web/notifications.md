@@ -212,7 +212,7 @@ If one app switches between Gateways, check the [shared key and public address](
 - Sign in with the profile that was mentioned, and check that you can still open the session.
 - Incognito and Goal messages do not support mentions.
 - If the mention is in **Notifications → Mentions**, check this browser's subscription, **Someone mentions me**, quiet hours, mute settings, and the agent filter.
-- A mention disappears from the list when you dismiss it on another device, when it expires, or when you lose access to the session.
+- A mention disappears from the list when you see the message, open or dismiss the mention on any device, lose access to the session, or the mention expires.
 
 ## Related
 

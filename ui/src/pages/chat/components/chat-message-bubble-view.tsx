@@ -35,6 +35,7 @@ import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
 import { ContextDisclosure } from "./chat-context-disclosure.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { createChatMentionReadRef } from "./chat-mention-read.ts";
 import { OmittedMedia, PairingQrNotices } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import {
@@ -151,11 +152,12 @@ export function GroupedMessage(props: {
           <Show when={!state().empty}>
             {(_visible) => {
               const bindEntry = createEntryRef();
+              const mentionRead = createChatMentionReadRef(() => props.options);
               return (
                 <>
                   <div
                     class={state().bubbleClasses}
-                    ref={[bindEntry]}
+                    ref={[bindEntry, mentionRead]}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}

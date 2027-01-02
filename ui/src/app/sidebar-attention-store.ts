@@ -50,6 +50,9 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     get entries() {
       return owner?.entries ?? [];
     },
+    get mentions() {
+      return owner?.mentions ?? null;
+    },
     get seen() {
       return owner?.seen;
     },
@@ -63,7 +66,10 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
       return owner?.hasFailedAutomation ?? false;
     },
     activate(Owner: SidebarAttentionStoreOwnerConstructor) {
-      owner ??= new Owner(sources, listeners.publish);
+      if (!owner) {
+        owner = new Owner(sources, listeners.publish);
+        listeners.publish();
+      }
       return owner.mentions;
     },
     refreshOpenClawId() {

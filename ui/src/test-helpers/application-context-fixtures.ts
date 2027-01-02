@@ -26,6 +26,7 @@ const unavailableMentionsCapability = {
 } satisfies MentionsCapability;
 
 export const emptySidebarAttentionStore = {
+  mentions: null,
   entries: [],
   seen: undefined,
   markSeen: () => undefined,

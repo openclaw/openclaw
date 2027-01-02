@@ -1,7 +1,10 @@
 import { vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
+import {
+  createApplicationGatewaySnapshot,
+  normalizeApplicationContext,
+} from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 
 export function createRuntimeConfigStub(options?: {
@@ -60,7 +63,7 @@ export function createContext(
   };
   const selectionListeners = new Set<() => void>();
   const selectionState = { selectedId: "research" };
-  return {
+  return normalizeApplicationContext({
     basePath: "",
     gateway: { snapshot, subscribe },
     config: {
@@ -101,5 +104,5 @@ export function createContext(
       },
       getState: () => ({ location: { ...location } }),
     },
-  } as unknown as ApplicationContext;
+  } as unknown as ApplicationContext);
 }
