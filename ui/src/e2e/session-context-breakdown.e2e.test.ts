@@ -349,6 +349,17 @@ suite.define(() => {
         return column.at(-1)!.getBoundingClientRect().width - Math.max(...column.map(textWidth));
       });
       expect(cacheColumnSlack).toBeLessThan(1);
+      await page.getByRole("button", { name: "View context", exact: true }).click();
+      const latest = page.locator(".chat-context-page__latest");
+      await expect
+        .poll(() => latest.textContent())
+        .toMatch(/Latest run\s*In \(excluding reported cache\)\s+10\s*·\s*Out\s+10\.4k$/);
+      await latest.screenshot({
+        path: path.join(
+          createControlUiE2eArtifactDir("context-input-measured-cache"),
+          "latest.png",
+        ),
+      });
     });
   });
 
@@ -421,6 +432,17 @@ suite.define(() => {
       expect(await summary.locator('[data-chat-usage-row="run"]').textContent()).toMatch(
         /Latest run\s*—\s*\$0\.01/,
       );
+      await page.getByRole("button", { name: "View context", exact: true }).click();
+      const latest = page.locator(".chat-context-page__latest");
+      await expect
+        .poll(() => latest.textContent())
+        .toMatch(/Latest run\s*In \(excluding reported cache\)\s+1k\s*·\s*Out\s+10$/);
+      await latest.screenshot({
+        path: path.join(
+          createControlUiE2eArtifactDir("context-input-unmeasured-cache"),
+          "latest.png",
+        ),
+      });
     });
   });
 
