@@ -1088,10 +1088,6 @@
   height: 12px;
 }
 
-.usage-creator-tokens[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-
 .usage-creators-table .usage-creator-models td {
   grid-column: 1 / -1;
   text-align: left;

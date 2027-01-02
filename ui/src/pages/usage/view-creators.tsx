@@ -421,11 +421,11 @@ export function UsageCreators(props: UsageCreatorsProps) {
                               name: creatorLabel(group()),
                               tokens: formatUsageTokens(tokens(group())),
                             })}
-                            aria-expanded={props.breakdown?.key === group().key ? "true" : "false"}
+                            aria-expanded={expanded() ? "true" : "false"}
                             onClick={() => props.onToggleBreakdown?.(group().key, tokens(group()))}
                           >
                             {formatUsageTokens(tokens(group()))}
-                            <Icon name="chevronDown" />
+                            <Icon name={expanded() ? "chevronUp" : "chevronDown"} />
                           </button>
                         );
                       }}
