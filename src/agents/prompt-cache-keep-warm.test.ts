@@ -2347,9 +2347,9 @@ describe("keep-warm eligibility", () => {
     },
     { name: "a large session after two pings", slot: "summary", persists: true },
     {
-      name: "a session above the history guard threshold",
+      name: "a large saved session still eligible for a token-pressure summary",
       firstAnswer: { provider: "openai", bytes: 14_000_000 },
-      slot: "none",
+      slot: "summary",
     },
     // The switch turn's runner opens the session by its logical store locator.
     {
@@ -2493,10 +2493,10 @@ describe("keep-warm eligibility", () => {
       slot: "ping",
     },
     {
-      name: "a session above the history guard while another chat's summary is written",
+      name: "a large saved session still eligible for a ping while another summary is written",
       firstAnswer: { provider: "anthropic", bytes: 14_000_000 },
       busy: true,
-      slot: "none",
+      slot: "ping",
     },
     {
       name: "a last look to a waiting summary",

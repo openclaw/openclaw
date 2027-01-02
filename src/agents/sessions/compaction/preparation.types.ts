@@ -30,13 +30,6 @@ export type CompactionRequestConstraints = Readonly<{
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
   minimumTail?: true;
-  historyGuard?: {
-    maxBytes: number;
-    maxEvents: number;
-    checkpointBytes: number;
-    /** Sizes from measureStoredEntryBytes, when the caller prepares the same entries twice. */
-    entryBytes?: ReadonlyMap<string, number>;
-  };
 }>;
 
 export type AgentCompactionPreparationOptions = CompactionRequestConstraints & {

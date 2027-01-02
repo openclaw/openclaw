@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
-import type { SimpleStreamOptions } from "@openclaw/llm-core";
+import type { Message, SimpleStreamOptions } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
@@ -19,6 +20,7 @@ import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-con
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import { minPositiveContextTokens } from "../context-cache.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
@@ -36,6 +38,7 @@ import {
   type PromptCacheIdleCompaction,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
+import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
 import type { UtilityCheckpointWriter } from "../utility-checkpoint.types.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
@@ -60,7 +63,7 @@ import {
   withCheckpointRecovery,
   type CheckpointRequest,
 } from "./compaction/checkpoint.js";
-import { measureStoredEntryBytes, prepareAgentCompactionWork } from "./compaction/preparation.js";
+import { prepareAgentCompactionWork } from "./compaction/preparation.js";
 import type {
   CompactionRequestBudget,
   CompactionRequestConstraints,
@@ -74,7 +77,10 @@ import {
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { findUnseenImageMessages } from "./image-omission.js";
-import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
+import {
+  sessionManagerReadCompactionBranch,
+  sessionManagerReadInitialContext,
+} from "./session-manager-current-turn.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
@@ -86,6 +92,28 @@ import type { SettingsManager } from "./settings-manager.js";
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+function containsSummaryHistory(current: Message[], recorded: Message[]): boolean {
+  const parts = (message: Message) => [
+    message.role,
+    message.content,
+    message.role === "toolResult"
+      ? [message.toolCallId, message.toolName, message.isError]
+      : undefined,
+    message.role === "assistant" ? message.providerReplay : undefined,
+  ];
+  const available = current.map(parts);
+  let index = 0;
+  return recorded.every((message) => {
+    const expected = parts(message);
+    while (index < available.length) {
+      if (isDeepStrictEqual(available[index++], expected)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
 
 export type BilledReply = {
   usage: UsageLike;
@@ -172,7 +200,6 @@ type CompactionWorkOptions = {
   /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
   tokensBefore?: number;
   summaryTimeoutMs?: number;
-  historyGuard?: CompactionRequestConstraints["historyGuard"];
   owedNotes?: OwedNotes;
   lastingFacts?: boolean;
 };
@@ -503,17 +530,26 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
     // Extension handlers may edit the event's entries, so only they need a writable branch.
     const hasCompactHandlers = this.currentExtensionRunner.hasHandlers("session_before_compact");
-    const pathEntries = hasCompactHandlers
-      ? this.sessionManager.getBranch()
-      : this.sessionManager[sessionManagerReadTranscriptBranch]();
+    const selected =
+      options.mode === "auto" && !hasCompactHandlers
+        ? await this.sessionManager[sessionManagerReadCompactionBranch](
+            resolveLiveToolResultMaxChars({
+              contextWindowTokens:
+                options.requestBudget?.contextWindow ??
+                model.contextWindow ??
+                DEFAULT_CONTEXT_TOKENS,
+            }),
+            options.signal,
+          )
+        : undefined;
+    const pathEntries =
+      selected ??
+      (hasCompactHandlers
+        ? this.sessionManager.getBranch()
+        : this.sessionManager[sessionManagerReadTranscriptBranch]());
     const entryByMessage = new Map<AgentMessage, { id: string }>();
-    const entryBytes = options.historyGuard && measureStoredEntryBytes(pathEntries);
-    const prepared = prepareAgentCompactionWork(
-      pathEntries,
-      options.historyGuard
-        ? { ...options, historyGuard: { ...options.historyGuard, entryBytes } }
-        : options,
-      (entry, message) => entryByMessage.set(message, entry),
+    const prepared = prepareAgentCompactionWork(pathEntries, options, (entry, message) =>
+      entryByMessage.set(message, entry),
     );
     if (prepared.status === "skipped") {
       return prepared;
@@ -565,7 +601,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                 { abortSignal: signal, deadlineAt },
               ),
         );
-    const warmSummary = options.warmSummary && bound(options.warmSummary);
+    const warmSummary =
+      options.warmSummary &&
+      (!selected ||
+        containsSummaryHistory(
+          await this.agent.convertToLlm(this.agent.state.messages),
+          await this.agent.convertToLlm(buildSessionContext(selected).messages),
+        ))
+        ? bound(options.warmSummary)
+        : undefined;
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
     if (hasCompactHandlers) {
@@ -722,6 +766,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           ),
           previousSummary: preparation.previousSummary,
           historyDropped:
+            !selected &&
             this.sessionManager.startsAfterOmittedHistory() &&
             !pathEntries.some((entry) => entry.type === "compaction"),
           unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
@@ -775,43 +820,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const completedCompaction = preparedIdle
       ? withCheckpointRecovery(compactionResult, recoveryTools(), fits)
       : compactionResult;
-
-    if (options.historyGuard) {
-      const checkpoint = createSessionCompactionEntry(
-        this.sessionManager.getLeafId(),
-        completedCompaction.summary,
-        "x".repeat(
-          pathEntries.reduce(
-            (length, entry) => Math.max(length, entry.id.length),
-            options.itemId.length,
-          ),
-        ),
-        completedCompaction.tokensBefore,
-        completedCompaction.details,
-        fromExtension,
-        { itemId: options.itemId },
-        Number.MAX_SAFE_INTEGER,
-        options.itemId,
-      );
-      const retained = prepareAgentCompactionWork(pathEntries, {
-        ...options,
-        historyGuard: {
-          ...options.historyGuard,
-          // A handler may have edited the entries since they were measured.
-          entryBytes: hasCompactHandlers ? undefined : entryBytes,
-          checkpointBytes:
-            options.historyGuard.checkpointBytes +
-            Buffer.byteLength(JSON.stringify(checkpoint), "utf8") +
-            1 +
-            Buffer.byteLength(JSON.stringify(billed), "utf8") +
-            1024,
-        },
-      });
-      if (retained.status !== "prepared") {
-        throw new Error("The checkpoint cannot fit within the stored history guard.");
-      }
-      completedCompaction.firstKeptEntryId = retained.preparation.firstKeptEntryId;
-    }
 
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
@@ -897,7 +905,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               : {}),
           },
           tokensAfter,
-          preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
+          preparedIdle || options.writer ? options.itemId : undefined,
           options.owedNotes?.(completedCompaction),
         );
       const target = this.sessionManager.getSessionTarget();
@@ -959,7 +967,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           reported,
           estimateTokensAfter,
           onContextReplaced,
-          recovered?.messages,
+          recovered?.messages ??
+            (selected
+              ? (
+                  await this.sessionManager[sessionManagerReadInitialContext]({
+                    modelToolMaxChars: resolveLiveToolResultMaxChars({
+                      contextWindowTokens:
+                        options.requestBudget?.contextWindow ??
+                        model.contextWindow ??
+                        DEFAULT_CONTEXT_TOKENS,
+                    }),
+                  })
+                ).messages
+              : undefined),
         ),
       };
     });
@@ -1006,7 +1026,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
       reason?: "threshold" | "history_guard";
-      historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       writer?: UtilityCheckpointWriter;
@@ -1048,21 +1067,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController = abortController;
 
     try {
-      if (options.historyGuardLimits) {
-        await this.sessionManager.loadCompactionHistory(abortController.signal);
-      }
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
-        ...(options.historyGuardLimits
-          ? {
-              historyGuard: {
-                ...options.historyGuardLimits,
-                checkpointBytes:
-                  Buffer.byteLength(JSON.stringify(this.sessionManager.getHeader()), "utf8") + 1,
-              },
-            }
-          : {}),
         requestBudget: this.modelWindowRequestBudget(options.transport),
         transport: options.transport,
         settings,

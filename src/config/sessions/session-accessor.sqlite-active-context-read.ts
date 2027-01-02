@@ -821,6 +821,11 @@ export function createSessionTranscriptActiveContextReader(
         );
       }
     }
+    for (const seq of payloadSequences) {
+      if (!payloads.has(seq)) {
+        throw new Error("Missing active session context payload");
+      }
+    }
     const parents = projection.hasUnindexedPrefix
       ? readUnindexedLogicalParents(projection, contextSequences, payloads)
       : (indexedParents ?? readIndexedLogicalParents(projection, contextSequences));

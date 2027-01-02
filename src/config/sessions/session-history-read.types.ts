@@ -41,6 +41,8 @@ export type SessionModelContextLimits = {
   maxBytes: number;
   maxEvents: number;
   toolResultOverflow?: "omit";
+  modelToolMaxChars?: number;
+  forCompaction?: true;
 };
 
 export type SessionTranscriptContextSelection =
@@ -51,6 +53,8 @@ export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
   forkFacts?: SessionModelContextForkFacts;
+  toolSourceHashes?: Map<string, string>;
+  inheritedMessageIds?: string[];
 };
 
 export type SessionForkHistoryBudget = {

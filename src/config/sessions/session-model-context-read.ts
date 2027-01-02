@@ -1,4 +1,5 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   projectPlacedBackgroundResultMessage,
   selectUnplacedBackgroundResults,
@@ -84,8 +85,9 @@ export function projectSessionModelContext(
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const omittedImageBytes = new Map<ContextEntry, number>();
-  let omittedBytesLeft = limits ? limits.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
-  for (const { entry, imageOmission } of limits ? requests.toReversed() : []) {
+  const bounded = limits?.modelToolMaxChars === undefined ? limits : undefined;
+  let omittedBytesLeft = bounded ? bounded.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
+  for (const { entry, imageOmission } of bounded ? requests.toReversed() : []) {
     omittedBytesLeft -= imageOmission?.savedBytes ?? 0;
     if (omittedBytesLeft < 0) {
       break;
@@ -103,21 +105,35 @@ export function projectSessionModelContext(
     return sizes;
   };
   const pendingBytes =
-    limits && pending.length
+    bounded && pending.length
       ? [...readModelEntrySizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
       : 0;
-  if (limits && pendingBytes > limits.maxBytes) {
+  if (bounded && pendingBytes > bounded.maxBytes) {
     throw new RangeError("Required background result payload exceeds the model-context limit");
   }
-  const selected = limits
+  const selected = bounded
     ? selectBoundedModelRequests(
         requests,
         readSizes,
-        { ...limits, maxBytes: limits.maxBytes - pendingBytes },
+        { ...bounded, maxBytes: bounded.maxBytes - pendingBytes },
         prepared?.prefix,
       )
     : requests;
-  const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  const required = pending.length ? [...selected, ...pending] : selected;
+  const payloads = readModelEntries(required);
+  for (const { entry } of required) {
+    const payload = payloads.get(entry);
+    if (
+      !payload ||
+      payload.id !== entry.id ||
+      payload.type !== entry.type ||
+      (entry.type === "message" &&
+        payload.type === "message" &&
+        payload.message.role !== entry.message.role)
+    ) {
+      throw new Error("Missing or mismatched model context payload");
+    }
+  }
   for (const { entry, imageOmission } of selected) {
     const payload = payloads.get(entry);
     if (imageOmission && payload?.type === "message") {
@@ -140,6 +156,17 @@ export function projectSessionModelContext(
       payloads.delete(entry);
       retired.add(entry);
     }
+  }
+  if (limits?.forCompaction) {
+    return {
+      events: [
+        ...(header ? [header] : []),
+        ...entries.flatMap((entry) =>
+          retired.has(entry) ? [] : [payloads.get(entry) ?? { ...entry }],
+        ),
+      ],
+      version,
+    };
   }
   if (!limits) {
     for (const entry of entries.toReversed()) {
@@ -251,8 +278,26 @@ export function projectSessionModelContext(
       }));
     }
   }
+  const inheritedThrough = asOptionalRecord(header)?.inheritedThrough;
+  let inheritedMessageIds: string[] | undefined;
+  if (Array.isArray(inheritedThrough)) {
+    const through = new Set(inheritedThrough.filter((id): id is string => typeof id === "string"));
+    const end = entries.findLastIndex((entry) => through.has(entry.id));
+    const copied = new Set(
+      end < 0 ||
+        entries
+          .slice(end + 1)
+          .some((entry) => entry.type === "compaction" || entry.type === "reset")
+        ? []
+        : entries.slice(0, end + 1).map((entry) => entry.id),
+    );
+    inheritedMessageIds = contextEntries.flatMap((entry) =>
+      entry.type === "message" && copied.has(entry.id) ? [entry.id] : [],
+    );
+  }
   return {
     events: [...(header ? [header] : []), ...contextEntries],
     version,
+    ...(inheritedMessageIds ? { inheritedMessageIds } : {}),
   };
 }

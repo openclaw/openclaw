@@ -485,7 +485,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
 
   async branchAsync(branchFromId: string): Promise<void> {
     await withSessionManagerWrite(this, async () => {
-      if (!this.byId.has(branchFromId)) {
+      if (this.boundedHistoryTruncated || !this.byId.has(branchFromId)) {
         await this.ensureCompletePersistedHistoryAsync();
       }
       this.selectBranch(branchFromId);
@@ -500,7 +500,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
 
   protected branchSync(branchFromId: string): void {
     this.assertTranscriptViewAvailable();
-    if (!this.byId.has(branchFromId)) {
+    if (this.boundedHistoryTruncated || !this.byId.has(branchFromId)) {
       this.ensureCompletePersistedHistory();
     }
     this.selectBranch(branchFromId);

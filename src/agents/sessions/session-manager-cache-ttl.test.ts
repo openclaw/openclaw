@@ -265,9 +265,21 @@ it.each(["delta", "checkpoint"] as const)(
       expect(serializeCacheTtlToolResultProjections(restore(manager))).toEqual(laterState);
 
       await manager.branchAsync(compaction.id);
-      expect(manager.getBranch().map((entry) => entry.id)).toEqual([compaction.id]);
+      expect(manager.getBranch().map((entry) => entry.id)).toEqual([
+        ...(manager === bounded
+          ? fixture.source
+              .getBranch()
+              .filter((entry) => entry.id !== retained.id && entry.id !== delta.id)
+              .map((entry) => entry.id)
+          : []),
+        compaction.id,
+      ]);
       expect(serializeCacheTtlToolResultProjections(restore(manager))).toEqual(checkpoint.data);
-      expect(manager.buildSessionContext().messages).toHaveLength(1);
+      expect(manager.buildSessionContext().messages.map((message) => message.role)).toEqual(
+        manager === bounded
+          ? ["compactionSummary", "user", "toolResult", "toolResult"]
+          : ["compactionSummary"],
+      );
 
       await manager.branchAsync(delta.id);
       expect(serializeCacheTtlToolResultProjections(restore(manager))).toEqual(laterState);
@@ -455,6 +467,7 @@ it.each(["delta", "checkpoint", "no marker"] as const)(
 
 it("preserves projection dependencies when a rewrite replaces the bounded anchor", async () => {
   const fixture = await seedProjection("projection-rewritten-anchor");
+  const originalReplay = replay(fixture.source);
   const bounded = await SessionManager.openBoundedAsync(fixture.scope, {
     cwd: fixture.dir,
     maxEvents: 2,
@@ -485,7 +498,7 @@ it("preserves projection dependencies when a rewrite replaces the bounded anchor
   expect(bounded.getBranch()[0]?.id).not.toBe(fixture.retainedId);
   expect(replay(bounded)).toEqual([fixture.expected]);
   await bounded.branchAsync(fixture.deltaId);
-  expect(replay(bounded)).toEqual([fixture.expected]);
+  expect(replay(bounded)).toEqual(originalReplay);
 });
 
 it("recovers projection dependencies without retaining intervening cache touches", async () => {
