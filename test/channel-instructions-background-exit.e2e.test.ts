@@ -1,9 +1,12 @@
 import { createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
+import { startWhatsAppServer } from "@openclaw/crabline";
 import { afterEach, expect, it, vi } from "vitest";
+import { createWhatsAppQaAuthState } from "../extensions/whatsapp/api.js";
 import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
 import { DISCORD_LOOPBACK, startDiscordLoopback } from "./helpers/discord-loopback.js";
 import { closeHttpServer, listenLoopback } from "./helpers/gateway-integration-fixtures.js";
@@ -22,6 +25,7 @@ const ROOT_TS = "1700000000.000001";
 const SECRET = "loopback-signing-secret";
 const INSTRUCTION = "CHANNEL_RULE_ONE: finish every answer with the word heron.";
 const EDITED = "CHANNEL_RULE_TWO: finish every answer with the word osprey.";
+const OTHER_CHAT = "CHANNEL_RULE_OTHER: finish every answer with the word magpie.";
 const cleanups: Array<() => Promise<unknown>> = [];
 
 afterEach(async () => {
@@ -138,6 +142,8 @@ async function sendThreadMessage(gatewayUrl: string, text: string) {
 async function startSlackChannel() {
   const slack = await startSlackApi();
   return {
+    ready: undefined,
+    recordsReplies: true,
     id: "slack",
     owner: `slack:${USER}`,
     env: { SLACK_API_URL: `${slack.url}/api/` },
@@ -159,6 +165,8 @@ async function startDiscordChannel(target: string) {
   const discord = await startDiscordLoopback();
   cleanups.push(() => discord.close());
   return {
+    ready: undefined,
+    recordsReplies: true,
     id: "discord",
     owner: `discord:${DISCORD_LOOPBACK.user}`,
     env: { DISCORD_API_URL: discord.apiUrl },
@@ -175,7 +183,73 @@ async function startDiscordChannel(target: string) {
   };
 }
 
+const WA_GROUP = "120363000000000001@g.us";
+const WA_USER = "+15550000001";
+const WA_ACCOUNT = "work";
+
+async function startWhatsAppChannel(target: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-whatsapp-rule-"));
+  cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+  const posts: unknown[] = [];
+  const selfJid = "15550000000@s.whatsapp.net";
+  const whatsapp = await startWhatsAppServer({
+    selfJid,
+    recorderPath: path.join(root, "wire.jsonl"),
+    onEvent: (event) => {
+      const sent = event as { type?: string; body?: { key?: { fromMe?: boolean }; tag?: string } };
+      if (sent.type === "api" && (sent.body?.key?.fromMe || sent.body?.tag === "message")) {
+        posts.push(sent.body);
+      }
+    },
+  });
+  cleanups.push(() => whatsapp.close());
+  const authDir = await createWhatsAppQaAuthState({ parentDir: root, selfJid, name: "fixture" });
+  const { adminToken, endpoints } = whatsapp.manifest;
+  const isGroup = target.endsWith("@g.us");
+  const senderJid = `${WA_USER.slice(1)}@s.whatsapp.net`;
+  return {
+    id: "whatsapp",
+    owner: `whatsapp:${WA_USER}`,
+    env: { OPENCLAW_WHATSAPP_WEB_SOCKET_URL: endpoints.baileysWebSocketUrl },
+    posts,
+    ready: "Listening for WhatsApp inbound messages",
+    recordsReplies: !isGroup,
+    diagnostics: () => "",
+    config: (key: string, { systemPrompt }: { systemPrompt?: string }) => {
+      const other = { systemPrompt: OTHER_CHAT };
+      const chats = (rules: object) => (isGroup ? { groups: rules } : { direct: rules });
+      return {
+        enabled: true,
+        defaultAccount: WA_ACCOUNT,
+        ...chats({ "*": other }),
+        accounts: {
+          [WA_ACCOUNT]: {
+            authDir,
+            dmPolicy: "allowlist",
+            allowFrom: [WA_USER],
+            groupPolicy: "open",
+            ...chats({
+              [isGroup ? "120363000000000002@g.us" : "+15550000002"]: other,
+              [key]: { ...(isGroup ? { requireMention: false } : {}), systemPrompt },
+            }),
+          },
+        },
+      };
+    },
+    send: async (_gatewayUrl: string, text: string) => {
+      const response = await fetch(endpoints.adminInboundUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-crabline-admin-token": adminToken },
+        body: JSON.stringify({ chatJid: isGroup ? target : senderJid, senderJid, text }),
+      });
+      expect(response.ok, `WhatsApp message refused: ${response.status}`).toBe(true);
+    },
+  };
+}
+
 const D = DISCORD_LOOPBACK;
+const whatsappGroup = { channel: "whatsapp", target: WA_GROUP } as const;
+const whatsappDirect = { channel: "whatsapp", target: WA_USER } as const;
 const slackRow = { channel: "slack", target: CHANNEL } as const;
 const discordRow = { channel: "discord", target: D.channel } as const;
 const discordThread = { channel: "discord", target: D.thread } as const;
@@ -207,11 +281,38 @@ it.skipIf(process.platform === "win32").each([
     key: D.channel,
     update: "removed",
   },
+  { name: "WhatsApp group across a restart", ...whatsappGroup, ...restarted, key: WA_GROUP },
+  { name: "WhatsApp group wildcard", ...whatsappGroup, ...kept, key: "*" },
+  { name: "WhatsApp direct chat", ...whatsappDirect, ...kept, key: WA_USER },
+  {
+    name: "WhatsApp direct chat wildcard across a restart",
+    ...whatsappDirect,
+    ...restarted,
+    key: "*",
+  },
+  {
+    name: "edited WhatsApp group rule",
+    ...whatsappGroup,
+    restart: false,
+    key: WA_GROUP,
+    update: "edited",
+  },
+  {
+    name: "removed WhatsApp direct rule",
+    ...whatsappDirect,
+    restart: false,
+    key: WA_USER,
+    update: "removed",
+  },
 ])(
   "sends the current instruction when a background command ends: $name",
   { timeout: 240_000 },
   async ({ channel, target, restart, key, update }) => {
-    const chat = await (channel === "slack" ? startSlackChannel() : startDiscordChannel(target));
+    const chat = await (channel === "slack"
+      ? startSlackChannel()
+      : channel === "discord"
+        ? startDiscordChannel(target)
+        : startWhatsAppChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(
@@ -253,6 +354,11 @@ it.skipIf(process.platform === "win32").each([
     const evidence = () =>
       `requests=${model.requests.length} posts=${chat.posts.length} ${chat.diagnostics()}\n${instance.logs().slice(-6000)}`;
 
+    if (chat.ready) {
+      await vi.waitFor(() => expect(instance.logs(), evidence()).toContain(chat.ready), {
+        timeout: 60_000,
+      });
+    }
     await vi.waitFor(() => chat.send(instance.url, "Start the check."), {
       timeout: 60_000,
       interval: 500,
@@ -261,9 +367,11 @@ it.skipIf(process.platform === "win32").each([
       timeout: 60_000,
     });
     expect(model.requests[0]!.split(INSTRUCTION)).toHaveLength(2);
-    await vi.waitFor(() => expect(chat.posts.length, evidence()).toBeGreaterThan(0), {
-      timeout: 30_000,
-    });
+    if (chat.recordsReplies) {
+      await vi.waitFor(() => expect(chat.posts.length, evidence()).toBeGreaterThan(0), {
+        timeout: 30_000,
+      });
+    }
 
     if (restart) {
       await instance.stopGateway();
@@ -296,9 +404,11 @@ it.skipIf(process.platform === "win32").each([
       expect({
         original: wake.split(INSTRUCTION).length - 1,
         edited: wake.split(EDITED).length - 1,
+        otherChat: wake.split(OTHER_CHAT).length - 1,
         removed: wake.match(/## Conversation Context\\+n\(removed\)/gu)?.length ?? 0,
       }).toEqual({
         original: 1,
+        otherChat: 0,
         edited: update === "edited" ? 1 : 0,
         removed: update === "removed" ? 1 : 0,
       });
