@@ -11,6 +11,7 @@ import {
   resolveThinkingSelectionForModel,
 } from "../../src/auto-reply/thinking.js";
 import { createAssistantMessageEventStream } from "../../src/llm/utils/event-stream.js";
+import "../../src/llm/ai-transport-host.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import {
   registerProviderPlugin,
@@ -181,10 +182,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     messages: [{ role: "user" as const, content: "hello", timestamp: 0 }],
   };
   const promptBytes = JSON.stringify([
-    {
-      role: provider === "xiaomi-token-plan" ? "developer" : "system",
-      content: wireContext.systemPrompt,
-    },
+    { role: "system", content: wireContext.systemPrompt },
     { role: "user", content: wireContext.messages[0]!.content },
   ]);
   const requests: unknown[] = [];
