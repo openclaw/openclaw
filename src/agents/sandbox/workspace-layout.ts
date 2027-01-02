@@ -14,11 +14,13 @@ import {
   readNamespacedStateLeaseProcessOwnerStatus,
 } from "../../infra/state-lease-process-owner.js";
 import { defaultRuntime } from "../../runtime.js";
+import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import {
   MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
   resolveAgentWorkdirSandboxSkillsRoot,
 } from "../../shared/sandbox-workspace-paths.js";
+import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import { prepareSandboxMounts, prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
@@ -66,6 +68,8 @@ type SandboxWorkspaceLayout = SandboxSkillDelivery & {
   ) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 };
+
+const initializedSkillMounts = new WeakMap<AsyncDisposableStack, Map<string, Promise<void>>>();
 
 const skillsLockOwner = z.object({
   pid: z.number().int().positive().max(0x7fffffff),
@@ -115,6 +119,14 @@ async function acquireTemporarySkillsLock(directory: string) {
       return undefined;
     }
     if (hasErrnoCode(error, "file_lock_timeout") || hasErrnoCode(error, "file_lock_stale")) {
+      const guard = `${directory}.lock.reclaim`;
+      if (await pathEntryExists(guard)) {
+        throw new Error(
+          `Sandbox skills lock recovery is blocked at ${JSON.stringify(guard)}. ` +
+            "Check for active agent exec processes on this host. Only after confirming all runs using this sandbox have stopped, use rmdir on the empty recovery directory and retry. Leave the .lock file intact.",
+          { cause: error },
+        );
+      }
       throw new Error(
         unverifiable
           ? "Cannot verify the sandbox skills lock owner. Inspect the previous agent exec run before retrying."
@@ -455,7 +467,13 @@ export async function ensureSandboxWorkspaceLayout(
           const { prepareTemporarySkillsMount } =
             await import("../../skills/loading/workspace-skill-sync-files.js");
           assertCurrent?.();
-          owner.defer(await prepareTemporarySkillsMount(directory));
+          await getOrCreatePromise(
+            getOrCreateWeakOwnerMap(initializedSkillMounts, owner),
+            directory,
+            async () => owner.defer(await prepareTemporarySkillsMount(directory)),
+            { cacheRejections: false },
+          );
+          assertCurrent?.();
         }
         await syncInitialSkills();
       },

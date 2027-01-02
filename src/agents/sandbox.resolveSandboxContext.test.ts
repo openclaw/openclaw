@@ -921,6 +921,11 @@ describe("resolveSandboxContext", () => {
       const directory = path.join(initial.skillsWorkspaceDir, "skills");
       const marker = path.join(directory, "marker");
       await fs.writeFile(marker, "first");
+      const reopened = await prepare();
+      syncSkillsToWorkspaceMock.mockClear();
+      await reopened.temporarySkills!.sync();
+      expect(syncSkillsToWorkspaceMock).toHaveBeenCalledOnce();
+      expect(await fs.readFile(marker, "utf8")).toBe("first");
       enter(next, "second");
       await expect(prepare()).rejects.toThrow("Another agent exec");
       expect(await fs.readFile(marker, "utf8")).toBe("first");
@@ -942,7 +947,13 @@ describe("resolveSandboxContext", () => {
       await fs.writeFile(lockPath, foreign);
       await expect(prepare()).rejects.toThrow("Cannot verify the sandbox skills lock owner");
       expect(await fs.readFile(lockPath, "utf8")).toBe(foreign);
-      await fs.writeFile(lockPath, payload(deadPid, current));
+      const stale = payload(deadPid, current);
+      await fs.writeFile(lockPath, stale);
+      const guard = `${lockPath}.reclaim`;
+      await fs.mkdir(guard);
+      await expect(prepare()).rejects.toThrow(/lock recovery.*skills\.lock\.reclaim.*rmdir/i);
+      expect(await fs.readFile(lockPath, "utf8")).toBe(stale);
+      await fs.rmdir(guard);
       await prepare();
       await next.disposeAsync();
       await using retry = new AsyncDisposableStack();
