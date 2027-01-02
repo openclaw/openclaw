@@ -617,6 +617,9 @@ export async function dispatchNodeSystemRun(params: {
   };
 }
 
+export const INVALID_NODE_PREPARE_RESPONSE =
+  "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.";
+
 export async function prepareNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
@@ -681,9 +684,7 @@ export async function prepareNodeSystemRun(params: {
     windows: isWindowsNodePlatform(params.target.platform),
   });
   if (!prepared) {
-    throw new Error(
-      "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.",
-    );
+    throw new Error(INVALID_NODE_PREPARE_RESPONSE);
   }
   return {
     execHost: prepared.execHost,

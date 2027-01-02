@@ -2259,11 +2259,16 @@ it("preserves a target deny introduced while approval was pending", async () => 
   ]);
 });
 
-it.each(["node://node-1/skills/demo", "src/agents"])(
-  "reviews and runs the physical directory for %s without a resolution receipt",
-  async (workdir) => {
-    savePolicy({ security: "full", ask: "always" });
-    let dir = workdir;
+it.each([
+  ["node://node-1/skills/demo", "full", "always"],
+  ["src/agents", "full", "always"],
+  ["src/agents/../agents", "full", "always"],
+  ["src/agents", "allowlist", "on-miss"],
+] as const)(
+  "reviews and runs the physical directory for %s under %s/%s without a resolution receipt",
+  async (workdir, security, ask) => {
+    savePolicy({ security, ask });
+    let dir: string = workdir;
     if (workdir.startsWith("node://")) {
       dir = state.statePath("skills", "demo");
       await fs.mkdir(dir, { recursive: true });
@@ -2295,16 +2300,48 @@ it.each(["node://node-1/skills/demo", "src/agents"])(
   },
 );
 
-it("does not dispatch a legacy relative directory on approval timeout", async () => {
-  savePolicy({ security: "full", ask: "always", askFallback: "full" });
+it.each([
+  ["full", "always", false],
+  ["allowlist", "on-miss", false],
+  ["allowlist", "on-miss", true],
+] as const)(
+  "does not dispatch a legacy relative directory on approval timeout under %s/%s with auto-review %s",
+  async (security, ask, autoReview) => {
+    savePolicy({ security, ask, askFallback: "full" });
+    afterPrepare = async (payload) => {
+      delete payload.cwdResolution;
+    };
+    const autoReviewer = makeAutoReviewer();
+    const execution = execute({
+      command: "/bin/pwd -P",
+      workdir: "src/agents",
+      security,
+      ask,
+      autoReview,
+      autoReviewer,
+    });
+    await waitForDecision(execution);
+    expect(autoReviewer).not.toHaveBeenCalled();
+    resolveDecision({ decision: null });
+    await expect(execution).rejects.toThrow(/approval-timeout/);
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it("does not use a saved match to accept an unverified relative directory", async () => {
+  saveRules([{ pattern: "/bin/pwd" }, { pattern: "/bin/sh" }]);
+  const command = { command: "/bin/pwd -P", workdir: "src/agents", nonInteractiveApproval: true };
+  const current = await executeWithApproval(command);
+  expect(current.details).toMatchObject({
+    status: "completed",
+    aggregated: (await fs.realpath(command.workdir)) + "\n",
+  });
   afterPrepare = async (payload) => {
     delete payload.cwdResolution;
   };
-  const execution = execute({ command: "/bin/pwd -P", workdir: "src/agents" });
-  await waitForDecision(execution);
-  resolveDecision({ decision: null });
-  await expect(execution).rejects.toThrow(/approval-timeout/);
-  expect(invokeCount).toBe(0);
+  await expect(executeWithApproval(command)).rejects.toThrow("invalid system.run.prepare response");
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(1);
 });
 
 it.each(["current", "legacy"])(

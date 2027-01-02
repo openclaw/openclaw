@@ -198,13 +198,16 @@ function matchesLegacyWorkdir(requested: string, prepared: string, windows: bool
 }
 
 function matchesRelativeWorkdir(requested: string, prepared: string, windows: boolean): boolean {
-  const parts = requested.split(windows ? /[\\/]/u : "/").filter((part) => part && part !== ".");
-  const separator = windows ? "\\" : "/";
+  const target = windows ? path.win32 : path.posix;
+  const parts = target
+    .normalize(requested)
+    .split(target.sep)
+    .filter((part) => part && part !== ".");
   return (
     !prepared.includes("\0") &&
     matchesLegacyWorkdir(prepared, prepared, windows) &&
     !parts.includes("..") &&
-    (parts.length === 0 || prepared.endsWith(separator + parts.join(separator)))
+    (parts.length === 0 || prepared.endsWith(target.sep + parts.join(target.sep)))
   );
 }
 
@@ -247,7 +250,7 @@ export function parsePreparedSystemRunPayload(
       resolution === undefined &&
       !skill &&
       !path.win32.parse(workdir).root &&
-      (request.ask === "always" || execPolicy?.ask === "always")
+      (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
       if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, windows)) {
         return null;

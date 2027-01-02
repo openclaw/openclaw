@@ -41,6 +41,7 @@ import {
   analyzeNodeApprovalRequirement,
   buildNodeSystemRunInvoke,
   dispatchNodeSystemRun,
+  INVALID_NODE_PREPARE_RESPONSE,
   prepareNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
@@ -179,6 +180,9 @@ async function reviewNodeHostCommand(
       allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
     }) || inlineEvalHit !== null;
+  if (prepared.requiresCwdReview && !requiresAsk) {
+    throw new Error(INVALID_NODE_PREPARE_RESPONSE);
+  }
   if (
     !requiresAsk &&
     effectiveSecurity === "allowlist" &&
@@ -315,7 +319,8 @@ async function reviewNodeHostCommand(
     const autoReviewBlockedByNodePolicy =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      (!nodeApprovalPolicyKnown ||
+      (prepared.requiresCwdReview ||
+        !nodeApprovalPolicyKnown ||
         nodeAsk === "always" ||
         (nodeSecurity !== undefined && minSecurity(hostSecurity, nodeSecurity) !== hostSecurity));
     let autoReviewRequiresHumanApproval =
