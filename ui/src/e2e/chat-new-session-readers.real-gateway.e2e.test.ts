@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type {
@@ -69,7 +70,12 @@ suite.define(() => {
           async ({ page }) => {
             const pending = new Map<string, RequestFrame>();
             let requestsBeforeFirstSend: Set<string> | undefined;
-            const responses: { method: string; response: ResponseFrame }[] = [];
+            const responses: {
+              method: string;
+              params: unknown;
+              requestsSent: number;
+              response: ResponseFrame;
+            }[] = [];
             let historyHold: Promise<void> | undefined;
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
@@ -93,7 +99,12 @@ suite.define(() => {
                 if (observed?.complete) {
                   const frame: GatewayFrame = JSON.parse(observed.text);
                   if (frame.type === "res" && request) {
-                    responses.push({ method: request.method, response: frame });
+                    responses.push({
+                      method: request.method,
+                      params: request.params,
+                      requestsSent: pending.size,
+                      response: frame,
+                    });
                   }
                 }
                 // Hold every part on the same promise, so a later reply cannot
@@ -137,16 +148,33 @@ suite.define(() => {
               .getByText("First reply.", { exact: true })
               .last()
               .waitFor({ timeout: 60_000 });
+            const recoveredDiff = (rpc: (typeof responses)[number]) => {
+              const error = rpc.response.error;
+              if (
+                rpc.method !== "sessions.diff" ||
+                error?.code !== "UNAVAILABLE" ||
+                error.retryable !== true
+              ) {
+                return false;
+              }
+              const retry = [...pending.values()]
+                .slice(rpc.requestsSent)
+                .find(
+                  (req) => req.method === rpc.method && isDeepStrictEqual(req.params, rpc.params),
+                );
+              return responses.some(({ response }) => response.id === retry?.id && response.ok);
+            };
             const failures = () =>
               responses
                 .filter(
                   (rpc) =>
                     !rpc.response.ok &&
                     asOptionalRecord(rpc.response.error?.details)?.reason !==
-                      "talk-catalog-warming",
+                      "talk-catalog-warming" &&
+                    !recoveredDiff(rpc),
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
-            expect(failures()).toEqual([]);
+            await expect.poll(failures).toEqual([]);
             const succeeded = (method: string) =>
               responses.some(
                 (rpc) =>
@@ -163,7 +191,7 @@ suite.define(() => {
                   succeeded("sessions.diff"),
               )
               .toBe(true);
-            expect(failures()).toEqual([]);
+            await expect.poll(failures).toEqual([]);
           },
         ),
     }));
