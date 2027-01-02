@@ -428,7 +428,7 @@ it.for([
     source: slackOwner,
     route: { channel: "slack", to: "user:U1" },
     saved: { route: { ...slackDm, replyToId: "100.1" } },
-    sentTo: { channel: "slack", to: "user:U1", threadId: undefined, replyToId: undefined },
+    sentTo: { channel: "slack", to: "user:U1", threadId: undefined },
     notices: [NOTE],
   },
   {
@@ -515,6 +515,7 @@ it.for([
             }),
           ),
         );
+        expect(notices.filter((notice) => notice.replyToId)).toEqual([]);
       },
     ),
 );
