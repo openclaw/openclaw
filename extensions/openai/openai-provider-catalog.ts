@@ -50,6 +50,7 @@ import {
   OPENAI_GPT_56_SOL_MODEL_ID,
   OPENAI_GPT_6_MODEL_IDS,
   OPENAI_GPT_61_SOL_MODEL_ID,
+  isOpenAIChatGPTModernModelId,
   isOpenAIPlatformOnlyRouteModelId,
   OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
   OPENAI_CODEX_GPT_61_SOL_CONTEXT_TOKENS,
@@ -189,7 +190,11 @@ function buildOpenAICodexStaticProviderConfig(): ModelProviderConfig {
     auth: "oauth",
     models: OPENAI_MANIFEST_PROVIDER.models.flatMap((model) => {
       const modelId = normalizeLowercaseStringOrEmpty(model.id);
-      if (isOpenAIPlatformOnlyRouteModelId(modelId)) {
+      // Offline hints may only name ids with a subscription contract. A modern id
+      // outside the ChatGPT catalog (gpt-5.4-nano) that slips in here becomes the
+      // model's only observed route once the codex runtime is enabled, and an
+      // API-key credential is then rejected as incompatible with that route.
+      if (!isOpenAIChatGPTModernModelId(modelId)) {
         return [];
       }
       if (

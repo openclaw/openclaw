@@ -180,8 +180,20 @@ describe("warnIfModelConfigLooksOff", () => {
     },
   );
 
-  it("reports an unknown static transport as indeterminate instead of missing auth", async () => {
+  it("resolves a contract-less first-party id onto the Platform route instead of leaving it indeterminate", async () => {
     const config = modelConfig("openai/gpt-5.4-nano");
+    const env = { OPENAI_API_KEY: "api-key" };
+
+    expect(await resolveDefaultModelAuthStatus(config, { env })).toMatchObject({
+      status: "ready",
+    });
+    await warnIfModelConfigLooksOff(config, prompter, { env });
+
+    expect(note).not.toHaveBeenCalled();
+  });
+
+  it("reports an unknown static transport as indeterminate instead of missing auth", async () => {
+    const config = modelConfig("openai/gpt-9-unreleased");
 
     expect(await resolveDefaultModelAuthStatus(config)).toMatchObject({
       status: "indeterminate",
@@ -189,7 +201,7 @@ describe("warnIfModelConfigLooksOff", () => {
     await warnIfModelConfigLooksOff(config, prompter);
 
     expect(note).toHaveBeenCalledWith(
-      'Auth readiness could not be confirmed for "openai/gpt-5.4-nano". Verify the selected model route and credential source before continuing.',
+      'Auth readiness could not be confirmed for "openai/gpt-9-unreleased". Verify the selected model route and credential source before continuing.',
       "Model check",
     );
   });

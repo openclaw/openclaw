@@ -54,7 +54,9 @@ import {
   OPENAI_GPT_6_ASTRA_MODEL_ID,
   OPENAI_GPT_6_MODEL_IDS,
   OPENAI_PROVIDER_MODERN_MODEL_IDS,
+  isOpenAIChatGPTModernModelId,
   isOpenAIPlatformOnlyRouteModelId,
+  isOpenAIProviderModernModelId,
   isOpenAISubscriptionOnlyRouteModelId,
   normalizeOpenAIModelRouteId,
 } from "./model-route-contract.js";
@@ -149,6 +151,12 @@ function shouldResolveDynamicModelThroughCodex(ctx: ProviderResolveDynamicModelC
   }
   if (isOpenAISubscriptionOnlyRouteModelId(ctx.modelId)) {
     return true;
+  }
+  // A first-party id the ChatGPT catalog does not list (gpt-5.4-nano) has no
+  // subscription route to project onto; under the codex runtime it would
+  // otherwise become ChatGPT-only and reject the operator's API key.
+  if (isOpenAIProviderModernModelId(ctx.modelId) && !isOpenAIChatGPTModernModelId(ctx.modelId)) {
+    return false;
   }
   return ctx.agentRuntimeId === "codex";
 }
