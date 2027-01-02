@@ -1413,9 +1413,9 @@ extension OpenClawChatComposer {
                 }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
+            .foregroundStyle(OpenClawChatTheme.composerActionInk)
             #if os(iOS)
-            .tint(.white)
+            .tint(OpenClawChatTheme.composerActionInk)
             #endif
             .frame(width: self.sendButtonSize, height: self.sendButtonSize)
             .background(
@@ -1655,7 +1655,7 @@ extension OpenClawChatComposer {
         PhoneVoiceNoteRecordingRow(
             recorder: recorder,
             canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
-                .canSendSeparateAttachment,
+                .canSendSeparately,
             sessionKey: self.viewModel.sessionKey,
             send: { self.finishVoiceNote(recorder) })
         #else
@@ -1668,7 +1668,7 @@ extension OpenClawChatComposer {
 
     private func finishVoiceNote(_ recorder: OpenClawVoiceNoteRecorder) {
         #if os(iOS)
-        guard self.isComposerEnabled, self.isAttachmentInputEnabled, self.viewModel.canSendSeparateAttachment
+        guard self.isComposerEnabled, self.isAttachmentInputEnabled, self.viewModel.canSendSeparately
         else { return }
         #endif
         if recorder.isRecording { recorder.finish() }

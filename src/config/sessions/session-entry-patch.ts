@@ -25,7 +25,10 @@ import type {
   AgentDatabaseExecutionScope,
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  runOpenClawAgentWorkerWrite,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
@@ -38,7 +41,10 @@ import {
   type SessionEntryWorkerPreparation,
 } from "./session-accessor.sqlite-replacement-worker.js";
 import type { SessionEntryCommitContext } from "./session-accessor.types.js";
-import { readSessionActorEntryFacts } from "./session-actor-replica.js";
+import {
+  preferredSessionPatchWriter,
+  readSessionActorEntryFacts,
+} from "./session-actor-replica.js";
 import {
   projectSessionEntryPatch,
   type SessionEntryPatchWriteIntent,
@@ -71,6 +77,7 @@ type SessionEntryPatchResult = {
 };
 
 export async function patchSessionEntryInWorker(params: {
+  chatKeys?: readonly string[];
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
   expectedCreationIdentity?: DatabasePathIdentity;
@@ -110,6 +117,15 @@ export async function patchSessionEntryInWorker(params: {
     readCustody: source?.readCustody,
     releaseSource,
     candidateKind: "session-entry-patch",
+    preferredWriter: params.chatKeys
+      ? () =>
+          preferredSessionPatchWriter(
+            params.database.path,
+            params.selection.kind === "entry"
+              ? params.selection.sessionKey
+              : params.selection.target.canonicalKey,
+          )
+      : undefined,
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
@@ -206,7 +222,11 @@ export async function patchSessionEntryInWorker(params: {
             params.assertCurrent();
             params.guard?.assertCurrent?.();
             source?.assertCurrent();
-            const snapshot = await runOpenClawAgentWorkerWrite(params.database, async () => {
+            const reservation = {
+              ...params.database,
+              admissionScope: params.chatKeys ? { chatKeys: params.chatKeys } : undefined,
+            };
+            const snapshot = await runOpenClawAgentWorkerWrite(reservation, async () => {
               const generation = execution.capturePreparedGenerationClaim();
               const selection = params.selection;
               const sessionKey =
@@ -378,6 +398,26 @@ export async function patchSessionEntryInWorker(params: {
   }
 }
 
+export function runWithResolvedSessionWrite<T>(
+  operation: { database: OpenClawAgentDatabaseOptions; chatKeys?: readonly string[] },
+  chatKeys: readonly string[],
+  resolve: () => Promise<readonly string[]>,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runOpenClawAgentWriteAdmission(
+    {
+      ...operation.database,
+      admissionScope: { chatKeys },
+      async resolveChatKeys() {
+        operation.chatKeys = await resolve();
+        return operation.chatKeys;
+      },
+    },
+    run,
+    true,
+  );
+}
+
 export async function runSessionEntryWorkerOperation<
   Candidate extends {
     kind: string;
@@ -386,6 +426,7 @@ export async function runSessionEntryWorkerOperation<
   },
   Result,
 >(params: {
+  chatKeys?: readonly string[];
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"];
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   database: OpenClawAgentDatabaseOptions & { path: string };
@@ -398,6 +439,7 @@ export async function runSessionEntryWorkerOperation<
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
+  preferredWriter?: () => number | undefined;
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
   nativeSettlement?: {
@@ -649,5 +691,7 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
+    params.chatKeys,
+    params.preferredWriter,
   );
 }

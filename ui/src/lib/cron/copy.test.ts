@@ -29,7 +29,7 @@ it.each([
   {
     loadFails: false,
     message:
-      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+      "The owner or an administrator changed this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
   },
   {
     loadFails: true,

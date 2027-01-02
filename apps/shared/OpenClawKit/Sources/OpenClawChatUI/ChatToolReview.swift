@@ -7,6 +7,14 @@ struct ChatToolReview: Hashable, Sendable, Identifiable {
         case approved, denied
         case timedOut = "timed_out"
         case aborted
+
+        /// The reviewer did not let the call run: it was denied, or the review ended without a decision.
+        var isRefusal: Bool {
+            switch self {
+            case .denied, .timedOut, .aborted: true
+            case .reviewing, .approved: false
+            }
+        }
     }
 
     static let limit = 16
@@ -82,7 +90,7 @@ extension ChatToolActivityItem {
 
     var reviewStatus: ChatToolReview.Status? {
         let reviews = self.reviews
-        return reviews.last(where: { $0.status != .approved && $0.status != .reviewing })?.status ??
+        return reviews.last(where: \.status.isRefusal)?.status ??
             reviews.last(where: { $0.status == .reviewing })?.status ?? reviews.last?.status
     }
 }

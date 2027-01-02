@@ -376,6 +376,7 @@ export function receiveSqliteWorkerReply(
   }
   if (job.observation.timing && reply.timing) {
     job.observation.postgresStatements ??= reply.postgresStatements;
+    job.observation.postgresTiming ??= reply.postgresTiming;
     Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
     job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }

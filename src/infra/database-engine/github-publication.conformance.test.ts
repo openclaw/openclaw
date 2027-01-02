@@ -27,6 +27,7 @@ import {
 import {
   mixedAgentConnection,
   mixedAgentPairs,
+  traceWrites,
   useMixedAgentPair,
 } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
@@ -85,14 +86,22 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           });
         const source = await prepare();
         try {
-          await expect(
-            stateEngine === "postgres"
-              ? insertWithReservedSource(row, source, signal)
-              : insertRepositoryGitHubPublicationAsync(row, source),
-          ).resolves.toMatchObject({
-            request_id: row.request_id,
-            status: "requested",
-          });
+          const writes = await traceWrites(async () => {
+            await expect(
+              stateEngine === "postgres"
+                ? insertWithReservedSource(row, source, signal)
+                : insertRepositoryGitHubPublicationAsync(row, source),
+            ).resolves.toMatchObject({ request_id: row.request_id, status: "requested" });
+          }, "execute");
+          if (stateEngine === "postgres") {
+            const timing = writes.find(({ owner }) => owner?.engine === "postgres")?.owner
+              ?.postgresTiming;
+            expect(timing).toMatchObject({
+              statementMs: expect.any(Number),
+              commitMs: expect.any(Number),
+            });
+            expect(timing?.lockWaitMs).toBeUndefined();
+          }
         } finally {
           await source.release();
         }

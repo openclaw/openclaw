@@ -23,9 +23,11 @@ import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-st
 import { splitSystemPromptCacheBoundary } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  resolveBedrockPromptCachePolicy,
+  acceptsBedrockTopP,
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
+  resolveBedrockPromptCachePolicy,
+  resolveBedrockTopP,
   resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
@@ -95,6 +97,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  acceptsTopP: boolean;
   canonicalModelId?: string;
 };
 
@@ -136,6 +139,7 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
+      acceptsTopP: modelArns.length > 0 && modelArns.every(acceptsBedrockTopP),
     };
     const canonicalModelIds = new Set(
       modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
@@ -152,6 +156,7 @@ async function resolveAppProfileTraits(
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
       omitTemperature: requiresClaudeDefaultSampling({ id: modelId }),
+      acceptsTopP: false,
       ...(isReleasedAdaptiveClaudeGeneration(nameRef)
         ? { canonicalModelId: resolveClaudeModelIdentity(nameRef) }
         : {}),
@@ -437,10 +442,11 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           payload: unknown,
           payloadModel: Model,
           traits?: BedrockAppProfileTraits,
+          topP?: number,
         ) => {
           if (payload && typeof payload === "object") {
             const payloadRecord = payload as Record<string, unknown>;
-            if (traits) {
+            if (traits && (mayNeedCacheInjection || traits.omitTemperature)) {
               injectBedrockCachePoints(
                 payloadRecord,
                 resolveBedrockCachePoint(
@@ -460,15 +466,21 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             if (shouldOmitTemperature || traits?.omitTemperature) {
               omitUnsupportedClaudePayloadTemperature(payloadRecord);
             }
+            if (topP !== undefined) {
+              const inferenceConfig = asOptionalRecord(payloadRecord.inferenceConfig) ?? {};
+              inferenceConfig.topP = topP;
+              payloadRecord.inferenceConfig = inferenceConfig;
+            }
           }
           return originalOnPayload?.(payload, payloadModel);
         };
         if (needsProfileIdentity) {
           return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
             (traits) => {
-              if (mayNeedCacheInjection || traits.omitTemperature) {
+              const topP = traits.acceptsTopP ? resolveBedrockTopP(merged) : undefined;
+              if (mayNeedCacheInjection || traits.omitTemperature || topP !== undefined) {
                 merged.onPayload = (payload, payloadModel) =>
-                  patchPayload(payload, payloadModel, traits);
+                  patchPayload(payload, payloadModel, traits, topP);
               } else if (shouldPatchPayload) {
                 merged.onPayload = patchPayload;
               }

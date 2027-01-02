@@ -16,6 +16,7 @@ import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
@@ -54,6 +55,7 @@ import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-pr
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -65,6 +67,7 @@ import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { withSessionSendDelivery } from "./session-send-delivery.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -112,14 +115,15 @@ export async function noticeUndeliveredSend(
     acceptedAt: number;
     turnStopped?: boolean;
     unconfirmed?: boolean;
+    ownerRelay?: { agentId: string; sessionKey: string };
   },
   assertCurrent?: () => void,
 ) {
   const { provenance } = send;
-  const sourceSessionKey = provenance?.sourceSessionKey;
-  // An owner's request relayed through sessions_send is external_user and is not this chat's send.
+  const sourceSessionKey = send.ownerRelay?.sessionKey ?? provenance?.sourceSessionKey;
   if (
-    provenance?.kind !== "inter_session" ||
+    (provenance?.kind !== "inter_session" &&
+      !(provenance?.kind === "external_user" && send.ownerRelay)) ||
     provenance.sourceTool !== "sessions_send" ||
     !sourceSessionKey
   ) {
@@ -132,7 +136,11 @@ export async function noticeUndeliveredSend(
       : target.sessionKey;
   const sending = await readSendingSession(
     context,
-    { sourceSessionKey, sourceAgentId: send.sourceAgentId, acceptedAt: send.acceptedAt },
+    {
+      sourceSessionKey,
+      sourceAgentId: send.ownerRelay?.agentId ?? send.sourceAgentId,
+      acceptedAt: send.acceptedAt,
+    },
     assertCurrent,
   );
   if (!sending) {
@@ -164,9 +172,11 @@ export async function noticeUndeliveredSend(
                 content: send.unconfirmed
                   ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
                   : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
-                display: false,
+                display: Boolean(send.ownerRelay),
                 details: {
-                  source: UNDELIVERED_SEND_NOTICE_SOURCE,
+                  source: send.ownerRelay
+                    ? "owner-undelivered-send"
+                    : UNDELIVERED_SEND_NOTICE_SOURCE,
                   inputId: send.inputId,
                   runId: send.inputId,
                 },
@@ -208,8 +218,9 @@ export async function deliverUnreadSend(
     page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
   }
   const row = find();
+  const receipts = () => readSessionPendingInputReceiptsInWorker(target, { runIds: [runId] });
   if (!row) {
-    return true;
+    return (await receipts()).some((input) => input.state === "consumed");
   }
   const assertCurrent = () => {};
   try {
@@ -217,12 +228,39 @@ export async function deliverUnreadSend(
       throw new Error("The sender's sign-in was not saved with the message.");
     }
     const message = parseSessionPendingInputMessage(row.message_json);
+    if (readOwnerRelay(row)) {
+      return await runInDetachedAsyncContext(async () => {
+        const deferred = await continueSessionQueuedInputs(context, target, {
+          signal: new AbortController().signal,
+          assertCurrent,
+          inputId: row.input_id,
+          noticeUndelivered: async () => {},
+        });
+        if (deferred) {
+          throw deferred.error;
+        }
+        return (await receipts()).some((input) => input.state === "consumed" || !input.cancelled);
+      });
+    }
     await recoverSessionSend(context, target, row, message, undefined, assertCurrent);
+
     return true;
   } catch (error) {
     context.logGateway.warn(`Unread message ${runId} was not delivered: ${String(error)}`);
     await failQueuedInput(context, target, row, assertCurrent, "failed");
     return false;
+  }
+}
+
+function readOwnerRelay(row: SessionPendingInputRow) {
+  if (!row.origin_source_json) {
+    return undefined;
+  }
+  try {
+    const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+    return "ownerRelay" in source ? source.ownerRelay : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -233,15 +271,22 @@ async function failQueuedInput(
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
   stop?: { replayGeneration: string; onTransaction: () => void },
+  notice = noticeUndeliveredSend,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable" || endCause === "revoked") {
     const message = parseSessionPendingInputMessage(row.message_json);
-    await noticeUndeliveredSend(
+    const relay =
+      message.provenance?.kind === "external_user" &&
+      message.provenance.sourceTool === "sessions_send"
+        ? readOwnerRelay(row)
+        : undefined;
+    await notice(
       context,
       target,
       {
         provenance: message.provenance,
+        ownerRelay: relay,
         sourceAgentId: readSendingAgentId(message, target),
         inputId: row.input_id,
         runId: row.run_id,
@@ -567,6 +612,8 @@ export async function continueSessionQueuedInputs(
     physicalAgentId?: string;
     acquireAdmission?: () => Promise<() => void>;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
+    inputId?: string;
+    noticeUndelivered?: typeof noticeUndeliveredSend;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
   const assertCurrent = () => {
@@ -599,7 +646,15 @@ export async function continueSessionQueuedInputs(
       options.endCause ??
       (owedKind && isCronRunSessionKey(target.sessionKey) ? "restart-unrecoverable" : undefined);
     if (knownCause) {
-      await failQueuedInput(context, target, row, assertCurrent, knownCause);
+      await failQueuedInput(
+        context,
+        target,
+        row,
+        assertCurrent,
+        knownCause,
+        undefined,
+        options.noticeUndelivered,
+      );
       return undefined;
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
@@ -626,8 +681,10 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              sharedRuns: originFacts?.sharedRuns === true || undefined,
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              operatorSource: owedSource,
               sourcePolicy,
             },
           },
@@ -642,7 +699,15 @@ export async function continueSessionQueuedInputs(
         (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
           readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
       ) {
-        await failQueuedInput(context, target, row, assertCurrent, "restart-unrecoverable");
+        await failQueuedInput(
+          context,
+          target,
+          row,
+          assertCurrent,
+          "restart-unrecoverable",
+          undefined,
+          options.noticeUndelivered,
+        );
         return undefined;
       }
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
@@ -686,6 +751,27 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
+      const relay = "ownerRelay" in source ? source.ownerRelay : undefined;
+      const sending =
+        relay &&
+        (await readSendingSession(
+          context,
+          {
+            sourceSessionKey: relay.sessionKey,
+            sourceAgentId: relay.agentId,
+            acceptedAt: row.accepted_at,
+          },
+          assertCurrent,
+        ));
+      if (
+        relay &&
+        (message.provenance?.kind !== "external_user" ||
+          message.provenance.sourceTool !== "sessions_send" ||
+          !context.isSessionOrchestrator?.(relay.agentId) ||
+          !sending)
+      ) {
+        throw new Error("The original sending chat is no longer authorized.");
+      }
       const savedRequest = "agentRequest" in source ? source.agentRequest : undefined;
       const { toolsAllow, ...request } = savedRequest ?? {};
       const agentRequest = savedRequest && request;
@@ -699,8 +785,18 @@ export async function continueSessionQueuedInputs(
       if (authority.profileId !== sender.id) {
         throw new Error("Queued input operator source does not match its sender.");
       }
+      if (relay && (!authority.grant.owner || authority.participationCeiling)) {
+        throw new Error("The original owner can no longer send this request.");
+      }
       const profile = getResidentUserProfileDisplay(authority.profileId);
       const client = createSyntheticPluginRuntimeClient({
+        ...(relay && {
+          agentToolCaller: {
+            ...relay,
+            workerMessageOwner: authority.profileId,
+            senderPermissionMode: source.permissionCeiling,
+          },
+        }),
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
@@ -709,6 +805,7 @@ export async function continueSessionQueuedInputs(
       });
       const agentReplay = agentRequest && {
         ...agentRequest,
+        ...(relay && { inputProvenance: message.provenance }),
         agentId: target.agentId,
         sessionKey: target.sessionKey,
         sessionId: target.sessionId,
@@ -718,6 +815,8 @@ export async function continueSessionQueuedInputs(
         message: extractTextFromChatContent(message.content, { normalizeText: (text) => text }),
       };
       let execution: Promise<void> | undefined;
+      const waitForOwner =
+        Boolean(relay) && !isQueuedInputPaused(context, target, row, authority.profileId);
       try {
         dispatchAttempted = true;
         const replayGeneration = getAgentEventLifecycleGeneration();
@@ -731,7 +830,8 @@ export async function continueSessionQueuedInputs(
               requestHash: row.request_hash,
               acceptedAt: row.accepted_at,
             },
-            recoverQueuedInput: agentRequest && row,
+            recoverQueuedInput: row,
+            isInputPaused: () => isQueuedInputPaused(context, target, row, authority.profileId),
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
               const withdraw = () =>
@@ -774,42 +874,77 @@ export async function continueSessionQueuedInputs(
               isCurrent: () => true,
             },
           },
-          () =>
-            dispatchGatewayRequestInProcess(
-              agentReplay ? "agent" : "chat.send",
-              agentReplay ?? {
-                agentId: target.agentId,
-                sessionKey: target.sessionKey,
-                sessionId: target.sessionId,
-                idempotencyKey: row.run_id,
-                deliver: message["__openclaw"]?.chatSendDelivery?.deliver,
-                originatingChannel: message["__openclaw"]?.chatSendDelivery?.originatingChannel,
-                originatingTo: message["__openclaw"]?.chatSendDelivery?.originatingTo,
-                originatingAccountId: message["__openclaw"]?.chatSendDelivery?.originatingAccountId,
-                originatingThreadId: message["__openclaw"]?.chatSendDelivery?.originatingThreadId,
-                thinking: message["__openclaw"]?.chatSendRuntime?.thinking,
-                fastMode: message["__openclaw"]?.chatSendRuntime?.fastMode,
-                fastAutoOnSeconds: message["__openclaw"]?.chatSendRuntime?.fastAutoOnSeconds,
-                timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
-                replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
-                message:
-                  extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
-                  MEDIA_ONLY_USER_TEXT,
-                ...(message["__openclaw"]?.suppressCommandInterpretation === true
-                  ? { suppressCommandInterpretation: true }
-                  : {}),
-                ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
-                queueMode: "followup",
-              },
-              {
-                context,
-                client,
-                signal: options.signal,
-                onExecution: (pending) => {
-                  execution = pending;
+          () => {
+            const dispatch = () =>
+              dispatchGatewayRequestInProcess(
+                agentReplay ? "agent" : "chat.send",
+                agentReplay ?? {
+                  agentId: target.agentId,
+                  sessionKey: target.sessionKey,
+                  sessionId: target.sessionId,
+                  idempotencyKey: row.run_id,
+                  deliver: message["__openclaw"]?.chatSendDelivery?.deliver,
+                  originatingChannel: message["__openclaw"]?.chatSendDelivery?.originatingChannel,
+                  originatingTo: message["__openclaw"]?.chatSendDelivery?.originatingTo,
+                  originatingAccountId:
+                    message["__openclaw"]?.chatSendDelivery?.originatingAccountId,
+                  originatingThreadId: message["__openclaw"]?.chatSendDelivery?.originatingThreadId,
+                  thinking: message["__openclaw"]?.chatSendRuntime?.thinking,
+                  fastMode: message["__openclaw"]?.chatSendRuntime?.fastMode,
+                  fastAutoOnSeconds: message["__openclaw"]?.chatSendRuntime?.fastAutoOnSeconds,
+                  timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
+                  replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
+                  message:
+                    extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
+                    MEDIA_ONLY_USER_TEXT,
+                  ...(message["__openclaw"]?.suppressCommandInterpretation === true
+                    ? { suppressCommandInterpretation: true }
+                    : {}),
+                  ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
+                  ...(relay && {
+                    systemInputProvenance: message.provenance,
+                    suppressCommandInterpretation: true,
+                  }),
+                  queueMode: "followup",
                 },
-              },
-            ),
+                {
+                  context,
+                  client,
+                  signal: options.signal,
+                  expectFinal: waitForOwner,
+                  onExecution: (pending) => {
+                    execution = pending;
+                  },
+                },
+              );
+            return relay && sending
+              ? withSessionSendDelivery(
+                  {
+                    delivery: {
+                      version: 1,
+                      runId: row.run_id,
+                      sandboxed: false,
+                      message:
+                        extractTextFromChatContent(message.content, {
+                          normalizeText: (text) => text,
+                        }) || MEDIA_ONLY_USER_TEXT,
+                      source: {
+                        agentId: sending.sender.agentId,
+                        sessionKey: sending.sender.canonicalKey,
+                        sessionId: sending.entry.sessionId,
+                        lifecycleRevision: sending.entry.lifecycleRevision,
+                      },
+                      target: {
+                        agentId: target.agentId,
+                        sessionKey: target.sessionKey,
+                        sessionId: target.sessionId,
+                      },
+                    },
+                  },
+                  dispatch,
+                )
+              : dispatch();
+          },
         );
       } finally {
         const release = admitted.release;
@@ -838,7 +973,15 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(context, target, row, assertCurrent, endCause);
+      await failQueuedInput(
+        context,
+        target,
+        row,
+        assertCurrent,
+        endCause,
+        undefined,
+        options.noticeUndelivered,
+      );
     } finally {
       admitted?.release();
     }
@@ -878,6 +1021,7 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const page = await readSessionQueuedInputPage(target, {
       before,
+      id: options.inputId,
     });
     if (page.nextBefore !== undefined) {
       const deferred = await continuePage(page.nextBefore);
@@ -886,7 +1030,7 @@ export async function continueSessionQueuedInputs(
       }
     }
     const order =
-      page.nextBefore === undefined
+      options.inputId === undefined && page.nextBefore === undefined
         ? getSessionRowProjection(context)?.readCapabilityEntry({
             agentId: target.agentId,
             storePath: target.storePath,

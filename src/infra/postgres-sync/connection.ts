@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { receiveMessageOnPort, threadId } from "node:worker_threads";
+import { receiveMessageOnPort, threadId, workerData } from "node:worker_threads";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
@@ -46,6 +46,8 @@ import {
 } from "./protocol.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
+const carrier: { dedicatedPostgresWriter?: boolean } | null = workerData;
+const dedicatedWriter = carrier?.dedicatedPostgresWriter === true;
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
 function tracePostgresOperation() {
@@ -384,14 +386,16 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   releaseIdleTransport(): void {
     const bridge = this.bridge;
-    if (!this.isOpen || !bridge || !this.reuseKey || this.isTransaction) {
+    if (!this.isOpen || !bridge || (!this.reuseKey && !dedicatedWriter) || this.isTransaction) {
       return;
     }
     let retained = false;
     try {
       if (bridge.inTransaction === false || this.request({ operation: "release" })) {
-        retainIdlePostgresBridge(this.reuseKey, bridge);
-        retained = true;
+        if (this.reuseKey && !dedicatedWriter) {
+          retainIdlePostgresBridge(this.reuseKey, bridge);
+          retained = true;
+        }
       } else {
         this.isOpen = false;
         this.finishWrite();

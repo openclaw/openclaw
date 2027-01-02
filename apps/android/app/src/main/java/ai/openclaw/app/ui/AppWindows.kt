@@ -1,9 +1,19 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
@@ -11,15 +21,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.material3.AlertDialog as PlatformAlertDialog
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import androidx.compose.material3.DropdownMenu as PlatformDropdownMenu
 import androidx.compose.material3.ModalBottomSheet as PlatformModalBottomSheet
 import androidx.compose.ui.window.Dialog as PlatformDialog
@@ -36,12 +54,26 @@ private fun windowContent(
   }
 
 @Composable
+private fun DialogScrim(amount: Float) {
+  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+  SideEffect { window.setDimAmount(amount) }
+}
+
+@Composable
 internal fun AppDialog(
   onDismissRequest: () -> Unit,
   properties: DialogProperties = DialogProperties(),
+  dimAmount: Float = MaterialTheme.colorScheme.scrim.alpha,
   content: @Composable () -> Unit,
 ) {
-  PlatformDialog(onDismissRequest, properties, windowContent(LocalDensity.current, content))
+  PlatformDialog(
+    onDismissRequest,
+    properties,
+    windowContent(LocalDensity.current) {
+      DialogScrim(dimAmount)
+      content()
+    },
+  )
 }
 
 @Composable
@@ -65,17 +97,15 @@ internal fun AppAlertDialog(
   dismissButton: (@Composable () -> Unit)? = null,
   title: (@Composable () -> Unit)? = null,
   text: (@Composable () -> Unit)? = null,
-  containerColor: Color = AlertDialogDefaults.containerColor,
+  containerColor: Color = ClawTheme.colors.surfaceRaised,
+  paneTitle: String = "",
 ) {
-  val density = LocalDensity.current
-  PlatformAlertDialog(
-    onDismissRequest = onDismissRequest,
-    confirmButton = windowContent(density, confirmButton),
-    dismissButton = dismissButton?.let { windowContent(density, it) },
-    title = title?.let { windowContent(density, it) },
-    text = text?.let { windowContent(density, it) },
-    containerColor = containerColor,
-  )
+  FoldAwareDialog(onDismissRequest = onDismissRequest, title = paneTitle, margin = promptMargin, maxWidth = promptMaxWidth) {
+    PromptSurface(containerColor, scrolls = false, title = title, text = text) {
+      dismissButton?.invoke()
+      confirmButton()
+    }
+  }
 }
 
 @Composable
@@ -86,6 +116,7 @@ internal fun AppConfirmationDialog(
   onDismiss: () -> Unit,
   confirmEnabled: Boolean = true,
   dismissLabel: String = nativeString("Cancel"),
+  destructive: Boolean = false,
   text: @Composable () -> Unit,
 ) {
   AppAlertDialog(
@@ -93,11 +124,16 @@ internal fun AppConfirmationDialog(
     title = { Text(title) },
     text = text,
     confirmButton = {
-      TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+      TextButton(
+        onClick = onConfirm,
+        enabled = confirmEnabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = if (destructive) ClawTheme.colors.danger else ClawTheme.colors.text),
+      ) { Text(confirmLabel) }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text(dismissLabel) }
     },
+    paneTitle = title,
   )
 }
 
@@ -120,17 +156,33 @@ internal fun AppModalBottomSheet(
   containerColor: Color,
   contentColor: Color,
   modifier: Modifier = Modifier,
+  shape: Shape = BottomSheetDefaults.ExpandedShape,
+  dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+  sheetGesturesEnabled: Boolean = true,
+  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets },
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
+  val topGap = if (density.fontScale >= LARGE_FONT_SCALE) 0.dp else 16.dp
+  // Material shows the sheet once. A resize as that animation ends, such as the keyboard leaving,
+  // can settle it off screen while its window still blocks the app.
+  LaunchedEffect(sheetState) {
+    snapshotFlow { sheetState.isAnimationRunning }.dropWhile { !it }.first { !it }
+    while (!sheetState.isVisible) sheetState.show()
+  }
   PlatformModalBottomSheet(
     onDismissRequest = onDismissRequest,
     sheetState = sheetState,
     containerColor = containerColor,
     contentColor = contentColor,
-    modifier = modifier,
+    modifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = topGap),
+    shape = shape,
+    dragHandle = dragHandle,
+    scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
+    sheetGesturesEnabled = sheetGesturesEnabled,
+    contentWindowInsets = contentWindowInsets,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }
   }
