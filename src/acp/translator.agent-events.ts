@@ -2,6 +2,7 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
+import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
@@ -53,6 +54,15 @@ export class AcpTranslatorAgentEvents {
       return;
     }
 
+    if (stream === "lifecycle" && data.phase === "end" && runId) {
+      // A message-tool reply can be committed without a chat delta. The
+      // lifecycle event precedes chat.final and belongs only to this run.
+      const pending = this.findPendingBySessionKey(sessionKey, runId);
+      if (pending?.run.routes.get(runId) === "reply") {
+        pending.run.terminalReply = normalizeAgentRunTerminalReplySnapshot(data.terminalReply);
+      }
+      return;
+    }
     if (stream === "approval") {
       const approvalEvent = parseGatewayExecApprovalEventData(data);
       if (approvalEvent) {
@@ -273,9 +283,9 @@ export class AcpTranslatorAgentEvents {
     this.startApprovalRelay({ sessionKey, approvalEvent });
   }
 
-  clearApprovalRelaysForPrompt(sessionId: string, runId: string): void {
+  clearApprovalRelaysForPrompt(prompt: AcpPendingPrompt): void {
     for (const [approvalId, relay] of this.approvalRelays) {
-      if (relay.sessionId !== sessionId || relay.runId !== runId) {
+      if (relay.prompt !== prompt) {
         continue;
       }
       if (relay.state === "active") {
@@ -314,8 +324,7 @@ export class AcpTranslatorAgentEvents {
 
     const relay: AcpPendingApprovalRelay = {
       approvalId: approvalEvent.approvalId,
-      runId: pending.idempotencyKey,
-      sessionId: pending.sessionId,
+      prompt: pending,
       state: "active",
     };
     this.approvalRelays.set(relay.approvalId, relay);
@@ -328,15 +337,18 @@ export class AcpTranslatorAgentEvents {
     approvalEvent: GatewayExecApprovalEvent;
   }): AcpPendingPrompt | undefined {
     if (params.runId) {
-      return this.findPendingBySessionKey(params.sessionKey, params.runId);
+      const owner = this.findPendingBySessionKey(params.sessionKey, params.runId);
+      return owner?.yieldWait ? undefined : owner;
     }
     const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
+        pending.yieldWait ||
+        (pending.yieldedChildren && !runId && !toolCallId) ||
         (runId
-          ? pending.idempotencyKey !== runId
+          ? pending.run.routes.get(runId) !== "reply"
           : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
@@ -372,7 +384,7 @@ export class AcpTranslatorAgentEvents {
       }
 
       const request = buildAcpPermissionRequest({
-        sessionId: relay.sessionId,
+        sessionId: relay.prompt.sessionId,
         event: approvalEvent,
         details,
       });
@@ -423,14 +435,31 @@ export class AcpTranslatorAgentEvents {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
+    await this.recoverPendingApprovals();
+  }
+
+  async recoverPendingApprovals(successor?: AcpPendingPrompt): Promise<void> {
     if (!this.pendingPrompts.size) {
       return;
     }
+    const run = successor?.run;
     try {
       const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      if (
+        successor &&
+        (this.pendingPrompts.get(successor.sessionId) !== successor ||
+          successor.disconnectContext ||
+          successor.run !== run)
+      ) {
+        return;
+      }
       for (const approval of pending) {
+        const requestRunId = normalizeOptionalString(approval.request.runId);
         if (
-          normalizeOptionalString(approval.request.runId) &&
+          requestRunId &&
+          (!successor ||
+            (run?.routes.get(requestRunId) === "reply" &&
+              normalizeOptionalString(approval.request.sessionKey) === successor.sessionKey)) &&
           !this.approvalRelays.has(approval.id)
         ) {
           this.handleExecApprovalRequest(approval);
@@ -461,7 +490,7 @@ export class AcpTranslatorAgentEvents {
     return (
       this.approvalRelays.get(relay.approvalId) === relay &&
       relay.state === "active" &&
-      this.pendingPrompts.get(relay.sessionId)?.idempotencyKey === relay.runId
+      this.pendingPrompts.get(relay.prompt.sessionId) === relay.prompt
     );
   }
 }
