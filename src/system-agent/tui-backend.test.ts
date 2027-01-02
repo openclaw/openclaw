@@ -7,6 +7,12 @@ import { createConfigFileSnapshot } from "../config/io.snapshot-shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBackend } from "../tui/tui-backend.js";
+import { createTuiEventHandlersHarness } from "../tui/tui-event-handlers-test-support.js";
+import {
+  readTuiSessionProjectionScope,
+  reduceTuiSessionProjection,
+} from "../tui/tui-session-projection.js";
+import type { ChatEvent } from "../tui/tui-types.js";
 import type { SystemAgentChatEngine } from "./chat-engine.js";
 import { runHostedGatewaySetup, runHostedSearchSetup } from "./hosted-setup.runtime.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
@@ -142,7 +148,7 @@ type TestBackend = Omit<TuiBackend, "loadHistory" | "onEvent"> & {
     messages: Array<{ content: Array<{ text: string }> }>;
     thinkingLevel: string;
   }>;
-  onEvent?: (event: { event: string; payload?: { state?: string; errorMessage?: string } }) => void;
+  onEvent?: (event: { event: string; payload?: ChatEvent }) => void;
   engine: Pick<SystemAgentChatEngine, "handle" | "dispose">;
   dispose: () => Promise<void>;
   setRequestExitHandler: (handler: () => void) => void;
@@ -248,23 +254,99 @@ describe("runSystemAgentTui", () => {
     expect(runTui.mock.calls[0]?.[0].config).toEqual({});
   }, 240_000);
 
-  it("retains and returns only the requested latest history", async () => {
+  it("keeps refused input out of history while retaining the latest completed turns", async () => {
     await withBackend(async (backend) => {
-      backend.engine.handle = () => new Promise(() => {});
-      backend.engine.dispose = async () => undefined;
-
-      for (let index = 1; index <= 201; index += 1) {
-        await send(backend, `message-${index}`);
+      backend.engine.handle = async (text) =>
+        text === "private input"
+          ? { text: "Refused.", action: "none", policyBlocked: true }
+          : { text: "Allowed.", action: "none" };
+      const done = Promise.withResolvers<void>();
+      const refusals: number[] = [];
+      let completed = 0;
+      backend.onEvent = ({ payload }) => {
+        if (payload?.localPolicyBlocked) {
+          refusals.push(completed);
+        }
+        if (payload?.state === "final" && ++completed === 102) {
+          done.resolve();
+        }
+      };
+      for (let index = 1; index <= 100; index += 1) {
+        await send(backend, "message-" + index);
       }
+      await send(backend, "private input");
+      await send(backend, "follow up");
+      await done.promise;
+      expect(refusals).toEqual([100]);
 
       const retained = await history(backend, 500);
+      expect(retained.messages.map((entry) => entry.content[0]?.text)).not.toContain(
+        "private input",
+      );
       expect(retained.messages).toHaveLength(200);
-      expect(retained.messages[0]?.content[0]?.text).toBe("message-2");
-
-      const tail = await history(backend, 2);
+      expect(retained.messages[0]?.content[0]?.text).toBe("Allowed.");
+      const tail = await history(backend, 4);
       expect(tail.messages.map((entry) => entry.content[0]?.text)).toEqual([
-        "message-200",
-        "message-201",
+        "Allowed.",
+        "Refused.",
+        "follow up",
+        "Allowed.",
+      ]);
+    });
+  });
+
+  it("shows each safe refusal once when reloading the setup conversation", async () => {
+    await withBackend(async (backend) => {
+      const h = createTuiEventHandlersHarness({
+        localMode: true,
+        currentAgentId: "openclaw",
+        currentSessionKey: testSessionKey,
+        currentSessionId: "openclaw",
+        activeChatRunId: null,
+      });
+      backend.engine.handle = async (input) =>
+        input === "private input"
+          ? { text: "Refused.", action: "none", policyBlocked: true }
+          : { text: "Allowed.", action: "none" };
+      const scope = readTuiSessionProjectionScope(h.state);
+      for (const [index, text] of [
+        "start",
+        "private input",
+        "private input",
+        "follow up",
+      ].entries()) {
+        const runId = "setup-turn-" + index;
+        const done = Promise.withResolvers<void>();
+        backend.onEvent = ({ payload }) => {
+          if (payload?.state === "final") {
+            h.handleChatEvent(payload);
+            done.resolve();
+          }
+        };
+        reduceTuiSessionProjection(h.state, {
+          type: "sendPending",
+          runId,
+          scope,
+          message: { role: "user", content: text },
+        });
+        await backend.sendChat({ sessionKey: testSessionKey, message: text, runId });
+        await done.promise;
+        const { messages } = await history(backend);
+        const reloaded = reduceTuiSessionProjection(h.state, {
+          type: "snapshotLoaded",
+          scope,
+          messages,
+        });
+        expect(reloaded.messages).toEqual(messages);
+      }
+      const tail = await history(backend, 6);
+      expect(tail.messages.map((entry) => entry.content[0]?.text)).toEqual([
+        "start",
+        "Allowed.",
+        "Refused.",
+        "Refused.",
+        "follow up",
+        "Allowed.",
       ]);
     });
   });

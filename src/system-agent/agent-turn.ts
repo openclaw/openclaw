@@ -38,6 +38,7 @@ export type SystemAgentTurnDirective =
 
 type SystemAgentTurnReply = {
   text: string;
+  policyBlocked?: true;
   directive?: SystemAgentTurnDirective;
 };
 
@@ -316,13 +317,13 @@ export async function runSystemAgentTurn(
         stopToolStateMirror();
       }
       const agentMeta = result.meta?.agentMeta;
-      if (agentMeta?.clearCliSessionBinding || !agentMeta?.cliSessionBinding?.sessionId) {
+      const nextBinding =
+        agentMeta?.cliSessionBinding ??
+        (result.meta?.error?.kind === "hook_block" ? previousBinding : undefined);
+      if (agentMeta?.clearCliSessionBinding || !nextBinding?.sessionId) {
         delete params.session.cliSession;
       } else {
-        params.session.cliSession = {
-          routeKey,
-          binding: agentMeta.cliSessionBinding,
-        };
+        params.session.cliSession = { routeKey, binding: nextBinding };
       }
     } else {
       delete params.session.cliSession;
@@ -341,7 +342,8 @@ export async function runSystemAgentTurn(
       });
     }
     const terminalError = extractAgentRunTerminalError(result);
-    if (terminalError) {
+    const policyBlocked = result.meta?.error?.kind === "hook_block";
+    if (terminalError && !policyBlocked) {
       failureGuidance = systemAgentTerminalFailureGuidance(result);
       throw new Error(terminalError);
     }
@@ -352,6 +354,9 @@ export async function runSystemAgentTurn(
     const currentRoute = await resolveSystemAgentVerifiedInferenceRoute(binding);
     if (!currentRoute) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
+    }
+    if (terminalError && policyBlocked) {
+      return { text: terminalError, policyBlocked: true };
     }
     failureGuidance = "retry";
     const text = extractAgentRunText(result);

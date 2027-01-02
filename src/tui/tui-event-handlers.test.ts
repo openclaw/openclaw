@@ -340,6 +340,36 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     },
   );
 
+  it("does not restore a refused setup input when reloading the same session", async () => {
+    const h = createHarness({ localMode: true, activeChatRunId: null });
+    const commands = createTuiCommandHandlersHarness({ state: h.state });
+    await commands.sendMessage("private input");
+    const runId = getPendingSubmitAcceptedRunId(h.state);
+    if (!runId) {
+      throw new Error("Expected an accepted local submission");
+    }
+    expect(h.state.sessionProjection?.entries[0]?.pendingRunId).toBe(runId);
+    const scope = readTuiSessionProjectionScope(h.state);
+    reduceTuiSessionProjection(h.state, {
+      type: "sendPending",
+      runId: "next",
+      message: textMessage("follow up", "user"),
+      scope,
+    });
+    const message = textMessage("Refused.");
+    h.chat(runId, { state: "final", message, localPolicyBlocked: true });
+    const reloaded = reduceTuiSessionProjection(h.state, {
+      type: "snapshotLoaded",
+      messages: [message],
+      scope,
+    });
+    expect(
+      reloaded.entries.filter((entry) => entry.pending).map((entry) => entry.pendingRunId),
+    ).toEqual(["next"]);
+    expect(h.log.dropPendingUser).toHaveBeenCalledExactlyOnceWith(runId);
+    expectCall(h.log.finalizeAssistant, ["Refused.", runId, []], "once");
+  });
+
   it.each(["final", "error", "aborted"] as const)(
     "preserves a %s outcome when the accepted run finishes before its differently keyed ACK",
     async (outcome) => {

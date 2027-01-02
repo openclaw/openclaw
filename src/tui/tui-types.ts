@@ -68,6 +68,7 @@ export type ChatEvent = {
   errorMessage?: string;
   stopReason?: string;
   localModelMayStillBeFinishing?: boolean;
+  localPolicyBlocked?: true;
 };
 
 export type BtwEvent = {

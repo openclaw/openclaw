@@ -11,6 +11,7 @@ type MockBtwPresenter = { [Key in keyof HandlerBtwPresenter]: Mock<HandlerBtwPre
 export function createMockChatLog(): MockChatLog {
   return {
     addLiveUser: vi.fn<HandlerChatLog["addLiveUser"]>(),
+    dropPendingUser: vi.fn<HandlerChatLog["dropPendingUser"]>(),
     startTool: vi.fn<HandlerChatLog["startTool"]>(),
     updateToolResult: vi.fn<HandlerChatLog["updateToolResult"]>(),
     addSystem: vi.fn<HandlerChatLog["addSystem"]>(),

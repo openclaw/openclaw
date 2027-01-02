@@ -260,6 +260,14 @@ export function createEventHandlers(context: EventHandlerContext) {
         break;
       }
       case "final": {
+        if (localMode && evt.localPolicyBlocked) {
+          reduceTuiSessionProjection(state, {
+            type: "sendFailed",
+            runId: evt.runId,
+            scope: readTuiSessionProjectionScope(state),
+          });
+          chatLog.dropPendingUser(evt.runId);
+        }
         const wasActiveRun = state.activeChatRunId === evt.runId;
         const failed = state.sessionProjection.runs[evt.runId]?.stopReason === "error";
         if (!evt.message && isLocalBtwRun) {

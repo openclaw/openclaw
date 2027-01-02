@@ -23,6 +23,7 @@ import type {
 } from "../tui/tui-backend.js";
 import { SYSTEM_AGENT_ID } from "./agent-id.js";
 import { SystemAgentChatEngine, type SystemAgentChatEngineOptions } from "./chat-engine.js";
+import type { SystemAgentChatReply } from "./chat-wizard-host.js";
 import {
   SYSTEM_AGENT_ERROR_HISTORY_TEXT,
   systemAgentErrorPasteOffset,
@@ -74,11 +75,12 @@ function createChatEngine(opts: SystemAgentTuiOptions): SystemAgentChatEngine {
   });
 }
 
-function message(role: "assistant" | "user", text: string) {
+function message(role: "assistant" | "user", text: string, runId?: string) {
   return {
     role,
     content: [{ type: "text" as const, text }],
     timestamp: Date.now(),
+    ...(runId ? { __openclaw: { id: `${runId}:${role}`, runId } } : {}),
   };
 }
 
@@ -132,16 +134,8 @@ class SystemAgentTuiBackend implements TuiBackend {
 
   async sendChat(opts: ChatSendOptions): Promise<{ runId: string }> {
     const runId = opts.runId ?? randomUUID();
-    const text = opts.message.trim();
-    this.appendMessage(
-      message(
-        "user",
-        systemAgentErrorPasteOffset(text) === undefined
-          ? opts.message
-          : SYSTEM_AGENT_ERROR_HISTORY_TEXT,
-      ),
-    );
-    const response = this.responseQueue.then(() => this.respond(runId, opts.sessionKey, text));
+    const { sessionKey, message: input } = opts;
+    const response = this.responseQueue.then(() => this.respond(runId, sessionKey, input));
     this.responseQueue = response.catch(() => undefined);
     return { runId };
   }
@@ -287,10 +281,11 @@ class SystemAgentTuiBackend implements TuiBackend {
     });
   }
 
-  private emitFinal(runId: string, sessionKey: string, text: string): void {
+  private emitFinal(runId: string, sessionKey: string, reply: SystemAgentChatReply): void {
     const assistant = message(
       "assistant",
-      text || "OpenClaw listened and found nothing to change.",
+      reply.text || "OpenClaw listened and found nothing to change.",
+      runId,
     );
     this.appendMessage(assistant);
     this.emit("chat", {
@@ -298,6 +293,7 @@ class SystemAgentTuiBackend implements TuiBackend {
       sessionKey,
       state: "final",
       message: assistant,
+      ...(reply.policyBlocked ? { localPolicyBlocked: true } : {}),
     });
   }
 
@@ -311,21 +307,33 @@ class SystemAgentTuiBackend implements TuiBackend {
     });
   }
 
-  private async respond(runId: string, sessionKey: string, text: string): Promise<void> {
+  private async respond(runId: string, sessionKey: string, input: string): Promise<void> {
     if (this.inferenceFailure) {
       this.emitError(runId, sessionKey, this.inferenceFailure);
       queueMicrotask(() => this.requestExit?.());
       return;
     }
     try {
+      const text = input.trim();
       const reply = await this.engine.handle(text);
+      if (!reply.policyBlocked) {
+        this.appendMessage(
+          message(
+            "user",
+            systemAgentErrorPasteOffset(text) === undefined
+              ? input
+              : SYSTEM_AGENT_ERROR_HISTORY_TEXT,
+            runId,
+          ),
+        );
+      }
       if ((reply.action === "open-tui" || reply.action === "open-setup") && reply.handoff) {
         this.handoff = reply.handoff;
         queueMicrotask(() => this.requestExit?.());
       } else if (reply.action === "exit") {
         queueMicrotask(() => this.requestExit?.());
       }
-      this.emitFinal(runId, sessionKey, reply.text);
+      this.emitFinal(runId, sessionKey, reply);
     } catch (error) {
       if (isSystemAgentInferenceUnavailableError(error)) {
         materializeErrorStack(error);
