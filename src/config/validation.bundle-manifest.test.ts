@@ -7,18 +7,25 @@ import { validateConfigObjectWithPluginsAsync } from "./validation.js";
 
 const makeTempDir = usePluginTempDir(afterEach, "openclaw-bundle-validation");
 
-async function validateWithEmptyManifest(enabled: boolean, channels?: Record<string, unknown>) {
+async function validateWithInvalidManifest(
+  enabled: boolean,
+  options: { manifest?: string; loadPath?: boolean; channels?: Record<string, unknown> } = {},
+) {
   const root = makeTempDir();
   const env = { HOME: root, OPENCLAW_STATE_DIR: root, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
   const installPath = path.join(root, "extensions", "managed-bundle");
   const manifestPath = path.join(installPath, ".cursor-plugin", "plugin.json");
   mkdirSafeDir(path.dirname(manifestPath));
-  fs.writeFileSync(manifestPath, "");
+  fs.writeFileSync(manifestPath, options.manifest ?? "");
 
   const result = await validateConfigObjectWithPluginsAsync(
     {
-      plugins: { allow: ["notes"], entries: { notes: { enabled, config: { vault: "demo" } } } },
-      channels,
+      plugins: {
+        allow: ["notes"],
+        entries: { notes: { enabled, config: { vault: "demo" } } },
+        ...(options.loadPath ? { load: { paths: [installPath] } } : {}),
+      },
+      channels: options.channels,
     },
     {
       env,
@@ -37,10 +44,15 @@ async function validateWithEmptyManifest(enabled: boolean, channels?: Record<str
   return { result, manifestPath };
 }
 
-it.each([true, false])(
-  "warns about an empty installed bundle manifest and keeps its settings (enabled: %s)",
-  async (enabled) => {
-    const { result, manifestPath } = await validateWithEmptyManifest(enabled);
+it.each([
+  ["empty", true, {}],
+  ["empty and disabled", false, {}],
+  ["empty and also in plugins.load.paths", true, { loadPath: true }],
+  ["not an object", true, { manifest: "[]" }],
+] as const)(
+  "warns about an installed bundle manifest that is %s and keeps its settings",
+  async (_case, enabled, options) => {
+    const { result, manifestPath } = await validateWithInvalidManifest(enabled, options);
     if (!result.ok) {
       assert.fail(result.issues.map((issue) => `${issue.path}: ${issue.message}`).join("\n"));
     }
@@ -54,8 +66,8 @@ it.each([true, false])(
 );
 
 it("still rejects an unrelated unknown channel when an installed bundle manifest is empty", async () => {
-  const { result } = await validateWithEmptyManifest(true, {
-    "missing-channel": { enabled: true },
+  const { result } = await validateWithInvalidManifest(true, {
+    channels: { "missing-channel": { enabled: true } },
   });
   expect(result).toMatchObject({
     ok: false,
