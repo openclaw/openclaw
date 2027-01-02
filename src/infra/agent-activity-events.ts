@@ -8,6 +8,7 @@ import {
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import type { ToolDetailMode } from "../agents/tool-display-exec.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolCallIdentity } from "../chat/tool-call-grouping.js";
@@ -76,18 +77,29 @@ type ToolActivityInput = {
   nativeOperation?: "wait" | "process.poll";
 };
 
+type ToolActivityOptions = {
+  detailMode?: ToolDetailMode;
+};
+
 export function projectAgentToolActivity(
   tool: ToolActivityInput & ({ phase: "start" | "update" } | { status: AgentItemEventStatus }),
 ): AgentItemEventData;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
+  return projectToolActivity(tool);
+}
+
+export function projectToolActivity(
+  tool: ToolActivityInput,
+  options: ToolActivityOptions = {},
+): AgentActivityItem {
   const input = { name: tool.name, args: tool.args };
   const unwrapped = unwrapToolCallForDisplay(input);
   const call =
     unwrapped === input && tool.presentationName
       ? { name: tool.presentationName, args: tool.args }
       : unwrapped;
-  const display = resolveToolDisplay(call);
+  const display = resolveToolDisplay({ ...call, detailMode: options.detailMode });
   const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
   const meta =
     [
