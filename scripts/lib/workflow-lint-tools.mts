@@ -1571,10 +1571,10 @@ function privateStockLocation(contents: string) {
   return { home: dir, root };
 }
 
-export function hasPreCommitCheckout(hook: HookCache) {
+export function hasPreCommitInstallation(hook: HookCache) {
   return withHookIndex(hook, "pinned-input", (db, root) => {
     const row = indexedCheckout(db, root, hook.repo, hook.revision, "pinned-input");
-    return row && row !== "uncloned";
+    return row && row !== "uncloned" && Boolean(readCachedHook(row, root, hook, "pinned-input"));
   });
 }
 

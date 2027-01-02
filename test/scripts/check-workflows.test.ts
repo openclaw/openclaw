@@ -500,9 +500,19 @@ describe("check-workflows", () => {
     { runner: "pre-commit", tool: "actionlint", explicit: false, local: false, status: 0 },
     { runner: "python3", tool: "actionlint", explicit: true, local: true, status: 13 },
     { runner: "pre-commit", tool: "zizmor", explicit: true, local: false, status: 0 },
+    {
+      runner: "pre-commit",
+      tool: "actionlint",
+      explicit: true,
+      local: true,
+      status: 42,
+      cloneOnly: true,
+    },
   ])(
-    "keeps the installed $runner store for stock $tool when direct use is unavailable",
-    ({ runner, tool, explicit, local, status }) => {
+    "checks for an installed stock $tool before inheriting the $runner store (exit $status)",
+    (scenario) => {
+      const { runner, tool, explicit, local, status } = scenario;
+      const cloneOnly = "cloneOnly" in scenario && scenario.cloneOnly;
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
@@ -521,6 +531,15 @@ describe("check-workflows", () => {
         index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, checkout);
       } finally {
         index.close();
+      }
+      if (!cloneOnly) {
+        const dir = path.join(
+          checkout,
+          tool === "actionlint" ? "golangenv-system" : "py_env-python3.14",
+        );
+        mkdirSync(path.join(dir, "bin"), { recursive: true });
+        writeFileSync(path.join(dir, ".install_state_v2"), "");
+        writeCommand(path.join(dir, "bin"), tool, ["echo direct >> calls", "exit 25"]);
       }
       chmodSync(home, 0o775);
       writeCommand(bin, "go", [
@@ -570,6 +589,10 @@ describe("check-workflows", () => {
         },
       );
       expect(result.status, result.stderr).toBe(status);
+      if (cloneOnly) {
+        expect(readFileSync(path.join(base, "calls"), "utf8")).toBe("install\ncold\n");
+        return;
+      }
       const file = readFileSync(path.join(base, "config-used"), "utf8").trimEnd();
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ repos: [repo] });
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual([

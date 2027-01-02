@@ -10,7 +10,7 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedPreCommitHome,
-  hasPreCommitCheckout,
+  hasPreCommitInstallation,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -565,11 +565,20 @@ function runConfiguredHook(
 
 type StockPlan = Extract<WorkflowPlan, { kind: "stock" }>;
 
+function installedStockRunner(plan: StockPlan, env: NodeJS.ProcessEnv, warmOnly = false) {
+  const inherited = hasPreCommitInstallation(plan.cache);
+  if (warmOnly && !inherited) {
+    return undefined;
+  }
+  const runner = installedPreCommit(env);
+  return runner && { runner, inherited };
+}
+
 function runStockHook(
   plan: StockPlan,
   selected: string[],
   env: NodeJS.ProcessEnv,
-  installed: PreCommitRunner | undefined,
+  installed: ReturnType<typeof installedStockRunner>,
   { temporaryPrek }: { temporaryPrek?: ReturnType<typeof installedPrek> } = {},
 ) {
   const { tool, configText } = plan;
@@ -577,7 +586,7 @@ function runStockHook(
     hook: plan.cache,
     check: tool === "actionlint" ? hasPinnedActionlint : probeCachedZizmor,
   };
-  const inherited = installed && hasPreCommitCheckout(plan.cache);
+  const inherited = installed?.inherited;
   const cached =
     temporaryPrek && !inherited ? cachedPreCommitHome(configText, preCommit) : undefined;
   const invoke = (runner: PreCommitRunner) => {
@@ -596,7 +605,7 @@ function runStockHook(
     );
   };
   if (installed && (!temporaryPrek || inherited || cached)) {
-    return invoke(installed);
+    return invoke(installed.runner);
   }
   const local = tool === "actionlint" ? temporaryPrek : installedPrek(env);
   if (!local || cached) {
@@ -622,8 +631,13 @@ function runStockHook(
   });
 }
 
-function runInstalledHook(plan: StockPlan, files: string[], env: NodeJS.ProcessEnv) {
-  const runner = installedPreCommit(env);
+function runInstalledHook(
+  plan: StockPlan,
+  files: string[],
+  env: NodeJS.ProcessEnv,
+  warmOnly = false,
+) {
+  const runner = installedStockRunner(plan, env, warmOnly);
   if (!runner) {
     return undefined;
   }
@@ -655,7 +669,7 @@ function runManagedHook(plan: StockPlan, files: string[]) {
   const env = workflowHookEnv(process.env, "stock");
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (tool === "zizmor") {
-    return runStockHook(plan, selected, env, installedPreCommit(env));
+    return runStockHook(plan, selected, env, installedStockRunner(plan, env));
   }
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
@@ -675,7 +689,9 @@ function runManagedHook(plan: StockPlan, files: string[]) {
     }
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runStockHook(plan, selected, env, installedPreCommit(env), { temporaryPrek: runner });
+      return runStockHook(plan, selected, env, installedStockRunner(plan, env), {
+        temporaryPrek: runner,
+      });
     }
     const args = ["run", "--config", config.file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: config.home }, selected, tool);
@@ -683,11 +699,7 @@ function runManagedHook(plan: StockPlan, files: string[]) {
   if (!local && !packaged) {
     return runStockBuild(plan, selected, (command) => scan({ command, args: [] }), env);
   }
-  if (
-    !warm &&
-    (!local || hasPreCommitCheckout(plan.cache)) &&
-    runInstalledHook(plan, selected, env)
-  ) {
+  if (!warm && runInstalledHook(plan, selected, env, Boolean(local))) {
     return;
   }
   scan(local);

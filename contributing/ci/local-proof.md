@@ -517,7 +517,7 @@ If the OS denies launch, the checker can stage a private copy of the pinned
 bytes. A wrong version or a failed scan stops the command.
 
 If a pre-commit store is group-writable, the checker won't run actionlint
-directly from it. When Go can't build the pin and a matching checkout exists,
+directly from it. When Go can't build the pin and a matching installation exists,
 an installed pre-commit can still use its own store, including with a cold
 prek installation. The same applies to a stock zizmor fallback. The runner
 receives a config containing only the selected pinned scanner, so unrelated
