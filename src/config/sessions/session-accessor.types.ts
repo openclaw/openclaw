@@ -26,7 +26,7 @@ import type {
   SessionTranscriptTurnLifecyclePatch,
 } from "./session-transcript-turn-lifecycle.types.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import type { RecordingLeaf, TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionAccessScope = {
@@ -229,7 +229,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
     source?: SessionSourceAssertion;
   };
   expectedTranscript?: SessionTranscriptContextVersion;
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;

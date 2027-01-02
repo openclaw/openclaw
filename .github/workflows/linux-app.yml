@@ -139,9 +139,7 @@ jobs:
             apps/linux/scripts/test-stage-package.mjs
 
       - name: Test packaged runtime ABI scanner
-        run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
-            -s apps/linux/tests -p 'test_packaged_runtime_smoke.py'
+        run: node --test apps/linux/tests/test-packaged-runtime-smoke.mjs
 
       - name: Test desktop sharing proof report ordering
         run: |
@@ -375,7 +373,7 @@ jobs:
             exit 1
           fi
           xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
-            /usr/bin/python3 apps/linux/tests/packaged_runtime_smoke.py \
+            node apps/linux/tests/packaged-runtime-smoke.mjs \
             "${appimages[0]}" \
             --output "${RUNNER_TEMP}/linux-packaged-runtime" \
             --require-fuse \

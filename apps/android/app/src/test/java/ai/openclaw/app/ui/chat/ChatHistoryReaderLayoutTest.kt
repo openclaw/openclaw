@@ -1,10 +1,14 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.chatControllerTestSetup
+import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -46,15 +51,23 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w360dp-h800dp-420dpi", application = Application::class)
@@ -80,6 +93,150 @@ class ChatHistoryReaderLayoutTest {
     composeRule.runOnIdle { paging = ChatHistoryPaging() }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
   }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
+    var photoHealthState by mutableStateOf(ChatController.PhotoHealthState.Pending)
+    var gatewayOffline by mutableStateOf(false)
+    var fetches = 0
+    val out = ByteArrayOutputStream()
+    val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+    bmp.recycle()
+    val png = out.toByteArray()
+    composeRule.setContent {
+      CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
+        ClawDesignTheme {
+          val effectivePhotoHealth =
+            if (gatewayOffline && photoHealthState == ChatController.PhotoHealthState.Pending) {
+              ChatController.PhotoHealthState.Unready
+            } else {
+              photoHealthState
+            }
+          ChatBubble(
+            messageId = "m1",
+            entryId = "e1",
+            role = "user",
+            live = false,
+            content = listOf(ChatMessageContent(type = "image", alt = "Switched photo", mimeType = "image/png", artifactId = "art-1")),
+            onReplyMessage = {},
+            sessionActionsEnabled = false,
+            onRewindMessage = {},
+            onForkMessage = {},
+            speechState = null,
+            onToggleListen = { _, _ -> },
+            inlineMediaPlaybackBlocked = false,
+            inlineWidgetResolverReady = photoHealthState == ChatController.PhotoHealthState.Ready,
+            photoHealthState = effectivePhotoHealth,
+            resolveInlineWidgetResource = { _, _ -> null },
+            loadImageArtifact = {
+              fetches += 1
+              GatewayLoadedImage(png, "image/png")
+            },
+            loadMediaArtifact = { _, _, _ -> null },
+          )
+        }
+      }
+    }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertDoesNotExist()
+    assertEquals(0, fetches)
+    composeRule.runOnIdle { gatewayOffline = true }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle { gatewayOffline = false }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Unready }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Ready }
+    composeRule.onNodeWithContentDescription("Switched photo").assertExists()
+    assertEquals(1, fetches)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun photoHealthStateTransitionsDirectlyFromPendingToReadyAndClearsOnFailure() =
+    runTest {
+      val health = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s1","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m1"}}]}""")
+          respond("health") { health.await() }
+        }
+      val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
+      controller.load("agent:main:alpha")
+      runCurrent()
+      assertFalse(controller.historyLoading.value)
+      assertFalse(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Pending, controller.photoHealthState.value)
+      health.complete("{}")
+      runCurrent()
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Pending,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+
+      val failingHealth = CompletableDeferred<String>()
+      val failingGateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s2","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m2"}}]}""")
+          respond("health") { failingHealth.await() }
+        }
+      val (failingController) = failingGateway
+      failingController.load("agent:main:beta")
+      runCurrent()
+      assertFalse(failingController.historyLoading.value)
+      assertEquals(ChatController.PhotoHealthState.Pending, failingController.photoHealthState.value)
+      failingHealth.completeExceptionally(IllegalStateException("health failed"))
+      runCurrent()
+      assertFalse(failingController.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, failingController.photoHealthState.value)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun standalonePeriodicHealthPollDoesNotEnterPendingBeforeReady() =
+    runTest {
+      val tickHealth = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("health") { tickHealth.await() }
+        }
+      val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
+      controller.handleGatewayEvent("tick", null)
+      runCurrent()
+      assertFalse(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, controller.photoHealthState.value)
+      tickHealth.complete("{}")
+      runCurrent()
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+    }
 
   @Test
   fun coldHistoryOpensAtLatestMessageOnFirstLayout() {

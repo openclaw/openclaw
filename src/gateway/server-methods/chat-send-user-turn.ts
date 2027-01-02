@@ -38,7 +38,10 @@ import {
 } from "../chat-attachments.js";
 import { transferGatewayLocalUserIngress } from "../local-user-ingress.js";
 import { resolveCreatorSandbox } from "../operator-role-policy.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isReplayedUserInput,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -336,12 +339,14 @@ export function prepareChatSendUserTurn(params: {
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
+  const externalInput =
+    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   const typedInChatWindow =
     isChatWindowClient(request.clientInfo) &&
     request.p.useTalkSettings !== true &&
     request.p.widgetPrompt !== true &&
     !attachments.recordingRevision &&
-    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
+    externalInput;
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
     SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
@@ -350,6 +355,11 @@ export function prepareChatSendUserTurn(params: {
       : {}),
     InputProvenance: request.systemInputProvenance,
     ...(typedInChatWindow ? { TypedInChatWindow: true as const } : {}),
+    ...(typedInChatWindow &&
+    request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    !explicitDeliverRoute
+      ? { MayJoinPeerRun: true as const }
+      : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),
@@ -378,6 +388,7 @@ export function prepareChatSendUserTurn(params: {
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
+    ReplayedUserInput: externalInput && isReplayedUserInput(session.clientRunId, client),
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
@@ -387,8 +398,6 @@ export function prepareChatSendUserTurn(params: {
   }
   const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
   const requester = client?.authenticatedUserProfile;
-  const externalInput =
-    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   if (recoveredRequester && externalInput) {
     bindRequesterProfile(ctx, {
       ...recoveredRequester,

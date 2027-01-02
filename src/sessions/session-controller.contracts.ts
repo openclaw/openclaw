@@ -166,6 +166,7 @@ export type ReplyOperation = {
   readonly abortFrozen: boolean;
   registerExecutionCleanup(cleanup: () => Promise<void>): () => void;
   retainExecution(): () => void;
+  tryRetainExecution(): (() => void) | undefined;
   registerTerminalProducerFence(fence: () => Promise<boolean>): () => void;
   readonly terminalProducerBlocked: boolean;
   readonly staleExpiryReason?: ReplyOperationStaleReason;
@@ -711,6 +712,8 @@ export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;
+  answerInChat?: boolean;
+  senderPermissionMode?: SessionPermissionMode;
   toolsAllow?: string[];
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;

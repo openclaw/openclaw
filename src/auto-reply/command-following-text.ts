@@ -25,7 +25,13 @@ function runsAsModelInfoReply(commandKey: string, args: string): boolean {
 }
 
 export function builtinCommandUsesFollowingText(commandKey: string, args: string): boolean {
-  if (commandKey === "loop" && args.trim().toLowerCase() === "status") {
+  if (commandKey === "acp") {
+    const { action } = splitCommandAction(args.trim());
+    if (action === "doctor" || action === "install" || action === "sessions") {
+      return false;
+    }
+  }
+  if (commandKey === "loop" && /^(?:help|status)$/i.test(args.trim())) {
     return false;
   }
   if (commandKey === "goal") {

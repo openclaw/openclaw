@@ -22,7 +22,9 @@ import {
   type ConversationAssociationRow,
   type ConversationPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
+import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -106,8 +108,24 @@ type SessionConversationWriteInput = {
   sessionScope: string;
 };
 
+export function retainsPatchConversation(
+  sessionKey: string,
+  current: SqliteLifecycleTargetSnapshot[number] | undefined,
+  entry: SessionEntry,
+) {
+  return (
+    current?.sessionKey === sessionKey &&
+    prepareRetainedSessionConversationForWrite({
+      entry,
+      canonicalPreviousEntry: current.entry,
+      previousWindow: current.window?.row,
+      sessionScope: resolveSqliteSessionScope(entry, sessionKey),
+    }) !== undefined
+  );
+}
+
 export function prepareRetainedSessionConversationForWrite(
-  params: SessionConversationWriteInput,
+  params: Omit<SessionConversationWriteInput, "database">,
 ): { conversation: null; primaryConversationId: string | null } | undefined {
   if (
     !params.observeConversation &&

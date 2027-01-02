@@ -51,7 +51,9 @@ suite.define(() => {
         await expect
           .poll(() => main.textContent())
           .toContain("Waiting: the person who created this automation can’t message this bot.");
-        expect(await main.textContent()).toContain("Did not run: the person who created");
+        await expect
+          .poll(() => main.textContent())
+          .toContain("Did not run: the person who created");
         expect(await main.textContent()).not.toMatch(/Unassigned no longer|send it again/u);
         writeFileSync(
           `${createControlUiE2eArtifactDir("cron-paused-reason")}/${kind}.png`,

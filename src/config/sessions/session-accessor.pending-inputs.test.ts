@@ -186,17 +186,57 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it.each(["branch", "note"])("rejects a recording after a different assistant %s", async (kind) => {
+  await append(message("initial"), { eventId: "original" });
+  const reply =
+    kind === "branch" ? { __openclaw: { runId: "turn" } } : { model: "gateway-injected" };
+  await appendMessage(scope(), {
+    parentId: kind === "branch" ? null : "original",
+    message: { role: "assistant", content: "Other", timestamp: 101, ...reply },
+  });
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await expect(stage("clip", target)).rejects.toThrow("active-leaf-changed");
+});
+
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
   await append(message("initial"), { eventId: "original" });
-  const target = { recordingLeaf: "original" };
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await appendMessage(scope(), {
+    eventId: "answer",
+    message: { role: "assistant", content: "Reply", timestamp: 101, __openclaw: { runId: "turn" } },
+  });
+  await expect(stage("reconnect", { recordingLeaf: "original" })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+  await expect(
+    append(message("other"), { recordingLeaf: { leaf: "original", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const duringReply = await stage("during-reply", target);
+  expect(
+    appendTranscriptEventSync(scope(), {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      id: "complete",
+      parentId: "answer",
+      data: { timestamp: 102 },
+    }),
+  ).toMatchObject({ ok: true, value: true });
+  await expect(
+    stage("different", { recordingLeaf: { leaf: "answer", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const afterReply = await stage("after-reply", {
+    recordingLeaf: { leaf: "answer", runId: "turn" },
+  });
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
-  await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
+  await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
+    appended: false,
+  });
   await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
   const valid = await stage("queued", { recordingLeaf: first.messageId });
-  expect(await pendingInputs()).toMatchObject(pendingPage([valid]));
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, afterReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {
@@ -391,7 +431,7 @@ it("rolls transcript promotion and custody consumption back together", async () 
   expect(await readPending(receipt.inputId)).toBeUndefined();
 });
 
-async function stageDeferredChat(recordingRevision?: string) {
+async function stageDeferredChat(recordingRevision?: string, idempotencyKey?: string) {
   const runId = "deferred-chat";
   await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
   const recoverySource = {
@@ -402,13 +442,18 @@ async function stageDeferredChat(recordingRevision?: string) {
     target: { ...scope(), config: {}, sessionEntry: undefined },
     message: {
       ...message(runId, "Original"),
+      ...(idempotencyKey && { idempotencyKey }),
       ...(recordingRevision ? { __openclaw: { chatSendRuntime: { recordingRevision } } } : {}),
     },
     beforeMessageWrite: ({ message: input }) => ({ ...input, content: "Approved" }),
   });
-  expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
-    true,
-  );
+  expect(
+    await recorder.stageApproved?.({
+      runId,
+      ...(!idempotencyKey && { recoverySource }),
+      assertCurrent: () => {},
+    }),
+  ).toBe(true);
   const resumeAfterRestart = {
     sourceRunId: runId,
     admittedSource: recoverySource,
@@ -428,6 +473,30 @@ it.each([undefined, "clip"])("recovers approved chat (recording: %s)", async (re
   expect(await submitted(`${runId}:user`)).toMatchObject({ content: "Approved" });
   expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(resumeAfterRestart);
 });
+
+it.each([false, true])(
+  "commits channel chat recovery with the transcript (blocked: %s)",
+  async (blocked) => {
+    const key = "channel-user:v1:telegram:1001:10";
+    const { recorder, resumeAfterRestart } = await stageDeferredChat(undefined, key);
+    const approved = recorder.getPendingInputMessage?.();
+    assert.isDefined(approved);
+    if (blocked) {
+      recorder.markBlocked();
+    }
+    custodyFault.enable();
+    await expect(recorder.withPendingInput?.(() => append(approved))).rejects.toThrow(
+      "consume failed",
+    );
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+    custodyFault.disable();
+    await recorder.withPendingInput?.(() => append(approved));
+    await closeOpenClawAgentDatabasesAsync();
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(
+      blocked ? undefined : resumeAfterRestart,
+    );
+  },
+);
 
 it("keeps an unsent recording excluded without scheduling chat recovery", async () => {
   const { recorder, runId } = await stageDeferredChat("clip");
@@ -584,6 +653,52 @@ it("lets a channel redelivery reopen its own cancelled attempt under a fresh run
   await promote(renewed);
   expect(await readPending(first.inputId)).toBeUndefined();
 });
+
+it.each<{ name: string; limits?: { toolsAllow: string[] }; stored?: object; saved: boolean }>([
+  { name: "no tool limit", saved: true },
+  { name: "a limited tool list", limits: { toolsAllow: ["read"] }, saved: false },
+  { name: "an empty tool list", limits: { toolsAllow: [] }, saved: false },
+  { name: "a null tool list", stored: { toolsAllow: null }, saved: false },
+  { name: "delivery to a chat", stored: { deliver: true }, saved: false },
+])(
+  "saves a direct agent command with $name for restart: $saved",
+  async ({ limits, stored, saved }) => {
+    const runId = "agent-command";
+    const source = {
+      kind: "gateway",
+      snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+    } as const;
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      permissionMode: "guarded",
+    });
+    const agentRequest = { idempotencyKey: runId, deliver: false as const, ...limits };
+    const receipt = await stage(runId, { recoverySource: { ...source, agentRequest } });
+    if (stored) {
+      database()
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = ? WHERE input_id = ?")
+        .run(
+          JSON.stringify({ ...source, agentRequest: { ...agentRequest, ...stored } }),
+          receipt.inputId,
+        );
+    }
+    await promote(receipt);
+    await closeOpenClawAgentDatabasesAsync();
+    const marker = loadExactSessionEntry(scope())?.entry.resumeAfterRestart;
+    if (saved) {
+      expect(marker).toMatchObject({
+        sourceRunId: runId,
+        sourcePolicy: { settings: { permissionMode: "guarded" } },
+        route: { channel: "webchat" },
+      });
+      expect(marker?.admittedSource).toEqual(source);
+    } else {
+      expect(marker).toBeUndefined();
+    }
+  },
+);
 
 it.each(["stopped", "dismissed"] as const)(
   "never reopens a source turn the user %s",

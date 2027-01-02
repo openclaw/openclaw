@@ -117,7 +117,9 @@ export async function recordRestartResumeFailure(params: {
     noteContext?.restartLoopBreakerTripped && saved && selected.kind === "unavailable"
       ? "The Gateway crashed several times in a row, so OpenClaw did not resume this run. Send a new message to continue."
       : error instanceof OperatorRefusalError
-        ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+        ? error.refusal === "requester-source-unavailable"
+          ? "OpenClaw did not resume this run after the Gateway restarted, because the permissions it ran with were not saved. Send your message again to run it with your current permissions."
+          : operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
         : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
   await recordGatewaySessionRunFailure({
     target: {

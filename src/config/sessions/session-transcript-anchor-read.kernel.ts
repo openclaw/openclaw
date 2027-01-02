@@ -22,6 +22,7 @@ import {
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
+  isClearedAfterInProjection,
   isOnActivePathInProjection,
   readActiveTranscriptEntryAnchorFromProjection,
   readActiveTranscriptEntryAnchorInTransaction,
@@ -268,6 +269,10 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         selection.activePathEntryId !== undefined && currentProjection
           ? {
               onActivePath: isOnActivePathInProjection(
+                currentProjection,
+                selection.activePathEntryId,
+              ),
+              clearedAfter: isClearedAfterInProjection(
                 currentProjection,
                 selection.activePathEntryId,
               ),

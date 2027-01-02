@@ -512,6 +512,55 @@ function addQuarterMissingToTarget(
   }
 }
 
+function formatCreatorBuckets(
+  buckets: ReadonlyMap<number, FrozenCreatorBucket>,
+  creatorMetadata: readonly UsageOverviewSqlCreator[],
+): Pick<UsageOverviewSqlReport, "creators" | "creatorDays" | "creatorActivity"> {
+  const creators: UsageOverviewSqlReport["creators"] = [];
+  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
+  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
+
+  const entries = [...buckets];
+  for (const [creatorId, bucket] of entries) {
+    const { actor, channel, accountId } = creatorMetadata[creatorId]!;
+    creators.push({
+      actor,
+      channel,
+      accountId,
+      counted: bucket.counted,
+      latest: bucket.latest,
+      totals: bucket.cached > 0 ? bucket.totals : null,
+      missing: toMissingRecord(bucket.missing),
+    });
+  }
+  creators.sort((left, right) => right.latest - left.latest);
+
+  entries.sort((left, right) => left[0] - right[0]);
+  for (const [creatorId, bucket] of entries) {
+    const { actor, channel, accountId } = creatorMetadata[creatorId]!;
+    const dayKeys = [...bucket.days.keys()];
+    dayKeys.sort((a, b) => a - b);
+    for (const day of dayKeys) {
+      const dayData = bucket.days.get(day)!;
+      creatorDays.push({
+        actor,
+        channel,
+        accountId,
+        day,
+        totals: dayData.totals,
+        missing: toMissingRecord(dayData.missing),
+      });
+    }
+    const activityKeys = [...bucket.activity.keys()];
+    activityKeys.sort();
+    for (const days of activityKeys) {
+      const sessions = bucket.activity.get(days)!;
+      creatorActivity.push({ actor, channel, accountId, days, sessions });
+    }
+  }
+  return { creators, creatorDays, creatorActivity };
+}
+
 function projectBaselineReport(
   baseline: CreatorsBaseline,
   creatorKeys: readonly string[] | undefined,
@@ -615,44 +664,10 @@ function projectBaselineReport(
     }
   }
 
-  const creators: UsageOverviewSqlReport["creators"] = [];
-  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
-  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
-
-  const sortedBuckets = [...buckets.entries()].toSorted(
-    ([, left], [, right]) => right.latest - left.latest,
+  const { creators, creatorDays, creatorActivity } = formatCreatorBuckets(
+    buckets,
+    baseline.creators,
   );
-  for (const [creatorId, bucket] of sortedBuckets) {
-    const meta = baseline.creators[creatorId]!;
-    creators.push({
-      ...meta,
-      counted: bucket.counted,
-      latest: bucket.latest,
-      totals: bucket.cached > 0 ? bucket.totals : null,
-      missing: toMissingRecord(bucket.missing),
-    });
-  }
-  const byCreatorId = [...buckets.entries()].toSorted(([left], [right]) => left - right);
-  for (const [creatorId, bucket] of byCreatorId) {
-    const meta = baseline.creators[creatorId]!;
-    for (const [day, dayData] of [...bucket.days.entries()].toSorted(([a], [b]) => a - b)) {
-      creatorDays.push({
-        ...meta,
-        day,
-        totals: dayData.totals,
-        missing: toMissingRecord(dayData.missing),
-      });
-    }
-    for (const [days, sessions] of [...bucket.activity.entries()].toSorted(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    )) {
-      creatorActivity.push({
-        ...meta,
-        days,
-        sessions,
-      });
-    }
-  }
 
   return {
     ...(scoped && keptKeys ? { creatorScoped: true } : {}),
@@ -677,6 +692,35 @@ function projectBaselineReport(
     refresh,
     refreshFiles: [],
   };
+}
+
+function windowSourceQuery(
+  params: { agentId: string; startMs: number },
+  countedRules: RawBuilder<unknown>,
+  internal: RawBuilder<unknown>,
+  dirtySessionIds?: readonly string[],
+): RawBuilder<WindowSourceRow> {
+  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
+  const sessionFilter =
+    dirtySessionIds === undefined
+      ? sql``
+      : sql`w.session_id IN ${sqliteStringSet(dirtySessionIds)} AND `;
+  return /* kysely-allow-raw: single-pass range scan of session_windows joined via existing rollup_key index. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
+    SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
+      s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
+      CASE WHEN s.source_id IS NULL OR NOT ${countedRules} THEN 2
+        WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
+        WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
+          (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
+        ELSE 0 END AS state
+    FROM session_windows w
+    LEFT JOIN session_usage_sources s
+      ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
+      AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
+      AND +s.session_id = w.session_id
+    LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
+    WHERE ${sessionFilter}w.transcript_updated_at >= ${params.startMs}
+      AND NOT ${internal}`;
 }
 
 function tryUpdateBaselineIncrementally(
@@ -812,28 +856,11 @@ function tryUpdateBaselineIncrementally(
   }
 
   const dirtyIdList = [...dirtySessionIds];
-  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
 
-  const winRows = helpers.runStatement<WindowSourceRow>(
+  const winRows = helpers.runStatement(
     db,
-    /* kysely-allow-raw: targeted primary-key lookup of dirty session_windows + usage source state. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
-      SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
-        s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
-        CASE WHEN s.source_id IS NULL OR NOT ${helpers.countedRules} THEN 2
-          WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
-          WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
-            (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
-          ELSE 0 END AS state
-      FROM session_windows w
-      LEFT JOIN session_usage_sources s
-        ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
-        AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
-        AND +s.session_id = w.session_id
-      LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-      WHERE w.session_id IN ${sqliteStringSet(dirtyIdList)}
-        AND w.transcript_updated_at >= ${params.startMs}
-        AND NOT ${internal}`,
+    windowSourceQuery(params, helpers.countedRules, internal, dirtyIdList),
   );
 
   const presentWindowIds = new Set<string>();
@@ -1178,7 +1205,6 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
   }
 
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
-  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
   const dayStarts = params.dayStarts;
   const dayStep = dayStarts.length > 1 ? dayStarts[1]! - dayStarts[0]! : 0;
   const evenDays = dayStarts.every((start, index) => start === dayStarts[0]! + index * dayStep);
@@ -1187,22 +1213,7 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
   const windowMtimes = new Map<string, number>();
   let maxWindowMtimeMs = 0;
   if (hasRows) {
-    const winQuery = /* kysely-allow-raw: single-pass range scan of session_windows joined via existing rollup_key index. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
-      SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
-        s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
-        CASE WHEN s.source_id IS NULL OR NOT ${helpers.countedRules} THEN 2
-          WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
-          WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
-            (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
-          ELSE 0 END AS state
-      FROM session_windows w
-      LEFT JOIN session_usage_sources s
-        ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
-        AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
-        AND +s.session_id = w.session_id
-      LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-      WHERE w.transcript_updated_at >= ${params.startMs}
-        AND NOT ${internal}`;
+    const winQuery = windowSourceQuery(params, helpers.countedRules, internal);
     for (const row of helpers.iterateStatement(db, winQuery)) {
       windowMtimes.set(row.session_id, row.mtime_ms);
       if (row.mtime_ms > maxWindowMtimeMs) {
@@ -1900,43 +1911,11 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
     }
   }
 
-  const reportCreators: UsageOverviewSqlReport["creators"] = [];
-  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
-  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
-  const sortedBuckets = [...keptByCreator.entries()].toSorted(
-    ([, left], [, right]) => right.latest - left.latest,
-  );
-  for (const [creatorId, bucket] of sortedBuckets) {
-    const meta = creators[creatorId]!;
-    reportCreators.push({
-      ...meta,
-      counted: bucket.counted,
-      latest: bucket.latest,
-      totals: bucket.cached > 0 ? bucket.totals : null,
-      missing: toMissingRecord(bucket.missing),
-    });
-  }
-  const byCreatorId = [...keptByCreator.entries()].toSorted(([left], [right]) => left - right);
-  for (const [creatorId, bucket] of byCreatorId) {
-    const meta = creators[creatorId]!;
-    for (const [day, dayData] of [...bucket.days.entries()].toSorted(([a], [b]) => a - b)) {
-      creatorDays.push({
-        ...meta,
-        day,
-        totals: dayData.totals,
-        missing: toMissingRecord(dayData.missing),
-      });
-    }
-    for (const [days, sessions] of [...bucket.activity.entries()].toSorted(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    )) {
-      creatorActivity.push({
-        ...meta,
-        days,
-        sessions,
-      });
-    }
-  }
+  const {
+    creators: reportCreators,
+    creatorDays,
+    creatorActivity,
+  } = formatCreatorBuckets(keptByCreator, creators);
 
   return {
     report: {

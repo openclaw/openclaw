@@ -2,10 +2,16 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
+import { agentCommand } from "../agents/agent-command.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import * as memoryFlushSession from "../auto-reply/reply/memory-flush-session.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
@@ -21,6 +27,7 @@ const {
   requests,
   answers,
   summaryBodies,
+  notesBodies,
   held,
   toolSteps,
   stored,
@@ -31,6 +38,7 @@ const {
   start,
   useSharedGateway,
   expectReusedPrefix,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 const unansweredToolCalls = (body: string) => {
@@ -71,7 +79,7 @@ const finishSummary = async () => {
 const startLongTurn = async (key: string, steps: ToolStep[], lastSize = 5_000) => {
   await send(key, "First question", 1_000);
   await send(key, "Second question", 1_000);
-  await waitForSessionMaintenance(key);
+  await maintenanceSettled(key);
   for (const list of [requests, answers, summaryBodies]) {
     list.length = 0;
   }
@@ -105,9 +113,16 @@ const endBeforeSummary = async (key: string) => {
   );
   expect(await finished(runId)).toBe("ok");
   await until(() => expect(stored(key)?.status).toBe("done"));
-  await waitForSessionMaintenance(key);
+  await maintenanceSettled(key);
   expect(held).toHaveLength(1);
   return runId;
+};
+const expireHistory = async (key: string) => {
+  expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
+    idleSummary: entry.idleSummary && { ...entry.idleSummary, expiresAt: Date.now() - 1 },
+  }));
 };
 const reachTrigger = async (key: string, before: string) => {
   await send(key, before, ABOVE_TRIGGER);
@@ -283,7 +298,7 @@ describe("shared gateway", () => {
     ]);
     await until(() => expect(answers.at(-1)).toContain("Steered into the turn"));
     await until(() => expect(stored(key)?.status).toBe("done"));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await send(key, "Asked afterwards", 5_000);
     expect(count("summary")).toBe(1);
     expect(answers.at(-1)).toContain("Steered into the turn");
@@ -336,7 +351,7 @@ describe("shared gateway", () => {
     promptCacheKeepWarmState.held.clear();
     await until(() => expect(answers.length).toBeGreaterThan(2));
     await until(() => expect(stored(key)?.status).toBe("done"));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.summaries = "write";
     await reachTrigger(key, "Asked after the restart");
   }, 180_000);
@@ -400,7 +415,7 @@ describe("helper gateway", () => {
       { spawnedBy },
     );
     const helper = sessions[0]!.key;
-    await waitForSessionMaintenance(helper);
+    await maintenanceSettled(helper);
     await settled();
     expect(count("summary")).toBe(0);
     expect(count("ping")).toBe(0);
@@ -429,20 +444,289 @@ describe("shared small-window gateway", () => {
 describe("shared memory gateway", () => {
   useSharedGateway({ plugins: "memory" });
 
-  it("saves notes once when a long turn reaches the trigger", async () => {
+  it.each([
+    {
+      summary: "ready",
+      steps: [
+        { size: ABOVE_EARLY_MARK },
+        { size: ABOVE_TRIGGER, before: finishSummary },
+        { size: ABOVE_TRIGGER + 1_000 },
+      ],
+    },
+    { summary: "missing", steps: [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }] },
+  ])(
+    "answers a long turn at the trigger before its notes read the whole history (summary $summary)",
+    async ({ summary, steps }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-${summary}`;
+      fx.notes = "hold";
+      fx.summaries = summary === "ready" ? "hold" : "write";
+      await runLongTurn(key, steps);
+      await until(() => expect(notesBodies).toHaveLength(1));
+      expect(requests.indexOf("notes")).toBe(requests.length - 1);
+      expect(count("summary")).toBe(1);
+      expect(answers.at(-1)).toContain("carried-by-checkpoint");
+      expect(compactions(key)).toBe(1);
+      expect(notesBodies[0]).not.toContain("carried-by-checkpoint");
+      expectReusedPrefix(answers[0]!, notesBodies[0]!);
+      expect(toolResults(notesBodies[0]!)).toEqual(toolResults(summaryBodies[0]!));
+      expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
+      held.shift()?.();
+      await maintenanceSettled(key);
+      expect(stored(key)?.idleSummary).toBeUndefined();
+      expect(count("notes")).toBe(1);
+    },
+    180_000,
+  );
+
+  it.each([
+    { turn: "outlasts the cache", compacted: 1, expires: true },
+    { turn: "compacts twice", compacted: 2, expires: false },
+    { turn: "compacts twice and outlasts the cache", compacted: 2, expires: true },
+  ])(
+    "carries lasting facts into the notes of a long turn that $turn",
+    async ({ compacted, expires }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-facts-${compacted}-${expires}`;
+      fx.summaries = "write";
+      const openHistory = vi.spyOn(memoryFlushSession, "openSummarizedHistory");
+      const question = "Plan a dinner, stated-fact-peanuts";
+      await send(key, question, 1_000);
+      await runLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: ABOVE_TRIGGER + 1_000 },
+        ...(compacted === 1
+          ? []
+          : [{ size: 60_000, calls: 4, reads: true as const }, { size: ABOVE_TRIGGER }]),
+        { size: 20_000, ...(expires ? { before: () => expireHistory(key) } : {}) },
+        { size: 21_000 },
+      ]);
+      await until(() => expect(notesBodies).toHaveLength(1));
+      await maintenanceSettled(key);
+      expect(compactions(key)).toBe(compacted);
+      expect(count("summary")).toBe(compacted);
+      expect(summaryBodies[0]).toContain(question);
+      expect(notesBodies[0]).toContain("\\n- stated-fact-peanuts");
+      expect(openHistory).toHaveBeenCalledTimes(expires ? 0 : 1);
+      openHistory.mockRestore();
+      expect(stored(key)?.idleSummary).toBeUndefined();
+    },
+    180_000,
+  );
+
+  it.each(["stopped", "failed"] as const)(
+    "saves the notes of a long turn that is %s after it compacted",
+    async (end) => {
+      await start("memory");
+      const key = `agent:main:long-turn-${end}-after-compacting`;
+      fx.summaries = "write";
+      const stop = async () => {
+        await chat.client.request("sessions.abort", { key });
+      };
+      const runId = await startLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: ABOVE_TRIGGER + 1_000 },
+        { size: 5_000, ...(end === "stopped" ? { before: stop } : { refuse: true }) },
+      ]);
+      const ended = await chat.client.request<{ status: string }>(
+        "agent.wait",
+        { runId, timeoutMs: 90_000 },
+        { timeoutMs: 95_000 },
+      );
+      expect(["ok", "pending"]).not.toContain(ended.status);
+      await until(() => expect(compactions(key)).toBe(1));
+      await until(() => expect(count("notes")).toBe(1));
+      expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    },
+    180_000,
+  );
+
+  it.each([
+    { trimmed: false, name: "keeps failed notes owed and saves them after the next turn" },
+    { trimmed: true, name: "reads the whole history for owed notes after its end was trimmed" },
+  ])(
+    "$name",
+    async ({ trimmed }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-failed-${trimmed}`;
+      fx.notes = "fail";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+      await maintenanceSettled(key);
+      expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
+      if (trimmed) {
+        const history = await SessionManager.openAsync({
+          agentId: "main",
+          sessionKey: key,
+          sessionId: stored(key)!.sessionId,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        });
+        let last = true;
+        const removed = await history.removeTrailingEntriesAsync(() => last && !(last = false));
+        expect(removed).toBe(1);
+      }
+      fx.notes = "write";
+      const failed = notesBodies.length;
+      await send(key, "Next question", 5_000);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(notesBodies).toHaveLength(failed + 1);
+      expect(stored(key)?.memoryFlush).toBeUndefined();
+      expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
+      expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+    },
+    180_000,
+  );
+
+  it.each([
+    { reset: "sessions.reset", history: "cached" },
+    { reset: "sessions.reset", history: "expired" },
+    { reset: "sessions.reset", history: "other model's" },
+    { reset: "/new", history: "cached" },
+    { reset: "/new", history: "other model's" },
+  ] as const)(
+    "saves owed notes of the $history history after $reset started the chat over",
+    async ({ reset, history }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-${reset.replace(/\W/gu, "")}-${history.replace(/\W/gu, "")}`;
+      fx.notes = "hold";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(count("notes")).toBe(1));
+      const before = answers[0]!;
+      const provider = stored(key)!.modelProvider;
+      if (history === "expired") {
+        await expireHistory(key);
+      }
+      if (reset === "sessions.reset") {
+        await chat.client.request("sessions.reset", { key });
+      }
+      if (history === "other model's") {
+        await chat.client.request("sessions.patch", {
+          key,
+          model: `${provider}/${OTHER_MODEL}`,
+        });
+      }
+      fx.notes = "write";
+      await send(key, reset === "/new" ? "/new A new start" : "A new start", 5_000);
+      await until(() => expect(count("notes")).toBe(2));
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      if (history === "other model's") {
+        expect(JSON.parse(notesBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+        expect(notesBodies.at(-1)).toContain("First question");
+      } else {
+        expectReusedPrefix(before, notesBodies.at(-1)!);
+      }
+      expect(notesBodies.at(-1)).not.toContain("A new start");
+      await send(key, "Asked in the new chat", 5_000);
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(2);
+      for (const body of answers.slice(-2)) {
+        expect(body).not.toContain("First question");
+        expect(body).not.toContain("carried-by-checkpoint");
+      }
+    },
+    180_000,
+  );
+
+  it.each(["is gone", "cannot be read once"] as const)(
+    "handles owed notes of a chat that was reset when its history %s",
+    async (history) => {
+      await start("memory");
+      const key = `agent:main:long-turn-reset-${history.replaceAll(" ", "-")}`;
+      fx.notes = "hold";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(count("notes")).toBe(1));
+      const { sessionId } = stored(key)!;
+      await chat.client.request("sessions.reset", { key });
+      fx.notes = "write";
+      if (history === "is gone") {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) =>
+            db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(sessionId),
+          { agentId: "main" },
+        );
+      } else {
+        const open = SessionManager.openModelContextAsync.bind(SessionManager);
+        let failed = false;
+        vi.spyOn(SessionManager, "openModelContextAsync").mockImplementation((...args) => {
+          if (!failed && args[0].sessionId === sessionId) {
+            failed = true;
+            return Promise.reject(new Error("database is locked"));
+          }
+          return open(...args);
+        });
+        await send(key, "A new start", 5_000);
+        await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+        await maintenanceSettled(key);
+        expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
+      }
+      await send(key, "Asked in the new chat", 5_000);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(history === "is gone" ? 1 : 2);
+      expect(stored(key)?.memoryFlush?.kind).not.toBe("failed");
+      await send(key, "Asked again in the new chat", 5_000);
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(history === "is gone" ? 1 : 2);
+    },
+    180_000,
+  );
+
+  it("asks for no notes when they are turned off while the turn runs", async () => {
     await start("memory");
-    const key = "agent:main:long-turn-notes";
-    await runLongTurn(key, [
-      { size: ABOVE_EARLY_MARK },
-      { size: ABOVE_TRIGGER, before: finishSummary },
-      { size: ABOVE_TRIGGER + 1_000 },
-    ]);
-    await waitForSessionMaintenance(key);
-    expect(count("summary")).toBe(1);
-    expect(count("notes")).toBe(1);
-    expect(requests.indexOf("summary")).toBeLessThan(requests.indexOf("notes"));
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    const key = "agent:main:long-turn-notes-turned-off";
+    fx.summaries = "write";
+    const config = getRuntimeConfig();
+    const turnOff = async () => {
+      const { defaults } = config.agents!;
+      setRuntimeConfigSnapshot({
+        ...config,
+        agents: {
+          ...config.agents,
+          defaults: {
+            ...defaults,
+            compaction: { ...defaults?.compaction, memoryFlush: { enabled: false } },
+          },
+        },
+      });
+    };
+    try {
+      await runLongTurn(key, [
+        { size: ABOVE_TRIGGER },
+        { size: ABOVE_TRIGGER + 1_000 },
+        { size: 5_000, before: turnOff },
+      ]);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(compactions(key)).toBe(1);
+      expect(count("notes")).toBe(0);
+    } finally {
+      setRuntimeConfigSnapshot(config);
+    }
+  }, 180_000);
+
+  it("saves the notes before a one-off command answers, because nothing runs after it", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-one-off";
+    fx.summaries = "write";
+    await send(key, "First question", 1_000);
+    await send(key, "Second question", 1_000);
+    await maintenanceSettled(key);
+    requests.length = 0;
+    toolSteps.push({ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 });
+    fx.measured = 5_000;
+    await agentCommand(
+      { message: "Long task", sessionKey: key, deliver: false, oneShotCliRun: true },
+      { log: () => {}, error: () => {}, exit: () => {} } as never,
+    );
     expect(compactions(key)).toBe(1);
+    expect(count("notes")).toBe(1);
+    expect(requests.at(-1)).toBe("answer");
+    expect(stored(key)?.idleSummary).toBeUndefined();
   }, 180_000);
 
   it("saves notes once after a long turn that ends before the trigger", async () => {
@@ -454,7 +738,7 @@ describe("shared memory gateway", () => {
       ABOVE_EARLY_MARK + 2_000,
     );
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await reachTrigger(key, "Asked after the long turn");
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
@@ -479,11 +763,11 @@ describe("shared memory gateway", () => {
       );
       if (moment === "after the turn") {
         await until(() => expect(stored(key)?.status).toBe("done"));
-        await waitForSessionMaintenance(key);
+        await maintenanceSettled(key);
         held.shift()?.();
       }
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(count("summary")).toBe(1);
       expect(count("notes")).toBe(1);
     },
@@ -530,7 +814,7 @@ describe("shared memory gateway", () => {
     await until(() => expect(overlapped).toBe(true));
     held.shift()?.();
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
   }, 180_000);
@@ -541,10 +825,31 @@ describe("shared memory gateway", () => {
     await endBeforeSummary(key);
     held.shift()?.();
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(count("notes")).toBe(1);
     await reachTrigger(key, "Asked before the trigger");
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
+  }, 180_000);
+
+  it("saves owed notes with the model that answered after a fallback", async () => {
+    fx.usesFallback = true;
+    await start("memory");
+    const key = "agent:main:long-turn-notes-fallback";
+    fx.notes = "fail";
+    fx.summaries = "write";
+    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await maintenanceSettled(key);
+    fx.notes = "write";
+    fx.primaryDown = true;
+    requests.length = 0;
+    notesBodies.length = 0;
+    await send(key, "Next question", 5_000);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await maintenanceSettled(key);
+    expect(notesBodies.map((body) => JSON.parse(body).model)).toEqual([OTHER_MODEL]);
+    expect(requests.slice(requests.indexOf("answer"))).toEqual(["answer", "refused", "notes"]);
+    expect(stored(key)?.memoryFlush).toBeUndefined();
   }, 180_000);
 });

@@ -575,6 +575,7 @@ it.each([
 
 it.each([
   ["_repair complete_", "repair complete"],
+  ["_repair complete_", "repair _ complete"],
   ["repair_complete", "repair_complete"],
 ])("keeps stronger prefix matches separated by underscores: %s", async (prefix, query) => {
   const { db, search } = createKeywordSearch();

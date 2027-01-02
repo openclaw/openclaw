@@ -320,9 +320,17 @@ export async function admitChatSend(
   ) {
     reservedInput.scheduledAtAdmission = true;
   }
+  const interruptInput =
+    admittedRunAbort.entry?.input.policy.mode === "interrupt"
+      ? admittedRunAbort.entry.input
+      : undefined;
+  const interruptRecording =
+    interruptInput &&
+    request.targetPrecondition &&
+    request.normalizedAttachments.some((attachment) => attachment.type === "native-audio");
   const runInterruptCapture =
-    admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
-      ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
+    interruptInput && !request.humanAddressed
+      ? captureSessionControllerInterruptBefore(interruptInput)
       : undefined;
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
@@ -425,7 +433,11 @@ export async function admitChatSend(
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
         if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
-          assertExpectedLeafActive(latestSession, expectedLeafEntryId);
+          assertExpectedLeafActive(
+            latestSession,
+            expectedLeafEntryId,
+            request.targetPrecondition !== undefined,
+          );
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(
@@ -569,6 +581,7 @@ export async function admitChatSend(
   let capturedOperator: Awaited<ReturnType<typeof prepareChatSendInterruptAdmission>>["operator"];
   let releaseCapturedOperator = () => {};
   let interruptedActiveRun = false;
+  let interruptAfterRecording: (() => boolean) | undefined;
   let retainedRequestConflict: ReturnType<typeof resolveChatSendRequestConflict>;
   try {
     using workPhase = diagnostics?.scope("detail.admission.work");
@@ -728,7 +741,11 @@ export async function admitChatSend(
       isPendingReservationCurrent() &&
       admittedRunAbort.registered
     ) {
-      interruptedActiveRun = preparedInterrupt.interrupt();
+      if (interruptRecording) {
+        interruptAfterRecording = preparedInterrupt.interrupt;
+      } else {
+        interruptedActiveRun = preparedInterrupt.interrupt();
+      }
     }
     if (p.queueMode === "interrupt" || !replyTargets?.target) {
       handler?.takeSessionInterventionDecision?.()?.();
@@ -889,6 +906,9 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      ...(!interruptInput && request.recordingRunId
+        ? { recordingRunId: request.recordingRunId }
+        : {}),
       claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,
@@ -932,6 +952,7 @@ export async function admitChatSend(
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
+      ...(interruptAfterRecording ? { interruptAfterRecording } : {}),
       messageInjectionTarget:
         request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target

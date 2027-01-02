@@ -10,6 +10,7 @@ import {
   getOwnedSessionTranscriptActor,
   SessionTranscriptWriterClaimReboundError,
 } from "../../config/sessions/transcript-write-context.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { SessionTreeEntry as CoreSessionTreeEntry } from "../runtime/index.js";
@@ -76,6 +77,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     metadata?: CompactionEntry["__openclaw"],
     tokensAfter?: number,
     entryId?: string,
+    idleSummary?: SessionIdleSummary,
   ): Promise<string> {
     const entry = createSessionCompactionEntry(
       this.appendParentId,
@@ -90,6 +92,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     );
     await this.appendEntryAsync(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
+      ...(idleSummary ? { idleSummary } : {}),
     });
     return entry.id;
   }

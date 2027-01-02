@@ -12,6 +12,7 @@ import { captureSessionModelContextView } from "../../config/sessions/session-mo
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { Model } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -177,6 +178,7 @@ type CompactionWorkOutcome =
   | { status: "aborted" }
   | { status: "skipped"; reason: string };
 type SettledCompactionWorkOutcome = Exclude<CompactionWorkOutcome, { status: "aborted" }>;
+type OwedNotes = (result: CompactionResult) => SessionIdleSummary;
 type CompactionWorkOptions = {
   itemId: string;
   settings: ReturnType<SettingsManager["getCompactionSettings"]>;
@@ -198,6 +200,8 @@ type CompactionWorkOptions = {
   /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
   tokensBefore?: number;
   summaryTimeoutMs?: number;
+  owedNotes?: OwedNotes;
+  lastingFacts?: boolean;
 };
 
 /** @internal */
@@ -774,7 +778,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
         optional: writer !== undefined,
-        lastingFacts: writer?.lastingFacts,
+        lastingFacts: options.lastingFacts,
         cold: bound(
           writer
             ? writer.createRequest(async (toolResultMaxChars) =>
@@ -902,6 +906,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           },
           tokensAfter,
           preparedIdle || options.writer ? options.itemId : undefined,
+          options.owedNotes?.(completedCompaction),
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -1028,6 +1033,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
       onExtensionCancel?: () => void;
+      owedNotes?: OwedNotes;
+      lastingFacts?: boolean;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
@@ -1069,6 +1076,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
         onExtensionCancel: options.onExtensionCancel,
+        owedNotes: options.owedNotes,
+        lastingFacts: options.lastingFacts,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.writer ? { writer: options.writer } : {}),
         ...(options.precomputed

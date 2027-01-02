@@ -712,7 +712,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.retryDelaysMs?.length ?? Infinity,
       );
       const idleRetryLimit =
-        !retry.idleTimedOut || transientRetryBudget !== undefined
+        !retry.idleTimedOut ||
+        (retry.closing && retryLimitsConfigured) ||
+        transientRetryBudget !== undefined
           ? undefined
           : hasFallback
             ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
@@ -847,12 +849,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         );
       }
       try {
-        await retry.onRetry?.({
-          attempt,
-          maxRetries,
-          delayMs,
-          reason: retry.reason,
-        });
+        await (retry.closing
+          ? emitWaitStatus("silent")
+          : retry.onRetry?.({ attempt, maxRetries, delayMs, reason: retry.reason }));
       } catch {
         log.warn("transient retry status callback failed; continuing retry");
       }

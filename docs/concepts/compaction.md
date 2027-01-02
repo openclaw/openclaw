@@ -127,7 +127,7 @@ To receive chat notices about omitted history, compaction progress, and degraded
 
 ### Memory flush
 
-Before compaction, OpenClaw can run a silent turn in which the agent saves lasting notes to memory. It uses the session's model and fallbacks. If it fails, you lose no history and the reply continues. See [Memory](/concepts/memory).
+When a chat nears compaction, OpenClaw can run a silent turn in which the agent saves lasting notes to memory. If a reply compacts first, it does not wait: the notes are saved after the reply. The silent turn uses the session's model and fallbacks. If it fails, you lose no history and the reply continues. See [Memory](/concepts/memory).
 
 ## Compaction vs pruning
 

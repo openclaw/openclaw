@@ -1787,7 +1787,7 @@ openclaw-approvals-page .data-table-pagination {
   }
 }
 
-.standing-grants-empty {
+.approval-empty {
   display: grid;
 
   &::before,

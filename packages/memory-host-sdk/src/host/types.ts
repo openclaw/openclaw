@@ -415,11 +415,11 @@ export function resolveMemorySearchStaleness(
     return { stale: true, warning: warnings.join(" "), action: actions.join(" ") };
   }
   if (!reason) {
-    return status.dirty
+    return status.dirty || status.custom?.indexRebuilding === true
       ? {
           stale: true,
           warning: "Memory index has pending updates. Results use the last published index.",
-          action: `Retry after background indexing, or run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
+          action: "Retry the search after background indexing completes.",
         }
       : null;
   }

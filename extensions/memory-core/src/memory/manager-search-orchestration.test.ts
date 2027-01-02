@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   DatabaseSearchCapabilityUnavailableError,
@@ -10,7 +11,7 @@ import {
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
@@ -20,6 +21,7 @@ import {
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
+import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
 
 const memoryWarnings = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (original) => {
@@ -727,6 +729,81 @@ describe("memory index", () => {
     }
   });
 
+  it("keeps shared build warnings separate through two queued builds", async () => {
+    const manager = await syncedKeyword();
+    const dbPath = manager.status().dbPath;
+    if (!dbPath) {
+      throw new Error("Expected a builtin memory database");
+    }
+    const unrelated = await waitForMemoryReindexLock(`${dbPath}.other`);
+    expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    const builds = [waitForMemoryReindexLock(dbPath)];
+    builds.push(waitForMemoryReindexLock(dbPath, { waitForActive: true }));
+    builds.push(waitForMemoryReindexLock(dbPath, { waitForActive: true }));
+    try {
+      for (const next of builds) {
+        const build = await next;
+        const status = await manager.statusAsync();
+        expect(status.dirty).toBe(false);
+        expect(resolveMemorySearchStaleness(status)?.warning).toBe(
+          "Memory index has pending updates. Results use the last published index.",
+        );
+        await build.release();
+      }
+      expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    } finally {
+      for (const build of builds) {
+        await (await build).release();
+      }
+      await unrelated.release();
+    }
+  });
+
+  it.each(["failure", "cancellation"])(
+    "clears another manager's build fact after %s",
+    async (mode) => {
+      const observer = await syncedKeyword();
+      providerFixture.forceNoProvider = false;
+      const controller = new AbortController();
+      const cfg = createCfg({ provider: "openai", model: "failed-build", cacheEnabled: false });
+      const builder = await MemoryIndexManager.get({
+        cfg,
+        agentId: "main",
+        purpose: "cli",
+        signal: controller.signal,
+      });
+      if (!builder) {
+        throw new Error("Expected a writable memory manager");
+      }
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      providerFixture.beforeEmbedBatch = async () => {
+        entered.resolve();
+        await release.promise;
+        if (mode === "failure") {
+          throw new Error("fixture build failed");
+        }
+      };
+      const work = builder.sync({ reason: "test", force: true });
+      const rejected = expect(work).rejects.toThrow();
+      try {
+        await Promise.race([entered.promise, work]);
+        expect(resolveMemorySearchStaleness(await observer.statusAsync())?.stale).toBe(true);
+        if (mode === "cancellation") {
+          controller.abort(new Error("fixture build cancelled"));
+        }
+        release.resolve();
+        await rejected;
+        expect(resolveMemorySearchStaleness(await observer.statusAsync())).toBeNull();
+      } finally {
+        release.resolve();
+        await work.catch(() => undefined);
+        providerFixture.beforeEmbedBatch = null;
+        await builder.close();
+      }
+    },
+  );
+
   it("does not let a no-op sync hide a later detached failure", async () => {
     const manager = await getPersistentManager(createCfg({ provider: "none", minScore: 0 }));
     await manager.sync({ reason: "baseline" });
@@ -759,6 +836,74 @@ describe("memory index", () => {
     } finally {
       maintenanceWork.release();
       await detachedSync.catch(() => undefined);
+      getSpy.mockRestore();
+    }
+  });
+
+  it("does not restore completed maintenance while another manager builds the same index", async () => {
+    const cfg = createCfg({ cacheEnabled: false, minScore: 0 });
+    const owner = await getPersistentManager(cfg);
+    await owner.sync({ reason: "baseline", force: true });
+    const second = await getFreshManager(
+      createCfg({ cacheEnabled: false, model: "second-fixture" }),
+      "cli",
+    );
+    await writeMemory("queued.md", "A new queued memory note.");
+    const entered = [createDeferred<void>(), createDeferred<void>()];
+    const releases = [createDeferred<void>(), createDeferred<void>()];
+    let calls = 0;
+    let nextBuild: Promise<void> | undefined;
+    let takeRemaining: MockInstance<Manager["takeReindexRetryStateForMaintenance"]> | undefined;
+    providerFixture.beforeEmbedBatch = async () => {
+      const index = calls++;
+      entered[index]?.resolve();
+      await releases[index]?.promise;
+    };
+    const getSpy = interceptMaintenance((acquired) => {
+      takeRemaining = vi.spyOn(acquired, "takeReindexRetryStateForMaintenance");
+      const fields = acquired as unknown as {
+        syncBackground: (params: { reason: string; force?: boolean }) => Promise<void>;
+      };
+      const sync = fields.syncBackground.bind(acquired);
+      const close = acquired.close.bind(acquired);
+      vi.spyOn(fields, "syncBackground").mockImplementation(async (params) => {
+        const current = sync(params);
+        await Promise.race([entered[0]!.promise, current]);
+        const builds = resolveGlobalMap<string, Promise<void>>(
+          Symbol.for("openclaw.memoryCore.reindexBuilds"),
+        );
+        const queued = createDeferred<void>();
+        const set = builds.set.bind(builds);
+        const dbPath = acquired.status().dbPath;
+        using enqueued = vi.spyOn(builds, "set").mockImplementation((key, tail) => {
+          const result = set(key, tail);
+          if (key === dbPath) {
+            queued.resolve();
+          }
+          return result;
+        });
+        nextBuild = second.sync({ reason: "test", force: true });
+        await Promise.race([queued.promise, nextBuild]);
+        expect(enqueued).toHaveBeenCalled();
+        releases[0]!.resolve();
+        await current;
+        await Promise.race([entered[1]!.promise, nextBuild]);
+      });
+      vi.spyOn(acquired, "close").mockImplementation(async () => {
+        releases[1]!.resolve();
+        await nextBuild;
+        await close();
+      });
+    });
+    try {
+      markDirty(owner);
+      await searchSync(owner);
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(takeRemaining).not.toHaveBeenCalled();
+    } finally {
+      releases.forEach((release) => release.resolve());
+      providerFixture.beforeEmbedBatch = null;
+      await nextBuild?.catch(() => undefined);
       getSpy.mockRestore();
     }
   });

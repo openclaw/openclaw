@@ -62,17 +62,14 @@ const catalogProfiles = [
   {
     modelId: "deepseek-v4-flash-vision-exp",
     profileId: "openclaw/deepseek-v4-flash-vision-exp",
-    profileFile: "model-profiles/v4-flash-vision-exp.yml",
   },
   {
     modelId: "deepseek-v4-pro",
     profileId: "openclaw/deepseek-v4-pro",
-    profileFile: "model-profiles/v4-pro.yml",
   },
   {
     modelId: "deepseek-flash",
     profileId: "openclaw/deepseek-flash",
-    profileFile: "model-profiles/flash.yml",
   },
 ];
 const expectedDefaults = {
@@ -83,25 +80,22 @@ const expectedDefaults = {
 };
 const ids = Object.keys(expectedDefaults);
 
-it.each(catalogProfiles)(
-  "publishes $modelId and its siblings without private profile origins",
-  async ({ modelId, profileFile }) => {
-    await expectPublishedProfileDefaults({
-      pluginDir: "deepseek",
-      provider: "deepseek",
-      profileFile,
-      modelId,
-      installedProfiles: {
-        "deepseek-v4-flash": "openclaw/deepseek-v4-flash",
-        "deepseek-v4-pro": "openclaw/deepseek-v4-pro",
-        "deepseek-v4-flash-vision-exp": "openclaw/deepseek-v4-flash-vision-exp",
-        "deepseek-flash": "openclaw/deepseek-flash",
-      },
-      alternate: "low",
-      expectedDefaults,
-    });
-  },
-);
+it("publishes V4 Pro and all sibling rows without private profile origins", async () => {
+  await expectPublishedProfileDefaults({
+    pluginDir: "deepseek",
+    provider: "deepseek",
+    profileSource: "compiled",
+    modelId: "deepseek-v4-pro",
+    installedProfiles: {
+      "deepseek-v4-flash": "openclaw/deepseek-v4-flash",
+      "deepseek-v4-pro": "openclaw/deepseek-v4-pro",
+      "deepseek-v4-flash-vision-exp": "openclaw/deepseek-v4-flash-vision-exp",
+      "deepseek-flash": "openclaw/deepseek-flash",
+    },
+    alternate: "low",
+    expectedDefaults,
+  });
+});
 
 function runtimeRows(config: ModelProviderConfig) {
   return buildInlineProviderModels({ deepseek: config }).map((row) =>

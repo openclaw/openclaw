@@ -1111,7 +1111,7 @@ extension GatewayChannelActor {
         let deviceAuthGatewayID = options.deviceAuthGatewayID
         if res.ok == false {
             let details = gatewayErrorDetails(res.error)
-            throw GatewayConnectAuthError(
+            var rejection = GatewayConnectAuthError(
                 message: res.error?.message ?? "gateway connect failed",
                 detailCode: details["code"]?.value as? String,
                 canRetryWithDeviceToken: details["canRetryWithDeviceToken"]?.value as? Bool ?? false,
@@ -1130,6 +1130,8 @@ extension GatewayChannelActor {
                 clientMaxProtocol: gatewayIntValue(details["clientMaxProtocol"]?.value),
                 expectedProtocol: gatewayIntValue(details["expectedProtocol"]?.value),
                 minimumProbeProtocol: gatewayIntValue(details["minimumProbeProtocol"]?.value))
+            rejection.retryAfterMs = details["retryAfterMs"]?.doubleValue
+            throw rejection
         }
         guard var payload = res.payload else {
             throw Self.failure(1, "connect failed (missing payload)")
@@ -1349,6 +1351,10 @@ extension GatewayChannelActor {
                 self.lastSeq = seq
             }
             if evt.event == "tick" { self.lastTick = Date() }
+            if evt.event == "shutdown" {
+                let restartExpectedMs = evt.payload?.dictionaryValue?["restartExpectedMs"]?.doubleValue
+                self.connectFailureBackoff.restartAnnounced = restartExpectedMs != nil
+            }
             guard let text = self.liveTextProjection.project(evt),
                   let presence = self.presenceProjection.project(text),
                   let projected = Self.restoreSessionFields(presence, caps: self.connectOptions?.caps ?? [])
@@ -1754,7 +1760,9 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
-                            if preparingSend || (method == "chat.send" && params?["attachments"] == nil) {
+                            let sendsText = ["chat.send", "sessions.create"].contains(method) &&
+                                params?["attachments"] == nil
+                            if preparingSend || sendsText {
                                 self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
                                     await self?.checkSilentSend(id: id, generation: connectionGeneration)
                                 }

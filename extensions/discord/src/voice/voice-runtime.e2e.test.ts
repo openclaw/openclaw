@@ -100,7 +100,7 @@ defineDiscordVoiceTests(
     });
 
     it.each(["stt-tts", "agent-proxy"] as const)(
-      "explains a destination identity failure without starting a %s turn",
+      "explains a speaker identity failure without starting a %s turn",
       async (mode) => {
         sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
           options.assertPlatformSendAuthorized();
@@ -112,12 +112,7 @@ defineDiscordVoiceTests(
           guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
           type: ChannelType.GuildVoice,
         }));
-        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
-          if (guildId === "g2") {
-            throw new Error("Missing Access");
-          }
-          return { user: { id: userId, username: userId }, roles: [] };
-        });
+        client.fetchMember.mockRejectedValue(new Error("Missing Access"));
         const manager = createManager(
           makeVoiceConfig(
             {
@@ -608,7 +603,6 @@ defineDiscordVoiceTests(
         guild: { id: "g1", name: "" },
         type: ChannelType.GuildVoice,
       });
-      client.fetchGuild.mockResolvedValue({ id: "g1", name: "Guild One" });
       client.fetchMember.mockResolvedValue({
         nickname: "Owner Nick",
         user: {
@@ -760,6 +754,7 @@ defineDiscordVoiceTests(
       );
       const audio = { on: vi.fn(), off: vi.fn(), send: vi.fn() };
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "default",
         cfg: {},
         discordConfig: { voice: { enabled: true, mode: "agent-proxy", realtime: {} } },

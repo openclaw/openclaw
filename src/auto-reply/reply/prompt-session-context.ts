@@ -3,13 +3,19 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { GroupKeyResolution, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
+import {
+  channelRouteTargetsMatchExact,
+  channelRouteTargetsShareConversation,
+} from "../../plugin-sdk/channel-route.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
-import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import {
+  isDeliverableMessageChannel,
+  normalizeMessageChannel,
+} from "../../utils/message-channel.js";
 import type { TemplateContext } from "../templating.js";
 import {
   normalizeEffectiveReplyTarget,
@@ -36,6 +42,7 @@ export type PreparedReplyConversation = {
   group: {
     channel?: string;
     groupId?: string;
+    groupParentId?: string;
     groupChannel?: string;
     groupSpace?: string;
     policyChannel?: string;
@@ -55,7 +62,9 @@ function isStoredConversationRoute(params: {
   accountId?: string;
   threadId?: string | number;
   entry?: SessionEntry;
+  match?: typeof channelRouteTargetsShareConversation;
 }): boolean {
+  const { match = channelRouteTargetsMatchExact } = params;
   const channel = normalizeMessageChannel(params.channel);
   const to = normalizeEffectiveReplyTarget(params.to, channel, params.threadId);
   const persisted = deliveryContextFromSession(params.entry);
@@ -63,7 +72,7 @@ function isStoredConversationRoute(params: {
   return Boolean(
     channel &&
     to &&
-    channelRouteTargetsMatchExact({
+    match({
       left: { channel, to, accountId: params.accountId, threadId: params.threadId },
       right: {
         channel: persistedChannel,
@@ -77,7 +86,10 @@ function isStoredConversationRoute(params: {
 
 export function prepareReplyConversation(params: {
   ctx: ReplyConversationFields &
-    Pick<TemplateContext, "From" | "InternalTurnSource" | "InputProvenance" | "GroupPolicyChannel">;
+    Pick<
+      TemplateContext,
+      "From" | "InternalTurnSource" | "InputProvenance" | "GroupPolicyChannel" | "ThreadParentId"
+    >;
   sessionEntry?: SessionEntry;
   groupResolution?: GroupKeyResolution;
 }): PreparedReplyConversation {
@@ -160,6 +172,10 @@ export function prepareReplyConversation(params: {
     })
       ? sessionEntry
       : undefined);
+  const savedParentId =
+    origin?.threadId != null && String(origin.threadId) === String(persisted?.threadId)
+      ? origin.threadParentId
+      : undefined;
   return {
     fields,
     group: {
@@ -171,6 +187,7 @@ export function prepareReplyConversation(params: {
             fields.MessageThreadId,
           )
         : (groupResolution?.id ?? extractExplicitGroupId(rawGroupId) ?? rawGroupId),
+      groupParentId: normalizeOptionalString(ctx.ThreadParentId) ?? savedParentId,
       groupChannel:
         normalizeOptionalString(fields.GroupChannel) ??
         normalizeOptionalString(fields.GroupSubject),
@@ -184,6 +201,34 @@ export function prepareReplyConversation(params: {
   };
 }
 
+/** Leaves the thread ID out: the normalized address holds Telegram topics and Discord threads; Slack threads share a rule. */
+export function selectSystemPromptConversation(
+  conversation: PreparedReplyConversation,
+  recorded: PreparedReplyConversation,
+  entry?: SessionEntry,
+): PreparedReplyConversation {
+  const { OriginatingChannel: channel, OriginatingTo: to, ...fields } = conversation.fields;
+  return !to ||
+    !isDeliverableMessageChannel(normalizeMessageChannel(channel) ?? "") ||
+    isStoredConversationRoute({
+      channel,
+      to,
+      accountId: fields.AccountId,
+      threadId: fields.MessageThreadId,
+      entry,
+      match: ({ left, right }) =>
+        channelRouteTargetsShareConversation({ left: { ...left, threadId: undefined }, right }),
+    })
+    ? {
+        ...recorded,
+        group: {
+          ...recorded.group,
+          accountId: recorded.group.accountId ?? conversation.group.accountId,
+        },
+      }
+    : conversation;
+}
+
 export function resolveConversationSystemPrompt(params: {
   cfg: OpenClawConfig;
   conversation: PreparedReplyConversation;
@@ -192,11 +237,16 @@ export function resolveConversationSystemPrompt(params: {
 }): string | undefined {
   const { fields, group } = params.conversation;
   const channel = normalizeMessageChannel(group.channel);
-  const groups = channel ? getLoadedChannelPluginForRead(channel)?.groups : undefined;
+  const plugin = channel ? getLoadedChannelPluginForRead(channel) : undefined;
+  const groups = plugin?.groups;
   if (!groups?.resolveSystemPrompt) {
     return normalizeOptionalString(params.messagePrompt);
   }
-  const chatType = normalizeChatType(fields.ChatType);
+  const chatType =
+    normalizeChatType(fields.ChatType) ??
+    (params.recorded && fields.OriginatingTo
+      ? plugin?.messaging?.inferTargetChatType?.({ to: fields.OriginatingTo })
+      : undefined);
   return chatType
     ? normalizeOptionalString(
         groups.resolveSystemPrompt({
@@ -209,6 +259,7 @@ export function resolveConversationSystemPrompt(params: {
             channel,
             fields.MessageThreadId,
           ),
+          groupParentId: group.groupParentId,
           groupChannel: group.policyChannel ?? group.groupChannel,
           groupSpace: group.groupSpace,
         }),

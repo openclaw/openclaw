@@ -95,23 +95,30 @@ export function LoadingSidebar() {
   );
 }
 
+export function loadingRoute() {
+  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
+  const pathname = location.pathname.slice(basePath.length) || "/";
+  return /^\/new\/?$/.test(pathname)
+    ? "new"
+    : /^\/(?:(?:settings\/)?(?:sessions|worktrees)|systems|projects)\/?$/.test(pathname)
+      ? "sessions"
+      : /^\/activity\/?$/.test(pathname)
+        ? "activity"
+        : /^\/(?:automations|cron)\/?$/.test(pathname)
+          ? "cron"
+          : /^\/settings(?:\/|$)/.test(pathname)
+            ? "settings"
+            : /^\/chat(?:\/|$)/.test(pathname) &&
+                !new URLSearchParams(location.search).has("catalog")
+              ? "chat"
+              : "other";
+}
+
 export function ConnectingSplash(props: {
   status?: string;
   renderContent?: () => SolidJSX.Element;
 }) {
-  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
-  const pathname = location.pathname.slice(basePath.length) || "/";
-  const route = /^\/new\/?$/.test(pathname)
-    ? "new"
-    : /^\/(?:(?:settings\/)?sessions|systems)\/?$/.test(pathname)
-      ? "sessions"
-      : /^\/(?:automations|cron)\/?$/.test(pathname)
-        ? "cron"
-        : /^\/settings(?:\/|$)/.test(pathname)
-          ? "settings"
-          : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
-            ? "chat"
-            : "other";
+  const route = loadingRoute();
   return (
     <main
       class="connect-splash connect-splash--skeleton"

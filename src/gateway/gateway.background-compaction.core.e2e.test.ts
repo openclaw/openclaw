@@ -49,6 +49,7 @@ const {
   fillWithSummary,
   runEditedLaterMessageCase,
   expectReusedPrefix,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 describe("shared default gateway (200k)", () => {
@@ -316,7 +317,7 @@ describe("shared default gateway (200k)", () => {
     fx.summaries = "write";
     fx.outputTokens = 4_000;
     await fill(key, WINDOW - 8_500);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await settled();
     expect(requests).toEqual(["answer"]);
     expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
@@ -351,7 +352,7 @@ describe("shared default gateway (200k)", () => {
     await fill(key, ABOVE_EARLY_MARK);
     await until(() => expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1));
     await settled();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await chat.client.request("sessions.reset", { key });
     fx.summaries = "write";
     await fill(key, ABOVE_EARLY_MARK);
@@ -627,7 +628,7 @@ describe("shared default gateway (200k)", () => {
     const sessionKey = "agent:main:manual-profile";
     fx.summaries = "write";
     await fill(sessionKey, 100_000);
-    await waitForSessionMaintenance(sessionKey);
+    await maintenanceSettled(sessionKey);
     const { modelProvider: provider, model } = stored(sessionKey)!;
     const take = (authProfileId?: string) =>
       takeCompactionSummary({
@@ -653,7 +654,7 @@ describe("shared default gateway (200k)", () => {
     const sessionKey = "agent:main:manual-large-history";
     fx.summaries = "write";
     await fill(sessionKey, 100_000);
-    await waitForSessionMaintenance(sessionKey);
+    await maintenanceSettled(sessionKey);
     const { modelProvider: provider, model } = stored(sessionKey)!;
     const summary = await takeCompactionSummary({
       candidate: {
@@ -675,7 +676,7 @@ describe("shared default gateway (200k)", () => {
     await start();
     const key = "agent:main:manual-retry";
     await fill(key, 100_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.summaries = "fail once";
     expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
     expect(requests).toEqual(["answer", "summary", "summary"]);
@@ -705,7 +706,7 @@ describe("isolated startup settings", () => {
     await start();
     const key = "agent:main:manual-queued";
     await fill(key, 100_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
     await until(() => expect(held).toHaveLength(1));
     fx.summaries = "write";

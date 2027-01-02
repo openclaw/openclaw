@@ -10,11 +10,7 @@ This page lists the SecretRef sources, their `id` formats, and the settings for 
 
 ## SecretRef contract
 
-A SecretRef always has exactly these three fields:
-
-```json5
-{ source: "env" | "file" | "exec" | "store", provider: "default", id: "..." }
-```
+A SecretRef has exactly three fields. Choose one `source` (`env`, `file`, `exec` or `store`), name its `provider` and supply the `id` it expects.
 
 `env` and `store` work without a provider entry when `provider` is the default alias (`default`, or `secrets.defaults.env` / `secrets.defaults.store`). Every other alias, and all `file` and `exec` refs, need a `secrets.providers` entry with the same `source`.
 
@@ -30,12 +26,7 @@ In every tab, `provider` must match `^[a-z][a-z0-9_-]{0,63}$`.
     { source: "env", provider: "default", id: "OPENAI_API_KEY" }
     ```
 
-    Shorthand strings also work on SecretRef fields:
-
-    ```json5
-    "${OPENAI_API_KEY}"
-    "$OPENAI_API_KEY"
-    ```
+    With the default environment provider, you can also use either `"${OPENAI_API_KEY}"` or `"$OPENAI_API_KEY"` on a SecretRef field.
 
     `id` must match `^[A-Z][A-Z0-9_]{0,127}$`.
 
@@ -45,7 +36,13 @@ In every tab, `provider` must match `^[a-z][a-z0-9_-]{0,63}$`.
     { source: "file", provider: "filemain", id: "/providers/openai/apiKey" }
     ```
 
-    `id` must be an absolute JSON pointer (`/...`), or `value` for a `singleValue` provider. In a pointer, write `~` as `~0` and `/` as `~1`.
+    For a JSON file, use an absolute JSON pointer. Inside a key, write `~` as `~0` and `/` as `~1`.
+
+    If you configured `filemain` with `mode: "singleValue"`, use `"value"` to read the file contents.
+
+    ```json5
+    { source: "file", provider: "filemain", id: "value" }
+    ```
 
   </Tab>
   <Tab title="exec">

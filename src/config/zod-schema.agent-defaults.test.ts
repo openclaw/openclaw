@@ -82,6 +82,21 @@ describe("agent defaults schema", () => {
     }
   });
 
+  it("accepts only a Boolean opt-in for Skill Workshop decay without adding defaults", () => {
+    expect(AgentDefaultsSchema.parse({})?.experimental).toBeUndefined();
+    for (const skillWorkshopDecay of [true, false]) {
+      expect(AgentDefaultsSchema.parse({ experimental: { skillWorkshopDecay } })).toMatchObject({
+        experimental: { skillWorkshopDecay },
+      });
+    }
+    for (const skillWorkshopDecay of ["true", { enabled: true }, null]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ experimental: { skillWorkshopDecay } }),
+        "experimental.skillWorkshopDecay",
+      );
+    }
+  });
+
   it("accepts bounded explicit picker runtimes only on exact model refs", () => {
     const models = {
       "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },

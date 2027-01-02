@@ -906,7 +906,7 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
-  lastingFacts?: boolean;
+
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
@@ -974,7 +974,12 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
-    lastingFacts: params.lastingFacts,
+    lastingFacts: savesMemoryNotes({
+      cfg,
+      contextWindowTokens: compaction.contextWindow,
+      sessionKey: source.sessionKey,
+      writable: true,
+    }),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -1380,14 +1385,6 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
-        lastingFacts:
-          notesNeedOwner &&
-          savesMemoryNotes({
-            cfg,
-            contextWindowTokens: summarize.contextWindow,
-            sessionKey: candidate.sessionKey,
-            writable: true,
-          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
@@ -1454,7 +1451,7 @@ async function processCandidate(
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: summarize && notesNeedOwner ? "return" : true,
+      notesDue: true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1463,9 +1460,10 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (idle.notesDue === "return") {
+      if (summarize) {
         await persistIdleSummary(idle);
-      } else if (summarize && state.held.get(key, target) === idle) {
+      }
+      if (summarize && !notesNeedOwner && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,

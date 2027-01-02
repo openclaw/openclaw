@@ -9,6 +9,7 @@ import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
+  windowsShellInspectionSource,
 } from "./command-explainer/extract.js";
 import {
   CommandExplanationParseTimeoutError,
@@ -16,6 +17,7 @@ import {
   CommandExplanationUnsupportedControlCharacterError,
 } from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
+import { trimShellBoundaryWhitespace } from "./shell-inline-command.js";
 
 type UnsafeExecControlShellCommandKind =
   | "ambiguous-command"
@@ -27,6 +29,7 @@ type UnsafeExecControlShellCommandKind =
 
 type ExecControlShellCommandContext = {
   platform?: string | null;
+  shellArgv?: readonly string[];
 };
 
 function isExecApprovalShellCommand(raw: string): boolean {
@@ -97,32 +100,22 @@ function parseOpenClawChannelsLoginShellCommand(raw: string): boolean {
   );
 }
 
-function isShellBoundaryWhitespace(charCode: number): boolean {
-  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
-}
-
-function trimShellBoundaryWhitespace(command: string): string {
-  let start = 0;
-  let end = command.length;
-  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
-    start += 1;
-  }
-  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
-    end -= 1;
-  }
-  return command.slice(start, end);
-}
-
 export async function detectUnsafeExecControlShellCommand(
   command: string,
   context: ExecControlShellCommandContext = {},
 ): Promise<UnsafeExecControlShellCommandKind | null> {
   const windows = normalizeLowercaseStringOrEmpty(context.platform).startsWith("win");
-  const inspectionCommand = windows ? command.replaceAll("\r\n", "\n") : command;
-  const rawCommand = trimShellBoundaryWhitespace(inspectionCommand);
+  const rawCommand = windows
+    ? windowsShellInspectionSource(command)
+    : command.includes("<<")
+      ? command
+      : trimShellBoundaryWhitespace(command);
   let explanation: CommandExplanation;
   try {
-    explanation = await explainShellCommand(rawCommand, { allowLiteralControlArguments: !windows });
+    explanation = await explainShellCommand(rawCommand, {
+      posixSource: !windows,
+      shellArgv: context.shellArgv,
+    });
   } catch (error) {
     if (
       error instanceof CommandExplanationWorkLimitError ||

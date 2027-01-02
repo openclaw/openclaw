@@ -146,7 +146,9 @@ const mocks = await vi.hoisted(async () => {
       ): Promise<{ payloads?: Array<{ text?: string }> }> => ({ payloads: [] }),
     ),
     resolveRealtimeVoiceAgentContextInstructionsMock:
-      vi.fn<(...args: unknown[]) => Promise<string>>(),
+      vi.fn<
+        typeof import("openclaw/plugin-sdk/realtime-bootstrap-context").resolveRealtimeVoiceAgentContextInstructions
+      >(),
     resolveVoiceIngressWithParticipantsMock: vi.fn() as Mock,
     transcribeAudioFileMock: vi.fn<PluginRuntime["mediaUnderstanding"]["transcribeAudioFile"]>(),
     prepareTtsRequestMock: vi.fn(async ({ cfg, text }: { cfg: unknown; text: string }) => ({
@@ -382,37 +384,41 @@ vi.mock("./participant-context.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./participant-context.js")>();
   return {
     ...actual,
-    resolveDiscordVoiceIngressContextWithParticipants: (
+    resolveDiscordVoiceIngressContextWithParticipants: async (
       ...args: Parameters<typeof actual.resolveDiscordVoiceIngressContextWithParticipants>
     ) => {
       if (mocks.resolveVoiceIngressWithParticipantsMock.getMockImplementation()) {
-        return mocks.resolveVoiceIngressWithParticipantsMock(...args);
+        const admitted = await mocks.resolveVoiceIngressWithParticipantsMock(...args);
+        return admitted ? { session: args[0].entry, ...admitted } : admitted;
       }
       const context = mocks.syntheticVoiceAdmissions.get(args[0].entry)?.get(args[0].userId);
-      return context
-        ? Promise.resolve(context)
-        : actual.resolveDiscordVoiceIngressContextWithParticipants(...args);
+      return context ? context : actual.resolveDiscordVoiceIngressContextWithParticipants(...args);
     },
   };
 });
 
 // mock-isolation: the voice harness supplies its own plugin runtime and credentials.
-vi.mock("../runtime.js", () => ({
-  getOptionalDiscordRuntime: vi.fn(() => ({
-    mediaUnderstanding: { transcribeAudioFile: mocks.transcribeAudioFileMock },
-  })),
-  getDiscordRuntime: () => ({
-    agent: {
-      runCommandFromIngress: mocks.agentCommandMock,
-      session: { getSessionEntryAsync: async () => undefined },
-    },
-    mediaUnderstanding: {
-      transcribeAudioFile: mocks.transcribeAudioFileMock,
-    },
-    tts: {
-      prepareTtsRequest: mocks.prepareTtsRequestMock,
-      textToSpeechStream: mocks.textToSpeechStreamMock,
-      textToSpeech: mocks.textToSpeechMock,
-    },
-  }),
-}));
+vi.mock("../runtime.js", async () => {
+  const { createPluginRuntimeMock } = await import("openclaw/plugin-sdk/channel-test-helpers");
+  const { channel } = createPluginRuntimeMock();
+  return {
+    getOptionalDiscordRuntime: vi.fn(() => ({
+      mediaUnderstanding: { transcribeAudioFile: mocks.transcribeAudioFileMock },
+    })),
+    getDiscordRuntime: () => ({
+      channel,
+      agent: {
+        runCommandFromIngress: mocks.agentCommandMock,
+        session: { getSessionEntryAsync: async () => undefined },
+      },
+      mediaUnderstanding: {
+        transcribeAudioFile: mocks.transcribeAudioFileMock,
+      },
+      tts: {
+        prepareTtsRequest: mocks.prepareTtsRequestMock,
+        textToSpeechStream: mocks.textToSpeechStreamMock,
+        textToSpeech: mocks.textToSpeechMock,
+      },
+    }),
+  };
+});

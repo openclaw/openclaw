@@ -383,14 +383,7 @@ export function createToolAndSystemRecorders(
           endTimeMs,
           ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
-            ? {
-                parentContext:
-                  (postAck
-                    ? undefined
-                    : dispatchSpans.parentContext(
-                        runtime.internalOrTrustedTraceContext(evt, metadata),
-                      )) ?? runtime.resolvedParentContext(evt, metadata),
-              }
+            ? { parentContext: runtime.resolvedParentContext(evt, metadata, !postAck) }
             : {}),
         },
       );
