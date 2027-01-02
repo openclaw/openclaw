@@ -70,6 +70,7 @@ export function chatSessionPresentationKey(
     ),
     state.sessions.archiveVisibility(selected?.key ?? state.sessionKey),
     isArchiveHeld(selected?.key ?? state.sessionKey),
+    selected?.createdSurface === "side-chat" && state.sessions.sidebarFactsRevision,
     collectKnownSessionGroups(publication.groups, publication.result?.sessions ?? []),
     publication.groupSettings,
     [...approvalSources].map((key) => rows.find((row) => areUiSessionKeysEquivalent(row.key, key))),

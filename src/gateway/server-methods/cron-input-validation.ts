@@ -15,11 +15,7 @@ import {
   resolveCronFailureValidationRoute,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
-import {
-  resolveCronDeliveryAccountRoute,
-  resolveCronDeliveryPlan,
-  withKnownLastChannel,
-} from "../../cron/delivery-plan.js";
+import { resolveCronDeliveryPlan } from "../../cron/delivery-plan.js";
 import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
@@ -33,16 +29,15 @@ import {
   resolveCronSessionWorkspaceOwnershipError,
 } from "../../cron/run-authority.js";
 import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
-import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import {
   applyFailureReportSnapshot,
   isFailureAlertEnabled,
   resolveFailureReportSnapshotPlan,
-  retargetFailureDelivery,
+  retargetCronDelivery,
 } from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
 import { assertFailureDestinationSupport } from "../../cron/service/jobs-validation.js";
-import { applyJobPatch } from "../../cron/service/jobs.js";
+import { prepareCronUpdateDraft } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
   resolveCronDeliverySessionKey,
@@ -169,36 +164,24 @@ export async function assertValidCronUpdatePatch(params: {
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
   const nextJob = structuredClone(params.currentJob);
-  if (params.sourceConversation) {
-    nextJob.sourceConversation = params.sourceConversation;
-  }
-  if (params.adoptPersonalOwner) {
-    nextJob.owner = params.adoptPersonalOwner;
-  }
-  applyJobPatch(nextJob, params.patch, {
+  prepareCronUpdateDraft(nextJob, params.patch, {
     ...params.toolOptions,
+    adoptPersonalOwner: params.adoptPersonalOwner,
+    sourceConversation: params.sourceConversation,
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  const previousJob = withKnownLastChannel(params.currentJob, nextJob, params.lastChannel);
-  if (params.patch.delivery) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.delivery,
-      params.patch.delivery,
-      resolveCronDeliveryAccountRoute(previousJob),
-      resolveCronDeliveryAccountRoute(nextJob),
-    );
-  }
-  retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
-  const reportPlan = resolveFailureReportSnapshotPlan(
+  const { previous } = retargetCronDelivery(
     alertDeps,
-    previousJob,
+    params.currentJob,
     nextJob,
     params.patch,
+    params.lastChannel,
   );
+  const reportPlan = resolveFailureReportSnapshotPlan(alertDeps, previous, nextJob, params.patch);
   if (reportPlan) {
     applyFailureReportSnapshot(
       nextJob,

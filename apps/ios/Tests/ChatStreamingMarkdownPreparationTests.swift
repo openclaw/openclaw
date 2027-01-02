@@ -8,8 +8,7 @@ final class ChatStreamingMarkdownPreparationTests: XCTestCase {
         func height(_ text: String, visible: Bool = true, insideWorked: Bool = false) -> CGFloat {
             let bubble = ChatStreamingAssistantBubble(
                 text: ChatStreamingAssistantText(sourceText: text, includesThinking: visible),
-                markdownVariant: .standard,
-                showsAssistantAvatar: false)
+                markdownVariant: .standard)
                 .environment(\.openClawChatReasoningInline, insideWorked)
             return UIHostingController(rootView: bubble)
                 .sizeThatFits(in: CGSize(width: 320, height: 2000)).height

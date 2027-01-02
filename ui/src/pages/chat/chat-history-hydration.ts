@@ -734,7 +734,11 @@ export async function hydrateChatHistory(
       applyPartial = partial.apply;
     }
     const previousMessages = state.chatMessages;
-    const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
+    const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId ?? null;
+    const hasActiveLeafEntryId = Object.hasOwn(response.sessionInfo ?? {}, "activeLeafEntryId");
+    const nextDisplayedLeafEntryId = hasActiveLeafEntryId
+      ? response.sessionInfo?.activeLeafEntryId?.trim() || null
+      : previousDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
     if (
       response.metadata &&
@@ -836,8 +840,8 @@ export async function hydrateChatHistory(
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
       const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);
-      if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
-        state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
+      if (hasActiveLeafEntryId) {
+        state.chatDisplayedLeafEntryId = nextDisplayedLeafEntryId;
       }
       applySessionIdentity(
         response.sessionInfo.sessionId?.trim() || previousSessionId,
@@ -878,10 +882,6 @@ export async function hydrateChatHistory(
       sessionKey,
       visibleMessages,
     });
-    const hasActiveLeafEntryId = Object.hasOwn(res.sessionInfo ?? {}, "activeLeafEntryId");
-    const nextDisplayedLeafEntryId = hasActiveLeafEntryId
-      ? res.sessionInfo?.activeLeafEntryId?.trim() || null
-      : (previousDisplayedLeafEntryId ?? null);
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
       beforeReset,
@@ -896,22 +896,14 @@ export async function hydrateChatHistory(
     const lastEntry = atRead.entries.at(-1);
     const authoritativeMessages =
       beforeReset ||
+      !previousSessionId ||
+      previousSessionId !== nextSessionId ||
+      previousDisplayedLeafEntryId !== nextDisplayedLeafEntryId ||
       lastEntry?.live ||
       lastEntry?.pending ||
       lastEntry?.message !== previousTerminalMessages.at(-1)
         ? pageMessages
-        : reconcileCachedReply(
-            {
-              messages: previousTerminalMessages,
-              sessionId: previousSessionId,
-              displayedLeafEntryId: previousDisplayedLeafEntryId,
-            },
-            {
-              messages: pageMessages,
-              sessionId: nextSessionId,
-              displayedLeafEntryId: nextDisplayedLeafEntryId,
-            },
-          );
+        : reconcileCachedReply(previousTerminalMessages, pageMessages);
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
       agentId: requestAgentId,

@@ -9,11 +9,9 @@ import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import {
-  prepareChatStreamRender,
-  resolveMessageActionDetails,
-} from "./chat-message-markdown-view.tsx";
+import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
+import { prepareChatStreamRender } from "./chat-position-projection.ts";
 import { resolveGroupReplyLine } from "./chat-reply-attribution.ts";
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
@@ -152,31 +150,34 @@ export function StreamPartView(props: {
   );
 }
 
+export function prepareStreamMessage(
+  stream: Extract<StreamGroupPart, { kind: "stream" }>,
+  options: StreamGroupOptions,
+) {
+  const part = options.resolveLiveStream?.(stream) ?? stream;
+  const source = prepareChatStreamRender(part);
+  const actions = resolveMessageActionDetails(source, {
+    messageId: part.key,
+    onReply: options.onReply,
+    senderLabel: options.assistant?.name ?? t("sessionsView.assistant"),
+  });
+  return { part, source, actions };
+}
+
 function StreamingMessage(props: {
   part: () => Extract<StreamGroupPart, { kind: "stream" }> | undefined;
   options: StreamGroupOptions;
 }) {
-  const part = () => {
-    const current = props.part()!;
-    return props.options.resolveLiveStream?.(current) ?? current;
-  };
-  const prepared = createMemo(() => prepareChatStreamRender(part()));
-  const actions = createMemo(() =>
-    resolveMessageActionDetails(prepared(), {
-      messageId: part().key,
-      onReply: props.options.onReply,
-      senderLabel: props.options.assistant?.name ?? t("sessionsView.assistant"),
-    }),
-  );
+  const prepared = createMemo(() => prepareStreamMessage(props.part()!, props.options));
   return (
     <GroupedMessage
-      preparation={prepared()}
-      messageKey={part().key}
+      preparation={prepared().source}
+      messageKey={prepared().part.key}
       options={{
         ...props.options,
-        isStreaming: part().isStreaming,
-        showReasoning: Boolean(part().thinking),
-        messageActions: actions(),
+        isStreaming: prepared().part.isStreaming,
+        showReasoning: Boolean(prepared().part.thinking),
+        messageActions: prepared().actions,
       }}
       onOpenSidebar={props.options.onOpenSidebar}
     />

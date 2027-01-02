@@ -79,6 +79,17 @@ function removeRange(range: DomRange): void {
   range.end.remove();
 }
 
+function updateTextNode(node: Text, next: string): void {
+  if (node.data === next) {
+    return;
+  }
+  if (next.startsWith(node.data)) {
+    node.appendData(next.slice(node.data.length));
+  } else {
+    node.data = next;
+  }
+}
+
 function moveRange(range: DomRange, before: Node): void {
   if (range.start === before) {
     return;
@@ -411,9 +422,7 @@ export class MarkdownDomReconciler {
       this.#previewText = { ...preview, original: preview.node.data };
     }
     const text = this.#previewText.original + source.slice(this.#source.length);
-    if (this.#previewText.node.data !== text) {
-      this.#previewText.node.data = text;
-    }
+    updateTextNode(this.#previewText.node, text);
   }
 
   #clearPreview(): void {
@@ -740,9 +749,7 @@ export class MarkdownDomReconciler {
     if (source.text !== undefined) {
       const first = node.start.nextSibling;
       if (first instanceof Text && first.nextSibling === node.end) {
-        if (first.data !== source.text) {
-          first.data = source.text;
-        }
+        updateTextNode(first, source.text);
       } else {
         clearRenderedRange(node);
         node.end.before(document.createTextNode(source.text));

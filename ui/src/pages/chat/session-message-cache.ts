@@ -402,23 +402,17 @@ export function readChatSnapshotCursor(snapshot: ChatSessionSnapshot | null): st
     : undefined;
 }
 
-type HistoryTail = Pick<ChatSessionSnapshot, "messages" | "sessionId" | "displayedLeafEntryId">;
-
-export function reconcileCachedReply(previous: HistoryTail | null, page: HistoryTail): unknown[] {
-  if (
-    !previous?.sessionId ||
-    previous.sessionId !== page.sessionId ||
-    (previous.displayedLeafEntryId ?? null) !== (page.displayedLeafEntryId ?? null) ||
-    !isAnonymousAnswer(previous.messages.at(-1))
-  ) {
-    return page.messages;
+export function reconcileCachedReply(previous: readonly unknown[], page: unknown[]): unknown[] {
+  const reply = previous.at(-1);
+  if (!isAnonymousAnswer(reply)) {
+    return page;
   }
-  const prompt = readSessionMessageIdentity(page.messages.at(-1));
+  const prompt = readSessionMessageIdentity(page.at(-1));
   return prompt?.role === "user" &&
     !prompt.isImported &&
-    sameTranscriptIdentity(prompt, readSessionMessageIdentity(previous.messages.at(-2)))
-    ? [...page.messages, previous.messages.at(-1)]
-    : page.messages;
+    sameTranscriptIdentity(prompt, readSessionMessageIdentity(previous.at(-2)))
+    ? [...page, reply]
+    : page;
 }
 
 export function setChatHistoryCursor(

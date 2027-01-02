@@ -198,8 +198,13 @@ export async function refreshSessionHistory({
       };
     } else if (result.kind === "snapshot") {
       cached = result.snapshot;
-      if (!result.windowReset) {
-        cached.messages = reconcileCachedReply(existing, cached);
+      if (
+        !result.windowReset &&
+        existing?.sessionId &&
+        existing.sessionId === cached.sessionId &&
+        (existing.displayedLeafEntryId ?? null) === (cached.displayedLeafEntryId ?? null)
+      ) {
+        cached.messages = reconcileCachedReply(existing.messages, cached.messages);
       }
     } else {
       throw new Error("chat history page request returned a cursor reset");

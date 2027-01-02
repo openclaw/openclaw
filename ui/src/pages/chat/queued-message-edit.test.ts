@@ -177,14 +177,9 @@ it("saves an unsent queued edit after the connection drops", async () => {
   expect(host).toMatchObject({ chatQueuedEdit: null, chatError: null });
 });
 
-it.each([
-  { leaf: "anchor", capable: true },
-  { leaf: "anchor", capable: false },
-  { leaf: null, capable: true },
-  { leaf: undefined, capable: true },
-])(
-  "delivers an offline correction once after reload (leaf $leaf, capable $capable)",
-  async ({ leaf, capable }) => {
+it.each(["anchor", null, undefined])(
+  "delivers an offline correction once after reload (leaf %s)",
+  async (leaf) => {
     const { host } = queueHost([], {
       currentSessionId: "original",
       chatDisplayedLeafEntryId: leaf,
@@ -202,17 +197,10 @@ it.each([
       currentSessionId: "original",
       chatDisplayedLeafEntryId: leaf,
       requestHandlers: {
-        "sessions.describe": { session: history.sessionInfo },
         "chat.history": history,
         "chat.send": { status: "started" },
       },
     });
-    if (capable) {
-      restored.hello = {
-        ...restored.hello!,
-        features: { capabilities: ["chat.send.requireIdle"] },
-      };
-    }
     trackOutboxProjection(restored);
     const correction = restored.chatQueue[0]!;
     expect(storedOrder(restored)).toEqual(["corrected"]);
@@ -227,70 +215,60 @@ it.each([
       expectedSessionId: "original",
     });
     expect(sent.expectedLeafEntryId).toBe(leaf);
-    expect(sent.requireIdle).toBe(capable && leaf ? true : undefined);
+    expect(sent.queueMode).toBe("followup");
     expect(storedOrder(restored)).toEqual([]);
   },
 );
 
-it.each([true, false])(
-  "keeps an online correction on its offline target until reviewed (capable %s)",
-  async (capable) => {
-    const history = idleChatHistory(SESSION_KEY);
-    history.sessionInfo.sessionId = "replacement";
-    const { host, sendRequest } = sendFixture([], {
-      connected: false,
-      currentSessionId: "original",
-      chatDisplayedLeafEntryId: "anchor",
-      requestHandlers: {
-        "sessions.describe": { session: history.sessionInfo },
-        "chat.history": history,
-      },
-    });
-    await handleSendChat(host, "original text");
-    await handleSendChat(host, "later");
-    startEdit(host, host.chatQueue[0]!.id, "corrected");
-    host.currentSessionId = "replacement";
-    host.chatDisplayedLeafEntryId = "other-branch";
-    host.connected = true;
-    if (capable) {
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
-      sendRequest.mockRejectedValueOnce(
-        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Review the target" }),
-      );
-    }
-    await submitQueuedEdit(host);
-    await resumeStoredChatOutboxes(host);
-    if (capable) {
-      expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          message: "corrected",
-          sessionId: "original",
-          expectedSessionId: "original",
-          expectedLeafEntryId: "anchor",
-          requireIdle: true,
-        }),
-      );
-    } else {
-      expect(sendRequest).not.toHaveBeenCalled();
-    }
-    expect(storedOrder(host)).toEqual(["corrected", "later"]);
-    const rejected = host.chatQueue[0]!;
-    expect(rejected).toMatchObject({
-      sendState: "failed",
+it("keeps an online correction on its offline target until reviewed", async () => {
+  const history = idleChatHistory(SESSION_KEY);
+  history.sessionInfo.sessionId = "replacement";
+  const { host, sendRequest } = sendFixture([], {
+    connected: false,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: {
+      "chat.history": history,
+    },
+  });
+  await handleSendChat(host, "original text");
+  await handleSendChat(host, "later");
+  startEdit(host, host.chatQueue[0]!.id, "corrected");
+  host.currentSessionId = "replacement";
+  host.chatDisplayedLeafEntryId = "other-branch";
+  host.connected = true;
+  sendRequest.mockRejectedValueOnce(
+    new GatewayRequestError({ code: "INVALID_REQUEST", message: "Review the target" }),
+  );
+  await submitQueuedEdit(host);
+  await resumeStoredChatOutboxes(host);
+  expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: "corrected",
       sessionId: "original",
+      expectedSessionId: "original",
       expectedLeafEntryId: "anchor",
-    });
-    await retryQueued(host, rejected.id, { source: "user" });
-    expect(sendRequest).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        message: "corrected",
-        expectedSessionId: "replacement",
-        expectedLeafEntryId: "other-branch",
-        idempotencyKey: expect.not.stringMatching(rejected.sendRunId!),
-      }),
-    );
-  },
-);
+      queueMode: "followup",
+    }),
+  );
+  expect(storedOrder(host)).toEqual(["corrected", "later"]);
+  const rejected = host.chatQueue[0]!;
+  expect(rejected).toMatchObject({
+    sendState: "failed",
+    sessionId: "original",
+    expectedLeafEntryId: "anchor",
+  });
+  await retryQueued(host, rejected.id, { source: "user" });
+  expect(sendRequest).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      message: "corrected",
+      expectedSessionId: "replacement",
+      expectedLeafEntryId: "other-branch",
+      idempotencyKey: expect.not.stringMatching(rejected.sendRunId!),
+    }),
+  );
+});
 
 it("does not bind an unbound queue row to the conversation displayed during Edit", async () => {
   const { host } = queueHost([], { currentSessionId: null });
@@ -1003,7 +981,7 @@ describe("opaque queued action ownership", () => {
       ],
     });
     const original = structuredClone(host.chatQueue);
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     setChatQueuePaused(host, true);
     expect(parkedChatQueueRows(host)).toEqual(new Set(["unenrolled"]));
     expect(host.chatQueue).toEqual(original);

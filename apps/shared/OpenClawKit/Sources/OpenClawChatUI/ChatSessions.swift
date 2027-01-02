@@ -304,6 +304,7 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
 }
 
 public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
+    var project: ChatProjectDestination?
     /// Outer optional means unchanged; inner optional clears the override.
     public let expectedSessionID: String?
     public let expectedPermissionMode: OpenClawChatPermissionMode??
@@ -905,6 +906,10 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
 
     public var isArchived: Bool {
         self.archived == true
+    }
+
+    var isSideChat: Bool {
+        self.createdSurface == "side-chat"
     }
 
     public func isSnoozed(at now: Date = .now) -> Bool {

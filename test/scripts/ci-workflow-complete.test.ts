@@ -256,7 +256,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
       `${String.raw`
     pnpm() {
       printf 'CHECK %s\n' "$*"
-      if [ "$1" = "$FAIL_COMMAND" ]; then return 1; fi
+      if [ "$1" = "$FAIL_COMMAND" ]; then return "$FAIL_STATUS"; fi
       return 0
     }
     env() {
@@ -295,6 +295,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
         FAIL_COMMAND: "check:env-var-count",
+        FAIL_STATUS: "1",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -403,6 +404,95 @@ describe("CI check failure collection", () => {
     expect(result.stdout).toContain("CHECK check:lint-disables");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
+  });
+  it.each([
+    ["security-fast", "Check main push model profile debt", "push-base"],
+    ["checks-baseline-ratchets", "Check model profile debt", "prepared-base"],
+  ])("forwards the exact base and fails on profile debt in %s", (job, step, base) => {
+    const script = "scripts/check-model-profiles-lint.mts";
+    const result = runChecks(job, step, {
+      BASE_SHA: "push-base",
+      RATCHET_BASE_REF: "prepared-base",
+      FAIL_SCRIPT: script,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout.trim()).toBe(`CHECK node ${script} --base ${base} --no-merge-base`);
+  });
+  it("collects profile failures after failed baseline checks only with a prepared base", () => {
+    const job = "checks-baseline-ratchets";
+    const step = "Run baseline ratchets";
+    const output = path.join(temporary.make("ratchet-outputs-"), "output");
+    const result = runChecks(job, step, {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      FAIL_COMMAND: "check:lint-disables",
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain("lint-disables failed");
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
+    expect(ciStep(job, step).id).toBe("ratchets");
+    const condition = ciStep(job, "Check model profile debt").if;
+    const admitted = {
+      ...failedContext,
+      preflightOutputs: { run_node: "true" },
+      steps: { ratchets: { outputs: { prepared: "true" }, outcome: "failure" as const } },
+    };
+    expectAdmission(condition, admitted, [
+      { ...admitted, steps: { ratchets: { outputs: {}, outcome: "failure" } } },
+      { ...admitted, preflightOutputs: { run_node: "false" } },
+      { ...admitted, eventName: "workflow_dispatch" },
+    ]);
+    expectAdmission(condition, {
+      ...admitted,
+      eventName: "workflow_dispatch",
+      fileHashes: { "scripts/check-model-profiles-lint.mts": "present" },
+    });
+  });
+  it("delegates hosted inventory only to an eligible baseline job", () => {
+    const flag = ciWorkflow.jobs["check-shard"].env?.PROFILE_RATCHET_JOB;
+    const hourly = {
+      eventName: "schedule" as const,
+      matrix: { task: "lint" },
+      preflightOutputs: { run_baseline_ratchets: "true" },
+    };
+    expect(evaluateWorkflowExpression(flag, hourly)).toBe(true);
+    expect(evaluateWorkflowExpression(flag, { ...hourly, matrix: { task: "guards" } })).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        ...hourly,
+        preflightOutputs: { run_baseline_ratchets: "false" },
+      }),
+    ).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        eventName: "pull_request",
+        matrix: { task: "lint" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_node: "false" },
+      }),
+    ).toBe(false);
+  });
+  it("publishes base readiness before a sibling timeout aborts collection", () => {
+    const output = path.join(temporary.make("ratchet-timeout-"), "output");
+    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      HAS_BASELINE_RATCHETS: "true",
+      FAIL_COMMAND: "check:baseline-ratchets",
+      FAIL_STATUS: "124",
+    });
+    expect(result.status, result.stderr).toBe(124);
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
+  });
+  it("uses the preflight ratchet ref when no release-gate override is set", () => {
+    const result = runChecks("checks-baseline-ratchets", "Check model profile debt", {
+      RATCHET_BASE_REF: "",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "CHECK node scripts/check-model-profiles-lint.mts --base refs/remotes/origin/ci-ratchet-base --no-merge-base",
+    );
   });
   it("preserves the combined baseline runner's failure", () => {
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
@@ -841,7 +931,7 @@ ${check.run}
     const result = run(
       root,
       `xcodebuild() { printf '%s\\n' "$*" >> "$TRACE"; return 7; }
-python3() { printf '%s\\n' "$*" >> "$TRACE"; }
+node() { printf '%s\\n' "$*" >> "$TRACE"; }
 ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       { IOS_CI_PHASE: "tests", IOS_MAIN_TIER: "false", IOS_SIMULATOR_ID: "fixture-simulator" },
     );
@@ -849,7 +939,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     const commands = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
     expect(commands).toHaveLength(2);
     expect(commands[0]).toContain("OpenClawLifecycleTests.xcresult");
-    expect(commands[1]).toBe("scripts/ios-access-restart-proof.py fixture-simulator");
+    expect(commands[1]).toBe(".ci-harness/scripts/ios-access-restart-proof.mjs fixture-simulator");
   });
 
   it.each([

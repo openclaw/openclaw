@@ -70,8 +70,9 @@ background. See [Watch setup and limits](/platforms/ios#standalone-voice).
 
 Configure OpenAI WebRTC Talk with `gpt-live-1.2` and a Platform API key with model
 access. Tap the Talk waveform and allow microphone access. The call opens with the
-camera off. Tap **Share camera** and allow access. Use **Switch camera** to change
-lenses, or **Stop sharing** to continue with voice alone.
+camera off. Tap **Share camera**, confirm, and allow access. The front camera starts
+first. Use **Use rear camera** to change lenses, or **Stop sharing camera** to continue
+with voice alone.
 
 The call and camera stop when you end the call, change conversations, disconnect, or
 leave the app. Camera sharing needs an Android System WebView with H.264 WebRTC

@@ -174,6 +174,9 @@ describe("saved chat refresh", () => {
   it.each([
     { source: "anonymous", metadata: {}, clearDuringReread: false },
     { source: "prompt-only", metadata: {}, clearDuringReread: false },
+    { source: "replaced-session", metadata: {}, clearDuringReread: false },
+    { source: "changed-branch", metadata: {}, clearDuringReread: false },
+    { source: "reset-window", metadata: {}, clearDuringReread: false },
     { source: "identified", metadata: { id: "saved" }, clearDuringReread: false },
     { source: "sequenced", metadata: { seq: 1 }, clearDuringReread: false },
     { source: "imported", metadata: { importedFrom: "cli" }, clearDuringReread: false },
@@ -185,13 +188,17 @@ describe("saved chat refresh", () => {
       const prompt = untimedMessage("user", "Question", { id: "prompt", seq: 1 });
       const reply = untimedMessage("assistant", "Stored history", metadata);
       const saved = historyResult(key);
-      const promptOnly = source === "prompt-only";
+      const promptOnly = source !== "anonymous" && !Object.keys(metadata).length;
       cacheChatSessionSnapshot(
         cache,
         snapshotHost,
         { sessionKey: key },
         {
-          ...historySnapshot("Stored history", saved.sessionId),
+          ...historySnapshot(
+            "Stored history",
+            source === "replaced-session" ? "old" : saved.sessionId,
+          ),
+          ...(source === "changed-branch" ? { displayedLeafEntryId: "old" } : {}),
           messages: [prompt, reply],
           deltaCursor: "stored-cursor",
         },
@@ -212,11 +219,14 @@ describe("saved chat refresh", () => {
       if (clearDuringReread) {
         await clearStoredChatSnapshots();
       }
-      page.resolve(promptOnly ? { ...saved, messages: [prompt] } : saved);
+      const refreshed = promptOnly
+        ? { ...saved, messages: [prompt], windowReset: source === "reset-window" }
+        : saved;
+      page.resolve(refreshed);
       await settlePromises();
       const snapshot = readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key });
       expect(snapshot?.messages ?? null).toEqual(
-        clearDuringReread ? null : promptOnly ? [prompt, reply] : saved.messages,
+        clearDuringReread ? null : source === "prompt-only" ? [prompt, reply] : refreshed.messages,
       );
       await store.flush();
       expect(await store.read(cacheKey(key))).toEqual(snapshot);

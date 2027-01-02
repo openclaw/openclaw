@@ -6,6 +6,7 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { closeReturnedProviderCatalog } from "./model-providers.test-support.ts";
 import {
   activated,
   button,
@@ -20,7 +21,6 @@ import {
   runningWizard,
   setupContext,
   setupRpc as rpc,
-  pollRequestCount,
 } from "./model-setup-fixtures.test-support.ts";
 import { installSetupGateway, openModelSetup } from "./model-setup.test-support.ts";
 
@@ -56,18 +56,15 @@ suite.define(() => {
           },
         });
         await openModelSetup(page, suite.server.baseUrl);
-        await button(
-          page.locator('[data-auth-choice="provider-login"]'),
-          "Provider account",
-        ).click();
+        await page.locator('button[data-auth-choice="provider-login"]').click();
         if (controls) {
           try {
             await controls.request;
             await page.getByRole("status").filter({ hasText: "Loading" }).waitFor();
-            const wizard = page.locator(".model-setup-wizard");
-            await wizard.locator(".oc-dialog__close").click();
+            const wizard = page.getByRole("dialog");
+            await wizard.locator(".model-provider-flow__close").click();
             await gateway.waitForRequest(rpc.cancel);
-            await wizard.getByRole("button", { name: "Close", exact: true }).click();
+            await closeReturnedProviderCatalog(page);
             await expectCount(wizard, 0);
           } finally {
             controls.release();
@@ -81,10 +78,7 @@ suite.define(() => {
           await expectText(alert, "Couldn’t load this step. Select Reload.");
           await Promise.all([page.waitForEvent("load"), reload.click()]);
           await openModelSetup(page);
-          await button(
-            page.locator('[data-auth-choice="provider-login"]'),
-            "Provider account",
-          ).click();
+          await page.locator('button[data-auth-choice="provider-login"]').click();
           await page.getByLabel("Complete provider sign-in").waitFor();
           expect(await gateway.getRequests(rpc.auth)).toHaveLength(1);
         }
@@ -151,10 +145,7 @@ suite.define(() => {
         expect(response?.status()).toBe(200);
         expect(controls.requests()).toBe(0);
         await gateway.deferNext(rpc.next, { answer: { stepId: "scope" } });
-        await button(
-          page.locator('[data-auth-choice="provider-device-code"]'),
-          "Provider account",
-        ).click();
+        await button(page, "Set up & verify: Provider account").click();
         const start = await gateway.waitForRequest(rpc.auth);
         expect(start.params).toMatchObject({ authChoice: "provider-device-code" });
         await gateway.waitForRequest(rpc.next, { match: { answer: { stepId: "scope" } } });
@@ -162,7 +153,7 @@ suite.define(() => {
         await gateway.resolveDeferred(rpc.next);
         try {
           await controls.request;
-          await page.locator(".model-setup-wizard").waitFor();
+          await page.locator(".model-setup-wizard:visible").waitFor();
           await page.getByRole("status").filter({ hasText: "Loading" }).waitFor();
           await page.getByRole("button", { name: "Cancel sign-in", exact: true }).waitFor();
           expect(await page.getByText("ABCD-1234", { exact: true }).count()).toBe(0);
@@ -173,19 +164,19 @@ suite.define(() => {
         await expectFocused(page.getByRole("link", { name: "Reopen browser tab" }));
         await button(page, "Copy code").waitFor();
         expect(await button(page, "Continue").count()).toBe(0);
-        expect(await page.locator(".model-setup-wizard__body").textContent()).not.toContain(
-          signInUrl,
-        );
-        expect(await page.locator(".model-setup-wizard__body").textContent()).not.toContain(
-          "Scope:",
-        );
+        expect(
+          await page.locator(".model-setup-wizard:visible .model-setup-wizard__body").textContent(),
+        ).not.toContain(signInUrl);
+        expect(
+          await page.locator(".model-setup-wizard:visible .model-setup-wizard__body").textContent(),
+        ).not.toContain("Scope:");
 
         await page.emulateMedia({ colorScheme: "dark" });
         await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
 
         const signInLink = page.getByRole("link", { name: "Reopen browser tab" });
         await expect.poll(() => signInLink.getAttribute("href")).toBe(signInUrl);
-        const wizardBody = page.locator(".model-setup-wizard__body");
+        const wizardBody = page.locator(".model-setup-wizard:visible .model-setup-wizard__body");
         await expect
           .poll(() => wizardBody.evaluate((element) => element.scrollWidth <= element.clientWidth))
           .toBe(true);
@@ -239,8 +230,8 @@ suite.define(() => {
           },
         });
         await openModelSetup(page, suite.server.baseUrl);
-        await page.locator('[data-auth-choice="custom-api-key"]').getByRole("button").click();
-        const wizard = page.locator(".model-setup-wizard");
+        await page.locator('button[data-auth-choice="custom-api-key"]').click();
+        const wizard = page.locator(".model-setup-wizard:visible");
         for (const [label, value] of [
           ["API Base URL", "https://endpoint.example/v1"],
           ["API Key", "fake-custom-api-key"],
@@ -296,10 +287,13 @@ suite.define(() => {
         await openModelSetup(page, suite.server.baseUrl);
         await page.locator("[data-prepare-choice]").first().waitFor();
         const colors = await page
-          .locator("[data-prepare-choice] [data-provider-icon]")
-          .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).color));
+          .locator('[data-models-catalog-provider^="prepare:"] [data-provider-icon]')
+          .evaluateAll((icons) => icons.map((icon) => getComputedStyle(icon).backgroundColor));
         expect(colors).toHaveLength(3);
-        expect(new Set(colors).size).toBe(1);
+        expect(
+          colors.every((color) => color !== "rgba(0, 0, 0, 0)" && color !== "transparent"),
+        ).toBe(true);
+        await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
 
         const providerPicker = page.locator(".model-setup-provider-select");
         const providerTrigger = providerPicker.locator(".model-setup-provider-select__trigger");
@@ -391,7 +385,7 @@ suite.define(() => {
               requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             }),
         );
-        await page.getByRole("button", { name: "Add account for this agent" }).click();
+        await page.getByRole("button", { name: "Test & use for this agent", exact: true }).click();
         const activate = await gateway.waitForRequest(rpc.activate);
         expect(activate.params).toEqual({
           sessionId: expect.any(String),
@@ -416,8 +410,11 @@ suite.define(() => {
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
         await page.getByRole("button", { name: "Back to Models" }).click();
-        await page.locator("[data-models-login-discover]").click();
-        await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
+        await expectCount(page.locator("openclaw-modal-dialog"), 0);
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss);
+        await page.locator("[data-models-add-provider]").click();
+        await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss + 1);
         await openProviderMenu();
         await selectProvider("gemini-api-key");
         await expectText(providerTrigger, "Google");
@@ -426,11 +423,12 @@ suite.define(() => {
   });
   it("keeps the Close action inside a dense discovery panel before any scrolling", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const candidateCount = 32;
       await installSetupGateway(page, {
         featureMethods: [rpc.detect],
         methodResponses: {
           [rpc.detect]: {
-            candidates: Array.from({ length: 12 }, (_, index) =>
+            candidates: Array.from({ length: candidateCount }, (_, index) =>
               candidate("saved-auth:fixture", "Saved provider " + index, "fixture/model-" + index, {
                 detail: "An existing connection available for this agent",
               }),
@@ -442,8 +440,12 @@ suite.define(() => {
         },
       });
       await openModelSetup(page, suite.server.baseUrl);
-      const panel = page.locator(".model-setup-discovery");
-      const close = button(panel, "Close");
+      const panel = page.locator("[data-models-catalog]");
+      const close = button(panel, "Close provider setup");
+      await expectCount(
+        panel.locator('[data-candidate-kind="saved-auth:fixture"]'),
+        candidateCount,
+      );
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await expect

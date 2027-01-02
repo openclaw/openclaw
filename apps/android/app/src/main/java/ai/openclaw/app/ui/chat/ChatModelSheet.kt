@@ -21,6 +21,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
 import ai.openclaw.app.ui.foldAwareSheet
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,7 +61,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -71,31 +75,33 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class ChatModelPage { Models, Search, All }
+private enum class ChatModelPage { Models, Search, All, Accounts }
 
 private fun chatFastModeChangeAllowed(
   viewModel: MainViewModel,
   owner: ChatComposerOwner,
 ): Boolean {
+  val chat = viewModel.chatControllerFor(owner)
   val session =
-    viewModel.chatSessions.value.firstOrNull {
-      isActiveSessionChoice(it.key, viewModel.chatSessionKey.value, viewModel.mainSessionKey.value)
+    chat.sessions.value.firstOrNull {
+      isActiveSessionChoice(it.key, chat.sessionKey.value, viewModel.mainSessionKey.value)
     }
-  val requestSupported = fastModeRequestSupportedForSelection(viewModel.chatSelectedModelRef.value, session?.modelProvider, viewModel.chatModelCatalog.value)
+  val requestSupported = fastModeRequestSupportedForSelection(chat.selectedModelRef.value, session?.modelProvider, chat.modelCatalog.value)
   return chatFastModeControlEnabled(
     supported = fastModeSupportedForSelection(requestSupported, hasConfiguredFastModeOverride = session?.fastMode != null),
     writeAuthorized = operatorScopesAllowWrite(viewModel.operatorScopes.value),
     connected = viewModel.gatewayConnectionDisplay.value.isConnected,
-    gatewayAvailable = viewModel.chatHealthOk.value,
-    loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
+    gatewayAvailable = chat.healthOk.value,
+    loading = chat.historyLoading.value || viewModel.chatSessionCreating.value,
     sending = owner in viewModel.chatComposerState.sendStates.value,
-    activeRun = viewModel.pendingRunCount.value > 0,
-    streaming = viewModel.chatStreamingAssistant.value?.text != null,
-    settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
+    activeRun = chat.pendingRunCount.value > 0,
+    streaming = chat.streamingAssistant.value?.text != null,
+    settingsMutationPending = chat.sessionKey.value in chat.pendingSessionSettingsKeys.value,
   )
 }
 
@@ -105,20 +111,26 @@ internal fun ChatModelSheet(
   opening: ChatModelPickerSession,
   admit: () -> Boolean,
   onDismiss: () -> Unit,
-  onOpenProviders: () -> Unit,
+  onSignIn: (String) -> Unit,
 ) {
-  val catalog by viewModel.chatModelCatalog.collectAsState()
+  val chat = remember(opening) { viewModel.chatControllerFor(opening.composerOwner) }
+  val catalog by chat.modelCatalog.collectAsState()
   val favorites by viewModel.modelFavorites.collectAsState()
   val recents by viewModel.modelRecents.collectAsState()
-  val selectedRef by viewModel.chatSelectedModelRef.collectAsState()
-  val defaultRef by viewModel.chatDefaultModelRef.collectAsState()
-  val sessions by viewModel.chatSessions.collectAsState()
+  val selectedRef by chat.selectedModelRef.collectAsState()
+  val defaultRef by chat.defaultModelRef.collectAsState()
+  val sessions by chat.sessions.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
-  val levels by viewModel.chatThinkingLevelSelection.collectAsState()
-  val level by viewModel.chatThinkingLevel.collectAsState()
-  val generation by viewModel.chatSelectionGeneration.collectAsState()
-  val pendingKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
-  val errorText by viewModel.chatError.collectAsState()
+  val levels by chat.thinkingLevelSelection.collectAsState()
+  val level by chat.thinkingLevel.collectAsState()
+  val generation by chat.selectionGeneration.collectAsState()
+  val pendingKeys by chat.pendingSessionSettingsKeys.collectAsState()
+  val errorText by chat.errorText.collectAsState()
+  val providers by viewModel.modelAuthProviders.collectAsState()
+  val methods by viewModel.providerSignInMethods.collectAsState()
+  val providersLoading by viewModel.providerModelCatalogRefreshing.collectAsState()
+  val providersError by viewModel.providerModelCatalogErrorText.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val session = sessions.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, mainSessionKey) }
   val selectedModel = catalog.firstOrNull { it.providerQualifiedRef() == selectedRef }
   val requestSupportsFast = fastModeRequestSupportedForSelection(selectedRef, session?.modelProvider, catalog)
@@ -126,15 +138,15 @@ internal fun ChatModelSheet(
   var changedModel by remember { mutableStateOf<String?>(null) }
   var changed by remember { mutableStateOf(false) }
 
-  fun currentSession() = viewModel.chatSessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
+  fun currentSession() = chat.sessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
 
-  fun currentModel(ref: String) = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
+  fun currentModel(ref: String) = chat.modelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
 
   fun canChooseModel() = admit() && currentSession()?.modelSelectionLocked != true
 
   fun selectionIsCurrent() =
-    admit() && viewModel.isCurrentChatSelection(opening.composerOwner, generation) &&
-      viewModel.chatSelectedModelRef.value == selectedRef && viewModel.chatThinkingLevelSelection.value.options == levels.options
+    admit() && viewModel.isCurrentChatComposerOwner(opening.composerOwner) && chat.selectionGeneration.value == generation &&
+      chat.selectedModelRef.value == selectedRef && chat.thinkingLevelSelection.value.options == levels.options
 
   ChatModelSheetContent(
     opening = opening,
@@ -158,28 +170,46 @@ internal fun ChatModelSheet(
       if (canChooseModel() && (ref == null || currentModel(ref)?.let(::chatModelPickerAction) == ChatModelPickerAction.Select)) {
         changed = true
         changedModel = ref ?: defaultRef
-        viewModel.setChatSessionModel(opening.sessionKey, ref)
+        chat.setSessionModel(opening.sessionKey, ref)
       }
     },
     onOpenProviders = { ref ->
-      if (admit() && (ref == null || currentModel(ref)?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders)) {
+      val model = currentModel(ref)
+      if (admit() && model?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders) {
         onDismiss()
-        onOpenProviders()
+        onSignIn(model.provider)
       }
+    },
+    accountsPage = { modifier ->
+      LaunchedEffect(viewModel) { viewModel.refreshProviderModels() }
+      ChatProviderAccountsPage(
+        accounts = remember(providers, methods, catalog) { chatProviderAccounts(providers, methods, catalog) },
+        canSignIn = isAdmin,
+        loading = providersLoading,
+        errorText = providersError,
+        onRetry = { viewModel.refreshProviderModels(refresh = true) },
+        onOpen = { provider ->
+          if (admit()) {
+            onDismiss()
+            onSignIn(provider)
+          }
+        },
+        modifier = modifier,
+      )
     },
     onToggleFavorite = { ref -> if (canChooseModel() && currentModel(ref)?.available != false) viewModel.toggleModelFavorite(ref) },
     onSelectLevel = { next ->
       if (selectionIsCurrent()) {
         changed = true
         changedModel = null
-        viewModel.setChatThinkingLevel(next)
+        chat.setThinkingLevel(next)
       }
     },
     onFastChange = { enabled ->
       if (selectionIsCurrent() && chatFastModeChangeAllowed(viewModel, opening.composerOwner)) {
         changed = true
         changedModel = null
-        viewModel.setChatSessionFastMode(opening.sessionKey, enabled, clearOverride = !requestSupportsFast)
+        chat.setSessionFastMode(opening.sessionKey, enabled, clearOverride = !requestSupportsFast)
       }
     },
   )
@@ -207,7 +237,8 @@ internal fun ChatModelSheetContent(
   state: ChatModelSheetState,
   onDismiss: () -> Unit,
   onSelectModel: (String?) -> Unit,
-  onOpenProviders: (String?) -> Unit,
+  onOpenProviders: (String) -> Unit,
+  accountsPage: @Composable (Modifier) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onSelectLevel: (String) -> Unit,
   onFastChange: (Boolean) -> Unit,
@@ -254,13 +285,18 @@ internal fun ChatModelSheetContent(
     dragHandle = { ClawSheetHandle() },
   ) {
     BackHandler(enabled = menuOpen || page != ChatModelPage.Models) { if (menuOpen) menuOpen = false else back() }
-    val title = if (shown == ChatModelPage.All) nativeString("All models") else nativeString("Model")
+    val title =
+      when (shown) {
+        ChatModelPage.All -> nativeString("All models")
+        ChatModelPage.Accounts -> nativeString("Provider accounts")
+        else -> nativeString("Model")
+      }
     Box(Modifier.weight(1f, fill = shown == ChatModelPage.All)) {
       Column(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
         ChatModelSheetHeader(
           title = title,
           onBack = back.takeIf { page != ChatModelPage.Models },
-          onMore = { menuOpen = true }.takeIf { state.lockedModel == null },
+          onMore = { menuOpen = true }.takeIf { state.lockedModel == null && page != ChatModelPage.Accounts },
           onClose = onDismiss,
           modifier = Modifier.onSizeChanged { headerHeight = it.height },
         )
@@ -277,7 +313,9 @@ internal fun ChatModelSheetContent(
               null
             }
           Column {
-            if (state.lockedModel != null) {
+            if (page == ChatModelPage.Accounts) {
+              accountsPage(Modifier.weight(1f, fill = false))
+            } else if (state.lockedModel != null) {
               ChatModelLocked(state.lockedModel)
             } else {
               if (page == ChatModelPage.Search) {
@@ -317,7 +355,7 @@ internal fun ChatModelSheetContent(
                 modifier = Modifier.weight(1f, fill = shown == ChatModelPage.All),
               )
             }
-            if (!controlsScroll) controls?.invoke()
+            if (page != ChatModelPage.Accounts && !controlsScroll) controls?.invoke()
           }
         }
       }
@@ -338,8 +376,8 @@ internal fun ChatModelSheetContent(
             menuOpen = false
           },
           onSignIn = {
+            page = ChatModelPage.Accounts
             menuOpen = false
-            onOpenProviders(null)
           },
           onUseDefault = {
             menuOpen = false
@@ -391,12 +429,13 @@ private fun ChatModelMenu(
   onUseDefault: () -> Unit,
 ) {
   val title = nativeString("More providers")
+  val shape = RoundedCornerShape(ClawTheme.radii.card)
   Surface(
-    modifier = modifier.width(260.dp).semantics { paneTitle = title },
-    shape = RoundedCornerShape(ClawTheme.radii.card),
+    modifier = modifier.width(260.dp).dropShadow(shape, Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 4.dp))).semantics { paneTitle = title },
+    shape = shape,
     color = ClawTheme.colors.surfaceRaised,
     contentColor = ClawTheme.colors.text,
-    shadowElevation = 8.dp,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
   ) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
       if (hasFavorites) ChatModelMenuRow(R.drawable.ic_symbol_star, nativeString("Favorites"), scope == CHAT_MODEL_FAVORITES, onFavorites)
@@ -545,5 +584,19 @@ internal fun ChatModelFailureStrip(
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_schedule),
     actionLabel = nativeString("Change model").takeIf { enabled },
     onAction = onChangeModel,
+  )
+}
+
+@Composable
+internal fun ChatModelSignInStrip(
+  providerName: String,
+  onSignIn: () -> Unit,
+) {
+  ClawStatusStrip(
+    text = nativeString("Sign in to \$provider", providerName),
+    modifier = Modifier.padding(vertical = 4.dp),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_account_circle),
+    actionLabel = nativeString("Sign in"),
+    onAction = onSignIn,
   )
 }

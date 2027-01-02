@@ -347,15 +347,15 @@ In logs, `empty_response` means the provider returned no usable message, `no_err
 
 When fallback stops early, the log records `model_fallback_chain_stopped` with a reason:
 
-| Reason                         | Meaning                                                                                                                                     |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_run_terminal_timeout`   | The run reached its final timeout.                                                                                                          |
-| `idle_timeout_circuit_breaker` | Five attempts in a row timed out without output.                                                                                            |
-| `caller_signal_aborted`        | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
-| `local_runtime_coordination`   | Session state changed.                                                                                                                      |
-| `transcript_not_continuable`   | The transcript cannot continue.                                                                                                             |
+| Reason                       | Meaning                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_run_terminal_timeout` | The run reached its final timeout.                                                                                                          |
+| `caller_signal_aborted`      | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
+| `local_runtime_coordination` | Session state changed.                                                                                                                      |
+| `transcript_not_continuable` | The transcript cannot continue.                                                                                                             |
+| `returned_terminal_error`    | A model returned a final error and the turn could not be retried.                                                                           |
 
-When every account for a model is rate-limited, chat names the accounts by number, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers follow the order that `openclaw models auth list --provider <id>` shows.
+When every account for a model is rate-limited, chat numbers the accounts, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers match the order in `openclaw models auth list --provider <id>`.
 
 ## Related
 

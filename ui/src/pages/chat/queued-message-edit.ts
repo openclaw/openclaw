@@ -137,7 +137,6 @@ function isEditableQueuedItem(
         item.sendAttempts === 0 &&
         item.sendRequestStartedAtMs === undefined &&
         item.retryLifecycleRevision === undefined &&
-        !item.retryAbortedAttempt &&
         !item.workContextUnavailable &&
         !item.widgetPrompt &&
         item.text.trim().length > 0 &&
