@@ -30,6 +30,12 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   padding-inline: var(--settings-header-inline-padding, var(--space-4));
 }
 
+openclaw-portals-page:not([embedded]) > .portals-empty {
+  flex: none;
+  min-height: 0;
+  padding-block: var(--space-8) 0;
+}
+
 .portals-layout {
   display: grid;
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);

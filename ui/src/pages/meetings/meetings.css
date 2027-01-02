@@ -176,6 +176,12 @@
   color: var(--muted);
 }
 
+.meetings-empty {
+  display: grid;
+  justify-items: center;
+  padding-top: var(--space-8);
+}
+
 .meetings-live {
   display: inline-flex;
   align-items: center;
