@@ -398,6 +398,90 @@ it("retries consumed retirement without redelivering after repeated persistence 
   }
 });
 
+it("keeps retrying cleanup when a receipt arrives after refused retirement writes", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn(async () => ({
+    delivered: false,
+    path: "none" as const,
+    recoveryBlocked: true as const,
+  }));
+  const outcomes: string[] = [];
+  const owner = registerAgentHarnessCompletion({
+    scope: createAgentHarnessCompletionScope(source),
+    assignmentId: "late-receipt-retirement",
+    isCurrent: () => true,
+    readiness: () => "ready",
+    observeConsumption: async () => false,
+    deliver: send,
+    retire: async (outcome) => {
+      outcomes.push(outcome);
+      if (outcomes.length < 10) {
+        throw new Error("write unavailable");
+      }
+    },
+    settleExecution() {},
+    onError() {},
+  });
+  const refused = Array.from({ length: 6 }, () => "undelivered");
+  try {
+    await owner.complete("native result");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await vi.runOnlyPendingTimersAsync();
+    }
+    expect(outcomes).toEqual(refused);
+    owner.consume();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(outcomes).toEqual([...refused, "consumed", "consumed", "consumed", "consumed"]);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    owner.release();
+    vi.useRealTimers();
+  }
+});
+
+it("gives up on refused retirement writes, also when the assignment registers again", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn(async () => ({
+    delivered: false,
+    path: "none" as const,
+    recoveryBlocked: true as const,
+  }));
+  const outcomes: string[] = [];
+  const register = () =>
+    registerAgentHarnessCompletion({
+      scope: createAgentHarnessCompletionScope(source),
+      assignmentId: "refused-retirement",
+      isCurrent: () => true,
+      readiness: () => "ready",
+      observeConsumption: async () => false,
+      deliver: send,
+      retire: async (outcome) => {
+        outcomes.push(outcome);
+        if (outcome === "undelivered") {
+          throw new Error("write unavailable");
+        }
+      },
+      settleExecution() {},
+      onError() {},
+    });
+  const refused = Array.from({ length: 7 }, () => "undelivered");
+  try {
+    await register().complete("native result");
+    for (let attempt = 0; attempt < 7; attempt += 1) {
+      await vi.runOnlyPendingTimersAsync();
+    }
+    expect(outcomes).toEqual([...refused, "unavailable"]);
+    for (let registration = 0; registration < 2; registration += 1) {
+      await register().complete("native result");
+      await vi.runOnlyPendingTimersAsync();
+    }
+    expect(outcomes).toEqual([...refused, "unavailable", "unavailable", "unavailable"]);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const source = {
   requesterSessionKey: "main",
   requesterAgentId: "alternate",

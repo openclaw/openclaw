@@ -88,6 +88,7 @@ type DetachedCompletionOwner = {
   token?: object;
   wake: Set<() => void>;
   retiring: boolean;
+  exhausted?: true;
   references: number;
 };
 const detachedCompletionOwners = new WeakMap<object, Map<string, DetachedCompletionOwner>>();
@@ -112,6 +113,7 @@ function registerDetachedCompletion<Completion>(
   let retiring = false;
   let released = false;
   let attemptCount = 0;
+  let retirementAttemptCount = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
   const isConsumed = () => shared.obligation.outcome === "delivered";
@@ -149,7 +151,7 @@ function registerDetachedCompletion<Completion>(
         resumeObserver();
       }
     }
-    if (--shared.references === 0 && owners.get(lifecycle.key) === shared) {
+    if (--shared.references === 0 && !shared.exhausted && owners.get(lifecycle.key) === shared) {
       owners.delete(lifecycle.key);
     }
   };
@@ -157,12 +159,18 @@ function registerDetachedCompletion<Completion>(
     if (released || timer || !lifecycle.isCurrent()) {
       return;
     }
+    const consumed = isConsumed();
+    const retryCount = retiring && !consumed ? retirementAttemptCount : attemptCount;
     const delay =
       DETACHED_COMPLETION_RETRY_DELAYS_MS[
-        Math.min(attemptCount, DETACHED_COMPLETION_RETRY_DELAYS_MS.length - 1)
+        Math.min(retryCount, DETACHED_COMPLETION_RETRY_DELAYS_MS.length - 1)
       ]!;
-    if (!retiring && !isConsumed()) {
-      attemptCount += 1;
+    if (!consumed) {
+      if (retiring) {
+        retirementAttemptCount += 1;
+      } else {
+        attemptCount += 1;
+      }
     }
     timer = setTimeout(() => {
       timer = undefined;
@@ -193,6 +201,15 @@ function registerDetachedCompletion<Completion>(
         return;
       }
       lifecycle.onError(error);
+      if (!consumed && retirementAttemptCount >= DETACHED_COMPLETION_RETRY_DELAYS_MS.length) {
+        shared.exhausted = true;
+        try {
+          await lifecycle.retire("unavailable", assertCurrent);
+        } finally {
+          release();
+        }
+        return;
+      }
       schedule();
     }
   };

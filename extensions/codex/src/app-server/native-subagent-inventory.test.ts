@@ -7087,6 +7087,43 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("does not restart refused retirement when the parent registers again", async () => {
+    const turnId = "refused-retirement";
+    const { f, client, parent } = await startAssignment(false);
+    await client.startTurn(turnId, { threadId: "child-thread" });
+    f.deliver.mockResolvedValue({ delivered: false, path: "none", recoveryBlocked: true });
+    let retirementWrites = 0;
+    interceptMutation(f, async (mutation, commit) => {
+      if (mutation.kind === "consume-native-subagent-assignment" && mutation.undelivered) {
+        retirementWrites += 1;
+        return false;
+      }
+      return await commit();
+    });
+    try {
+      await completeChild(client, "Result", turnId);
+      await parent.unregister();
+      for (let attempt = 0; attempt < 7; attempt += 1) {
+        await vi.runOnlyPendingTimersAsync();
+      }
+      expect(retirementWrites).toBe(7);
+      client.setThreadRead("child-thread", finalHistory(turnId, "Result"));
+      const replacement = await f.register(client);
+      await replacement.ready;
+      await replacement.unregister();
+      for (let attempt = 0; attempt < 7; attempt += 1) {
+        await vi.runOnlyPendingTimersAsync();
+      }
+      expect(retirementWrites).toBe(7);
+      expect(f.deliver).toHaveBeenCalledOnce();
+      expect(await f.assignments()).toHaveLength(1);
+      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toEqual([]);
+    } finally {
+      client.close();
+      vi.clearAllTimers();
+    }
+  });
+
   it.each([
     ["observed turn", "child-turn", false],
     ["canonical locator", "child-turn", true],
