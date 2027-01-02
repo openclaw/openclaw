@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -14,6 +14,7 @@ import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-arti
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -43,6 +44,8 @@ it("keeps saved and active config distinct until a real plugin turn releases", a
   const release = createDeferred();
   const applied = createDeferred();
   const newValue = createDeferred<Record<string, unknown>>();
+  const policyAccepted = createDeferred();
+  let policyCommitted = false;
   const failed = createDeferred<never>();
   void failed.promise.catch(() => {});
   let gateway: Awaited<ReturnType<typeof startSetupProductGateway>> | undefined;
@@ -162,7 +165,23 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       },
     });
     stage("gateway-start");
-    gateway = await startSetupProductGateway(state.configPath);
+    gateway = await startSetupProductGateway(state.configPath, ({ event, payload }) => {
+      if (
+        event === "config.changed" &&
+        payload !== null &&
+        typeof payload === "object" &&
+        "changedPaths" in payload &&
+        Array.isArray(payload.changedPaths) &&
+        payload.changedPaths.some(
+          (entry: unknown) =>
+            typeof entry === "string" &&
+            (entry === "gateway.reload" || entry.startsWith("gateway.reload.")),
+        )
+      ) {
+        policyCommitted = true;
+        policyAccepted.resolve();
+      }
+    });
     stage("gateway-ready");
     const runId = randomUUID();
     await gateway.client.request("chat.send", {
@@ -236,6 +255,67 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
     expect(
       await wait(gateway.client.request("agent.wait", { runId: probeRunId, timeoutMs: 30_000 })),
     ).toMatchObject({ status: "ok" });
+    const policySession = randomUUID();
+    const policyProposal = await wait(
+      gateway.client.request<{ reply: string }>("openclaw.chat", {
+        sessionId: policySession,
+        message: "config set gateway.reload.mode off",
+      }),
+    );
+    expect(policyProposal.reply).toContain("gateway.reload.mode");
+    const leaseAcquired = createDeferred();
+    const releasePolicyLease = createDeferred();
+    let policyLease: Promise<void> | undefined;
+    const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+    const leaseSpy = vi
+      .spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync")
+      .mockImplementation(async (options, run) => {
+        if (options.onHeld && !policyLease) {
+          policyLease = withLease({ signal, processBound: true }, async () => {
+            leaseAcquired.resolve();
+            await releasePolicyLease.promise;
+          });
+          void policyLease.catch((error: unknown) => leaseAcquired.reject(error));
+          await leaseAcquired.promise;
+        }
+        return await withLease(options, run);
+      });
+    try {
+      stage("reload-switch-approval");
+      const policyResult = await wait(
+        gateway.client.request<{ reply: string }>("openclaw.chat", {
+          sessionId: policySession,
+          message: "yes",
+        }),
+      );
+      assert(policyLease, "The policy write must wait on a real lifecycle lease");
+      expect(policyResult.reply).toContain("Saved; waiting to apply.");
+      expect(policyResult.reply).toContain("waiting for the plugin lifecycle lease");
+      expect(policyResult.reply).toContain(
+        "Changing the reload mode alone does not require a restart",
+      );
+      expect(policyResult.reply).not.toContain("Restart the Gateway to apply the saved change");
+      expect(policyResult.reply).toContain("No retry is needed.");
+      const saved = JSON.parse(await fs.readFile(state.configPath, "utf8")) as {
+        gateway?: { reload?: { mode?: string } };
+      };
+      expect(saved.gateway?.reload?.mode).toBe("off");
+      expect(policyCommitted).toBe(false);
+      expect(gateway.starts).toBe(1);
+      stage("reload-switch-deferred");
+      process.stderr.write(
+        `SETUP_PRODUCT_POLICY_OUTCOME ${JSON.stringify({ reply: policyResult.reply, savedMode: saved.gateway?.reload?.mode, starts: gateway.starts })}\n`,
+      );
+    } finally {
+      releasePolicyLease.resolve();
+      await policyLease;
+      leaseSpy.mockRestore();
+    }
+    await wait(policyAccepted.promise);
+    expect(policyCommitted).toBe(true);
+    expect(gateway.starts, "The reload switch alone must not restart the Gateway").toBe(1);
+    expect(activeValue()).toBe("new");
+    stage("reload-switch-accepted");
   } finally {
     stage("cleanup");
     release.resolve();

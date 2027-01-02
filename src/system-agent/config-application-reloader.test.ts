@@ -264,119 +264,265 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
   });
 });
 
-it("acknowledges a saved Setup write while the Gateway waits for its plugin lifecycle lease", async ({
-  signal,
-}) => {
-  await withOpenClawTestState({ label: "setup-held-lifecycle-lease" }, async (state) => {
-    const initial: OpenClawConfig = { gateway: { mode: "local" }, logging: { level: "info" } };
-    await state.writeConfig(initial);
-    setRuntimeConfigSnapshot(initial);
-    const watcher = installWatcherMock();
-    const startWatcher = watcher.adapter.start;
-    watcher.adapter.start = vi.fn(async () => {
-      await startWatcher();
-      watcher.emit("ready");
-    });
-    const scheduler = createTestGatewayScheduler("fake-timers");
-    const applied = createDeferredCore();
-    const applyRuntime: Parameters<typeof startGatewayConfigReloader>[0]["onHotReload"] = async (
-      plan,
-      next,
-      ownership,
-    ) => {
-      await ownership.checkpoint();
-      ownership.publishRuntimeEnv();
-      setRuntimeConfigSnapshot(next);
-      ownership.markRuntimeCommitted(next, plan);
-      return "applied";
-    };
-    const reloader = startGatewayConfigReloader({
-      ...(await ownedConfigReloadOptions(await readConfigFileSnapshot(), state.configPath)),
-      scheduler,
-      readSnapshot: () => readConfigFileSnapshot(),
-      onHotReload: applyRuntime,
-      onNoopConfigCommit: applyRuntime,
-      onConfigAccepted: (next, _ownership, _source, acceptance) => {
-        if (acceptance.runtimeApplied && next.logging?.level === "debug") {
-          applied.resolve();
+it.for([
+  {
+    name: "ordinary logging change with automatic reload enabled",
+    initial: { gateway: { mode: "local" }, logging: { level: "info" } },
+    path: "logging.level",
+    value: "debug",
+    saved: { logging: { level: "debug" } },
+    runtimeApplied: true,
+    enabled: true,
+  },
+  {
+    name: "turn off automatic reload from explicit hybrid",
+    initial: { gateway: { mode: "local", reload: { mode: "hybrid" } } },
+    path: "gateway.reload.mode",
+    value: "off",
+    saved: { gateway: { reload: { mode: "off" } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "turn off automatic reload from default",
+    initial: { gateway: { mode: "local" } },
+    path: "gateway.reload.mode",
+    value: "off",
+    saved: { gateway: { reload: { mode: "off" } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "turn automatic reload back on",
+    initial: { gateway: { mode: "local", reload: { mode: "off" } } },
+    path: "gateway.reload.mode",
+    value: "hybrid",
+    saved: { gateway: { reload: { mode: "hybrid" } } },
+    runtimeApplied: true,
+    enabled: true,
+  },
+  {
+    name: "client setting with automatic reload off",
+    initial: { gateway: { mode: "local", reload: { mode: "off" } } },
+    path: "gateway.remote.sshIdentity",
+    value: "synthetic-work-key",
+    saved: { gateway: { remote: { sshIdentity: "synthetic-work-key" } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "display setting with automatic reload off",
+    initial: { gateway: { mode: "local", reload: { mode: "off" } } },
+    path: "ui.seamColor",
+    value: "#334455",
+    saved: { ui: { seamColor: "#334455" } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "logging setting with automatic reload off",
+    initial: { gateway: { mode: "local", reload: { mode: "off" } }, logging: { level: "info" } },
+    path: "logging.level",
+    value: "debug",
+    saved: { logging: { level: "debug" } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "hot setting with automatic reload on",
+    initial: { gateway: { mode: "local", controlUi: { enabled: false } } },
+    path: "gateway.controlUi.enabled",
+    value: "true",
+    saved: { gateway: { controlUi: { enabled: true } } },
+    runtimeApplied: true,
+    enabled: true,
+  },
+  {
+    name: "hot setting with automatic reload off",
+    initial: { gateway: { mode: "local", reload: { mode: "off" }, controlUi: { enabled: false } } },
+    path: "gateway.controlUi.enabled",
+    value: "true",
+    saved: { gateway: { controlUi: { enabled: true } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "restart-required setting with automatic reload off",
+    initial: {
+      gateway: {
+        mode: "local",
+        reload: { mode: "off" },
+        bind: "lan",
+        auth: { mode: "token", token: "synthetic-test-only" },
+      },
+    },
+    path: "gateway.bind",
+    value: "loopback",
+    saved: { gateway: { bind: "loopback" } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+] satisfies Array<{
+  name: string;
+  initial: OpenClawConfig;
+  path: string;
+  value: string;
+  saved: OpenClawConfig;
+  runtimeApplied: boolean;
+  enabled: boolean;
+}>)(
+  "acknowledges a saved Setup write while the Gateway waits for its plugin lifecycle lease: $name",
+  async (scenario, { signal }) => {
+    await withOpenClawTestState({ label: "setup-held-lifecycle-lease" }, async (state) => {
+      const initial = scenario.initial;
+      await state.writeConfig(initial);
+      setRuntimeConfigSnapshot(initial);
+      const watcher = installWatcherMock();
+      const startWatcher = watcher.adapter.start;
+      watcher.adapter.start = vi.fn(async () => {
+        await startWatcher();
+        watcher.emit("ready");
+      });
+      const scheduler = createTestGatewayScheduler("fake-timers");
+      const accepted = createDeferredCore<{ source: OpenClawConfig; runtimeApplied: boolean }>();
+      const reloadPolicy = createDeferredCore<boolean>();
+      let waitingForCommit = false;
+      const onReloadEnabledChange = (enabled: boolean) => {
+        if (waitingForCommit) {
+          reloadPolicy.resolve(enabled);
         }
-      },
-      onRestart: () => {
-        throw new Error("fixture must hot reload");
-      },
-      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    });
-    const held = createDeferredCore<(elapsedMs: number) => void>();
-    const release = createDeferredCore();
-    const log = vi.fn();
-    const runtime = {
-      log,
-      error: vi.fn(),
-      exit: (code: number) => {
-        throw new Error("Unexpected exit: " + code);
-      },
-    };
-    let operation: ReturnType<typeof executeSystemAgentOperation> | undefined;
-    let receipt: ReturnType<typeof getRuntimeConfigWriteApplication>;
-    const unsubscribe = registerRuntimeConfigWriteListener((event) => {
-      receipt = getRuntimeConfigWriteApplication(event);
-    });
-    try {
-      await reloader.ready;
-      const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
-      let blocked = false;
-      vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
-        async (options, run) => {
-          if (!blocked && options.onHeld) {
-            blocked = true;
-            held.resolve(options.onHeld);
-            await release.promise;
+      };
+      const applyRuntime: Parameters<typeof startGatewayConfigReloader>[0]["onHotReload"] = async (
+        plan,
+        next,
+        ownership,
+      ) => {
+        await ownership.checkpoint();
+        ownership.publishRuntimeEnv();
+        setRuntimeConfigSnapshot(next);
+        ownership.markRuntimeCommitted(next, plan);
+        return "applied";
+      };
+      const reloader = startGatewayConfigReloader({
+        ...(await ownedConfigReloadOptions(await readConfigFileSnapshot(), state.configPath)),
+        scheduler,
+        readSnapshot: () => readConfigFileSnapshot(),
+        onHotReload: applyRuntime,
+        onNoopConfigCommit: applyRuntime,
+        onConfigAccepted: (_next, _ownership, source, acceptance) => {
+          if (waitingForCommit) {
+            accepted.resolve({ source, runtimeApplied: acceptance.runtimeApplied });
           }
-          return await withLease(options, run);
         },
-      );
-      operation = executeSystemAgentOperation(
-        { kind: "config-set", path: "logging.level", value: "debug" },
-        runtime,
-        { approved: true },
-      );
-      const settled = vi.fn();
-      void operation.then(settled, () => {});
-      const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
-      assert(receipt);
-      const receiptSettled = vi.fn();
-      void receipt.result.then(receiptSettled);
-      onHeld(4_999);
-      await Promise.resolve();
-      expect(receiptSettled).not.toHaveBeenCalled();
-      onHeld(5_000);
-      expect(await racePromiseWithAbortSignal(receipt.result, signal)).toMatchObject({
-        status: "deferred",
+        onReloadEnabledChange,
+        onRestart: () => {
+          throw new Error("fixture must hot reload");
+        },
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       });
-      const result = await racePromiseWithAbortSignal(operation, signal);
-      expect(result).toMatchObject({
-        applied: true,
-        runtimeApplication: {
+      const held = createDeferredCore<(elapsedMs: number) => void>();
+      const release = createDeferredCore();
+      const log = vi.fn();
+      const runtime = {
+        log,
+        error: vi.fn(),
+        exit: (code: number) => {
+          throw new Error("Unexpected exit: " + code);
+        },
+      };
+      let operation: ReturnType<typeof executeSystemAgentOperation> | undefined;
+      let receipt: ReturnType<typeof getRuntimeConfigWriteApplication>;
+      const unsubscribe = registerRuntimeConfigWriteListener((event) => {
+        receipt = getRuntimeConfigWriteApplication(event);
+      });
+      try {
+        await reloader.ready;
+        waitingForCommit = true;
+        const beforeRuntime = structuredClone(getRuntimeConfigSnapshot());
+        expect(beforeRuntime).toMatchObject(initial);
+        const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+        let blocked = false;
+        vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
+          async (options, run) => {
+            if (!blocked && options.onHeld) {
+              blocked = true;
+              held.resolve(options.onHeld);
+              await release.promise;
+            }
+            return await withLease(options, run);
+          },
+        );
+        operation = executeSystemAgentOperation(
+          { kind: "config-set", path: scenario.path, value: scenario.value },
+          runtime,
+          { approved: true },
+        );
+        const settled = vi.fn();
+        void operation.then(settled, () => {});
+        const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
+        assert(receipt);
+        const receiptSettled = vi.fn();
+        void receipt.result.then(receiptSettled);
+        onHeld(4_999);
+        await Promise.resolve();
+        expect(receiptSettled).not.toHaveBeenCalled();
+        onHeld(5_000);
+        expect(await racePromiseWithAbortSignal(receipt.result, signal)).toMatchObject({
           status: "deferred",
-          reason: expect.stringContaining("plugin lifecycle lease"),
-          appliesWhen: expect.stringContaining("No retry is needed."),
-        },
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain("Saved; waiting to apply");
-      expect(getRuntimeConfigSnapshot()?.logging?.level).toBe("info");
-      expect(JSON.parse(fs.readFileSync(state.configPath, "utf8")).logging.level).toBe("debug");
-      release.resolve();
-      await racePromiseWithAbortSignal(applied.promise, signal);
-      expect(getRuntimeConfigSnapshot()?.logging?.level).toBe("debug");
-      expect(settled).toHaveBeenCalledExactlyOnceWith(result);
-      expect(receiptSettled).toHaveBeenCalledTimes(1);
-    } finally {
-      unsubscribe();
-      release.resolve();
-      await reloader.stop();
-      await scheduler.stop();
-      await operation?.catch(() => {});
-      watcher.restore();
-    }
-  });
-});
+        });
+        const result = await racePromiseWithAbortSignal(operation, signal);
+        expect(result).toMatchObject({
+          applied: true,
+          runtimeApplication: {
+            status: "deferred",
+            reason: expect.stringContaining("plugin lifecycle lease"),
+            appliesWhen: expect.stringContaining("No retry is needed."),
+          },
+        });
+        const reply = log.mock.calls.flat().join("\n");
+        expect(reply).toContain("Saved; waiting to apply");
+        expect(reply).not.toContain("Saved and applied");
+        if (!scenario.enabled) {
+          expect(result.runtimeApplication).toMatchObject({
+            status: "deferred",
+            appliesWhen: expect.stringContaining(
+              "Changing the reload mode alone does not require a restart",
+            ),
+          });
+          expect(reply).toContain("Changing the reload mode alone does not require a restart");
+          expect(reply).not.toContain("Restart the Gateway to apply the saved change");
+          if (scenario.path !== "gateway.reload.mode") {
+            expect(reply).toContain("settings requiring runtime activation");
+          }
+        } else {
+          expect(reply).toContain("processed automatically");
+          expect(reply).not.toContain("Automatic reload is off");
+        }
+        expect(getRuntimeConfigSnapshot()).toEqual(beforeRuntime);
+        expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toMatchObject(scenario.saved);
+        release.resolve();
+        expect(await racePromiseWithAbortSignal(accepted.promise, signal)).toMatchObject({
+          source: scenario.saved,
+          runtimeApplied: scenario.runtimeApplied,
+        });
+        expect(await racePromiseWithAbortSignal(reloadPolicy.promise, signal)).toBe(
+          scenario.enabled,
+        );
+        if (scenario.runtimeApplied) {
+          expect(getRuntimeConfigSnapshot()).toMatchObject(scenario.saved);
+        } else {
+          expect(getRuntimeConfigSnapshot()).toEqual(beforeRuntime);
+        }
+        expect(settled).toHaveBeenCalledExactlyOnceWith(result);
+        expect(receiptSettled).toHaveBeenCalledTimes(1);
+      } finally {
+        unsubscribe();
+        release.resolve();
+        await reloader.stop();
+        await scheduler.stop();
+        await operation?.catch(() => {});
+        watcher.restore();
+      }
+    });
+  },
+);

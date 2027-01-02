@@ -1078,7 +1078,7 @@ export function startGatewayConfigReloader(
         status: "deferred",
         reason: "The Gateway is waiting for the plugin lifecycle lease.",
         appliesWhen: reloadOff
-          ? "Automatic reload is off (gateway.reload.mode=off). Restart the Gateway to apply the saved change. No retry is needed."
+          ? "The saved change will be evaluated when the lease is available. Automatic reload is off (gateway.reload.mode=off). Changing the reload mode alone does not require a restart; settings requiring runtime activation remain pending until a Gateway restart. No retry is needed."
           : "The saved change will be processed automatically when the lease is available. No retry is needed.",
       });
     }

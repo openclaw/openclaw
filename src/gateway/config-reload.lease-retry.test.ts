@@ -418,7 +418,11 @@ it.each([
 
 it.each([
   { mode: "hybrid", appliesWhen: "processed automatically", reloads: 1 },
-  { mode: "off", appliesWhen: "Restart the Gateway", reloads: 0 },
+  {
+    mode: "off",
+    appliesWhen: "settings requiring runtime activation remain pending until a Gateway restart",
+    reloads: 0,
+  },
 ] as const)(
   "describes how a write held by the lease becomes live in $mode mode",
   async ({ mode, appliesWhen, reloads }) => {
@@ -454,6 +458,10 @@ it.each([
         status: "deferred",
         appliesWhen: expect.stringContaining(appliesWhen),
       });
+      const receipt = await application.result;
+      assert(typeof receipt === "object");
+      expect(receipt.appliesWhen).toContain("No retry is needed.");
+      expect(receipt.appliesWhen).not.toContain("Restart the Gateway to apply the saved change");
     } finally {
       release.resolve();
     }

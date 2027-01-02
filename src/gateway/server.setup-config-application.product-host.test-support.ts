@@ -11,7 +11,10 @@ import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { acquireGatewayE2ePortBlock } from "./test-helpers.listener.js";
 
-export async function startSetupProductGateway(configPath: string) {
+export async function startSetupProductGateway(
+  configPath: string,
+  onEvent?: Parameters<typeof connectGatewayClient>[0]["onEvent"],
+) {
   assert(process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH, "Requires the owned product child");
   assert.equal(detectGatewayRespawnSupervisorIdentity(), null, "Must not control a system service");
   const env = captureEnv([...GATEWAY_STARTUP_MUTATED_ENV_KEYS, "OPENCLAW_CONFIG_PATH"]);
@@ -78,6 +81,7 @@ export async function startSetupProductGateway(configPath: string) {
       url: `ws://127.0.0.1:${claim.port}`,
       token: "setup-proof-token",
       scopes: ["operator.admin"],
+      onEvent,
     });
     return {
       client,
