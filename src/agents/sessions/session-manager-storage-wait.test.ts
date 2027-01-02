@@ -100,6 +100,7 @@ it("lets go of a finished turn's conversation while its writer and signals live 
   await withSessionState("storage-wait-release", async ({ scope }) => {
     const turn = new AbortController();
     const run = new AbortController();
+    const externalAbortController = { arm() {}, async throwIfFiredAfterPrepCleanup() {} };
     async function finishTurn() {
       const conversation = { messages: ["First user turn"] };
       const prepared = await prepareEmbeddedAttemptTranscriptLifecycle({
@@ -114,7 +115,7 @@ it("lets go of a finished turn's conversation while its writer and signals live 
           onAgentEvent: () => void conversation.messages.length,
         },
         runAbortController: run,
-        externalAbortController: { arm() {}, async throwIfFiredAfterPrepCleanup() {} },
+        externalAbortController,
       });
       const binding = expectDefined(
         prepared.ownedTranscriptWriteContext.sessionActor,
