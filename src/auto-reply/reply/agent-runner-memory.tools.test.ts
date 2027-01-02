@@ -267,8 +267,14 @@ describe("provider-owned memory flush", () => {
     if (!source) {
       throw new Error("Missing summarized history");
     }
+    if (rewound) {
+      transcript.resetLeaf();
+      await transcript.appendMessageAsync({ role: "user", content: recent, timestamp: 3 });
+      await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+      await waitForSessionTranscriptProjection(scope);
+    }
     entry.idleSummary = {
-      source: rewound ? { ...source, generation: "discarded" } : source,
+      source,
       route: { provider: "fixture", model: "active" },
       expiresAt: 1,
       endedAt: 1,
