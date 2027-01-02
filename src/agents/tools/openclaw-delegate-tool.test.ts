@@ -177,7 +177,11 @@ it.each([
   { address: "the same address", url: "https://mcp.example/a.b", signIns: 1 },
   { address: "another address", url: "https://other.example/mcp", signIns: 0 },
 ])("keeps an existing MCP server when asked to add it with $address", async ({ url, signIns }) => {
-  const saved = { url: "https://mcp.example/a.b", headers: { "X-Team": "one" } };
+  const saved = {
+    url: "https://mcp.example/a.b",
+    auth: "oauth" as const,
+    headers: { "X-Team": "one" },
+  };
   const config = { mcp: { servers: { "team.docs": saved } } };
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue(config));
   readCommittedConfig.mockResolvedValue(committedSnapshot(config));
@@ -192,6 +196,14 @@ it.each([
   expect(result.details).toMatchObject({ reply: expect.stringContaining("kept its settings") });
   expect(callGateway).not.toHaveBeenCalled();
   expect(startOperatorLink).toHaveBeenCalledTimes(signIns);
+});
+
+it("lets an owner replace an existing MCP server on purpose", async () => {
+  const message = "config set mcp.servers['docs'] {url:'https://new.example/mcp'}";
+  const config = { mcp: { servers: { docs: { url: "https://old.example/mcp" } } } };
+  callGateway.mockResolvedValue({ reply: "Approval pending." });
+  await delegate({ config, senderIsOwner: true }).execute("replace", { message });
+  expect(callGateway).toHaveBeenCalledOnce();
 });
 
 it("reports sign-in as not done when the delegated setup did not commit the server", async () => {

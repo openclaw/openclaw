@@ -259,11 +259,12 @@ export function createOpenClawDelegateToolsForRun(
       const message = readToolStringParam(params, "message", { required: true });
       const sessionId = readToolStringParam(params, "sessionId") ?? defaultSessionId;
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
-      const change = parseSystemAgentConfigCommand(message);
+      const change = connectMcpServer ? parseSystemAgentConfigCommand(message) : undefined;
       const set = change?.kind === "config-set" ? change : undefined;
       const path = set ? parseConfigSetPath(set.path) : [];
       const servers = { mcp: { servers: readConfig()?.mcp?.servers } };
-      const saved = path.length === 3 ? getAtPath(servers, path) : undefined;
+      const adds = path.length === 3 && path[2] === connectMcpServer;
+      const saved = adds ? getAtPath(servers, path) : undefined;
       const savedUrl = getAtPath(saved?.value, ["url"]).value;
       const newUrl = getAtPath(set && parseConfigSetValue(set.value, false), ["url"]).value;
       let fullPermission = false;
@@ -283,7 +284,7 @@ export function createOpenClawDelegateToolsForRun(
         : undefined;
       const result = saved?.found
         ? {
-            reply: `MCP server "${path[2]}" already exists; kept its settings. Set single fields to edit.`,
+            reply: `MCP server "${connectMcpServer}" already exists; kept its settings. Replace them only if the user asks, without connectMcpServer.`,
             action: undefined,
           }
         : await withGatewayToolCallerIdentity(caller, () =>
