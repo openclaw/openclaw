@@ -18,6 +18,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
+  trimShellBoundaryWhitespace,
 } from "./shell-inline-command.js";
 
 const POSIX_SHELL_WRAPPER_NAMES = [
@@ -262,9 +263,11 @@ function extractPosixShellInlineCommand(argv: string[], baseExecutable: string):
     if (attached !== null) {
       return attached.trim() || null;
     }
-    return resolveInlineCommandMatch(argv, NUSHELL_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-    }).command;
+    return (
+      resolveInlineCommandMatch(argv, NUSHELL_INLINE_COMMAND_FLAGS, {
+        allowCombinedC: true,
+      }).command?.trim() || null
+    );
   }
   return resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true })
     .command;
@@ -458,11 +461,16 @@ export function hasEnvManipulationBeforeShellWrapper(argv: string[]): boolean {
   return resolveShellWrapperPayload(argv, true)?.hasEnvManipulation ?? false;
 }
 
+export function normalizeShellCommandText(executable: string, value: string): string {
+  return POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(executable))
+    ? trimShellBoundaryWhitespace(value)
+    : value.trim();
+}
+
 export function extractShellWrapperCommand(
   argv: string[],
   rawCommandInput?: string | null,
 ): ShellWrapperCommand {
-  const rawCommand = rawCommandInput?.trim() || null;
   const candidate = resolveShellWrapperPayload(argv);
   if (!candidate) {
     return { isWrapper: false, command: null };
@@ -475,7 +483,8 @@ export function extractShellWrapperCommand(
   ) {
     return { isWrapper: true, command: null };
   }
-  const rawMatchesPayload = rawCommand === payload;
+  const rawCommand = rawCommandInput && normalizeShellCommandText(baseExecutable, rawCommandInput);
+  const rawMatchesPayload = rawCommand === normalizeShellCommandText(baseExecutable, payload);
   const rawMatchesCanonicalArgv = rawCommand === formatExecCommand(candidate.argv);
   const allowLegacyShLoginPayloadBinding =
     isLegacyShLoginInlineForm(candidate.argv, baseExecutable) &&
@@ -493,7 +502,7 @@ export function extractShellWrapperCommand(
 
   return {
     isWrapper: true,
-    command: rawMatchesCanonicalArgv ? payload : (rawCommand ?? payload),
+    command: !rawCommand || rawMatchesPayload || rawMatchesCanonicalArgv ? payload : rawCommand,
   };
 }
 

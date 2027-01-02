@@ -1486,6 +1486,159 @@ it("keeps generated positional carrier patterns bound to the carried argv", asyn
 });
 
 it.skipIf(process.platform === "win32")(
+  "checks the positional executable without changing the arguments a rule covers",
+  async () => {
+    const f = fixture(true);
+    const tool = f.exe("report");
+    const tail = ["", " ", "\u00a0", "data"];
+    const carrier = ["/bin/sh", "-c", '$0 "$@"'];
+    const saved = await f.patterns(await f.analyze([...carrier, "report", ...tail]));
+    expect(saved).toEqual([{ pattern: tool, argPattern: f.hash([tool, ...tail]) }]);
+    for (const executable of ["\u00a0report", "report\u00a0"]) {
+      const different = await f.analyze([...carrier, executable, ...tail]);
+      expect(await f.patterns(different)).toEqual([]);
+      expect(await f.allowed(different, saved)).toBe(false);
+    }
+    const run = "sh -c '$0 \"$@\"'";
+    const args = "'' ' ' '\u00a0' data";
+    await f.expectAllowed(run + " ' report ' " + args, saved, true);
+    await f.reject(run + " report data", saved);
+    await f.reject(run + " '\u00a0report' " + args, saved);
+    await f.reject('sh -c \'"$0" "$@"\' " report " ' + args, saved);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps oversized positional expansions unverified without granting any prefix",
+  async () => {
+    const f = fixture();
+    f.env.PATH = f.dir + ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const word = "x".repeat(65536);
+    const script = '"$0"' + ' "$@"'.repeat(160);
+    const direct = await f.analyze(["bash", "+c", "--", script, "report", word]);
+    expect(await f.allowed(direct, [{ pattern: tool, argPattern: f.hash([tool, word]) }])).toBe(
+      false,
+    );
+    expect(await f.patterns(direct)).toEqual([]);
+    const result = await f.evaluate(`bash +c -- '${script}' report ${word}`, []);
+    expect(result.segments[0]?.shellBinding).toBe("unverified");
+    expect(result.segments[0]?.inspection).toBeUndefined();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires every step and the exact forwarded fields for a positional grant",
+  async () => {
+    const f = fixture();
+    f.env.PATH = f.dir + ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const args = ["one two", ""];
+    const saved = [{ pattern: tool, argPattern: f.hash([tool, ...args]) }];
+    const run = "bash +c -- '$0 \"$@\"' report 'one two'";
+    const complete = run + " ''";
+    await f.expectAllowed(complete, saved, true);
+    const mixed = `bash +c -- 'exec "$0" "$2" "$@" "$1"' report 'blue sky' '' 'tail*'`;
+    const prefix = [{ pattern: tool, argPattern: f.hash([tool, ""]) }];
+    const forwarded = await f.evaluate(mixed, prefix);
+    expectApprovalRequired(forwarded);
+    expect(forwarded.segments[0]?.inspection?.[0]?.argv).toEqual([
+      "report",
+      "",
+      "blue sky",
+      "",
+      "tail*",
+      "blue sky",
+    ]);
+    expect((await f.persist(mixed)).entries).toEqual([]);
+    await f.reject(run, saved);
+    const chain = complete + " && summary";
+    const summary = f.exe("summary");
+    await f.reject(chain, saved);
+    await f.expectAllowed(chain, [...saved, { pattern: summary }], true);
+    const both = await f.evaluate(complete + " && " + complete, saved);
+    expect(both.segments.map((step) => step.inspection?.[0]?.argv)).toEqual([
+      ["report", ...args],
+      ["report", ...args],
+    ]);
+    for (const script of ['$0 "$1"', "$0 $@"]) {
+      await f.reject(complete.replace('$0 "$@"', script), saved);
+      const direct = await f.analyze(["bash", "+c", "--", script, "report", ...args]);
+      expect(await f.allowed(direct, saved)).toBe(false);
+      expect(await f.patterns(direct)).toEqual([]);
+    }
+    const reordered = await f.evaluate("bash +c -- '$0 \"$2\"' report first second", saved);
+    expectApprovalRequired(reordered);
+    expect(reordered.segments[0]?.inspection?.[0]?.argv).toEqual(["report", "second"]);
+    const expanded = await f.evaluate("bash +c -- '$0 \"$2\"' report part* second", saved);
+    expect(expanded.segments[0]?.inspection?.[0]?.firstExpansion).toBe(1);
+    await f.expectAllowed(
+      "bash -c '$0 $@' '' ' report ' ok",
+      [{ pattern: tool, argPattern: f.hash([tool, "ok"]) }],
+      true,
+    );
+    const local = fixture();
+    local.exe("bash");
+    f.env.PATH = local.dir + ":" + f.env.PATH;
+    const review = await f.evaluate(complete, saved);
+    expectApprovalRequired(review);
+    expect(review.segments).toMatchObject([
+      {
+        argv: ["bash", "+c", "--", '$0 "$@"', "report", ...args],
+        shellBinding: "parsed",
+        inspection: [{ argv: ["report", ...args] }],
+      },
+    ]);
+    expect((await f.persist(complete)).entries).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "distinguishes outer and inner expansions from literal positional fields",
+  async () => {
+    const f = fixture();
+    f.env.PATH += ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const run = "bash +c -- '$0 \"$@\"' report";
+    const saved = [{ pattern: tool, argPattern: f.hash([tool, "part*", ""]) }];
+    await f.expectAllowed(run + " 'part*' ''", saved, true);
+    await f.reject(run + " part* ''", saved);
+    expect((await f.persist(run + " part* ''")).entries).toEqual([]);
+    const pattern = [{ pattern: tool, argPattern: f.hash([tool, "@(a|b)"]) }];
+    await f.expectAllowed(`bash -O extglob +c -- '$0 "$@"' report '@(a|b)'`, pattern, true);
+    for (const options of [
+      "+O extglob +c",
+      "-O extglob +c +O extglob",
+      "-Ofc extglob",
+      "-O extglob -o noglob +c",
+      "-O nullglob +O nullglob +c",
+    ]) {
+      await f.expectAllowed(`bash ${options} -- '$0 $@' report '@(a|b)'`, pattern, true);
+    }
+    for (const options of [
+      "-O extglob +c",
+      "+O extglob -Oc extglob",
+      "-O extglob -f +c +f",
+      "-O nullglob +O extglob +c",
+      "-O nocaseglob +c",
+    ]) {
+      await f.reject(`bash ${options} -- '$0 $@' report '@(a|b)'`, pattern);
+    }
+    await f.reject("bash -f +c -- '$0 $@' report 'a b'", [
+      { pattern: tool, argPattern: f.hash([tool, "a b"]) },
+    ]);
+    fs.mkdirSync(path.join(f.dir, "~"));
+    const literal = f.write("~/report", "", true);
+    const positional = `bash +c -- '"$0" "$@"' '~/report' ''`;
+    await f.expectAllowed(
+      positional,
+      [{ pattern: literal, argPattern: f.hash([literal, ""]) }],
+      true,
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps a positional script grant on a verified receiver with the complete tail",
   async () => {
     const f = fixture(true);

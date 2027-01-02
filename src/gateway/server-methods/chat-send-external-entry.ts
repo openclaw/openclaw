@@ -2,6 +2,7 @@ import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { isGatewayUiAdmin } from "../operator-scopes.js";
+import { isReplayedUserInput } from "../queued-chat-input-admission.js";
 import { createGatewayChatCronCreatorAuthority } from "./chat-cron-creator-authority.js";
 import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-authority-contract.js";
 import { handleChatSend } from "./chat-send-handler.js";
@@ -18,13 +19,15 @@ const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {
       isIncognito: params.isIncognitoEntry || isIncognitoSessionKey(params.sessionKey),
       isDirectExternalUser: true,
     }),
-  resolve: (params) =>
-    createGatewayChatCronCreatorAuthority({
+  resolve: (params) => {
+    return createGatewayChatCronCreatorAuthority({
       ...params,
       resolvedSessionKey: params.sessionKey,
       isIncognito: params.isIncognitoEntry || isIncognitoSessionKey(params.sessionKey),
       isDirectExternalUser: true,
-    }),
+      isReplayedUserTurn: isReplayedUserInput(params.runId, params.client),
+    });
+  },
   run: (capability, run, signal) => runWithCronCreatorAuthorityCapability(capability, run, signal),
 };
 

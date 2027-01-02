@@ -1,6 +1,8 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
+import { assertDatabasePathIdentityAsync } from "../../infra/sqlite-worker-identity.js";
 import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -75,6 +77,7 @@ import {
   canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
+  plainSessionEntryKeys,
   sessionEntryCommitGuardOptions,
   prepareSessionSourceAuthority,
   runWithSessionSourceScope,
@@ -82,6 +85,9 @@ import {
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionWriteCaller } from "./session-write-caller.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
@@ -327,6 +333,51 @@ async function patchSessionEntryTargetInScope(
     : withPreparedSqliteScope(target, patch, options.signal, true);
 }
 
+function fixedSourcePatch(
+  { options, update }: SqliteSessionEntrySnapshotPatchParams,
+  databaseKey: string,
+) {
+  const guard = options.workerGuard;
+  if (
+    !guard?.source ||
+    typeof update === "function" ||
+    (update.kind !== "public-fields" && update.kind !== "fields") ||
+    options.assertCommitAllowed ||
+    options.shouldCommit ||
+    guard?.assertCurrent ||
+    guard?.assertMutationAllowed ||
+    guard?.shouldCommitIf ||
+    guard?.conversation ||
+    guard?.ensureIdentitySource
+  ) {
+    return undefined;
+  }
+  const keys = plainSessionEntryKeys(guard.source, databaseKey);
+  return keys?.length ? { keys, operation: update } : undefined;
+}
+
+function matchesPatchSourceKeys(
+  source: PreparedSessionSourceAuthority,
+  keys: readonly string[],
+  databaseKey: string,
+) {
+  return (
+    !source.transaction &&
+    !source.nativeSource &&
+    !source.opaqueCommitGuard &&
+    !source.hasOpaqueCheck &&
+    source.checks.length === keys.length &&
+    source.checks.every(
+      ({ predicate }, index) =>
+        predicate.sessionKey === keys[index] &&
+        databaseKey === `file:${predicate.source.databaseIdentity}` &&
+        !predicate.members &&
+        !predicate.transcript &&
+        !predicate.conversationAlternatives?.some((alternative) => alternative.length > 0),
+    )
+  );
+}
+
 async function patchSqliteSessionEntrySnapshot(
   params: SqliteSessionEntrySnapshotPatchParams,
 ): Promise<SessionEntry | null> {
@@ -420,13 +471,21 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const chatKeys =
+  const sourceAssertion = options.workerGuard?.source;
+  const sqliteScoped =
     useWorker &&
-    getDatabaseEngineInput("agent") &&
-    !canPrepareSessionPredicates(options.workerGuard?.source)
+    !canPrepareSessionPredicates(sourceAssertion) &&
+    typeof params.update !== "function" &&
+    !params.sharedWriteReserved &&
+    !sourceAssertion?.nativeSource;
+  const chatKeys =
+    sqliteScoped ||
+    (useWorker &&
+      Boolean(getDatabaseEngineInput("agent")) &&
+      !canPrepareSessionPredicates(sourceAssertion))
       ? params.selection.kind === "entry"
         ? [sessionKey]
-        : [sessionKey, ...params.selection.target.storeKeys]
+        : [sessionKey, params.selection.target.canonicalKey, ...params.selection.target.storeKeys]
       : undefined;
   const shutdownCapture =
     captureWorker &&
@@ -444,9 +503,64 @@ async function patchSqliteSessionEntrySnapshot(
         )
       : undefined;
   let queuedExecution = creatingExecution;
+  const sourcePatch =
+    !chatKeys && useWorker && getDatabaseEngineInput("agent")
+      ? fixedSourcePatch(params, targetIdentity.key)
+      : undefined;
+  let writeKeys = sourcePatch
+    ? [
+        sessionKey,
+        ...(params.selection.kind === "target"
+          ? [params.selection.target.canonicalKey, ...params.selection.target.storeKeys]
+          : []),
+        ...sourcePatch.keys,
+      ]
+    : chatKeys;
+  const resolveChatKeys =
+    sourcePatch &&
+    (async (contended: boolean) => {
+      if (!contended) {
+        const retained = await withSessionHistoryWorkerDatabase(
+          { ...databaseOptions, path: databasePath, waitForCapacity: false },
+          async (reader) => {
+            const result = await reader
+              .readExactEntries(
+                {
+                  projection: "patch-binding",
+                  sessionKeys: [sessionKey],
+                  expectedIdentity: targetIdentity,
+                  env: resolved.env ?? {},
+                  patch: {
+                    operation: { ...sourcePatch.operation, expected: undefined },
+                    preserveActivity: options.preserveActivity,
+                    replaceEntry: options.replaceEntry,
+                  },
+                },
+                options.signal,
+              )
+              .catch(async (error: unknown) => {
+                options.signal?.throwIfAborted();
+                if (isAbortError(error) || error instanceof SessionTranscriptReadFenceError) {
+                  throw error;
+                }
+                await assertDatabasePathIdentityAsync(databasePath, targetIdentity);
+                return undefined;
+              });
+            reader.assertCurrent();
+            return result?.retainsPatchConversation;
+          },
+          sessionStoreLane,
+        );
+        if (retained) {
+          return writeKeys ?? [];
+        }
+      }
+      writeKeys = undefined;
+      return [];
+    });
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
-      chatKeys,
+      chatKeys: writeKeys,
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
       databaseIdentity:
@@ -491,7 +605,6 @@ async function patchSqliteSessionEntrySnapshot(
       writtenSource = result.writtenSource;
       return result.entry;
     });
-  const sourceAssertion = options.workerGuard?.source;
   const stop =
     options.readStopActivity &&
     typeof params.update !== "function" &&
@@ -513,7 +626,10 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
-        if (chatKeys && (source.checks.length || source.transaction)) {
+        if (
+          (chatKeys && (source.checks.length || source.transaction)) ||
+          (sourcePatch && !matchesPatchSourceKeys(source, sourcePatch.keys, targetIdentity.key))
+        ) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");
         }
@@ -639,8 +755,10 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
-    chatKeys,
+    writeKeys,
     stop ? "stop" : undefined,
+    sqliteScoped,
+    resolveChatKeys,
   );
   let committed: SessionEntry | null;
   try {

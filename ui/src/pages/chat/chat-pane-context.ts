@@ -283,6 +283,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       roster.subagentParentKey,
       roster.subagentSessions,
       questions,
+      this.context.sessions.state.result?.sessions,
     );
   }
 

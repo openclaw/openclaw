@@ -122,19 +122,16 @@ suite.define(() => {
         true,
       );
 
-      await gateway.setMethodResponse(
-        "config.get",
-        configResponse(config, "reloaded-agent-config"),
-      );
+      const readsBeforeSave = (await gateway.getRequests("config.get")).length;
       const writesBeforeRetry = (await gateway.getRequests("config.set")).length;
       expect(writesBeforeRetry).toBe(writesBeforeReconnect + 2);
       await gateway.deferNext("config.set");
       await indicator.getByRole("button", { name: "Retry", exact: true }).click();
       const retried = await saveParams(gateway, writesBeforeRetry);
-      await gateway.resolveDeferred("config.set", {
-        config: JSON.parse(String(retried.raw)),
-        hash: "retried-agent-config",
-      });
+      expect(retried.baseHash).toBe(interruptedParams.baseHash);
+      expect(JSON.parse(String(retried.raw))).toEqual(JSON.parse(String(interruptedParams.raw)));
+      await gateway.resolveDeferred("config.set");
+      await gateway.waitForRequest("config.get", { after: readsBeforeSave });
       await expect
         .poll(() => indicator.textContent())
         .not.toContain("Settings save needs attention");
@@ -143,19 +140,19 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await selectPickerValue(primary, "openai/after-reload");
       const params = await saveParams(gateway, writesBeforeFreshEdit);
+      expect(params.baseHash).toBe("mock-config-hash-1");
       const savedConfig = {
         agents: { entries: { main: { model: "openai/after-reload" } } },
       };
       expect(JSON.parse(String(params.raw))).toEqual(savedConfig);
       expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFreshEdit + 1);
-      await gateway.resolveDeferred("config.set", {
-        config: savedConfig,
-        hash: "saved-agent-config",
-      });
+      await gateway.resolveDeferred("config.set");
       await expect.poll(() => pickerValue(primary)).toBe("openai/after-reload");
       await openMoreModelSettings(agentsPage);
       expect(await pickerValue(decision)).toBe("__openclaw_inherit_decision__");
       await expect.poll(() => indicator.textContent()).toContain("Apply changes");
+      await page.reload();
+      await expect.poll(() => pickerValue(primary)).toBe("openai/after-reload");
     });
   });
 

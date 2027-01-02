@@ -6,9 +6,7 @@ import {
   resolveAttemptFsWorkspaceOnly,
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { composeSessionTranscriptWriteAssertion } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isTerminalTurnStatus } from "./attempt-notifications.js";
@@ -180,6 +178,7 @@ export function activateCodexAttemptTurn(
         (params.toolsAllow === undefined ||
           toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
+        await projectorRef.current?.transcriptCheckpoint.flush();
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply
             ? {
@@ -425,28 +424,8 @@ export function activateCodexAttemptTurn(
       await projectionReady;
       await notifications.drainNotificationQueue();
       assertSteeringActive();
-      const messages = activeProjector.buildSteeringTranscriptPrefix();
-      if (params.sessionTarget && messages.length > 0) {
-        await codexTranscriptMirrorRuntime.mirror({
-          assertCurrent: composeSessionTranscriptWriteAssertion([
-            connection.assertLegacyCurrent,
-            createNativeSessionBindingScope(assertSteeringActive).assertLegacyCurrent,
-          ]),
-          agentId: sessionAgentId,
-          sessionKey: contextSessionKey,
-          sessionId: params.sessionId,
-          storePath: params.sessionTarget.storePath,
-          cwd: effectiveCwd,
-          messages,
-          idempotencyScope: `codex-app-server:${resourceState.thread.threadId}`,
-          runId: params.runId,
-          runMirrorIdentityPrefix: `${activeTurnId}:`,
-          onAssistantMessageOwned: (identity) =>
-            activeProjector.markSteeringTranscriptMessagePersisted(identity),
-          config: params.config,
-        });
-        assertSteeringActive();
-      }
+      activeProjector.saveAnswers(true);
+      await activeProjector.transcriptCheckpoint.flushForSteer(assertSteeringActive);
       for (const item of transcriptItems) {
         if ((item.isInboundUserReply ?? item.isInboundUserMessage) === false) {
           continue;
@@ -461,6 +440,8 @@ export function activateCodexAttemptTurn(
           throw new Error("Codex steering requires a persisted user turn before submission");
         }
       }
+      assertSteeringActive();
+      activeProjector.acceptSteer();
     },
   });
   steeringQueueRef.current = activeSteeringQueue;

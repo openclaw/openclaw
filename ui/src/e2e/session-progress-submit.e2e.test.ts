@@ -47,7 +47,8 @@ function observeDetailsSubmit(page: Page, expectCard: boolean) {
           outputsPending: outputs?.textContent?.includes("Updating outputs…") ?? false,
           composerHeight: input.height,
           composerTop: input.top,
-          queueRows: pane.querySelectorAll(".chat-queue__item").length,
+          queueRows: pane.querySelectorAll('.chat-queue__item, .chat-bubble[data-steering="true"]')
+            .length,
         };
       };
       const samples: ReturnType<typeof sample>[] = [];
@@ -162,7 +163,7 @@ suite.define(() => {
         const runId = (request.params as { idempotencyKey: string }).idempotencyKey;
         await gateway.resolveDeferred("chat.send", { runId, status: "started" });
         if (name === "active run default mode") {
-          await page.locator(".chat-queue__item").waitFor();
+          await page.locator('.chat-group.user .chat-bubble[data-steering="true"]').waitFor();
           await gateway.emitGatewayEvent("session.message", {
             sessionKey: scenario.sessionKey,
             hasActiveRun: true,

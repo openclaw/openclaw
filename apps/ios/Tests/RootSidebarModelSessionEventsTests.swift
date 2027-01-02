@@ -151,12 +151,12 @@ struct RootSidebarModelSessionEventsTests {
         #expect(loads.rosters == 0)
     }
 
-    @Test func `outer wake receipt makes a known row visible without a roster load`() async throws {
+    @Test func `outer wake receipt makes a known row visible without a roster load`() async {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()
         let clock = Clock()
         let loads = Loads()
-        let now = Date(timeIntervalSince1970: 1800000000)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
         loads.row.snoozedUntil = now.addingTimeInterval(3600).timeIntervalSince1970 * 1000
         loads.row.icon = "book"
         loads.row.category = "Research"
@@ -230,6 +230,32 @@ struct RootSidebarModelSessionEventsTests {
         #expect(model.sessions.last?.hasActiveRun == false)
         #expect(loads.rosters == 1)
         #expect(loads.maximumActive == 1)
+    }
+
+    @Test func `a side chat's reply reloads no roster`() async throws {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        let clock = Clock()
+        let loads = Loads()
+        var sideChat = Self.row(label: "Side chat")
+        sideChat.key = "agent:main:side"
+        sideChat.parentSessionKey = loads.row.key
+        sideChat.createdSurface = "side-chat"
+        self.configure(model, clock: clock, loads: loads)
+        model.applyRoster(.init(sessions: [loads.row, sideChat], isCached: false))
+
+        for running in [true, false] {
+            sideChat.hasActiveRun = running
+            sideChat.updatedAt = (sideChat.updatedAt ?? 0) + 1
+            _ = try await model.handleSessionEvent(
+                Self.event(reason: "lifecycle", row: sideChat), appModel: appModel)
+            #expect(model.sessions.last?.hasActiveRun == running)
+        }
+        for _ in 0..<100 {
+            clock.advance()
+            await Task.yield()
+        }
+        #expect(loads.rosters == 0)
     }
 
     @Test(arguments: ["lifecycle", "placement"], [

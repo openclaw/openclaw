@@ -16,6 +16,7 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 
 const failure = "Check its last result before retrying.";
+const refusal = "Fixture request refused";
 const scenarios = [
   { name: "a silent last turn", yields: true, last: "NO_REPLY" },
   { name: "a visible last turn", yields: true, last: "Nothing new." },
@@ -163,7 +164,7 @@ it.skipIf(process.platform === "win32")(
               response.writeHead(400, { "content-type": "application/json" });
               response.end(
                 JSON.stringify({
-                  error: { type: "invalid_request_error", message: "Fixture request refused" },
+                  error: { type: "invalid_request_error", message: refusal },
                 }),
               );
               return undefined;
@@ -247,16 +248,19 @@ it.skipIf(process.platform === "win32")(
                   await testing.sweepOnceForTests();
                   expect(waits()).toBe(0);
                 });
-                expect(
-                  new Set(childRuns().map((entry) => entry.execution.outcome?.status)),
-                ).toEqual(new Set([scenario.fails ? "error" : "ok"]));
+                const outcomes = childRuns().map((entry) => entry.execution.outcome);
+                expect(JSON.stringify(outcomes)).not.toContain(failure);
+                expect(outcomes.some((outcome) => outcome?.status === "error")).toBe(
+                  scenario.fails === true,
+                );
               };
               if (scenario.followup) {
                 await askAgain();
                 writeFileSync(release(nonce, "FIRST"), "");
                 if (scenario.fails) {
                   await settleWaits();
-                  await settle(() => expect(scenario.parentReport).toContain(failure));
+                  await settle(() => expect(scenario.parentReport).toContain(refusal));
+                  expect(scenario.parentReport).not.toContain(failure);
                   return;
                 }
                 await settle(() => expect(scenario.parentReport).toContain(scenario.early));
@@ -284,7 +288,7 @@ it.skipIf(process.platform === "win32")(
                 writeFileSync(release(nonce, "SECOND"), "");
                 await settleWaits();
                 await settle(() => {
-                  expect(scenario.parentReport).toContain(scenario.fails ? failure : scenario.last);
+                  expect(scenario.parentReport).toContain(scenario.fails ? refusal : scenario.last);
                   expect(scenario.parentReport).toContain(scenario.early);
                 });
                 return;

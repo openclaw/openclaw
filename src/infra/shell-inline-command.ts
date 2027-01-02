@@ -217,6 +217,26 @@ export function advancePosixInlineOptionScan(token: string, shell: string): numb
   return 1;
 }
 
+function isShellBoundaryWhitespace(charCode: number): boolean {
+  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
+}
+
+export function trimShellBoundaryWhitespace(command: string): string {
+  let start = 0;
+  let end = command.length;
+  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return command.slice(start, end);
+}
+
+function inlineCommandValue(value: string | undefined): string | null {
+  return value && trimShellBoundaryWhitespace(value) ? value : null;
+}
+
 export function resolveInlineCommandMatch(
   argv: readonly string[],
   flags: ReadonlySet<string>,
@@ -245,7 +265,7 @@ export function resolveInlineCommandMatch(
       !exact && options.allowCombinedC ? parseCombinedCommandFlag(token, shell) : null;
     if (exact || combined) {
       if (combined && combined.attachedCommand !== null) {
-        return { command: combined.attachedCommand.trim() || null, valueTokenIndex: i };
+        return { command: inlineCommandValue(combined.attachedCommand), valueTokenIndex: i };
       }
       let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
       if (scanAfterC) {
@@ -261,8 +281,7 @@ export function resolveInlineCommandMatch(
         }
       }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
-      const command = argv[commandIndex]?.trim();
-      return { command: command ? command : null, valueTokenIndex };
+      return { command: inlineCommandValue(argv[commandIndex]), valueTokenIndex };
     }
     if (terminator) {
       break;
@@ -280,15 +299,99 @@ export function resolveInlineCommandMatch(
   return { command: null, valueTokenIndex: null };
 }
 
+const MAX_POSITIONAL_ARGV_BYTES = 8 * 1024 * 1024;
+const shellWhitespace = String.raw`[ \t]+`;
+const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
+const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
+const positionalCarrier = new RegExp(
+  `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?(${positionalZero})((?:${shellWhitespace}${positionalArg})*)$`,
+  "u",
+);
+
 export function isDirectShellPositionalCarrierCommand(command: string): boolean {
-  const trimmed = command.trim();
-  const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
-  const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
-  return new RegExp(
-    `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}(?:${shellWhitespace}${positionalArg})*$`,
-    "u",
-  ).test(trimmed);
+  return positionalCarrier.test(trimShellBoundaryWhitespace(command));
+}
+
+export function resolveShellPositionalCarrier(argv: readonly string[], firstExpansion = Infinity) {
+  const { command, valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+  });
+  const match = command && positionalCarrier.exec(trimShellBoundaryWhitespace(command));
+  if (!match || valueTokenIndex === null) {
+    return null;
+  }
+  const [, zero, tail] = match;
+  const forwarding = tail?.trim();
+  const unquoted = forwarding === "$@" || forwarding === "${@}";
+  const quoted = forwarding === '"$@"' || forwarding === '"${@}"';
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const splits = shell !== "zsh" && shell !== "fish";
+  const globs = shell === "bash" ? bashGlobbing(argv, valueTokenIndex) : undefined;
+  const extended = shell === "ksh" || globs?.extended;
+  const stable = (value: string) => {
+    if (!value || !splits) {
+      return Boolean(value);
+    }
+    if (/[ \t\n]/u.test(value)) {
+      return false;
+    }
+    return (
+      globs?.disabled || (!/[*?]|\[[^[]*\]/u.test(value) && !(extended && /[+@!]\(/u.test(value)))
+    );
+  };
+  let index = valueTokenIndex + 1;
+  let executable = argv[index] ?? "";
+  if (splits && zero?.startsWith("$")) {
+    executable = trimShellBoundaryWhitespace(executable);
+    if (unquoted) {
+      while (!executable && index + 1 < argv.length) {
+        executable = trimShellBoundaryWhitespace(argv[++index] ?? "");
+      }
+    }
+    if (!executable && quoted) {
+      executable = argv[++index] ?? "";
+    } else if (!stable(executable)) {
+      return null;
+    }
+  }
+  if (firstExpansion <= index || !executable || executable !== executable.trim()) {
+    return null;
+  }
+  const supplied = argv.slice(index + 1);
+  const args: string[] = [];
+  let expansion: number | undefined;
+  const fieldSize = (value: string) => value.length + 1 + 8;
+  const allSize = supplied.reduce((sum, value) => sum + fieldSize(value), 0);
+  let remaining = MAX_POSITIONAL_ARGV_BYTES;
+  const append = (position: number, literal: boolean) => {
+    const value = supplied[position - 1] ?? "";
+    if (index + position >= firstExpansion || (!literal && !stable(value))) {
+      expansion ??= args.length + 1;
+    }
+    args.push(value);
+  };
+  for (const field of forwarding?.match(/[^ \t]+/gu) ?? []) {
+    const literal = field.startsWith('"');
+    const position = Number(/[1-9]/u.exec(field)?.[0] ?? 0);
+    remaining -= position ? fieldSize(supplied[position - 1] ?? "") : allSize;
+    if (remaining < 0) {
+      return { executable, args: null, durable: false, firstExpansion: 1 };
+    }
+    if (literal && field.includes("*")) {
+      if (firstExpansion < argv.length) {
+        expansion ??= args.length + 1;
+      }
+      args.push(supplied.join(" "));
+    } else if (position) {
+      append(position, literal);
+    } else {
+      for (let i = 1; i <= supplied.length; i++) {
+        append(i, literal);
+      }
+    }
+  }
+  const durable = expansion === undefined && (supplied.length ? quoted || unquoted : !forwarding);
+  return { executable, args, durable, firstExpansion: expansion };
 }
 
 function powerShellSwitchKey(token: string): string | undefined {
@@ -440,26 +543,14 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_ENCODED.has(powerShellSwitchKey(token) ?? "");
 }
 
-export function resolvePosixShellOptions(
+function visitPosixShellOptions(
   argv: readonly string[],
-  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+  shell: string,
+  apply: (flag: string, enabled: boolean, name?: string) => void,
+  commandIndex?: number,
 ) {
-  const shell = normalizeExecutableToken(argv[0] ?? "");
   const scan = createShellOptionScanner(argv);
-  let autoExport = initial?.autoExport ?? false;
-  let errexit = initial?.errexit ?? false;
-  let nounset = initial?.nounset ?? false;
-  const apply = (flag: string, enabled: boolean, name?: string) => {
-    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
-    if (flag === "a" || option === "allexport") {
-      autoExport = enabled;
-    } else if (flag === "e" || option === "errexit") {
-      errexit = enabled;
-    } else if (flag === "u" || option === "nounset") {
-      nounset = enabled;
-    }
-  };
-  for (let i = 1; i < argv.length;) {
+  for (let i = 1; i < (commandIndex ?? argv.length);) {
     const { token, terminator } = scan(i);
     if (terminator || !/^[+-]/u.test(token)) {
       break;
@@ -475,15 +566,62 @@ export function resolvePosixShellOptions(
           apply(
             flag,
             token[0] === "-",
-            flag === "o" ? (attached ?? argv[i + 1 + offset]) : undefined,
+            flag === "o" || flag === "O" ? (attached ?? argv[i + 1 + offset]) : undefined,
           );
         });
     }
-    if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
+    if (
+      commandIndex === undefined &&
+      (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell))
+    ) {
       break;
     }
     i += advance;
   }
+}
+
+function bashGlobbing(argv: readonly string[], commandIndex: number) {
+  let disabled = false;
+  const patterns = { extglob: false, nullglob: false, nocaseglob: false };
+  visitPosixShellOptions(
+    argv,
+    "bash",
+    (flag, enabled, name) => {
+      if (flag === "f" || (flag === "o" && name === "noglob")) {
+        disabled = enabled;
+      } else if (
+        flag === "O" &&
+        (name === "extglob" || name === "nullglob" || name === "nocaseglob")
+      ) {
+        patterns[name] = enabled;
+      }
+    },
+    commandIndex,
+  );
+  return { disabled, extended: patterns.extglob || patterns.nullglob || patterns.nocaseglob };
+}
+
+export function resolvePosixShellOptions(
+  argv: readonly string[],
+  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+) {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  let autoExport = initial?.autoExport ?? false;
+  let errexit = initial?.errexit ?? false;
+  let nounset = initial?.nounset ?? false;
+  visitPosixShellOptions(argv, shell, (flag, enabled, name) => {
+    if (flag === "O") {
+      return;
+    }
+    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
+    if (flag === "a" || option === "allexport") {
+      autoExport = enabled;
+    } else if (flag === "e" || option === "errexit") {
+      errexit = enabled;
+    } else if (flag === "u" || option === "nounset") {
+      nounset = enabled;
+    }
+  });
   return { autoExport, errexit, nounset };
 }
 

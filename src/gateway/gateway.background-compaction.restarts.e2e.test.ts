@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionCostSummary } from "../infra/session-cost-usage.js";
 import {
@@ -38,6 +37,7 @@ const {
   prefix,
   runWaitForHelpersCase,
   runEditedLaterMessageCase,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 describe("shared default restart gateway (200k)", () => {
@@ -80,7 +80,7 @@ describe("shared paid gateway (200k)", () => {
       const key = `agent:main:manual-cached-${route}`;
       fx.summaries = "write";
       await fill(key, 100_000);
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       const answered = prefix(answers.at(-1)!);
       await (route === "rpc" ? compact(key) : sendChatAndWait(chat.client, key, "/compact"));
       expect(requests).toEqual(["answer", "summary"]);
@@ -112,7 +112,7 @@ describe("shared paid gateway (200k)", () => {
     await start();
     const key = "agent:main:manual-broken";
     await fill(key, 100_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.summaries = "break once";
     expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
     expect(requests).toEqual(["answer", "summary", "summary"]);
@@ -152,7 +152,7 @@ describe("shared paid gateway (200k)", () => {
       await start();
       const sessionKey = `agent:main:manual-stopped-${moment.replaceAll(" ", "-")}`;
       await fill(sessionKey, 100_000);
-      await waitForSessionMaintenance(sessionKey);
+      await maintenanceSettled(sessionKey);
       const stalls = moment === "while it arrives";
       fx.summaries = stalls ? "stall" : "hold";
       const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
@@ -244,7 +244,7 @@ describe("isolated helper and window-limit cases", () => {
       if (enabled) {
         await until(() => expect(refused).toHaveLength(1));
       }
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       await settled();
       const ahead = [...refused];
       const paused = promptCacheKeepWarmState.earlyPausedUntil.size;

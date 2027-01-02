@@ -107,6 +107,10 @@ struct AgentFinishedNotificationTests {
         #expect(model.completionConfirmationPending)
         await model.retryNotificationRegistration(shouldContinue: { true })
         #expect(model.completionConfirmationPending)
+        #expect(!NotificationDeliveryState.ready.showsCompletionRetry(
+            enabled: AgentFinishedNotification.enabled, pending: model.completionConfirmationPending))
+        #expect(!NotificationDeliveryState.waitingForApple.showsCompletionRetry(enabled: true, pending: true))
+        #expect(NotificationDeliveryState.ready.showsCompletionRetry(enabled: true, pending: true))
         #expect(!AgentFinishedNotification.enabled)
         #expect(NotificationServingPreference.isEnabled())
     }

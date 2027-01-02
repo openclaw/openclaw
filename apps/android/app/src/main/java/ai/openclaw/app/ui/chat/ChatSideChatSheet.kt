@@ -104,6 +104,7 @@ private fun SideChatConversation(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val scopes by viewModel.operatorScopes.collectAsState()
   val healthOk by chat.healthOk.collectAsState()
+  val photoHealthState by chat.photoHealthState.collectAsState()
   val historyLoading by chat.historyLoading.collectAsState()
   val historyAccess by chat.historyAccess.collectAsState()
   val historyPaging by chat.historyPaging.collectAsState()
@@ -215,7 +216,7 @@ private fun SideChatConversation(
     },
     activeRunId = activeRun.runId,
     activeRunThinking = activeRun.thinking,
-    pendingToolCalls = toolCalls,
+    pendingToolCalls = toolCalls.forOwner(owner),
     questions = questionsForSession(questions, sessionKey, mainSessionKey, owner.agentId),
     onReviewConflict = {},
     approvals = approvalRecords,
@@ -228,6 +229,7 @@ private fun SideChatConversation(
     streamingAssistant = streaming,
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
+    photoHealthState = photoHealthState,
     gatewayOffline = !connected,
     showRecovery = false,
     outboxItems = sideOutbox.filterNot { it.status == ChatOutboxStatus.Queued },

@@ -1,4 +1,4 @@
-import { For, createMemo, createUniqueId, onSettled } from "solid-js";
+import { For, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import "../../../styles/chat/composer-queue-content.css";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -32,8 +32,8 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import { mutateChatPendingInput } from "../chat-pending-inputs.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
+import { clearChatQueue, resumeChatQueue } from "../chat-queue-controls.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
-import { clearChatQueue, resumeChatQueue } from "../chat-send-actions.ts";
 import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import {
   describeChatQueueAttachmentLabels,
@@ -265,6 +265,16 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   );
   const pausedCount = () => visiblePausedCount() + (props.hiddenPausedCount ?? 0);
   const mixedPause = () => pausedCount() > 0 && visiblePausedCount() < visibleQueue().length;
+  const [resumingId, setResumingId] = createSignal<string>();
+  const resume = async () => {
+    const id = visibleQueue().find((item) => props.pausedQueueIds?.has(item.id))?.id;
+    setResumingId(id);
+    try {
+      await props.onQueueResume?.();
+    } finally {
+      setResumingId((current) => (current === id ? undefined : current));
+    }
+  };
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
     return head?.sendState === "held" && isQueuedSendInlineState(head)
@@ -322,7 +332,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
                     disabled={Boolean(resumeBlockedReason())}
                     aria-disabled={resumeBlockedReason() ? "true" : undefined}
                     title={resumeBlockedReason()}
-                    onClick={() => props.onQueueResume?.()}
+                    onClick={() => void resume()}
                   >
                     <Icon name="play" />
                     <span>{t(mixedPause() ? "chat.queue.resumePaused" : "chat.queue.resume")}</span>
@@ -336,6 +346,13 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
               data-chat-queue-global-state={globalState()!.tone}
             >
               {globalState()!.label}
+            </div>
+          ) : resumingId() && visibleQueue().some((item) => item.id === resumingId()) ? (
+            <div class="chat-queue__paused" data-chat-queue-global-state="resuming">
+              <span class="chat-queue__leading">
+                <Icon name="play" />
+              </span>
+              <span class="chat-queue__paused-title">{t("chat.queue.resuming")}</span>
             </div>
           ) : null}
           <div
@@ -409,7 +426,7 @@ function bindQueueControls(
         kind: "copy",
         inputId: id.slice("pending-input:".length),
       }),
-    onQueueResume: () => void resumeChatQueue(state),
+    onQueueResume: () => resumeChatQueue(state),
     onQueueClear: () => clearChatQueue(state),
     queuedEdit: {
       editingId: edit?.id ?? null,
@@ -498,6 +515,11 @@ function ChatQueueItem(rowProps: {
   const paused = () =>
     item().paused === true || rowProps.controls.pausedQueueIds?.has(item().id) === true;
   const failed = () => item().sendState === "failed" || item().sendState === "held";
+  const refused = () =>
+    item().sendState === "waiting-reconnect" &&
+    !item().sendAttempts &&
+    Boolean(item().sendError) &&
+    rowProps.controls.connected === true;
   const reconnecting = () =>
     !item().serverQueued &&
     !failed() &&
@@ -861,7 +883,7 @@ function ChatQueueItem(rowProps: {
         {item().cancelled ? (
           <ChatQueueCopyAction onCopy={() => rowProps.controls.onQueueCopy?.(item().id)} />
         ) : null}
-        {failed() && !editing() && rowProps.controls.onQueueRetry
+        {(failed() || refused()) && !editing() && rowProps.controls.onQueueRetry
           ? renderDeliveryAction("retry")
           : null}
         {showsSteer()

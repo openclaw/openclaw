@@ -25,6 +25,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  syncReasoningExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -147,6 +148,7 @@ export function projectChatTranscript(
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,
+    steeringInputs: props.steeringInputs,
     canResend: props.canResend,
     workerSetupPending: ["requested", "provisioning", "syncing", "starting"].includes(
       activeSession?.placement?.state ?? "",
@@ -246,6 +248,9 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
+  if (!searchFiltering && expandedUserMessages.size) {
+    syncReasoningExpansionState(expandedUserMessages, chatItems, reasoning, showReasoning);
+  }
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(
@@ -362,7 +367,10 @@ export function projectChatTranscript(
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const retryPositions = new Map<string, number>();
   for (const pendingSend of pendingSends) {
-    if (chatQueueRetryAction(pendingSend, props)) {
+    if (
+      pendingSend.state !== "steering" &&
+      chatQueueRetryAction({ ...pendingSend, state: pendingSend.state }, props)
+    ) {
       retryPositions.set(pendingSend.id, retryPositions.size + 1);
     }
   }
@@ -437,6 +445,7 @@ export function projectChatTranscript(
       retryPositions,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
+      onSteerNow: actions.onSteerNow,
       queuedMessageAction: props.queuedMessageAction,
       personActivity: actions.personActivity,
       avatarPlacement,
@@ -549,6 +558,7 @@ export function projectChatTranscript(
     ...retryPositions.keys(),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
+    Boolean(props.onSteerNow),
     props.queuedMessageAction?.id,
     props.queuedMessageAction?.label,
     props.queuedMessageAction?.onAction,

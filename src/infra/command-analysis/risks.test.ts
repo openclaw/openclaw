@@ -59,6 +59,11 @@ describe("command-analysis risks", () => {
     expectInlineEval(["command", "node", "--eval", "1"], "--eval");
     expectInlineEval(["env", "-S", 'python3 -c "print(1)"']);
     expectInlineEval(["sh", "-lc", '$0 "$@"', ...find], "-exec");
+    expectInlineEval(["sh", "-c", '"$0" "$1" "$@"', "python3", "-B", "-c", "print(278)"]);
+    expectInlineEval(
+      ["sh", "-c", '"$0" "$2" "$@" "$1"', "node", "-p", "--no-warnings", "278"],
+      "-p",
+    );
     expectInlineEval(["bash", "-c", 'exec -- "$0" "$@"', "xargs", "sh", "-c", "id"], "<command>");
     expectInlineEval(["env", ...trampoline, "-okdir", "id", "{}", ";"], "-okdir");
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
@@ -69,6 +74,11 @@ describe("command-analysis risks", () => {
     expectInlineEval(["python3.11", "-W", "default", "-c", "print(42)"]);
     expectInlineEval(["python3", "-X", "--", "-c", "pass"]);
     expectNoInlineEval(["python3", "-X", "-c", "report.py"]);
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c", "print(1)"]);
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c print(1)"]);
+    expectNoInlineEval(["bash", "+c", "--", "$0 $*", "python3", "script.py"]);
+    expectNoInlineEval(["bash", "+c", "--", '$0 "$1"', "python3", "", "-c", "print(1)"]);
+    expectNoInlineEval(["python3", "script.py"]);
   });
 
   it("keeps carrier inline eval detection command-boundary aware", () => {

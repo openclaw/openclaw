@@ -9814,6 +9814,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
         #expect(appModel.hasAPNsDeviceToken)
         #expect(state() == .notReady)
+
+        let (_, restored) = makeNotificationModel(status: .authorized)
+        restored.receiveAppleRegistration(.failure(.temporary))
+        #expect(restored.hasAPNsDeviceToken)
+        #expect(restored.appleRegistrationFailure == nil)
+        #expect(UserDefaults.standard.string(forKey: key) == String(repeating: "ab", count: 32))
+        restored.receiveAppleRegistration(.failure(.unavailable))
+        #expect(!restored.hasAPNsDeviceToken)
+        #expect(UserDefaults.standard.object(forKey: key) == nil)
     }
 
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {

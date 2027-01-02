@@ -37,6 +37,7 @@ export async function prepareHostExecSpawn(
   params: HostShellEnvironment & {
     command: string;
     execCommand?: string;
+    shellArgv?: readonly [string, ...string[]];
     reviewedShell?: ShellConfig;
     workdir: string;
     shellPathBaseline?: string;
@@ -45,7 +46,11 @@ export async function prepareHostExecSpawn(
   },
 ) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = params.reviewedShell ?? (await getShellConfig());
+    const { shell, args: shellArgs } =
+      params.reviewedShell ??
+      (params.shellArgv
+        ? { shell: params.shellArgv[0], args: params.shellArgv.slice(1) }
+        : await getShellConfig());
     const { env, githubBinDir, pathPrepend } = prepareHostShellEnvironment(params);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;

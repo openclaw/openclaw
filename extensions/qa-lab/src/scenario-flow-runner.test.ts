@@ -157,58 +157,54 @@ function readPlanningEvidenceFlow(scenario: PlanningEvidenceScenario): QaScenari
 function createPlanningEvidenceFixture(
   scenario: PlanningEvidenceScenario,
 ): PlanningEvidenceFixture {
+  const { runtime } = scenario.execution;
   const config = scenario.execution.config ?? {};
   const artifactFile = typeof config.artifactFile === "string" ? config.artifactFile : undefined;
   const expectedReply = typeof config.expectedReply === "string" ? config.expectedReply : undefined;
   const internalMarker =
     typeof config.internalMarker === "string" ? config.internalMarker : undefined;
 
-  if (scenario.execution.runtime === "codex" && expectedReply && internalMarker) {
+  if (runtime === "codex" && expectedReply && internalMarker) {
     return {
       scenario,
       outboundText: expectedReply,
       failureMessage: "missing successful current-attempt progress_card update",
     };
   }
-  if (scenario.execution.runtime === "codex" && artifactFile) {
-    const outboundText = `Built ${artifactFile}`;
-    return {
-      scenario,
-      outboundText,
-      failureMessage: "missing Codex harness progress_card signal",
-    };
-  }
-  if (scenario.execution.runtime === "openclaw" && artifactFile) {
+  if (artifactFile && (runtime === "codex" || runtime === "openclaw")) {
     return {
       scenario,
       outboundText: `Built ${artifactFile}`,
-      failureMessage: "missing OpenClaw progress_card signal",
+      failureMessage:
+        runtime === "codex"
+          ? "missing Codex harness progress_card signal"
+          : "missing OpenClaw progress_card signal",
     };
   }
   throw new Error(`unsupported planning evidence metadata: ${scenario.id}`);
 }
 
-function runPlanningEvidenceFixture(
-  fixture: PlanningEvidenceFixture,
-  currentSummary: Record<string, unknown>,
-) {
-  const state = createQaBusState();
+function runPlanningEvidenceFixture({ scenario, outboundText }: PlanningEvidenceFixture) {
   const readOptions: unknown[] = [];
   const summaries = [
     {
       eventCursor: 7,
-      assistantMirrors: [{ identity: "old-turn:assistant", text: fixture.outboundText }],
+      assistantMirrors: [{ identity: "old-turn:assistant", text: outboundText }],
       successfulToolCallCounts: { progress_card: 1 },
     },
-    currentSummary,
+    {
+      eventCursor: 8,
+      ...(scenario.execution.runtime === "codex"
+        ? { assistantMirrors: [{ identity: "current-turn:assistant", text: outboundText }] }
+        : {}),
+      successfulToolCallCounts: {},
+    },
   ];
-  let readIndex = 0;
-  const cardStep = fixture.scenario.execution.config?.internalMarker;
-  const result = runLoadedScenarioFlow(fixture.scenario.id, {
-    flow: readPlanningEvidenceFlow(fixture.scenario),
-    state,
-    onWaitForOutboundMessage: ({ state: currentState }) => {
-      addQaFlowTestOutbound(currentState, "dm:qa-operator", fixture.outboundText);
+  const cardStep = scenario.execution.config?.internalMarker;
+  const result = runLoadedScenarioFlow(scenario.id, {
+    flow: readPlanningEvidenceFlow(scenario),
+    onWaitForOutboundMessage: ({ state }) => {
+      addQaFlowTestOutbound(state, "dm:qa-operator", outboundText);
     },
     api: {
       env: {
@@ -218,13 +214,12 @@ function runPlanningEvidenceFixture(
           call: async (method: string) =>
             method === "progressCard.get"
               ? { card: { revision: 1, steps: [{ step: cardStep }] } }
-              : { messages: [{ role: "assistant", content: fixture.outboundText }] },
+              : { messages: [{ role: "assistant", content: outboundText }] },
         },
       },
       readSessionTranscriptSummary: async (...args: unknown[]) => {
+        const summary = summaries[readOptions.length];
         readOptions.push(args[2]);
-        const summary = summaries[readIndex];
-        readIndex += 1;
         if (!summary) {
           throw new Error("unexpected transcript summary read");
         }
@@ -405,13 +400,16 @@ function runGoalFlow(order: GoalFlowOrder) {
       readQaSessionTranscriptEvents: async () => {
         const receipt = order.receipt;
         if (!receipt) {
+          if (order.approvalAt === undefined) {
+            return { events: [] };
+          }
           const message = {
             role: "toolResult",
             toolName: "exec",
             timestamp: order.approvalAt,
             details: { status: "approval-pending" },
           };
-          return { events: order.approvalAt === undefined ? [] : [{ message }] };
+          return { events: [{ message }] };
         }
         const inbound = state
           .getSnapshot()
@@ -484,26 +482,31 @@ function runGoalFlow(order: GoalFlowOrder) {
             __openclaw: { transport: { messageId: inbound.id } },
           },
         };
-        const read = {
-          role: "toolResult",
-          toolName: "get_goal",
-          timestamp: order.observedGoal?.completedAt,
-          details: { status: "found", goal: order.observedGoal },
-        };
-        const completing = [
-          ...(order.observedGoal ? [{ message: read }] : []),
-          { message: completionMessage },
-          terminal(runId, receipt.finalText ?? goalDone),
-        ];
-        const continued = terminal("continue-run", order.continueReply ?? goalDone);
+        const events = [];
+        const completedBeforeContinue = !order.successorReply && runId !== "continue-run";
         if (order.successorReply) {
-          const intervening = order.interveningRun ? [terminal("intervening-run", goalDone)] : [];
-          return { events: [user, continued, ...intervening, ...completing] };
+          events.push(user, terminal("continue-run", order.continueReply ?? goalDone));
+          if (order.interveningRun) {
+            events.push(terminal("intervening-run", goalDone));
+          }
+        } else if (runId === "continue-run") {
+          events.push(user);
         }
-        return {
-          events:
-            runId === "continue-run" ? [user, ...completing] : [...completing, user, continued],
-        };
+        if (order.observedGoal) {
+          events.push({
+            message: {
+              role: "toolResult",
+              toolName: "get_goal",
+              timestamp: order.observedGoal.completedAt,
+              details: { status: "found", goal: order.observedGoal },
+            },
+          });
+        }
+        events.push({ message: completionMessage }, terminal(runId, receipt.finalText ?? goalDone));
+        if (completedBeforeContinue) {
+          events.push(user, terminal("continue-run", order.continueReply ?? goalDone));
+        }
+        return { events };
       },
       waitForCompletedQaReply: (
         _state: unknown,
@@ -898,19 +901,7 @@ describe("scenario-flow-runner", () => {
   it.each(planningEvidenceFixtures)(
     "rejects stale prior-attempt planning evidence for $scenario.id",
     async (fixture) => {
-      const currentSummary = {
-        eventCursor: 8,
-        ...(fixture.scenario.execution.runtime === "codex"
-          ? {
-              assistantMirrors: [
-                { identity: "current-turn:assistant", text: fixture.outboundText },
-              ],
-            }
-          : {}),
-        successfulToolCallCounts: {},
-      };
-      const { readOptions, result } = runPlanningEvidenceFixture(fixture, currentSummary);
-
+      const { readOptions, result } = runPlanningEvidenceFixture(fixture);
       await expect(result).rejects.toThrow(fixture.failureMessage);
       expect(readOptions).toEqual([{ allowEmpty: true }, { afterEventCursor: 7 }]);
     },
@@ -1083,32 +1074,27 @@ describe("scenario-flow-runner", () => {
     ).rejects.toThrow("waiting for outbound marker");
   });
 
-  it("rejects reconnect follow-up replies that replay the first marker", async () => {
-    await expect(
-      runLoadedScenarioFlow("qa-channel-reconnect-dedupe", {
-        onWaitForOutboundMessage: ({ waitCount, state }) => {
-          if (waitCount === 1) {
-            addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
-            return;
-          }
+  function runReconnect(...followUp: string[]) {
+    return runLoadedScenarioFlow("qa-channel-reconnect-dedupe", {
+      onWaitForOutboundMessage: ({ waitCount, state }) => {
+        if (waitCount === 1) {
           addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
-        },
-      }),
-    ).rejects.toThrow("waiting for outbound marker");
+          return;
+        }
+        for (const text of followUp) {
+          addQaFlowTestOutbound(state, "group:qa-room", text);
+        }
+      },
+    });
+  }
+
+  it("rejects reconnect follow-up replies that replay the first marker", async () => {
+    await expect(runReconnect("RECONNECT-FIRST-OK")).rejects.toThrow("waiting for outbound marker");
   });
 
   it("rejects reconnect follow-up turns with extra unmarked outbound replies", async () => {
     await expect(
-      runLoadedScenarioFlow("qa-channel-reconnect-dedupe", {
-        onWaitForOutboundMessage: ({ waitCount, state }) => {
-          if (waitCount === 1) {
-            addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
-            return;
-          }
-          addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-SECOND-OK");
-          addQaFlowTestOutbound(state, "group:qa-room", "unmarked duplicate delivery");
-        },
-      }),
+      runReconnect("RECONNECT-SECOND-OK", "unmarked duplicate delivery"),
     ).rejects.toThrow("exactly one marked post-restart reply");
   });
 

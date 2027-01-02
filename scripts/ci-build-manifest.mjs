@@ -1611,6 +1611,8 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/scripts/bun-standalone-codegen.test.ts",
+          "test/scripts/local-workspace-btrfs-probes.test.ts",
+          "test/scripts/projection-write-cost.test.ts",
           "test/scripts/sandbox-container-burst-measure.test.ts",
           "test/scripts/sandbox-tmpfs-retention-measure.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",

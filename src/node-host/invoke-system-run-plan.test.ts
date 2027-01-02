@@ -24,6 +24,15 @@ import {
   resolveNativeBinaryFixturePath,
 } from "./system-run-native-binary.test-helpers.js";
 
+it("rejects an rsync shell request override during node planning", async () => {
+  expect(
+    await buildSystemRunApprovalPlan({
+      command: [process.execPath, "ok"],
+      env: { RSYNC_RSH: "/request/shell" },
+    }),
+  ).toEqual({ ok: false, message: expect.stringContaining("RSYNC_RSH") });
+});
+
 it("rejects a Docker config request override during node planning", async () => {
   expect(
     await buildSystemRunApprovalPlan({
@@ -534,6 +543,18 @@ describe("hardenApprovedExecutionPaths", () => {
       }
     });
   });
+
+  it.runIf(process.platform !== "win32").each(["-c", "-lc"])(
+    "preserves line padding when preparing sh %s",
+    async (flag) => {
+      const rawCommand = "\n\tcat report \n";
+      const command = ["/bin/sh", flag, rawCommand];
+      expect(await buildSystemRunApprovalPlan({ command, rawCommand })).toMatchObject({
+        ok: true,
+        plan: { argv: command },
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([
     ["x=local", "python3"],

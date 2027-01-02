@@ -210,6 +210,7 @@ internal fun ChatScreen(
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
   val selectedActiveRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val healthOk by viewModel.chatHealthOk.collectAsState()
+  val photoHealthState by viewModel.chatPhotoHealthState.collectAsState()
   val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
   val operatorScopes by viewModel.operatorScopes.collectAsState()
   val permissionSettingsAvailable by viewModel.chatPermissionSettingsAvailable.collectAsState()
@@ -229,7 +230,7 @@ internal fun ChatScreen(
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
-  val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
+  val toolActivities by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
@@ -1094,7 +1095,7 @@ internal fun ChatScreen(
     },
     activeRunId = selectedActiveRun.runId,
     activeRunThinking = selectedActiveRun.thinking,
-    pendingToolCalls = pendingToolCalls,
+    pendingToolCalls = toolActivities.forOwner(composerOwner),
     questions = sessionQuestions,
     onReviewConflict = { reviewedConflict = it },
     approvals = approvalRecords,
@@ -1107,6 +1108,7 @@ internal fun ChatScreen(
     streamingAssistant = streamingAssistant ?: disconnectedReply?.asStreamingAssistant(),
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
+    photoHealthState = photoHealthState,
     gatewayOffline = gatewayOffline,
     showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings || it.status == ChatOutboxStatus.Queued },

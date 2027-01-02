@@ -218,6 +218,7 @@ export async function runExecProcess({
   execCommand?: string;
   reviewedShell?: ShellConfig;
   requirePty?: boolean;
+  shellArgv?: readonly [string, ...string[]];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

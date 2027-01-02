@@ -168,6 +168,33 @@ struct RootSidebarShellInvalidationTests {
         #expect(!presentation.chatPane.isInset)
     }
 
+    @Test func `changing themes updates the open card shade`() throws {
+        let previous = OpenClawAppearanceStore.shared.appearance
+        defer { OpenClawAppearanceStore.shared.apply(previous) }
+        OpenClawAppearanceStore.shared.apply(.native)
+        let host = UIHostingController(rootView: Harness(
+            presentation: RootSidebarPresentation(isPresented: true),
+            counter: Counter()))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        Self.settle(host.view)
+        let container = try #require(Self.descendant(RootSidebarCardContainerView.self, of: host.view))
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let clawCanvas = OpenClawIOSBrand.canvas.resolvedColor(with: light)
+        OpenClawAppearanceStore.shared.apply(.resolve(themeID: "dash", definition: nil, fontUI: nil, fontChat: nil))
+        Self.settle(host.view)
+        let dashCanvas = OpenClawIOSBrand.canvas.resolvedColor(with: light)
+        #expect(dashCanvas != clawCanvas)
+        #expect(Self.descendant(UIView.self, of: container) {
+            $0.backgroundColor?.resolvedColor(with: light) == dashCanvas
+        } != nil)
+    }
+
     @Test func `covering the chat updates its readers without changing the environment`() {
         let log = CoverLog()
         let presentation = RootSidebarPresentation(isPresented: false)

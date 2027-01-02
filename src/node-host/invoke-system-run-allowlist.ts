@@ -228,7 +228,7 @@ function replacePosixShellInlineCommand(params: {
     return null;
   }
   const absoluteValueIndex = transportStart + match.valueTokenIndex;
-  const token = params.argv[absoluteValueIndex]?.trimEnd();
+  const token = params.argv[absoluteValueIndex];
   if (token === undefined) {
     return null;
   }

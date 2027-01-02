@@ -911,6 +911,30 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(loadExactSessionEntry(scope)).toBeUndefined();
   });
 
+  it("leaves the replacement chat alone when the command was canceled", async () => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-cancel-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:main", storePath };
+    const abort = new AbortController();
+    beforePersist.mockImplementationOnce(async () => {
+      await replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 });
+      abort.abort();
+    });
+
+    await expect(
+      runTestNativeSlashFastReply({
+        ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+        cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+        opts: { abortSignal: abort.signal },
+      }),
+    ).rejects.toThrow();
+
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)?.entry).toMatchObject({
+      sessionId: "replacement",
+      updatedAt: 1,
+    });
+  });
+
   it("doesn't move a command bound to one chat into its replacement", async () => {
     const storePath = path.join(tempDirs.make("openclaw-native-slash-bound-"), "sessions.json");
     const scope = { sessionKey: "agent:main:main", storePath };

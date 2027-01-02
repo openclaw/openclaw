@@ -1,4 +1,4 @@
-import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { appendCurrentInboundContext } from "../../../agents/internal-runtime-context.js";
 import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
 import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";

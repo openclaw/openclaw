@@ -369,6 +369,7 @@ export function retainSessionHistoryWorkerDatabase(
                           (validation?.inputBytes ?? 0) +
                           (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                         timeoutMs: attemptRemaining,
+                        waitForCapacity: options.waitForCapacity,
                         signal: requestSignal,
                         pointRead,
                         diagnosticOperation,
@@ -398,7 +399,9 @@ export function retainSessionHistoryWorkerDatabase(
                       },
                     );
                   },
-                  Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
+                  options.waitForCapacity === false
+                    ? 0
+                    : Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
                   requestSignal,
                 );
               },

@@ -1,4 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
   isEnvAssignmentToken,
@@ -9,17 +8,17 @@ import {
 import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
-import {
-  isDirectShellPositionalCarrierCommand,
-  POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
-} from "../shell-inline-command.js";
+import { resolveShellPositionalCarrier } from "../shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "../shell-wrapper-resolution.js";
-import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
+import {
+  detectInterpreterInlineEvalArgv,
+  type InterpreterInlineEvalHit,
+  isInterpreterLikeAllowlistPattern,
+} from "./inline-eval.js";
 
 type CommandCarrierHit = {
   command: string;
@@ -82,65 +81,21 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
   return index > 0 ? argv.slice(index) : argv;
 }
 
-type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };
-
-function normalizeShellPositionalToken(
-  token: string,
-): { kind: "all" | "star" | "zero" } | { kind: "index"; index: number } | null {
-  const unquoted =
-    token.length >= 2 && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token;
-  const match = unquoted.match(/^\$(?:([0-9@*])|\{([0-9@*])\})$/u);
-  const value = match?.[1] ?? match?.[2];
-  if (value === undefined) {
+function uncertainInterpreter(argv: string[], index: number): InterpreterInlineEvalHit | null {
+  const executable = argv[0];
+  if (
+    !executable ||
+    !isInterpreterLikeAllowlistPattern(executable) ||
+    argv.slice(1, index).some((arg) => !arg.startsWith("-") || arg === "--")
+  ) {
     return null;
   }
-  if (value === "@") {
-    return { kind: "all" };
-  }
-  if (value === "*") {
-    return { kind: "star" };
-  }
-  if (value === "0") {
-    return { kind: "zero" };
-  }
-  const index = parseStrictPositiveInteger(value);
-  return index === undefined ? null : { kind: "index", index };
-}
-
-function resolveShellPositionalCarrierPlan(command: string): ShellPositionalCarrierPlan | null {
-  const trimmed = command.trim();
-  if (!isDirectShellPositionalCarrierCommand(trimmed)) {
-    return null;
-  }
-
-  const tokens = trimmed.match(/"[^"]*"|\S+/gu) ?? [];
-  let index = 0;
-  if (tokens[index] === "exec") {
-    index += 1;
-    if (tokens[index] === "--") {
-      index += 1;
-    }
-  }
-  const zero = normalizeShellPositionalToken(tokens[index] ?? "");
-  if (zero?.kind !== "zero") {
-    return null;
-  }
-  index += 1;
-
-  const indexes = [0];
-  for (; index < tokens.length; index += 1) {
-    const positional = normalizeShellPositionalToken(tokens[index] ?? "");
-    if (positional === null || positional.kind === "zero" || positional.kind === "star") {
-      return null;
-    }
-    if (positional.kind === "all") {
-      return { kind: "all" };
-    }
-    if (positional.kind === "index") {
-      indexes.push(positional.index);
-    }
-  }
-  return { kind: "indexes", indexes };
+  return {
+    executable,
+    normalizedExecutable: normalizeExecutableToken(executable),
+    flag: "<program>",
+    argv,
+  };
 }
 
 function detectShellPositionalCarrierInlineEvalArgvInternal(
@@ -161,30 +116,24 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   }
   seenArgv.add(key);
 
-  const inlineMatch = resolveInlineCommandMatch(executableArgv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
+  const carrier = resolveShellPositionalCarrier(executableArgv);
+  if (!carrier) {
     return null;
   }
-  const carrierPlan = resolveShellPositionalCarrierPlan(inlineMatch.command);
-  if (!carrierPlan) {
-    return null;
+  if (!carrier.args) {
+    return {
+      executable: executableArgv[0] ?? executable,
+      normalizedExecutable: executable,
+      flag: "<program>",
+      argv: executableArgv,
+    };
   }
-
-  const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
-  const carriedArgv = (
-    carrierPlan.kind === "all"
-      ? positionalArgv
-      : carrierPlan.indexes.map((index) => positionalArgv[index] ?? "")
-  )
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
+  const child = [carrier.executable, ...carrier.args];
+  const hit = detectInlineEvalArgvInternal(child, seenArgv);
+  if (hit || carrier.firstExpansion === undefined) {
+    return hit;
   }
-
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
+  return uncertainInterpreter(child, carrier.firstExpansion);
 }
 
 function detectCarrierInlineEvalArgvInternal(
@@ -260,7 +209,10 @@ export function detectInlineEvalInSegments(
       segment.nestedInlineEval ??
       (selected && receiver.rawExecutable === argv[0] && selected !== argv[0]
         ? detectInterpreterInlineEvalArgv(argv.with(0, selected))
-        : null);
+        : null) ??
+      (segment.firstExpansion === undefined
+        ? null
+        : uncertainInterpreter(segment.argv, segment.firstExpansion));
     if (hit) {
       return hit;
     }

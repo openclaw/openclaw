@@ -36,8 +36,8 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
-import { trimShellBoundaryWhitespace } from "../infra/exec-control-command-guard.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
+import { trimShellBoundaryWhitespace } from "../infra/shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   hasSegmentLoginStartup,
@@ -109,7 +109,7 @@ import {
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
-import { buildShellCommandInvocation, getShellConfig } from "./shell-utils.js";
+import { buildShellCommandInvocation, getShellConfig, type ShellConfig } from "./shell-utils.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -117,8 +117,13 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
+export async function resolveGatewayShellArgv(): Promise<[string, ...string[]]> {
+  const { shell, args } = await getShellConfig();
+  return [shell, ...args];
+}
+
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams,
+  params: ProcessGatewayAllowlistParams & { shellArgv?: readonly [string, ...string[]] },
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -141,13 +146,13 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell = process.platform === "win32" ? undefined : await getShellConfig();
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
+  const shellArgv = params.shellArgv ?? (await resolveGatewayShellArgv());
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
-    shellArgv: shell && [shell.shell, ...shell.args],
+    shellArgv,
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -159,11 +164,12 @@ export async function processGatewayAllowlist(
   const requiresInlineEvalApproval = inlineEvalFact(params, allowlistEval) !== null;
   const inspectionSegments = segmentsForInspection(allowlistEval.segments);
   const startup = inspectionSegments.filter(hasSegmentLoginStartup);
-  let reviewedShell =
+  let reviewedShell: ShellConfig | undefined =
+    process.platform !== "win32" &&
     startup.length > 0 &&
     (hostSecurity === "allowlist" || hostAsk === "always" || requiresInlineEvalApproval) &&
     hostSecurity !== "deny"
-      ? shell
+      ? { shell: shellArgv[0], args: shellArgv.slice(1), commandTransport: "argv" }
       : undefined;
   if (reviewedShell && !approvedCwdSnapshot) {
     const initial = await captureApprovedCwdSnapshot(params.workdir);
@@ -1230,6 +1236,7 @@ export async function processGatewayAllowlist(
               command: params.command,
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
+              shellArgv: process.platform === "win32" ? shellArgv : undefined,
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,

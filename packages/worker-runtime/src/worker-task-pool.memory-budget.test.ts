@@ -244,6 +244,27 @@ it("queues refused growth on the floor worker instead of starting or dropping it
   await expect(second).resolves.toBe("second");
 });
 
+it("declines a nonwaiting task when growth is denied and releases its admission", async () => {
+  const budget = createBudget(() => false);
+  const { pool, workers } = createPool(budget, 2, { maxPendingTasks: 2 });
+  const first = pool.run("first", {});
+  const prepare = vi.fn(() => "advisory");
+  await expect(pool.run(prepare, { waitForCapacity: false })).rejects.toMatchObject({
+    code: "overloaded",
+  });
+  expect(budget.admitGrowth).toHaveBeenCalled();
+  expect(budget.waitFinished).toHaveBeenCalledOnce();
+  expect(pool.getAdmissionSnapshot().tasks).toBe(1);
+  const later = pool.run("later", {});
+  await settle();
+  workers[0]!.reply();
+  await expect(first).resolves.toBe("first");
+  await settle();
+  workers[0]!.reply();
+  await expect(later).resolves.toBe("later");
+  expect(prepare).not.toHaveBeenCalled();
+});
+
 it("starts admitted growth and releases it after that worker exits", async () => {
   const budget = createBudget(() => true);
   const { pool, workers } = createPool(budget);
