@@ -5,21 +5,15 @@ import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isDiscordThreadChannelType } from "../channel-type.js";
 import { resolveDiscordPolicyScope } from "../group-policy.js";
 import type { Client } from "../internal/discord.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
-import { buildDiscordChannelInfo } from "../monitor/message-channel-info.js";
 import { getDiscordRuntime } from "../runtime.js";
 import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
-import type {
-  VoiceAgentSessionContext,
-  VoiceRealtimeSpeakerContext,
-  VoiceSessionEntry,
-} from "./session.js";
+import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
 
 const DISCORD_VOICE_MESSAGE_PROVIDER = "discord-voice";
@@ -46,20 +40,9 @@ function summarizeAgentTurnPayloads(
   return `payloadCount=${payloads.length} textPayloads=${payloads.length} nonEmptyTextPayloads=${nonEmptyTextPayloads} reasoningPayloads=0 errorPayloads=${errorPayloads} mediaPayloads=${mediaPayloads}`;
 }
 
-export async function loadVoiceSessionChannel(
-  client: Client,
-  known: VoiceAgentSessionContext,
-): Promise<VoiceAgentSessionContext> {
-  const load = async (id?: string) =>
-    id ? buildDiscordChannelInfo(await client.fetchChannel(id).catch(() => null)) : null;
-  const channel = await load(known.groupId);
-  if (!channel) {
-    return known;
-  }
-  const isThread = isDiscordThreadChannelType(channel.type);
-  const groupParentId = isThread ? channel.parentId : undefined;
-  const named = isThread ? await load(groupParentId) : channel;
-  return { ...known, groupParentId, groupChannel: named?.name ?? known.groupChannel };
+export async function loadVoiceChannelName(client: Client, id?: string) {
+  const channel = id ? await client.fetchChannel(id).catch(() => null) : null;
+  return channel?.name ?? undefined;
 }
 
 export async function resolveDiscordVoiceIngressContext(params: {
@@ -79,10 +62,6 @@ export async function resolveDiscordVoiceIngressContext(params: {
     entry.guildName = guild?.name.trim() ? guild.name : undefined;
   }
   const speaker = await params.speakerContext.resolveContext(entry.guildId, userId);
-  const load = loadVoiceSessionChannel.bind(null, params.client);
-  const source = { groupId: entry.channelId, groupChannel: entry.channelName };
-  const { groupChannel } = await load(source);
-  entry.channelName = groupChannel;
   const access = await authorizeDiscordVoiceIngress({
     readPolicy: params.readPolicy,
     cfg: params.cfg,
@@ -104,28 +83,25 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
-  let notice =
-    "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.";
-  const loadPolicySpeaker = async () => {
-    const saved = entry.agentSessionContext;
-    const own = saved.groupId === entry.channelId;
-    const known = own ? { ...saved, groupChannel } : await load(saved);
-    const session = known.groupChannel ? known : await load(known);
-    entry.agentSessionContext = session;
-    const scope = resolveDiscordPolicyScope({ ...params, ...session });
-    if (session.groupSpace && !session.groupChannel && scope.needsName) {
-      notice = "I can’t reach Discord right now. Please try again in a moment.";
-      throw new Error("channel name unavailable");
-    }
-    return await params.speakerContext.resolvePolicyIdentity(session.groupSpace, userId);
-  };
-  const policySpeaker = await loadPolicySpeaker().catch(async (error: unknown) => {
+  const session = entry.agentSessionContext;
+  const scope = resolveDiscordPolicyScope({ ...params, ...session });
+  const needsName = session.groupSpace && scope.needsName;
+  if (needsName && !session.groupChannel) {
+    const id = session.groupParentId ?? session.groupId;
+    const name = await loadVoiceChannelName(params.client, id);
+    session.groupChannel ??= name;
+  }
+  const unnamed = needsName && !session.groupChannel;
+  const identity = unnamed
+    ? Promise.reject(new Error("channel name unavailable"))
+    : params.speakerContext.resolvePolicyIdentity(session.groupSpace, userId);
+  const policySpeaker = await identity.catch(async (error: unknown) => {
     logger.warn(`discord voice: policy lookup failed: ${formatErrorMessage(error)}`);
     try {
       const { sendMessageDiscord } = await import("../send.outbound.js");
       await sendMessageDiscord(
         `channel:${entry.channelId}`,
-        `${formatMention({ userId })}, ${notice}`,
+        `${formatMention({ userId })}, ${unnamed ? "I can’t reach Discord right now. Please try again in a moment." : "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination."}`,
         {
           cfg: params.cfg,
           accountId: params.accountId,

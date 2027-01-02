@@ -119,7 +119,8 @@ defineDiscordVoiceTests((h) => {
       await manager["receive"].resolveDiscordVoiceIngressContext(entry, "u-guest");
       expect(listToolDifferences(entry.agentSessionContext, message)).toEqual([]);
 
-      names.set("2002", "lounge");
+      const { DiscordVoiceRenameListener } = h.listenersModule;
+      await new DiscordVoiceRenameListener(manager).handle({ id: "2002", name: "lounge" });
       await manager["receive"].resolveDiscordVoiceIngressContext(entry, "u-guest");
       expect(entry.agentSessionContext.groupChannel).toBe("lounge");
     },

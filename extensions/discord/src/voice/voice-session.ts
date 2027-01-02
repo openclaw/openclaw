@@ -3,12 +3,13 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isDiscordThreadChannelType } from "../channel-type.js";
 import { ChannelType, type Client } from "../internal/discord.js";
 import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
-import { loadVoiceSessionChannel, resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
+import { loadVoiceChannelName, resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
 import type { DiscordVoiceMembershipTracker } from "./membership.js";
 import { DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS } from "./receive-recovery.js";
 import {
@@ -304,12 +305,17 @@ export class DiscordVoiceSessions {
             directUserId,
             conversationId: targetChannel.id,
           });
+          const { client } = this.params;
+          const isThread = isDiscordThreadChannelType(targetChannel.type);
+          const groupParentId = isThread ? (targetChannel.parentId ?? "") : undefined;
           agentSessionContext = isDirectMessage
             ? {}
-            : await loadVoiceSessionChannel(this.params.client, {
+            : {
                 groupId: targetChannel.id,
+                groupParentId,
                 groupSpace: targetChannel.guildId,
-              });
+                groupChannel: await loadVoiceChannelName(client, groupParentId ?? targetChannel.id),
+              };
         }
         route = resolveAgentRoute({
           ...routeParams,
