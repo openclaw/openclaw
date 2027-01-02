@@ -4,8 +4,23 @@ export async function advanceAuthProfileCandidate<Candidate>(params: {
   isAvailable(profileId: Candidate, index: number): boolean;
   tryPrepare(profileId: Candidate, index: number): Promise<boolean>;
 }): Promise<boolean> {
-  for (const [index, candidate] of params.candidates.entries()) {
-    if (index <= params.state.profileIndex) {
+  const count = params.candidates.length;
+  const current = params.state.profileIndex;
+  // A consumed list stays consumed: profileIndex === count is the exhaustion marker
+  // set below, and re-walking it would let a failing run cycle forever.
+  if (current >= count) {
+    return false;
+  }
+  // Walk every candidate except the current one: later profiles first, then wrap to
+  // earlier profiles whose cooldown has expired. Availability is the only gate, so a
+  // profile that is still cooling down is skipped by isAvailable.
+  for (let offset = 1; offset <= count; offset += 1) {
+    const index = (current + offset) % count;
+    if (index === current) {
+      continue;
+    }
+    const candidate = params.candidates[index];
+    if (candidate === undefined) {
       continue;
     }
     params.state.profileIndex = index;
@@ -13,6 +28,6 @@ export async function advanceAuthProfileCandidate<Candidate>(params: {
       return true;
     }
   }
-  params.state.profileIndex = params.candidates.length;
+  params.state.profileIndex = count;
   return false;
 }
