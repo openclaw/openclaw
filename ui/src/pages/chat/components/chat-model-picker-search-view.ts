@@ -16,7 +16,7 @@ import type {
   ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
 
-export const ChatModelSearchContext = createContext<ChatModelSearchView>();
+export const ChatModelSearchContext = createContext<ChatModelSearchView | null>(null);
 
 const acpProviderTabs = new Map([
   ["acp-copilot", "github-copilot"],
