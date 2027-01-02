@@ -207,7 +207,11 @@ export function useSessionMenuEntries(
     clearTimeout(chatSearchTimer);
     chatSearchTimer = setTimeout(() => actions.loadHandOverTargets(query.trim()), 200);
   };
-  const searchEntry = (id: string, label: () => string, onQueryChange = setGroupQuery) =>
+  const searchEntry = (
+    id: string,
+    label: () => string,
+    onQueryChange: (query: string) => void = setGroupQuery,
+  ) =>
     content(
       id,
       <div
