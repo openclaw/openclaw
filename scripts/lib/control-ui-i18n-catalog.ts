@@ -428,7 +428,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       }
     }
   }
-  const mentions: TranslationMap = {};
+  const mentions: TranslationMap = { ...registerChatComposerOptionalEnglish.catalog.chat.mentions };
   for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
     mentions[key] = value;
     if (key === "inviteNew") {

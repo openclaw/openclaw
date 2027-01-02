@@ -9,7 +9,7 @@ import { composerSessionExtension, sessionLinkDecorations } from "./composer-edi
 import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
 import {
   composerWebLinkExtension,
-  outsideWebLinks,
+  orderedWebLinkFilter,
   webLinkDecorations,
 } from "./composer-editor-web-links.ts";
 
@@ -191,6 +191,7 @@ export function mountReferenceComposerEditor(
       ? nativeHistory.selection.start
       : editingAt,
   );
+  const outsideWebLinks = orderedWebLinkFilter(links);
   if (
     !reason &&
     !people.length &&
@@ -198,7 +199,7 @@ export function mountReferenceComposerEditor(
     !readComposerSkillChips(
       input.value,
       editing?.inputType === "insertText" ? editingAt : undefined,
-    ).some(({ start, end }) => outsideWebLinks(links, start, end)) &&
+    ).some(({ start, end }) => outsideWebLinks(start, end)) &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;

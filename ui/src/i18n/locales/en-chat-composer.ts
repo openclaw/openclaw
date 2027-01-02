@@ -54,9 +54,6 @@ const catalog = {
       removeBrowserAnnotation: "Remove browser annotation: {name}",
       addAttachment: "Add attachment",
       attach: "Add attachment…",
-      attachPhoto: "Photo",
-      attachMedia: "Media",
-      attachFileOption: "File",
       menu: {
         toolAccess: {
           loadFailed: "Couldn’t load tools. Try again.",
@@ -92,7 +89,6 @@ const catalog = {
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
       microphoneBusy:
         "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
-      microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
       sideChatQuotedSkill:
@@ -103,8 +99,6 @@ const catalog = {
       stopRecording: "Stop recording",
       recordingLimit: "Recording stopped at the attachment size limit.",
       microphoneInput: "Microphone input",
-      microphoneOptions: "Microphone options",
-      microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser can’t list microphones.",
@@ -116,12 +110,7 @@ const catalog = {
         "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
-      realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
-      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
-      splitTalkSpeechUnavailable: "No speech provider is configured.",
-      dictationProviderUnavailableShort: "No transcription provider is configured.",
       dictationDeferred: "Dictation isn’t available in external sessions.",
-      talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
@@ -133,11 +122,6 @@ const catalog = {
       dictationListening: "Listening…",
       dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
-      realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
-      selectedMicrophoneUnavailable:
-        "The selected microphone is unavailable. Choose another input or System default.",
-      selectedCameraUnavailable:
-        "The selected camera is unavailable. Choose another camera or System default.",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
@@ -211,19 +195,10 @@ const catalog = {
       annotationsCount: "{count} annotations",
     },
     mentions: {
-      menu: "Mention a person",
-      empty: "No people found",
-      truncated: "Keep typing to find more people.",
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
       unavailable: "Couldn’t load people. Try again.",
-      accessDenied:
-        "You don’t have access to search for people here. Sign in or ask an admin for help.",
-      profileUnavailable:
-        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "People search rejected. Remove the @.",
-      limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
         "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",

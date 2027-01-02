@@ -1951,6 +1951,71 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it("keeps a pasted suffix editable before the editor opens", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      await userEvent.keyboard("https://");
+      expect(readComposerEditor(input)).toBeUndefined();
+      const suffix = "example.org/notes?view=compact";
+      const raw = "https://" + suffix;
+      f.edit(raw, { inputType: "insertFromPaste", data: suffix });
+      await vi.dynamicImportSettled();
+      f.expectValue(raw);
+      expect(f.query(".chat-composer-web-link")).toBeNull();
+      await userEvent.keyboard(" ");
+      await expect
+        .poll(() => f.query(".chat-composer-web-link")?.getAttribute("aria-label"))
+        .toContain(raw);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(raw);
+      expect(f.query(".chat-composer-web-link")).toBeNull();
+    });
+
+    it("retains picked recipients when undoing later native typing", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      f.request.mockResolvedValue({
+        users: [{ profileId: "bob", displayName: "Bob", online: true }],
+        truncated: false,
+      });
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const prefix = "https://example.org/notes ";
+      const parent = vi.spyOn(input, "parentElement", "get").mockImplementation(() => {
+        throw new Error("test mount unavailable");
+      });
+      const picked = {
+        draft: prefix + "@Bob ",
+        mentions: [mention("bob", prefix.length, prefix.length + 4)],
+      };
+      try {
+        f.edit(prefix, { inputType: "insertFromPaste", data: prefix });
+        await userEvent.keyboard("@Bo");
+        await expect
+          .poll(() => document.querySelector('[role="option"]')?.textContent)
+          .toContain("Bob");
+        await userEvent.keyboard("{Enter}");
+        f.refresh();
+        expect(f.value()).toEqual(picked);
+        expect(readComposerEditor(input)).toBeUndefined();
+      } finally {
+        parent.mockRestore();
+      }
+      f.edit(picked.draft + "tomorrow", { data: "tomorrow" });
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual({ draft: prefix + "@Bo", mentions: [] });
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+    });
+
     it("undoes and redoes a person picked after a native paste", async () => {
       const f = composerFixture(kind, "");
       vi.useRealTimers();

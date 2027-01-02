@@ -138,6 +138,42 @@ it("keeps a pasted suffix editable when the author already typed the scheme", as
   expect(f.surface.querySelector(".chat-composer-web-link")?.getAttribute("title")).toBe(raw);
 });
 
+it("shares one ordered skill projection across display and atomic edits", () => {
+  const f = fixture("");
+  const segment = "https://example.org/?q=$clawhub $clawhub ";
+  const count = 2500;
+  let state = EditorState.create({
+    doc: segment.repeat(count),
+    extensions: [composerSkillExtension(f.input), composerWebLinkExtension],
+  });
+  for (const extra of ["", "more "]) {
+    const from = (count / 2) * segment.length;
+    if (extra) {
+      state = state.update({ changes: { from, insert: extra }, userEvent: "input.type" }).state;
+    }
+    const view = { state } as EditorView;
+    const [visible] = state.facet(EditorView.decorations);
+    if (!visible || typeof visible === "function") {
+      throw new Error("Expected state-owned skill decorations");
+    }
+    expect(state.facet(EditorView.atomicRanges)[0]!(view)).toBe(visible);
+    expect(visible.size).toBe(count);
+    const positions: number[] = [];
+    for (const cursor = visible.iter(); cursor.value; cursor.next()) {
+      positions.push(cursor.from);
+    }
+    expect(positions).toEqual(
+      Array.from(
+        { length: count },
+        (_, index) =>
+          index * segment.length +
+          segment.lastIndexOf("$") +
+          (index >= count / 2 ? extra.length : 0),
+      ),
+    );
+  }
+});
+
 it("maps link decorations through prose edits and rescans when Markdown changes", () => {
   const raw = "https://example.org/notes";
   const suffix = " [docs](https://example.org/guide)".repeat(20);

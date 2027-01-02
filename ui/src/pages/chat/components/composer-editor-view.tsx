@@ -45,8 +45,9 @@ type PublishComposerInput = (
   wrap?: (edit: ComposerInputEdit, emit: () => void, next: string) => void,
 ) => void;
 
-export type ComposerEditorOptions = {
+export type ComposerEditorOptions<Step extends ComposerEditorSnapshot> = {
   extensions: Extension;
+  replayEffects?: (step: Step) => readonly StateEffect<unknown>[];
   sync?: (view: EditorView, previous: string) => readonly StateEffect<unknown>[];
   restoresAtomicRanges?: (effect: StateEffect<unknown>) => boolean;
   onEdit?: (update: ViewUpdate, publish: PublishComposerInput) => void;
@@ -58,9 +59,9 @@ export type ComposerEditorSnapshot = {
   selection: { start: number; end: number; direction: "forward" | "backward" | "none" };
 };
 
-export type ComposerEditorHistory = ComposerEditorSnapshot & {
-  steps?: readonly ComposerEditorSnapshot[];
-  redo?: readonly { before: ComposerEditorSnapshot; after: ComposerEditorSnapshot }[];
+export type ComposerEditorHistory<Step extends ComposerEditorSnapshot> = Step & {
+  steps?: readonly Step[];
+  redo?: readonly { before: Step; after: Step }[];
 };
 
 function changedText(
@@ -92,10 +93,10 @@ function snapshotSelection({ start, end, direction }: ComposerEditorSnapshot["se
     : EditorSelection.single(start, end);
 }
 
-export function mountComposerEditor(
+export function mountComposerEditor<Step extends ComposerEditorSnapshot>(
   input: HTMLTextAreaElement,
-  options: ComposerEditorOptions,
-  initialHistory?: ComposerEditorHistory,
+  options: ComposerEditorOptions<Step>,
+  initialHistory?: ComposerEditorHistory<Step>,
 ) {
   const configuration = new Compartment();
   const undoHistory = new Compartment();
@@ -559,7 +560,7 @@ export function mountComposerEditor(
   if (initialHistory) {
     syncing = true;
     try {
-      const replay = (step: ComposerEditorSnapshot, before?: ComposerEditorSnapshot) => {
+      const replay = (step: Step, before?: Step) => {
         if (before) {
           view.dispatch({ selection: snapshotSelection(before.selection) });
         }
@@ -568,6 +569,7 @@ export function mountComposerEditor(
             ? changedText(before.value, step.value, before.selection)
             : { from: 0, to: view.state.doc.length, insert: step.value },
           selection: snapshotSelection(step.selection),
+          effects: options.replayEffects?.(step),
           userEvent: step.userEvent ?? "input.paste",
           annotations: isolateHistory.of("full"),
         });

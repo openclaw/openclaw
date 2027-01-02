@@ -6,7 +6,34 @@ import { en } from "./en.ts";
 const shared = registerChatComposerEnglish.catalog.chat.privateDraftReload;
 const catalog = {
   chat: {
+    mentions: {
+      menu: "Mention a person",
+      empty: "No people found",
+      truncated: "Keep typing to find more people.",
+      accessDenied:
+        "You don’t have access to search for people here. Sign in or ask an admin for help.",
+      profileUnavailable:
+        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
+      rejected: "People search rejected. Remove the @.",
+      limit: "You can mention up to 10 people per message.",
+    },
     composer: {
+      attachPhoto: "Photo",
+      attachMedia: "Media",
+      attachFileOption: "File",
+      microphoneOptions: "Microphone options",
+      microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
+      realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
+      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
+      splitTalkSpeechUnavailable: "No speech provider is configured.",
+      dictationProviderUnavailableShort: "No transcription provider is configured.",
+      talkCapabilityChecking: "Checking provider availability…",
+      microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
+      realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
+      selectedMicrophoneUnavailable:
+        "The selected microphone is unavailable. Choose another input or System default.",
+      selectedCameraUnavailable:
+        "The selected camera is unavailable. Choose another camera or System default.",
       proposal: {
         use: "Use",
         dismiss: "Dismiss",

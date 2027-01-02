@@ -1,4 +1,4 @@
-import { type EditorState, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, Facet, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -14,7 +14,7 @@ import {
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
-import { composerWebLinkExtension, outsideWebLinks } from "./composer-editor-web-links.ts";
+import { composerWebLinkExtension, orderedWebLinkFilter } from "./composer-editor-web-links.ts";
 import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
@@ -100,6 +100,10 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
 }
 
 const skillCatalogChanged = StateEffect.define<number | undefined>();
+
+const visibleSkills = Facet.define<DecorationSet, DecorationSet>({
+  combine: ([ranges]) => ranges ?? Decoration.none,
+});
 
 const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   create: (state) => decorations(state.doc.toString()),
@@ -195,18 +199,18 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     );
   },
   provide: (field) => [
-    EditorView.decorations.compute([field, composerWebLinkExtension], visibleSkillRanges),
+    visibleSkills.compute([field, composerWebLinkExtension], (state) => {
+      const { ranges } = state.field(field);
+      const links = state.field(composerWebLinkExtension, false);
+      return ranges.size && links ? ranges.update({ filter: orderedWebLinkFilter(links) }) : ranges;
+    }),
+    EditorView.decorations.compute([visibleSkills], visibleSkillRanges),
     EditorView.atomicRanges.of((view) => visibleSkillRanges(view.state)),
   ],
 });
 
 function visibleSkillRanges(state: EditorState): DecorationSet {
-  const ranges = state.field(skillDecorations, false)?.ranges ?? Decoration.none;
-  const links = state.field(composerWebLinkExtension, false);
-  if (!ranges.size || !links) {
-    return ranges;
-  }
-  return ranges.update({ filter: (from, to) => outsideWebLinks(links, from, to) });
+  return state.facet(visibleSkills);
 }
 
 export function composerSkillExtension(input: HTMLTextAreaElement) {

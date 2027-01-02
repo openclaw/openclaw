@@ -245,10 +245,10 @@ export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
   mentions: readonly HumanMention[];
 };
 
-function matchesNativeHistory(
-  { value: before, selection, steps }: ComposerMentionSnapshot & ComposerEditorHistory,
-  after: string,
-) {
+type MentionHistoryStep = ComposerEditorSnapshot & { mentions?: readonly HumanMention[] };
+type MentionHistory = ComposerMentionSnapshot & ComposerEditorHistory<MentionHistoryStep>;
+
+function matchesNativeHistory({ value: before, selection, steps }: MentionHistory, after: string) {
   if (steps?.length) {
     return steps.at(-1)?.value === after;
   }
@@ -284,7 +284,7 @@ export function mountMentionComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
   application?: ApplicationContext,
-  nativeHistory?: ComposerMentionSnapshot & ComposerEditorHistory,
+  nativeHistory?: MentionHistory,
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
 ) {
@@ -365,7 +365,8 @@ export function mountMentionComposerEditor(
   }
 
   const admittedMentions = readHumanMentions(input.value, mentions()) ?? [];
-  const options: ComposerEditorOptions = {
+  const options: ComposerEditorOptions<MentionHistoryStep> = {
+    replayEffects: (step) => (step.mentions ? [restoreMentions.of(step.mentions)] : []),
     extensions: [
       extensions,
       mentionWidgetContext.of({ application, avatarUrls }),

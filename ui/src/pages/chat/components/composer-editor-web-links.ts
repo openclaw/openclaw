@@ -116,15 +116,15 @@ function mapProseEdit(
   tr: Transaction,
 ) {
   if (previous.editing || !tr.isUserEvent("input.type")) {
-    return;
+    return undefined;
   }
   const { from, to } = tr.startState.selection.main;
   if (from !== to || (from > previous.prefixEnd && from < previous.suffixStart)) {
-    return;
+    return undefined;
   }
   const added = tr.newDoc.length - tr.startState.doc.length;
   if (added <= 0 || tr.newSelection.main.head !== from + added) {
-    return;
+    return undefined;
   }
   let insertion = true;
   tr.changes.iterChanges((start, end, _a, _b, text) => {
@@ -134,7 +134,7 @@ function mapProseEdit(
     !insertion ||
     (from <= previous.prefixEnd && !/^[a-zA-Z]/u.test(tr.newDoc.sliceString(0, 1)))
   ) {
-    return;
+    return undefined;
   }
   const suffixStart = previous.suffixStart;
   if (from >= suffixStart) {
@@ -154,12 +154,15 @@ function mapProseEdit(
   };
 }
 
-export function outsideWebLinks(
-  links: ReturnType<typeof webLinkDecorations>,
-  from: number,
-  to: number,
-) {
-  return !links?.matches.some(({ index, sourceEnd }) => from < sourceEnd && to > index);
+export function orderedWebLinkFilter(links: ReturnType<typeof webLinkDecorations>) {
+  const matches = links?.matches ?? [];
+  let next = 0;
+  return (from: number, to: number) => {
+    while (next < matches.length && matches[next]!.sourceEnd <= from) {
+      next++;
+    }
+    return next === matches.length || matches[next]!.index >= to;
+  };
 }
 
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({

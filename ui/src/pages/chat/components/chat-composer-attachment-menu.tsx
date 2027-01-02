@@ -1,9 +1,12 @@
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuHandle, MenuItem } from "../../../components/solid/menu.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import { useNativeAttachmentSourceMenu } from "./chat-attachment-picker-policy.ts";
 import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu.types.ts";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 export function composerAttachmentMenuItems(mode: "off" | "images" | "all"): MenuEntry[] {
   if (mode === "off") {
