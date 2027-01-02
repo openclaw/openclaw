@@ -174,7 +174,7 @@ async function acknowledgeUnreadHiddenRuns(
   const selected = new Set(rows.map((row) => row.key));
   const runs = new Map<string, SidebarRecentSession>();
   for (const run of rows.flatMap((row) => row.subagentSummary?.unreadHiddenRuns ?? [])) {
-    if (!selected.has(run.key)) {
+    if (!selected.has(run.key) && !run.isSideChat) {
       runs.set(run.key, run);
     }
   }
@@ -241,6 +241,22 @@ export async function runBatchSessionAction(
     case "toggle-unread":
       await patchSessionRows(deps, rows, { unread: !allUnread }, scope, { sessionScope: true });
       if (allUnread) {
+        const patch = { unread: false };
+        const sideChats = rows
+          .flatMap((row) => row.subagentSummary?.unreadHiddenRuns ?? [])
+          .filter(
+            (run) =>
+              run.isSideChat &&
+              readSessionMethodAccess(scope.gateway.snapshot, {
+                method: "sessions.patchMany",
+                params: { patch },
+                sessionScope: true,
+                session: run,
+              }).allowed,
+          );
+        if (sideChats.length > 0) {
+          await patchSessionRows(deps, sideChats, patch, scope, { sessionScope: true });
+        }
         await acknowledgeUnreadHiddenRuns(deps, rows, scope);
       }
       break;

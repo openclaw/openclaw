@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: google-gemini-3-8-flash
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/e1f89492d636fd20d8c35478dd0dde1ff07f7f51/src/auto-reply/thinking.ts
-      revision: e1f89492d636fd20d8c35478dd0dde1ff07f7f51
 extends: openclaw/base
 appliesTo:
   providers: [google]
