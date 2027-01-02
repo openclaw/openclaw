@@ -1118,23 +1118,37 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     });
     await expect(g.publish!(interrupted)).resolves.toBe("occupied");
     const replaced = { ...request, destination: "replaced" };
-    const replaceAfterEntering = [
-      "cd() {",
-      '  command cd "$@" || return 1',
-      "  if test -d ../detached; then return 0; fi",
-      "  mv ../replaced ../detached",
-      "  mkdir ../replaced",
-      "}",
-      "",
-    ].join("\n");
+    const replaceAfterEntering = (name: string) =>
+      [
+        "cd() {",
+        '  command cd "$@" || return 1',
+        `  if test -d ../detached-${name}; then return 0; fi`,
+        `  mv ../${name} ../detached-${name}`,
+        `  mkdir ../${name}`,
+        "}",
+        "",
+      ].join("\n");
     sdkMocks.runSshSandboxCommand
       .mockImplementationOnce(ssh)
       .mockImplementationOnce((params) =>
-        ssh({ ...params, stdin: replaceAfterEntering + String(params.stdin) }),
+        ssh({
+          ...params,
+          stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
+        }),
       );
     await expect(g.publish!(replaced)).resolves.toBe("occupied");
     expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
-    expect(await fs.readFile(path.join(guest, "skills", "detached", "SKILL.md"), "utf8")).toBe(
+    expect(
+      await fs.readFile(path.join(guest, "skills", "detached-replaced", "SKILL.md"), "utf8"),
+    ).toBe("approved");
+    const verifying = { ...request, destination: "verifying" };
+    await fs.cp(dir, path.join(guest, "skills/verifying"), { recursive: true });
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
+      ssh({ ...params, stdin: replaceAfterEntering(verifying.destination) + String(params.stdin) }),
+    );
+    await expect(g.publish!(verifying)).resolves.toBe("occupied");
+    expect(await fs.readdir(path.join(guest, "skills/verifying"))).toEqual([]);
+    expect(await fs.readFile(path.join(guest, "skills/detached-verifying/SKILL.md"), "utf8")).toBe(
       "approved",
     );
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
@@ -1156,10 +1170,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       "concurrent-identical",
       "concurrent-linked",
       "demo-v1",
-      "detached",
+      "detached-replaced",
+      "detached-verifying",
       "interrupted",
       "ordinary",
       "replaced",
+      "verifying",
     ]);
 
     const binary = {

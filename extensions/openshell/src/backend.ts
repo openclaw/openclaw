@@ -928,11 +928,12 @@ class OpenShellSandboxBackendImpl {
           "fi",
         ];
       }),
+      'test ! -L "$2/$1" && test . -ef "$2/$1"',
       ")",
     ];
     const verifyDestination = [
       'check_root "$@" || exit 1',
-      'if verify "$1"; then status=verified; else status=occupied; fi',
+      'if verify "$@"; then status=verified; else status=occupied; fi',
       'check_root "$@" || exit 1',
       'printf %s "$status"',
     ];
