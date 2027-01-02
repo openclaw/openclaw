@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawProtocol
 import Synchronization
 import Testing
 @testable import OpenClawKit
@@ -664,6 +665,57 @@ struct GatewayNetworkPathRecoveryTests {
         #expect(backoff.deadline == start.advanced(by: .seconds(36)))
         backoff.reset()
         #expect(backoff.beginChallenge(timeoutSeconds: 6, handshakeTimeoutSeconds: 30, now: start) == 6)
+    }
+
+    @Test
+    func `an announced restart keeps retries short for ninety seconds`() throws {
+        let start = ContinuousClock.now
+        func wait(_ policy: inout GatewayConnectFailureBackoff, _ error: Error, at seconds: Int) throws -> Duration {
+            let now = start.advanced(by: .seconds(seconds))
+            policy.record(error: error, pendingDeviceTokenRetry: false, supportedProtocols: 3...4, now: now)
+            return try now.duration(to: #require(policy.deadline))
+        }
+        let refused = URLError(.cannotConnectToHost)
+        var restarting = GatewayConnectFailureBackoff()
+        restarting.restartAnnounced = true
+        for (second, shortest) in [(0, 200), (9, 200), (10, 500), (34, 500), (35, 1500), (89, 1500)] {
+            let pause = try wait(&restarting, refused, at: second)
+            #expect(pause >= .milliseconds(shortest) && pause <= .milliseconds(shortest * 6 / 5))
+        }
+        for reason in ["startup-sidecars", "gateway-restarting"] {
+            let starting = GatewayConnectAuthError(
+                message: reason, detailCode: "UNAVAILABLE", canRetryWithDeviceToken: false, detailsReason: reason)
+            #expect(try wait(&restarting, starting, at: 34) <= .milliseconds(600))
+        }
+        restarting.resetDelay()
+        #expect(try wait(&restarting, refused, at: 50) >= .milliseconds(1500))
+        let signedOut = GatewayConnectAuthError(
+            message: "no", detailCode: "AUTH_PASSWORD_MISMATCH", canRetryWithDeviceToken: false)
+        #expect(try wait(&restarting, signedOut, at: 51) == .milliseconds(500))
+        restarting.resetDelay()
+        #expect(try wait(&restarting, refused, at: 90) == .milliseconds(500))
+        #expect(try wait(&restarting, refused, at: 91) == .seconds(1))
+
+        var stopped = GatewayConnectFailureBackoff()
+        #expect(try wait(&stopped, refused, at: 0) == .milliseconds(500))
+        #expect(try wait(&stopped, refused, at: 1) == .seconds(1))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func `only a restart notice shortens the first retry`(restarts: Bool) async throws {
+        let reconnect = PathRecoverySleep()
+        try await withPathRecoveryFixture(reconnectSleep: { try await reconnect.sleep($0) }) { fixture in
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            var payload = ["reason": AnyCodable("update")]
+            if restarts { payload["restartExpectedMs"] = AnyCodable(1500) }
+            try socket.emitEvent(EventFrame(type: "event", event: "shutdown", payload: AnyCodable(payload)))
+            socket.emitReceiveFailure()
+            await reconnect.started.wait(forCount: 1)
+            let pause = try #require(reconnect.started.values.first)
+            #expect((pause <= .milliseconds(240)) == restarts)
+            reconnect.release()
+        }
     }
 
     @Test

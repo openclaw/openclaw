@@ -7,6 +7,8 @@ struct GatewayConnectFailureBackoff {
     var recoveringFromKeepalive = false
     private var normalChallengeDeadline: ContinuousClock.Instant?
     private var silentChallengeRetryAt: ContinuousClock.Instant?
+    var restartAnnounced = false
+    private var restartingSince: ContinuousClock.Instant?
 
     func canBorrowCooldown(
         challengeSeconds: Double,
@@ -67,6 +69,14 @@ struct GatewayConnectFailureBackoff {
             self.reset()
             return
         }
+        if self.restartAnnounced {
+            self.restartAnnounced = false
+            self.restartingSince = now
+        }
+        if Self.isUnavailableDuringRestart(error), let interval = self.restartRetryInterval(now: now) {
+            self.retryNotBefore = now.advanced(by: interval * Double.random(in: 1...1.2))
+            return
+        }
         let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
         let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
         if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
@@ -77,14 +87,27 @@ struct GatewayConnectFailureBackoff {
         self.milliseconds = min(self.milliseconds * 2, 30000)
     }
 
+    private func restartRetryInterval(now: ContinuousClock.Instant) -> Duration? {
+        guard let elapsed = self.restartingSince?.duration(to: now), elapsed < .seconds(90) else { return nil }
+        if elapsed < .seconds(10) { return .milliseconds(200) }
+        return elapsed < .seconds(35) ? .milliseconds(500) : .milliseconds(1500)
+    }
+
     mutating func reset() {
         self = Self()
     }
 
     mutating func resetDelay() {
-        let recoveringFromKeepalive = self.recoveringFromKeepalive
+        let previous = self
         self = Self()
-        self.recoveringFromKeepalive = recoveringFromKeepalive
+        self.recoveringFromKeepalive = previous.recoveringFromKeepalive
+        self.restartAnnounced = previous.restartAnnounced
+        self.restartingSince = previous.restartingSince
+    }
+
+    private static func isUnavailableDuringRestart(_ error: Error) -> Bool {
+        guard let rejection = error as? GatewayConnectAuthError else { return true }
+        return rejection.detailsReason == "startup-sidecars" || rejection.detailsReason == "gateway-restarting"
     }
 
     private static func isTransportLoss(_ error: NSError) -> Bool {

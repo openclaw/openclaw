@@ -1349,6 +1349,10 @@ extension GatewayChannelActor {
                 self.lastSeq = seq
             }
             if evt.event == "tick" { self.lastTick = Date() }
+            if evt.event == "shutdown" {
+                let restartExpectedMs = evt.payload?.dictionaryValue?["restartExpectedMs"]?.doubleValue
+                self.connectFailureBackoff.restartAnnounced = restartExpectedMs != nil
+            }
             guard let text = self.liveTextProjection.project(evt),
                   let presence = self.presenceProjection.project(text),
                   let projected = Self.restoreSessionFields(presence, caps: self.connectOptions?.caps ?? [])
