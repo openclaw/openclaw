@@ -89,7 +89,7 @@ it("explains how to make room for a pin without dropping any saved shortcut", as
     const pref = "ui.railShortcuts";
     const shortcuts = Array.from(
       { length: 100 },
-      (_, i) => `session-rail:agent:main:dashboard:${String(i).padStart(3, "0")}`,
+      (_, i) => `plugin:workboard/saved-dashboards-${String(i).padStart(3, "0")}`,
     );
     const before = [...shortcuts, `session:${PARTICIPANT_SHARED}`];
     expect(

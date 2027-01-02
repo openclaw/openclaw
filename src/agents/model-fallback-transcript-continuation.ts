@@ -1,16 +1,7 @@
-import { TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE } from "../../packages/agent-core/src/errors.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-error.js";
 
-export class TranscriptContinuationUnsupportedError extends Error {
-  readonly code = TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE;
-
-  constructor(runtime: string) {
-    super(
-      `The ${runtime} runtime cannot continue this turn after its completed tool calls, and resending the request could repeat them.`,
-    );
-    this.name = "TranscriptContinuationUnsupportedError";
-  }
-}
+export { TranscriptContinuationUnsupportedError };
 
 export function assertModelFallbackTranscriptContinuable(runId: string, runtime: string): void {
   if (getAgentRunContext(runId)?.transcriptContinuation) {

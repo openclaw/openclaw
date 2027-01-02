@@ -114,7 +114,10 @@ export type ActivityUsageResult = Pick<
   "updatedAt" | "startDate" | "endDate" | "cacheStatus" | "partial"
 > & { aggregates: Pick<SessionsUsageAggregates, "byCreator"> };
 
+export type UsageCreatorModel = { provider?: string | null; model?: string | null };
+
 export type UsageOverviewOptions = {
+  creatorModel?: UsageCreatorModel;
   limit?: number;
   offset?: number;
   query?: string;
@@ -127,6 +130,11 @@ export type UsageOverviewOptions = {
 };
 
 export type SessionsUsageOverview = {
+  creatorModelUsage?: UsageCreatorModel & {
+    rows?: Array<{ key: string; tokens: number }>;
+    providers?: Array<{ provider: string; tokens: number }>;
+    unavailable?: true;
+  };
   total: number;
   unfilteredSessionCount: number;
   selectedSessionCount: number;

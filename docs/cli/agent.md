@@ -84,25 +84,27 @@ To move a session that already ran, use a new `--session-id` or `/acp spawn`.
 
 `--local` refuses to start while a Gateway or another `--local` run uses the same state directory. Drop `--local` to use the Gateway, or stop it with `openclaw gateway stop`.
 
-If the model answers while a command it started in the background is still running, the run waits for the command and gives the model its result. When the time limit expires, OpenClaw stops the command and the run times out.
+If the model answers while a command it started in the background is still running, the run waits for the command and gives the model its result. When the time limit expires, OpenClaw stops the command if it is still running, prints the answer with a note that the result is missing, and exits `1`.
 
 If a `--local` error points to logs, use the file it names. `openclaw logs --follow` shows the Gateway log.
 
 ## Exit status and output
 
-| Exit          | Meaning                                                                                            |
-| ------------- | -------------------------------------------------------------------------------------------------- |
-| `0`           | The turn completed. A tool can still have failed; check stderr for warnings.                       |
-| `1`           | Error, timeout, or cancellation.                                                                   |
-| `75`          | The CLI stopped waiting for subagents. They keep running and their result is added to the session. |
-| `130` / `143` | Stopped by `SIGINT` / `SIGTERM`.                                                                   |
+| Exit          | Meaning                                                                                                        |
+| ------------- | -------------------------------------------------------------------------------------------------------------- |
+| `0`           | The turn completed. A tool can still have failed; check stderr for warnings.                                   |
+| `1`           | Error, timeout, or cancellation.                                                                               |
+| `75`          | The CLI stopped waiting for the follow-up turn. The work keeps running and its result is added to the session. |
+| `130` / `143` | Stopped by `SIGINT` / `SIGTERM`.                                                                               |
 
 ### Subagent handoff
 
 When the agent hands work to subagents and yields, the command waits for the follow-up turn. Plain output prints both replies. JSON output adds [`followUpPayloads`](#json-follow-up-payloads).
 
+On the Gateway, the command also waits when the agent yields to wait for a background command it started. It prints the reply of the turn that the finished command resumes, even if other turns run in the session meanwhile. When the agent yields for anything else, such as a message, the command returns after the agent's waiting note and the reply is added to the session.
+
 - Without `--timeout`, there is no limit on this wait. Pass `--timeout` in unattended scripts.
-- On the Gateway, `--timeout` counts from the yield. When it expires the command exits `75` and the subagents continue.
+- On the Gateway, `--timeout` counts from the yield. When it expires the command exits `75` and the work continues.
 - With `--local`, unfinished subagents are cancelled at the deadline or when the turn fails. Each one is named on stderr and the command exits `1`.
 - A `--local` run cannot start threads, visible sessions, `mode: "session"` subagents, ACP subagents, or subagents that do not report back. Use a Gateway session or a cron job.
 
@@ -110,9 +112,11 @@ When the agent hands work to subagents and yields, the command waits for the fol
 
 ### Interruptions and retries
 
-- If the connection drops or the CLI is killed, a run the Gateway accepted continues. Check `openclaw gateway status` and the session transcript before you retry, or the work can run twice.
-- `SIGINT` and `SIGTERM` also cancel the Gateway run.
-- While the Gateway restarts, the CLI retries the connection for about 18 seconds.
+- If the Gateway restarts or the connection drops after the Gateway confirmed the message, the CLI waits for the Gateway to come back and then shows the reply. If a crash ended the turn before a reply was saved, the CLI says that the turn was interrupted and exits `1`. The message does not run twice. It waits up to 10 minutes for the Gateway, or up to `--timeout` if you set it. Each new connection loss starts a new wait. If the Gateway stays away, the CLI says that the turn may still be running and exits `1`.
+- If the connection drops before the Gateway confirmed the message, or the Gateway is too old to recognize the repeated message, the CLI does not send it again and says that the turn may still be running.
+- If the CLI is killed, a run the Gateway accepted continues. Check `openclaw gateway status` and the session transcript before you retry, or the work can run twice.
+- `SIGINT` and `SIGTERM` also cancel the Gateway run. If the Gateway cannot be reached, the CLI exits at once and says that the turn may still be running.
+- If the Gateway is unavailable before the message was sent, the CLI retries the connection for about 18 seconds.
 - `reason: "input_withdrawn_before_turn"` means the message waited in the queue until `--timeout` and was not delivered. Raise `--timeout` and retry.
 - `status: "in_flight"` means the session is already running the same request.
 - In cron or systemd wrappers, add a hard stop such as `timeout -k 60 600 openclaw agent ...`.
@@ -242,6 +246,7 @@ When the agent yields to subagents, `openclaw agent --json` adds a top-level `fo
 
 - With `--local`, the field also appears when the agent answers while its subagents are still running.
 - If the follow-up fails or times out, the command prints the [failure envelope](#json-failures) instead.
+- When the agent yielded to a background command, the field holds the reply of the turn that the finished command resumed.
 - If the field is missing after exit `0` on a yielded turn, read the reply in the session.
 - The first turn after a subagent ends counts as the follow-up, even if it is a heartbeat or an inbound message.
 
@@ -254,6 +259,8 @@ These fields do not prove that the run stopped, and their absence does not prove
 ## JSON delivery status
 
 With `--json --deliver`, the response includes `deliveryStatus`. Gateway runs also return it at `result.deliveryStatus`.
+
+Without `--json`, a Gateway run with best-effort delivery prints `Reply not delivered to <channel>: <reason>` on stderr when the send fails. The command still exits `0`, or `1` if the Gateway could not record the delivery and did not send the reply.
 
 ```json
 {
@@ -276,17 +283,25 @@ With `--json --deliver`, the response includes `deliveryStatus`. Gateway runs al
 | `partial_failed` | At least one payload was sent before another failed. Resending everything duplicates it.   |
 | `failed`         | Nothing was confirmed as sent, or the target was invalid.                                  |
 
-| Field             | Meaning                                                                                                                                                                                                                             |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requested`       | Always `true` when the object is present.                                                                                                                                                                                           |
-| `attempted`       | `false` when delivery stopped before sending.                                                                                                                                                                                       |
-| `succeeded`       | `true`, `false`, or `"partial"`.                                                                                                                                                                                                    |
-| `reason`          | Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, and `no_delivery_target`. Accept unknown values. |
-| `resultCount`     | Number of channel send results, when available.                                                                                                                                                                                     |
-| `sentBeforeError` | `true` when a partial failure sent at least one payload.                                                                                                                                                                            |
-| `error`           | `true` for failed and partly failed sends.                                                                                                                                                                                          |
-| `errorMessage`    | Delivery error text, when available.                                                                                                                                                                                                |
-| `payloadOutcomes` | Optional per-payload results: `index`, `status`, `reason`, `resultCount`, `error`, `stage`, `sentBeforeError`, or hook metadata.                                                                                                    |
+| Field             | Meaning                                                                                                                                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requested`       | Always `true` when the object is present.                                                                                                                                                                                                                                                      |
+| `attempted`       | `false` when delivery stopped before sending.                                                                                                                                                                                                                                                  |
+| `succeeded`       | `true`, `false`, or `"partial"`.                                                                                                                                                                                                                                                               |
+| `reason`          | Known values include `cancelled_by_message_sending_hook`, `no_visible_payload`, `no_visible_result`, `channel_resolved_to_internal`, `unknown_channel`, `invalid_delivery_target`, `no_delivery_target`, `delivery_pending`, `delivery_unknown`, and `delivery_failed`. Accept unknown values. |
+| `resultCount`     | Number of channel send results, when available.                                                                                                                                                                                                                                                |
+| `sentBeforeError` | `true` when a partial failure sent at least one payload.                                                                                                                                                                                                                                       |
+| `error`           | `true` for failed and partly failed sends.                                                                                                                                                                                                                                                     |
+| `errorMessage`    | Delivery error text, when available.                                                                                                                                                                                                                                                           |
+| `payloadOutcomes` | Optional per-payload results: `index`, `status`, `reason`, `resultCount`, `error`, `stage`, `sentBeforeError`, or hook metadata.                                                                                                                                                               |
+
+When a request arrives again with the same key, for example because a client resends it after a lost connection, the Gateway returns the saved reply instead of running the turn twice. Running the command yourself a second time creates a new key and a new turn. With `--deliver`, the Gateway also checks the first delivery:
+
+- If the reply was sent, `status` is `sent` and nothing is sent again.
+- If a plain text reply was surely not sent, the Gateway sends it once.
+- With `delivery_pending`, the send is not confirmed yet and the Gateway is still working on it. The command exits `1`. It waits up to 30 seconds for the confirmation, or as long as `--timeout` allows.
+- With `delivery_failed`, the reply was not sent, and `errorMessage` says why. The command exits `1`.
+- With `delivery_unknown`, the Gateway cannot tell whether the reply arrived. It is not sent again, and the command exits `1`. Check the channel before you send the reply yourself.
 
 ## Related
 

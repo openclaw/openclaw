@@ -41,16 +41,15 @@ function isPnpmExecPath(value: string) {
   );
 }
 
-function hasNodeShebang(value: string) {
+export function readExecutableHeader(value: string) {
   let fd: number | undefined;
   try {
     fd = openSync(value, "r");
-    const header = Buffer.alloc(256);
+    const header = Buffer.alloc(4096);
     const length = readSync(fd, header, 0, header.length, 0);
-    const firstLine = header.toString("utf8", 0, length).split("\n", 1)[0] ?? "";
-    return /^#![ \t]*(?:\S*\/)?(?:node|env(?:[ \t]+-S)?[ \t]+node)(?:[ \t\r]|$)/u.test(firstLine);
+    return header.toString("utf8", 0, length);
   } catch {
-    return false;
+    return "";
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
@@ -58,7 +57,7 @@ function hasNodeShebang(value: string) {
   }
 }
 
-function isExecutableFile(value: string) {
+export function isExecutableFile(value: string) {
   try {
     if (!statSync(value).isFile()) {
       return false;
@@ -78,7 +77,7 @@ function isFile(value: string) {
   }
 }
 
-function findExecutableOnPath(
+export function findExecutableOnPath(
   command: string,
   envPath: string | undefined,
   platform: NodeJS.Platform,
@@ -88,25 +87,32 @@ function findExecutableOnPath(
   if (typeof envPath !== "string" || envPath.length === 0) {
     return null;
   }
-  const extensions =
-    platform === "win32"
-      ? (
-          env[Object.keys(env).find((key) => key.toLowerCase() === "pathext") ?? "PATHEXT"] ??
-          ".COM;.EXE;.BAT;.CMD"
-        )
-          .split(";")
-          .filter(Boolean)
-          .map((extension) => extension.toLowerCase())
-      : [""];
-  const pathDelimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of envPath.split(pathDelimiter)) {
-    if (!directory && platform === "win32") {
+  if (platform !== "win32") {
+    const absoluteCwd = path.isAbsolute(cwd) ? cwd : `${process.cwd()}/${cwd}`;
+    for (const directory of envPath.split(path.delimiter)) {
+      const base = path.isAbsolute(directory) ? directory : `${absoluteCwd}/${directory}`;
+      const candidate = base.endsWith("/") ? base + command : `${base}/${command}`;
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  const extensions = (
+    env[Object.keys(env).find((key) => key.toLowerCase() === "pathext") ?? "PATHEXT"] ??
+    ".COM;.EXE;.BAT;.CMD"
+  )
+    .split(";")
+    .filter(Boolean)
+    .map((extension) => extension.toLowerCase());
+  for (const directory of envPath.split(";")) {
+    if (!directory) {
       continue;
     }
     const resolvedDirectory = path.isAbsolute(directory) ? directory : path.resolve(cwd, directory);
     for (const extension of extensions) {
       const candidate = path.join(resolvedDirectory, `${command}${extension}`);
-      if (platform === "win32" ? isFile(candidate) : isExecutableFile(candidate)) {
+      if (isFile(candidate)) {
         return candidate;
       }
     }
@@ -135,7 +141,9 @@ function isNodeRunnablePnpmExecPath(value: string) {
   if (extension.length > 0) {
     return false;
   }
-  return hasNodeShebang(value);
+  return /^#![ \t]*(?:\S*\/)?(?:node|env(?:[ \t]+-S)?[ \t]+node)(?:[ \t\r]|$)/u.test(
+    readExecutableHeader(value).split("\n", 1)[0] ?? "",
+  );
 }
 
 export function resolvePnpmRunner(params: PnpmRunnerParams = {}): PnpmRunner {

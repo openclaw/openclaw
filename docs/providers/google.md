@@ -188,14 +188,14 @@ See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 ## Thinking
 
-| Model      | Default  | Notes                                                                                                                           |
-| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Helium     | `high`   | `minimal`, `low`, `medium`, `high`, `xhigh`. `off` sends `minimal`.                                                             |
-| Hydrogen   | `high`   | `low`, `medium`, `high`. For `xhigh`, add `thinkingLevelMap: { xhigh: "xhigh" }` to a custom `models.providers.*.models` entry. |
-| Neon       | `medium` |                                                                                                                                 |
-| Carbon     | `medium` | `low`, `medium`, `high`. Thinking cannot be disabled: `minimal` and `off` send `low`.                                           |
-| Gemini 2.5 |          | Also supports `/think adaptive`. On 2.5 Pro, thinking cannot be fully disabled.                                                 |
-| Gemma 4    |          | `off` disables thinking.                                                                                                        |
+| Model      | Default  | Notes                                                                                 |
+| ---------- | -------- | ------------------------------------------------------------------------------------- |
+| Helium     | `high`   | `minimal`, `low`, `medium`, `high`, `xhigh`. `off` sends `minimal`.                   |
+| Hydrogen   | `high`   | `low`, `medium`, `high`, `xhigh`.                                                     |
+| Neon       | `medium` | `low`, `medium`, `high`, `xhigh`.                                                     |
+| Carbon     | `medium` | `low`, `medium`, `high`. Thinking cannot be disabled: `minimal` and `off` send `low`. |
+| Gemini 2.5 |          | Also supports `/think adaptive`. On 2.5 Pro, thinking cannot be fully disabled.       |
+| Gemma 4    |          | `off` disables thinking.                                                              |
 
 If you saved `adaptive` for a Gemini 3, Gemini 4, Helium, or Gemma 4 model, `openclaw doctor --fix`
 and upgrades change it to a fixed level.

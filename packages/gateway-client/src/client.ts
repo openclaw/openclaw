@@ -54,16 +54,19 @@ import {
   shouldRetryGatewayWithDeviceToken,
 } from "./connect-auth.js";
 import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
+import { markHelloSentSuppliedTokenAlone } from "./hello-auth-evidence.js";
 import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
 import {
   resolveNodeProtocolClientMetadata,
   shouldNegotiateLegacyNodeProtocol,
 } from "./node-protocol.js";
 import type { GatewayProtocolRequestTiming } from "./pending-request.js";
+import { PlannedRestartReconnectPolicy } from "./planned-restart-reconnect.js";
 import {
   describeGatewayClientClose,
   type GatewayClientCloseInfo,
   type GatewayClientConnectionMetadata,
+  type GatewayProtocolClientOptions,
 } from "./protocol-client-contract.js";
 import {
   GatewayProtocolClient,
@@ -104,7 +107,8 @@ type AssembledConnect = {
   authApprovalRuntimeToken: string | undefined;
   authAgentRuntimeIdentityToken: string | undefined;
   resolvedDeviceToken: string | undefined;
-  storedScopes: string[] | undefined;
+  savedScopes: string[] | undefined;
+  savedToken: string | null;
   storedToken: string | undefined;
   usingStoredDeviceToken: boolean | undefined;
   persistenceFailed?: boolean;
@@ -112,6 +116,8 @@ type AssembledConnect = {
 
 const DEFAULT_GATEWAY_CLIENT_URL = "ws://127.0.0.1:18789";
 const DEFAULT_CLIENT_VERSION = "0.0.0";
+const NODE_RECONNECT_INITIAL_MS = 1_000;
+const NODE_RECONNECT_MAX_MS = 30_000;
 export type GatewayReconnectPausedInfo = {
   code: number;
   reason: string;
@@ -126,6 +132,8 @@ export {
 export { isGatewayProtocolResponseError } from "./protocol-request.js";
 
 class GatewayClientTransportPolicyError extends GatewayWebSocketTransportConfigurationError {}
+
+const MAX_RECEIVE_BYTES = 25 * 1024 * 1024;
 
 export type GatewayClientOptions = GatewayWebSocketTargetOptions &
   NonNullable<ConnectParams["auth"]> & {
@@ -153,6 +161,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     modelCatalog?: ConnectParams["modelCatalog"];
     caps?: string[];
     commands?: string[];
+    nodeInvokeTraceparent?: boolean;
     computerUse?: ConnectParams["computerUse"];
     /** @deprecated Compatibility for the shipped v1 node-host connect envelope. */
     workerRuns?: ConnectParams["workerRuns"];
@@ -171,6 +180,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     onClose?: (code: number, reason: string, info?: GatewayClientCloseInfo) => void;
     onGap?: (info: { expected: number; received: number }) => void;
     onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
+    traceRequest?: GatewayProtocolClientOptions<unknown>["traceRequest"];
   };
 
 export type {
@@ -204,6 +214,7 @@ export class GatewayClient {
   private approvalRuntimeTokenRetryBudgetUsed = false;
   private approvedGrantRetryPending = false;
   private lastTick: number | null = null;
+  private lastTickMonotonic = 0;
   private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -213,6 +224,7 @@ export class GatewayClient {
   private connectionStoredToken?: DeviceAuthTokenObservation & { generation: number };
   private transportValidated = false;
   private suppressedTransientPreHelloCleanCloses = 0;
+  private readonly plannedRestartReconnect = new PlannedRestartReconnectPolicy();
 
   constructor(opts: GatewayClientOptions) {
     this.deps = resolveHostDeps(opts.hostDeps);
@@ -258,6 +270,7 @@ export class GatewayClient {
         const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
           authority.assertCurrent();
           const signedAtMs = challengeTs ?? Date.now();
+          const signInAuth = storedAuth?.persistenceOnly ? null : storedAuth;
           const selectedAuth = selectGatewayConnectAuth({
             token: this.opts.token,
             bootstrapToken: this.opts.bootstrapToken,
@@ -268,8 +281,8 @@ export class GatewayClient {
               ? undefined
               : this.opts.approvalRuntimeToken,
             agentRuntimeIdentityToken: this.opts.agentRuntimeIdentityToken,
-            storedToken: storedAuth?.token,
-            storedScopes: storedAuth?.scopes,
+            storedToken: signInAuth?.token,
+            storedScopes: signInAuth?.scopes,
             pendingDeviceTokenRetry: this.pendingDeviceTokenRetry,
             trustedDeviceTokenRetry: this.isTrustedDeviceRetryEndpoint(),
           });
@@ -348,6 +361,13 @@ export class GatewayClient {
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
+            nodeInvokeTraceparentMaxBytes:
+              isBuiltInNodeHost &&
+              !useLegacyNodeProtocolEnvelope &&
+              this.opts.nodeInvokeTraceparent &&
+              serverCapabilities.includes(GATEWAY_SERVER_CAPS.NODE_INVOKE_TRACEPARENT)
+                ? MAX_RECEIVE_BYTES
+                : undefined,
             computerUse:
               useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
                 ? undefined
@@ -398,7 +418,8 @@ export class GatewayClient {
             authApprovalRuntimeToken,
             authAgentRuntimeIdentityToken,
             resolvedDeviceToken,
-            storedScopes,
+            savedScopes: storedAuth?.scopes,
+            savedToken: storedAuth?.token?.trim() || null,
             storedToken,
             usingStoredDeviceToken,
           };
@@ -431,6 +452,10 @@ export class GatewayClient {
       onConnectHello: (helloOk, authority) => {
         const assembled = authority.plan;
         authority.assertCurrent();
+        const sentAuth = assembled.params.auth;
+        if (sentAuth?.token && !sentAuth.deviceToken) {
+          markHelloSentSuppliedTokenAlone(helloOk);
+        }
         const role = this.opts.role ?? "operator";
         const authInfo = helloOk.auth;
         const observation = this.connectionStoredToken;
@@ -448,10 +473,16 @@ export class GatewayClient {
         let stored: MaybePromise<void> = undefined;
         if (authInfo?.deviceToken && this.opts.deviceIdentity) {
           const tokenRole = authInfo.role ?? role;
+          const connectionScopes = authInfo.scopes ?? [];
+          const storedScopes =
+            tokenRole === role && authInfo.deviceToken === assembled.savedToken
+              ? assembled.savedScopes
+              : undefined;
+          const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
           const scopes =
-            tokenRole === role && authInfo.deviceToken === assembled.storedToken
-              ? (assembled.storedScopes ?? authInfo.scopes ?? [])
-              : (authInfo.scopes ?? []);
+            storedScopes && usedSharedAuth
+              ? [...new Set([...storedScopes, ...connectionScopes])]
+              : (storedScopes ?? connectionScopes);
           if (tokenRole === role && observation) {
             observation.receiptToken = authInfo.deviceToken;
           }
@@ -462,7 +493,7 @@ export class GatewayClient {
               token: authInfo.deviceToken,
               scopes,
               env: this.opts.env,
-              ...(tokenRole === role ? { expectedToken: assembled.storedToken ?? null } : {}),
+              ...(tokenRole === role ? { expectedToken: assembled.savedToken } : {}),
             },
             persisted,
             (error) => {
@@ -502,16 +533,17 @@ export class GatewayClient {
               ? helloOk.policy.tickIntervalMs
               : 30_000;
           if (reconnectWithCurrentNodeProtocol) {
-            this.protocol.resetReconnectBackoff(250);
-            this.protocol.closeSocket(1012, "gateway protocol upgraded");
+            this.resetReconnectBackoff(250);
+            this.closeSocket(1012, "gateway protocol upgraded");
             return;
           }
-          this.lastTick = Date.now();
+          this.recordActivity();
           this.startTickWatch();
         };
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
       onHello: (hello) => {
+        this.plannedRestartReconnect.noteHelloSettled();
         this.opts.onHelloOk?.(hello);
       },
       onConnectFailure: (error, context) => {
@@ -558,11 +590,15 @@ export class GatewayClient {
         this.notifyReconnectPaused({ code: 1008, reason: error.message, detailCode: null }),
       onParseError: (error) =>
         this.logDebug(`gateway client parse error: ${formatGatewayClientErrorForLog(error)}`),
-      onEvent: (event) => this.opts.onEvent?.(event),
+      onEvent: (event) => {
+        this.plannedRestartReconnect.noteEvent(event);
+        this.opts.onEvent?.(event);
+      },
       onGap: (info) => this.opts.onGap?.(info),
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
+      traceRequest: opts.traceRequest,
       onActivity: () => {
-        this.lastTick = Date.now();
+        this.recordActivity();
         this.requestTimedOutSinceLastActivity = false;
       },
       onCallbackError: (label, error) =>
@@ -575,7 +611,11 @@ export class GatewayClient {
         timeoutMessage: (elapsedMs) =>
           `gateway connect challenge timeout (waited ${elapsedMs}ms, limit ${connectChallengeTimeoutMs}ms)`,
       },
-      reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
+      reconnect: {
+        initialMs: NODE_RECONNECT_INITIAL_MS,
+        multiplier: 2,
+        maxMs: NODE_RECONNECT_MAX_MS,
+      },
       connectTimeoutMs: handshakeTimeoutMs,
       requestTimeoutMs: this.requestTimeoutMs,
       shouldRetrySocketFactoryError: (error) =>
@@ -616,7 +656,7 @@ export class GatewayClient {
       workerRuns: manifest.workerRuns ? structuredClone(manifest.workerRuns) : undefined,
     };
     if (!this.stopped) {
-      this.protocol.closeSocket(1012, "node manifest changed");
+      this.closeSocket(1012, "node manifest changed");
     }
   }
 
@@ -631,6 +671,7 @@ export class GatewayClient {
     handlers: GatewayProtocolSocketHandlers,
     handshakeTimeoutMs: number,
   ): GatewayProtocolSocket {
+    this.plannedRestartReconnect.noteConnectAttempt();
     const url = this.opts.url ?? DEFAULT_GATEWAY_CLIENT_URL;
     const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
     const edgeAuthHeaders =
@@ -649,7 +690,7 @@ export class GatewayClient {
       env: this.opts.env,
       normalizeTlsFingerprint: this.deps.normalizeTlsFingerprint,
       options: {
-        maxPayload: 25 * 1024 * 1024,
+        maxPayload: MAX_RECEIVE_BYTES,
         handshakeTimeout: handshakeTimeoutMs,
         ...(this.opts.origin ? { origin: this.opts.origin } : {}),
         ...(edgeAuthHeaders
@@ -780,6 +821,7 @@ export class GatewayClient {
 
   private beginStop(): Promise<void> | null {
     this.stopped = true;
+    this.plannedRestartReconnect.reset();
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
     clearInterval(this.tickTimer ?? undefined);
@@ -870,6 +912,16 @@ export class GatewayClient {
       : undefined;
   }
 
+  private resetReconnectBackoff(initialMs: number): void {
+    this.plannedRestartReconnect.reset();
+    this.protocol.resetReconnectBackoff(initialMs);
+  }
+
+  private closeSocket(code?: number, reason?: string): void {
+    this.plannedRestartReconnect.noteLocalClose();
+    this.protocol.closeSocket(code, reason);
+  }
+
   private resolveConnectRequestFailure(
     error: GatewayProtocolRequestError,
     assembled: AssembledConnect,
@@ -880,7 +932,7 @@ export class GatewayClient {
       this.isUnsupportedConnectField(error, "at root: unexpected property 'computeruse'")
     ) {
       this.omitRejectedComputerUse = true;
-      this.protocol.resetReconnectBackoff(250);
+      this.resetReconnectBackoff(250);
       return { closeCode: 1008, closeReason: "connect retry" };
     }
     if (this.shouldRetryWithAlternateNodeProtocol(error)) {
@@ -888,7 +940,7 @@ export class GatewayClient {
       this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
       this.nodeProtocolTransitionPending = true;
       if (resetBackoff) {
-        this.protocol.resetReconnectBackoff(250);
+        this.resetReconnectBackoff(250);
       }
       this.logDebug(
         this.useLegacyNodeProtocolEnvelope
@@ -902,7 +954,7 @@ export class GatewayClient {
     if (grantScopes) {
       this.opts = { ...this.opts, scopes: grantScopes };
       this.approvedGrantRetryPending = true;
-      this.protocol.resetReconnectBackoff(250);
+      this.resetReconnectBackoff(250);
       this.logDebug("gateway refused a scope upgrade; retrying within the approved grant");
       return { closeCode: 1008, closeReason: "connect retry" };
     }
@@ -919,7 +971,7 @@ export class GatewayClient {
     if (shouldRetryWithDeviceToken) {
       this.pendingDeviceTokenRetry = true;
       this.deviceTokenRetryBudgetUsed = true;
-      this.protocol.resetReconnectBackoff(250);
+      this.resetReconnectBackoff(250);
     }
     const startupRetryAfterMs = resolveGatewayStartupRetryAfterMs(error);
     if (startupRetryAfterMs !== null) {
@@ -949,7 +1001,7 @@ export class GatewayClient {
     ) {
       this.approvalRuntimeTokenCompatibilityDisabled = true;
       this.approvalRuntimeTokenRetryBudgetUsed = true;
-      this.protocol.resetReconnectBackoff(250);
+      this.resetReconnectBackoff(250);
       this.logDebug("gateway rejected approval runtime auth field; retrying without it");
       return { closeCode: 1008, closeReason: "connect retry" };
     }
@@ -982,13 +1034,21 @@ export class GatewayClient {
     const info = describeGatewayClientClose(context, this.transportValidated, closeError);
     if (this.approvedGrantRetryPending) {
       this.approvedGrantRetryPending = false;
+      this.plannedRestartReconnect.reset();
       return { retry: true, notify: false };
     }
     if (context.code === 1013 && context.connectFailure?.reconnectDelayMs !== undefined) {
+      const reconnectDelayMs = this.plannedRestartReconnect.resolveReconnectDelayMs({
+        context,
+        retry: true,
+        explicitDelayMs: context.connectFailure.reconnectDelayMs,
+        initialMs: NODE_RECONNECT_INITIAL_MS,
+        maxMs: NODE_RECONNECT_MAX_MS,
+      });
       return {
         retry: true,
         notify: this.opts.notifyOnStartupRetry === true,
-        reconnectDelayMs: context.connectFailure.reconnectDelayMs,
+        reconnectDelayMs,
       };
     }
     if (
@@ -996,9 +1056,16 @@ export class GatewayClient {
       this.suppressedTransientPreHelloCleanCloses < MAX_SUPPRESSED_TRANSIENT_PRE_HELLO_CLEAN_CLOSES
     ) {
       this.suppressedTransientPreHelloCleanCloses += 1;
+      const reconnectDelayMs = this.plannedRestartReconnect.resolveReconnectDelayMs({
+        context,
+        retry: true,
+        initialMs: NODE_RECONNECT_INITIAL_MS,
+        maxMs: NODE_RECONNECT_MAX_MS,
+      });
       return {
         retry: true,
         notify: true,
+        reconnectDelayMs,
         pendingError: new Error("gateway transient pre-hello clean close"),
       };
     }
@@ -1020,13 +1087,35 @@ export class GatewayClient {
         clientVersionMismatchIsTerminal: true,
       })
     ) {
+      this.plannedRestartReconnect.resolveReconnectDelayMs({
+        context,
+        retry: false,
+        initialMs: NODE_RECONNECT_INITIAL_MS,
+        maxMs: NODE_RECONNECT_MAX_MS,
+      });
       this.notifyReconnectPaused({ code: context.code, reason: context.reason, detailCode });
       return { retry: false, notify: true, pendingError: closeError };
     }
+    const retryFloorMs =
+      closeError instanceof GatewayProtocolRequestError &&
+      closeError.retryable &&
+      closeError.retryAfterMs !== undefined &&
+      Number.isFinite(closeError.retryAfterMs) &&
+      closeError.retryAfterMs > 0
+        ? closeError.retryAfterMs
+        : undefined;
+    const reconnectDelayMs = this.plannedRestartReconnect.resolveReconnectDelayMs({
+      context,
+      retry: true,
+      explicitDelayMs: context.connectFailure?.reconnectDelayMs,
+      retryFloorMs,
+      initialMs: NODE_RECONNECT_INITIAL_MS,
+      maxMs: NODE_RECONNECT_MAX_MS,
+    });
     return {
       retry: true,
       notify: true,
-      reconnectDelayMs: context.connectFailure?.reconnectDelayMs,
+      reconnectDelayMs,
       pendingError: closeError,
     };
   }
@@ -1135,6 +1224,11 @@ export class GatewayClient {
     }
   }
 
+  private recordActivity() {
+    this.lastTick = Date.now();
+    this.lastTickMonotonic = performance.now();
+  }
+
   private startTickWatch() {
     clearInterval(this.tickTimer ?? undefined);
     const rawMinInterval = this.opts.tickWatchMinIntervalMs;
@@ -1147,7 +1241,7 @@ export class GatewayClient {
       if (this.stopped) {
         return;
       }
-      if (!this.lastTick) {
+      if (this.lastTick === null) {
         return;
       }
       const allPendingRequestsHaveTimeouts =
@@ -1155,14 +1249,14 @@ export class GatewayClient {
       if (allPendingRequestsHaveTimeouts && !this.requestTimedOutSinceLastActivity) {
         return;
       }
-      const gap = Date.now() - this.lastTick;
+      const gap = Math.max(Date.now() - this.lastTick, performance.now() - this.lastTickMonotonic);
       const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
       const timeoutMs =
         typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs)
           ? Math.max(1, rawTimeoutMs)
           : this.tickIntervalMs * 2;
       if (gap > timeoutMs) {
-        this.protocol.closeSocket(4000, "tick timeout");
+        this.closeSocket(4000, "tick timeout");
       }
     }, interval);
   }

@@ -152,6 +152,33 @@ describe("exec approvals pending and resolve CLI", () => {
     },
   );
 
+  it.each([
+    ["1", "Standing grants (1+)"],
+    ["2", "Standing grants (1)"],
+  ])("reports a lower bound only when the grants page fills the limit %s", async (limit, title) => {
+    callGatewayFromCli.mockResolvedValueOnce({
+      grants: [
+        {
+          grantId: "grant-1",
+          cronJobId: "job-1",
+          cronJobName: "Weekly summary",
+          command: "echo summary",
+          cwd: null,
+          createdAtMs: Date.now(),
+          expiresAtMs: null,
+          revokedAtMs: null,
+          revokedBy: null,
+          lastUsedAtMs: null,
+          useCount: 0,
+        },
+      ],
+    });
+
+    await runApprovalsCommand(["approvals", "grants", "list", "--limit", limit]);
+
+    expectOutput(title);
+  });
+
   it("forwards a valid grants list limit as a number", async () => {
     callGatewayFromCli.mockResolvedValueOnce({ grants: [] });
 
@@ -160,6 +187,50 @@ describe("exec approvals pending and resolve CLI", () => {
     const call = callGatewayFromCli.mock.calls[0];
     expect(call?.[0]).toBe("exec.approval.grants.list");
     expect(call?.[2]).toEqual({ limit: 25 });
+  });
+
+  it.each([null, undefined, {}, { grants: null }, { grants: {} }])(
+    "rejects malformed grants list replies %j",
+    async (reply) => {
+      const message =
+        "Gateway exec.approval.grants.list reply did not include a grants array. Try again, or contact the Gateway admin if the problem persists.";
+      for (const flags of [[], ["--json"]]) {
+        callGatewayFromCli.mockResolvedValueOnce(reply);
+        await expect(
+          runApprovalsCommand(["approvals", "grants", "list", ...flags]),
+        ).rejects.toMatchObject({ message, humanOutput: message, machineOutput: message });
+        expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+        expect(defaultRuntime.log).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([null, undefined, {}, { outcome: "unknown" }, { outcome: null }])(
+    "rejects malformed grants revoke replies %j",
+    async (reply) => {
+      const message =
+        "Gateway exec.approval.grants.revoke reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+      for (const flags of [[], ["--json"]]) {
+        callGatewayFromCli.mockResolvedValueOnce(reply);
+        await expect(
+          runApprovalsCommand(["approvals", "grants", "revoke", "grant-1", ...flags]),
+        ).rejects.toMatchObject({ message, humanOutput: message, machineOutput: message });
+        expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+        expect(defaultRuntime.log).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("preserves valid grants revoke outcomes", async () => {
+    for (const outcome of ["revoked", "already-revoked", "not-found"]) {
+      callGatewayFromCli.mockResolvedValueOnce({ outcome });
+      await runApprovalsCommand(["approvals", "grants", "revoke", "grant-1", "--json"]);
+    }
+    expect(defaultRuntime.writeJson.mock.calls).toEqual([
+      [{ outcome: "revoked" }, 0],
+      [{ outcome: "already-revoked" }, 0],
+      [{ outcome: "not-found" }, 0],
+    ]);
   });
 
   it.each(["10junk", "3651"])(

@@ -93,6 +93,9 @@ with more access, the target answers with the sender's limits:
 - **Read only**: it can only read workspace files, search the web, and read memory, sessions, and skills.
 - If the target uses an agent plugin, CLI backend, or ACP, every request from a narrower session gets the **Read only** tools. A CLI backend that cannot limit its tools refuses the request. An ACP agent's own native tools follow that agent's settings.
 
+The agent named in [`--dangerously-allow-worker-messages-as-user`](/concepts/session-tool#let-one-agent-start-sessions-as-you)
+is exempt. It keeps its own tools when another agent messages it.
+
 The request runs as a separate turn, even with `mode: "steer"`. Other messages wait for
 it and then run with their own permissions. With `mode: "notify"`, the target sees the
 message on its next turn, without these limits.
@@ -189,7 +192,7 @@ Controls inline attachment support for `sessions_spawn`.
 | `model`               | the caller's model | Model for sub-agents.                                                                                                                                                        |
 | `allowAgents`         | same agent only    | Agents that `sessions_spawn` can use. `["*"]` allows all. `openclaw doctor --fix` removes deleted agents.                                                                    |
 | `maxConcurrent`       | `8`                | Sub-agents running at once, per session that starts them.                                                                                                                    |
-| `maxChildrenPerAgent` | `5`                | Active children per session, from 1 to 100. Also applies to ACP.                                                                                                             |
+| `maxChildrenPerAgent` | `5`                | Active children per session, from 1 to 100. ACP spawns subject to sub-agent policy also check this limit; unrestricted main-session ACP spawns are not capped by it.         |
 | `runTimeoutSeconds`   | `0` (none)         | Time limit for a sub-agent.                                                                                                                                                  |
 | `announceTimeoutMs`   | `120000`           | Time limit for each attempt to deliver the result.                                                                                                                           |
 | `archiveAfterMinutes` | `60`               | How long to keep finished swarm results and one-shot runs with `cleanup: "delete"`. `0` keeps them. See [Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive). |

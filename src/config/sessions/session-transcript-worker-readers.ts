@@ -103,8 +103,8 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   kind: Request["kind"],
   prepare: (input: Input) => Request,
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
-): (input: Input, signal?: AbortSignal) => Promise<T> {
-  return async function (this: ReaderContext, input, signal) {
+): (input: Input, signal?: AbortSignal, pointRead?: true) => Promise<T> {
+  return async function (this: ReaderContext, input, signal, pointRead) {
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
@@ -117,10 +117,11 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
       project,
       signal,
       undefined,
-      { diagnosticOperation: kind },
+      { diagnosticOperation: kind, pointRead },
     );
   };
 }
+
 const readers: Readers & ThisType<ReaderContext> = {
   discoverTranscriptFacts: reader(
     "transcript-facts-discover",
@@ -165,6 +166,11 @@ const readers: Readers & ThisType<ReaderContext> = {
   readLatestAssistant: reader(
     "transcript-latest-assistant",
     (input) => ({ kind: "transcript-latest-assistant", ...input }),
+    (value) => value.result,
+  ),
+  readForkPlan: reader(
+    "session-fork-plan",
+    (input) => ({ kind: "session-fork-plan", ...input }),
     (value) => value.result,
   ),
   readVisibleDelta: reader(
@@ -348,7 +354,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
+  searchTranscripts(params, filterCandidates, onDispatch, signal) {
     return this.runRequest(
       () => {
         onDispatch?.();
@@ -356,8 +362,8 @@ const readers: Readers & ThisType<ReaderContext> = {
       },
       JSON.stringify(params).length * 2,
       (value) => value.result,
-      undefined,
-      async (request, signal) => {
+      signal,
+      async (request) => {
         if (
           filterCandidates &&
           Array.isArray(request) &&
@@ -366,10 +372,7 @@ const readers: Readers & ThisType<ReaderContext> = {
         ) {
           return { input: await filterCandidates(request), timeoutMs: 60_000 };
         }
-        if (request !== "transcript-index-status") {
-          throw new Error("Unexpected transcript search status request");
-        }
-        return { input: await readIndexStatus(signal), timeoutMs: 60_000 };
+        throw new Error("Unexpected transcript search request");
       },
       { diagnosticOperation: "transcript-search" },
     );
@@ -409,9 +412,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-activity-summary-source", ...input }),
     (value) => value.source,
   ),
-  async run(prepare, inputBytes) {
+  async run(prepare, inputBytes, onReadTiming) {
     return this.runRequest(prepare, inputBytes, (value) => value, undefined, undefined, {
       diagnosticOperation: "history-page",
+      onReadTiming,
     });
   },
   async readTranscript(input, signal, observeEventJson) {
@@ -545,7 +549,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputHistory: reader(
     "session-pending-input-history",
-    (input) => ({ kind: "session-pending-input-history", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-history" }),
     (value) => value.snapshot,
   ),
   readPendingInputOrphans: reader(
@@ -555,7 +559,7 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
   readPendingInputReceipts: reader(
     "session-pending-input-receipts",
-    (input) => ({ kind: "session-pending-input-receipts", ...input }),
+    (input) => ({ ...input, kind: "session-pending-input-receipts" }),
     (value) => value.receipts,
   ),
   readPendingInputSource: reader(
@@ -629,6 +633,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     "session-identity-evidence",
     (input) => ({ kind: "session-identity-evidence", ...input }),
     (value) => value.evidence,
+  ),
+  scanProjections: reader(
+    "projection-scan",
+    (input) => ({ kind: "projection-scan", ...input }),
+    (value) => value.page,
   ),
   readProjectionStatus: reader(
     "projection-status",

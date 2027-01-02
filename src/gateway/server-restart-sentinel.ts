@@ -29,6 +29,7 @@ import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.j
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { deliverQueuedGeneratedMediaCompletion } from "./server-restart-sentinel-agent-delivery.js";
 import {
@@ -41,6 +42,7 @@ import {
 } from "./server-restart-sentinel-snapshot.js";
 import { finalizeRestartUpdateRun } from "./server-restart-update-run.js";
 import { recordLatestUpdateRestartSentinel } from "./server-update-sentinel.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
@@ -157,6 +159,16 @@ async function loadRestartSentinelStartupTask(params: {
   const updateRunId = updateRun?.runId;
   const summary = summarizeRestartSentinel(payload);
 
+  const waitForSessionDatabase = async (key: string, agentId?: string) => {
+    const target = resolveSessionStoreIdentity({
+      cfg: getRuntimeConfig(),
+      sessionKey: key,
+      agentId,
+    });
+    await waitForAgentDatabasePreparation(target.agentId, { env, signal: params.signal });
+    queueContext.admission.assertCurrent();
+  };
+
   const run = async () => {
     if (params.signal.aborted || params.shouldRun?.() === false) {
       return { status: "skipped" as const, reason: "gateway-stopped" };
@@ -221,6 +233,9 @@ async function loadRestartSentinelStartupTask(params: {
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
     }
+    if (sessionKey) {
+      await waitForSessionDatabase(sessionKey);
+    }
     if (
       updateRun?.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
     ) {
@@ -255,6 +270,7 @@ async function loadRestartSentinelStartupTask(params: {
       const systemTarget = resolveSystemMainSessionTarget(getRuntimeConfig());
       routedSessionKey = systemTarget.sessionKey;
       wakeAgentId = systemTarget.agentId;
+      await waitForSessionDatabase(routedSessionKey, wakeAgentId);
     }
 
     const cfg = getRuntimeConfig();

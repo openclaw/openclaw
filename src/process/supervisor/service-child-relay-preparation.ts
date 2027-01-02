@@ -1,10 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
+import { getSpawnBrokerAdmission } from "../spawn-broker/admission.js";
 import { ServiceChildLaunchNotInitiatedError } from "../spawn-broker/relay-integration.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../spawn-secret-input.js";
@@ -39,7 +41,7 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   argv0?: string;
   cwd?: string;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
-  input?: string;
+  input?: string | (() => Promise<string>);
   prepareInput?: () => void | Promise<void>;
   onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
@@ -154,16 +156,25 @@ export function startServiceChildRelayInput(options: {
       if (params.input !== undefined && params.prepareInput) {
         await params.prepareInput();
       }
+      let input = params.input;
+      if (typeof input === "function") {
+        params.abortSignal?.removeEventListener("abort", options.onConstructionAbort);
+        input = await racePromiseWithAbortSignal(
+          input(),
+          params.abortSignal,
+          () => new Error("service child construction aborted"),
+        );
+      }
       const waitError = options.getWaitError();
       if (params.abortSignal?.aborted || waitError) {
         throw waitError ?? new Error("service child construction aborted");
       }
       params.assertCurrent?.();
-      if (params.input !== undefined) {
-        if (params.input && params.onInputSubmitted) {
-          submitChildInput(child.stdin, params.input, params.onInputSubmitted);
+      if (input !== undefined) {
+        if (input && params.onInputSubmitted) {
+          submitChildInput(child.stdin, input, params.onInputSubmitted);
         } else {
-          stdin?.write(params.input);
+          stdin?.write(input);
         }
         stdin?.end();
       } else if (params.stdinMode === "pipe-closed") {
@@ -244,6 +255,13 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
+    const ownsDescendants =
+      useNativeProcessOwner &&
+      (useLinuxSubreaper ||
+        (process.platform === "darwin" &&
+          getSpawnBrokerAdmission() === "mcp" &&
+          parentLineageFds.length === 0));
+    const directAnchor = ownsDescendants && !retainNativeCustody;
     reserveStdioEntry(stdio, "ipc");
     return {
       releaseOnRootExit:
@@ -252,6 +270,8 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
         !useWindowsJobAnchor &&
         parentLineageFds.length === 0,
       useWindowsJobAnchor,
+      directAnchor,
+      ownsDescendants,
       useLinuxSubreaper,
       retainNativeCustody,
       nativeProcessOwner: useNativeProcessOwner ? nativeProcessOwner : undefined,
@@ -269,17 +289,16 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
       spawn: {
         executionIntent: params.executionIntent,
         sandboxTransport: params.sandboxTransport,
-        workerUrl:
-          useLinuxSubreaper && !retainNativeCustody
-            ? new URL(nativeProcessOwner!)
-            : resolveRuntimeProcessEntrypointUrl(
-                useWindowsJobAnchor ? "serviceChildWindowsJobAnchor" : "serviceChildRelay",
-              ),
+        workerUrl: directAnchor
+          ? new URL(nativeProcessOwner)
+          : resolveRuntimeProcessEntrypointUrl(
+              useWindowsJobAnchor ? "serviceChildWindowsJobAnchor" : "serviceChildRelay",
+            ),
         env: params.ownedWorker ? params.env : process.env,
-        ...(useLinuxSubreaper ? { nativeProcessOwner } : {}),
+        ...(ownsDescendants ? { nativeProcessOwner } : {}),
         detached:
           useWindowsJobAnchor ||
-          useLinuxSubreaper ||
+          ownsDescendants ||
           params.ownedWorker === true ||
           parentLineageFds.length > 0,
         stdio,

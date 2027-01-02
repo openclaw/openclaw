@@ -349,7 +349,7 @@ describe("memory_search real manager", () => {
     });
     const tool = searchTool(createConfig({ model: "new-embed", vectorEnabled: false }));
     const action =
-      "Tell the user to run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.";
+      "Tell the user to run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.";
     const primary = await tool.execute("paused-primary", { query: "alpha" });
     expect(primary.details).toMatchObject({
       disabled: true,
@@ -392,7 +392,7 @@ describe("memory_search real manager", () => {
       results: [expect.objectContaining({ snippet: expect.stringContaining("Zebra") })],
       stale: true,
       warning: expect.stringContaining("pending updates"),
-      action: expect.stringContaining("--agent main"),
+      action: "Retry the search after background indexing completes.",
     });
     expect(getSpy.mock.calls.some(([params]) => params.purpose === "maintenance")).toBe(false);
     expect(Reflect.get(manager, "sessionsDirty")).toBe(true);

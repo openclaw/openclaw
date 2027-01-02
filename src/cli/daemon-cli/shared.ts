@@ -298,7 +298,7 @@ export function filterContainerGenericHints(
   }
   return hints.filter(
     (hint) =>
-      !hint.includes("If you're in a container, run the gateway in the foreground instead of") &&
+      !hint.includes("If you're in a container, run the ") &&
       !hint.includes("systemd user services are unavailable; install/enable systemd"),
   );
 }

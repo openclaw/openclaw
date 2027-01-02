@@ -1,6 +1,6 @@
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
-import { resolveGitReleasePrefix } from "./git-release-paths.js";
+import { GIT_RELEASE_TRIAL, resolveGitReleasePrefix } from "./git-release-paths.js";
 import { tryReadJsonObjectSync } from "./json-files.js";
 import {
   inspectUpdateRunDriver,
@@ -26,7 +26,10 @@ export function updateRunLastActivity(record: UpdateRunRecord): number {
   );
 }
 
-function matchesUpdateRunId(record: UpdateRunRecord, runId: unknown): boolean {
+export function matchesUpdateRunId(
+  record: Pick<UpdateRunRecord, "runId">,
+  runId: unknown,
+): boolean {
   return record.runId === runId;
 }
 
@@ -62,11 +65,15 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
+export function releaseTrialPath(prefix = resolveGitReleasePrefix()) {
+  return path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+}
+
 export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
   if (record.phase !== "activating" || hasRecordedUpdateRunDriver(record)) {
     return false;
   }
-  const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  const trial = tryReadJsonObjectSync(releaseTrialPath());
   return trial?.phase === "pending" && matchesUpdateRunId(record, trial.runId);
 }
 

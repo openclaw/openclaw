@@ -26,7 +26,8 @@ const { values } = parseArgs({
 if (values.help) {
   console.log(
     "--source PATH --base COMMIT --remote URL --heads SHA,SHA,SHA --output FILE " +
-      "[--samples 5] [--baseline] [--instead-of FIXTURE_URL] [--profile-owner] [--owner-module FILE]",
+      "[--samples 5] [--baseline] [--instead-of FIXTURE_URL] [--profile-owner] [--owner-module FILE]\n" +
+      "Generate source, base, heads and insteadOf with node scripts/perf/sandbox-projection-fetch-fixture.mjs --output <new-directory>.",
   );
   process.exit(0);
 }

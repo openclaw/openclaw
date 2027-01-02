@@ -29,6 +29,7 @@ import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
 import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
 import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
+import { hasNumericProfileSuffix } from "../model.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
   FinalizedRuntimeMsgContext,
@@ -168,10 +169,14 @@ export async function resolveReplyDirectives(params: {
     surface: command.surface,
     commandSource: ctx.CommandSource,
   });
+  const canDispatchTextCommands = allowTextCommands && ctx.CommandInterpretationSuppressed !== true;
+  const sideQuestion =
+    canDispatchTextCommands &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/btw") !== null;
   const canInterpretTextDirectives =
-    allowTextCommands &&
+    canDispatchTextCommands &&
     command.isAuthorizedSender &&
-    ctx.CommandInterpretationSuppressed !== true &&
+    !sideQuestion &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
   const aliases = listCommandModelAliases(cfg, agentId, commandText);
   const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
@@ -270,6 +275,7 @@ export async function resolveReplyDirectives(params: {
     startsWithSlash
       ? parseInlineSessionDirectives(text, {
           modelAliases: configuredAliases,
+          modelAliasIndex: params.aliasIndex,
           isKnownInlineModel,
           allowStatusDirective: canInterpretMessageDirectives,
           command: routingCommand,
@@ -280,13 +286,18 @@ export async function resolveReplyDirectives(params: {
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
   const rawModel = directives.rawModelDirective?.trim();
+  const hasInlineName =
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase());
+  const hasModelMention =
+    (directives.rawModelProfile || rawModel?.includes("@")) &&
+    /(?<!\S)\/model(?=$|\s|:)/i.test(directives.cleaned);
   if (
     canInterpretMessageDirectives &&
     directives.hasModelDirective &&
     directives.modelDirectiveSource === "model" &&
-    rawModel &&
-    !rawModel.includes("/") &&
-    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    (hasInlineName || hasModelMention) &&
     !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
   ) {
     ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
@@ -324,7 +335,9 @@ export async function resolveReplyDirectives(params: {
   ) {
     const modelInfo =
       directives.modelDirectiveSource !== "alias" &&
-      ["", "list", "status"].includes(directives.rawModelDirective?.trim().toLowerCase() ?? "");
+      (directives.rawModelDirective
+        ? ["list", "status"].includes(normalizeLowercaseStringOrEmpty(directives.rawModelDirective))
+        : directives.rawModelProfile === undefined);
     const hasExecPolicy =
       directives.rawExecSecurity !== undefined || directives.rawExecAsk !== undefined;
     directives = {
@@ -552,25 +565,35 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
+  const forkEntry = sideQuestion ? { ...targetSessionEntry } : undefined;
+  const sideQuestionSelection = forkEntry && {
+    sessionEntry: forkEntry,
+    sessionStore: { ...sessionStore, [sessionKey]: forkEntry },
+  };
   let modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   try {
     modelState = await createModelSelectionState({
       cfg,
       agentId,
       agentCfg,
-      sessionEntry: targetSessionEntry,
-      sessionStore,
+      ...(sideQuestionSelection ?? { sessionEntry: targetSessionEntry, sessionStore }),
       sessionKey,
       parentSessionKey:
         targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
-      storePath,
+      storePath: sideQuestionSelection ? undefined : storePath,
       defaultProvider,
       defaultModel,
       primaryProvider,
       primaryModel,
       provider,
       model,
-      hasModelDirective: directives.hasModelDirective,
+      hasModelDirective:
+        directives.hasModelDirective &&
+        (!directives.rawModelProfile || Boolean(directives.rawModelDirective)),
+      selectingProfile:
+        directives.hasModelDirective &&
+        (directives.rawModelProfile !== undefined ||
+          hasNumericProfileSuffix(directives.rawModelDirective)),
       hasResolvedTurnModelOverride,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,
@@ -580,6 +603,14 @@ export async function resolveReplyDirectives(params: {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
     return { kind: "reply" as const, reply };
+  }
+  if (sideQuestionSelection) {
+    modelState = {
+      ...modelState,
+      resetModelOverride: false,
+      resetModelOverrideRef: undefined,
+      resetModelOverrideReason: undefined,
+    };
   }
   ({ provider, model } = modelState);
 
@@ -675,6 +706,7 @@ export async function resolveReplyDirectives(params: {
     result: {
       commandSource: commandText,
       command,
+      sideQuestionSelection,
       allowTextCommands,
       skillCommands,
       directives,

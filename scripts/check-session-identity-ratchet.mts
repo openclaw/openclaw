@@ -26,7 +26,7 @@ const SOURCE_KEY = String.raw`(?:\w*[iI]dentity\??\.(?:sessionKey|agentId)|getRp
 const PATTERNS = [
   /\bexpected(?:SessionId|LifecycleRevision)\b/gu,
   new RegExp(String.raw`(?:^|[^\w$])${ID}\s*[!=]==`, "gu"),
-  new RegExp(String.raw`[!=]==\s*[\w$.?()[\]]*(?:^|[^\w$])${ID}\b`, "gu"),
+  new RegExp(String.raw`[!=]==(?!\s*["'\x60])\s*[\w$.?()[\]]*(?:^|[^\w$])${ID}\b`, "gu"),
   new RegExp(String.raw`(?:^|[^\w$])${SOURCE_KEY}\s*[!=]==`, "gu"),
   new RegExp(String.raw`[!=]==\s*${SOURCE_KEY}\b`, "gu"),
   /differs from the captured|no longer active|changed before|was replaced/giu,
@@ -81,6 +81,12 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
   if (
     filePath === "src/update/cli.ts" &&
     line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
+  ) {
+    return 0;
+  }
+  if (
+    filePath === "src/node-host/installed-version-selection.ts" &&
+    line.trim() === 'const pending = trial?.phase === "pending" && trial.runId === run.runId;'
   ) {
     return 0;
   }

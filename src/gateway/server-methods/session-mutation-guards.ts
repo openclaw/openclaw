@@ -1,6 +1,7 @@
 import type { PreparedQuestionCallerRead } from "../../agents/harness/host-private-capabilities.js";
 import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/session-pending-input-authority.js";
 import {
+  bindSessionIndependentCheck,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -47,14 +48,14 @@ function bindRequestMutationAuthority(
   requestMutationAuthorities.set(options, authority);
 }
 
+function captureWakeSourceAssertion(options: RequestMutationOptions) {
+  return options.req.method === "wake" ? captureDeviceSourceAssertion(options) : undefined;
+}
+
 function captureDeviceSourceAssertion({
-  req,
   signal,
   hasCurrentClientAuthority,
 }: RequestMutationOptions): (() => void) | undefined {
-  if (req.method !== "wake") {
-    return undefined;
-  }
   const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
   if (!sourceCurrent) {
     return undefined;
@@ -72,6 +73,17 @@ function captureDeviceSourceAssertion({
   };
 }
 
+function requestLifetimeChecks(
+  signal: AbortSignal | undefined,
+  guard: SessionSourceAssertion | undefined,
+) {
+  const assertNotAborted: SessionSourceAssertion = () => signal?.throwIfAborted();
+  assertNotAborted.assertScopeCurrent = assertNotAborted;
+  bindSessionIndependentCheck(assertNotAborted);
+  const assertLifetimeCurrent = composeSessionSourceAssertion([assertNotAborted, guard]);
+  return { assertNotAborted, assertLifetimeCurrent };
+}
+
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
 ): GatewayRequestMutationAuthority {
@@ -80,16 +92,12 @@ export function readGatewayRequestMutationAuthority(
     return retained;
   }
   const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
-  const assertNotAborted = () => signal?.throwIfAborted();
-  const assertLifetimeCurrent = composeSessionSourceAssertion(
-    [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
-    (assertSource) => {
-      assertNotAborted();
-      assertSource();
-    },
+  const { assertNotAborted, assertLifetimeCurrent } = requestLifetimeChecks(
+    signal,
+    captureExternalSessionCommitGuard(sessionMutationCommitGuard),
   );
   const assertAdmittedInputCurrent =
-    sessionMutationCommitGuard ?? captureDeviceSourceAssertion(options);
+    sessionMutationCommitGuard ?? captureWakeSourceAssertion(options);
   const lifetime = {
     assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
@@ -137,13 +145,10 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     (!options.hasCurrentClientAuthority ||
       readGatewayDeviceRevocationGuard(options.hasCurrentClientAuthority))
   ) {
-    const assertLifetimeCurrent = composeSessionSourceAssertion([commitGuard], (assertSource) => {
-      signal?.throwIfAborted();
-      assertSource();
-    });
+    const { assertNotAborted, assertLifetimeCurrent } = requestLifetimeChecks(signal, commitGuard);
     bindRequestMutationAuthority(options, {
       family: "worker",
-      assertPreparationCurrent: () => signal?.throwIfAborted(),
+      assertPreparationCurrent: assertNotAborted,
       assertCurrent: assertLifetimeCurrent,
       assertLifetimeCurrent,
       assertWorkerCurrent: assertLifetimeCurrent,
@@ -163,7 +168,7 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     ...(assertSourceCurrent
       ? {
           assertAdmittedInputCurrent: composeSessionSourceAssertion([
-            captureDeviceSourceAssertion(options),
+            captureWakeSourceAssertion(options),
             assertSourceCurrent,
           ]),
         }
@@ -190,9 +195,15 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
     ]);
   }
   const { signal } = handler;
+  const method = request.req.method;
+  const assertConfigWriterCurrent =
+    method === "config.set" || method === "config.apply" || method === "config.patch"
+      ? captureDeviceSourceAssertion(request)
+      : undefined;
   const assertCurrent = composeSessionSourceAssertion(
     [
       source.family === "worker" ? source.assertWorkerCurrent : undefined,
+      assertConfigWriterCurrent,
       captureExternalSessionCommitGuard(handler.sessionMutationCommitGuard),
     ],
     (assertSources) => {

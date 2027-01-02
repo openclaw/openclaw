@@ -8,7 +8,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as logger from "../logger.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
@@ -134,8 +134,8 @@ beforeEach(() => {
   reviewerRuntime.complete.mockReset();
 });
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   envSnapshot.restore();
   if (tempRoot) {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
@@ -184,6 +184,21 @@ it.each([false, true])("honors ask overrides only for trusted callers (%s)", asy
   }
 });
 
+it.skipIf(process.platform === "win32").each([
+  ["sh -c 'ls'", "failed", "ask-fallback-deny: execution-plan-miss"],
+  ["echo '<<x'", "completed", "<<x"],
+])("applies off/deny without prompting for %s", async (command, status, output) => {
+  saveExecApprovals({
+    version: 1,
+    defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+    agents: { main: { allowlist: [{ pattern: "ls" }, { pattern: "echo" }] } },
+  });
+  const calls = mockApprovalGateway("deny");
+  const result = await run({ host: "gateway", security: "allowlist", ask: "off" }, command);
+  expectOutput(result, output, { status });
+  expect(calls).toEqual([]);
+});
+
 it("ignores model-supplied full security when configured security is deny", async () => {
   await expect(
     run({ security: "deny", ask: "off" }, "echo hello", { security: "full", ask: "off" }),
@@ -223,6 +238,44 @@ it.each([undefined, "deny"] as const)(
     }
   },
 );
+
+it("copies sandbox changes before a command that runs on the host", async () => {
+  writePolicy("full");
+  const file = path.join(tempRoot, "edited.txt");
+  fs.writeFileSync(file, "old");
+  const settleWorkspace = vi.fn(async () => fs.writeFileSync(file, "copied"));
+  const options = {
+    host: "auto",
+    mode: "full",
+    elevated: { ...elevated, defaultLevel: "off" },
+    sandbox: {
+      containerName: "sandbox-settle-test",
+      workspaceDir: tempRoot,
+      containerWorkdir: "/workspace",
+      settleWorkspace,
+      buildExecSpec: async () => ({
+        argv: ["/bin/sh", "-lc", `cat '${file}'`],
+        env: process.env,
+        stdinMode: "pipe-closed" as const,
+      }),
+    },
+  } as const;
+  expectOutput(await run(options, `cat '${file}'`), "old");
+  expect(settleWorkspace).not.toHaveBeenCalled();
+  expectOutput(await run(options, `cat '${file}'`, { elevated: true }), "copied");
+  expect(settleWorkspace).toHaveBeenCalledOnce();
+
+  const created = path.join(tempRoot, "created");
+  settleWorkspace.mockImplementation(async () => {
+    fs.mkdirSync(created, { recursive: true });
+  });
+  const tool = createExecTool(options);
+  const prepared = await tool.prepareBeforeToolCallParams!(
+    { command: "pwd", workdir: created, elevated: true },
+    {},
+  );
+  expectOutput(await tool.execute("created-workdir", prepared as never), "created");
+});
 
 it.each([
   { policy: ["full", "off"] as const, mode: undefined, outcome: "runs" },

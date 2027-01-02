@@ -60,8 +60,8 @@ Notes on groups:
 - `transcripts` is in no group. Allow it by name or use `full`.
 - `pdf` is also in `group:openclaw`, so denying that group removes it.
 
-`suggest_task` proposes follow-up work that you can start or dismiss. It appears in the
-Control UI and the Gateway-backed TUI, not in channels. Suggestions are lost when the
+`suggest_task` proposes follow-up work that you can start or dismiss. It works in the
+Gateway-backed TUI, not in the Control UI or in channels. Suggestions are lost when the
 Gateway restarts.
 
 ## MCP and plugin tools inside sandbox tool policy
@@ -282,6 +282,8 @@ Keys are checked in this order:
 To grant tools, use `channel:` or `id:`. People can change their username and display name. `openclaw doctor --fix` adds `id:` to older keys without a prefix.
 
 A match in `agents.entries.*.tools.toolsBySender` replaces the global one, even when it is empty (`{}`).
+
+These limits also apply to the automations a person owns: each run gets the limits of the person it is admitted as, normally the owner, so an automation cannot use a tool its owner may not use. A run admitted with administrator access is exempt, so an automation an administrator takes over runs with their access, and an owner who loses administrator access is limited from their next run. On a Gateway without [Gateway roles](/gateway/operator-scopes), automations saved with full access are exempt, and automations saved with less access are limited. Limits are read at each run, so a change applies to existing automations from their next run. Automations that have no saved tool list and run in their own session are not covered. Automations store sender IDs only, so `username:`, `name:`, and `e164:` entries do not match; use `channel:` or `id:` keys.
 
 ## `tools.elevated`
 

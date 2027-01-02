@@ -13,7 +13,7 @@ export function resolveDisplayImageMetadata(probe: ImageProbe | null): ImageMeta
 export function readImageMetadataFromPrefix(buffer: Buffer): ImageMetadata | null {
   if (buffer[0] === 0xff && buffer[1] === 0xd8) {
     let offset = 2;
-    while (offset + 4 < buffer.length && buffer[offset] === 0xff) {
+    while (offset + 1 < buffer.length && buffer[offset] === 0xff) {
       const marker = buffer[offset + 1];
       if (marker === 0xff) {
         offset++;
@@ -21,6 +21,9 @@ export function readImageMetadataFromPrefix(buffer: Buffer): ImageMetadata | nul
       }
       if (marker === 0xda || marker === 0xd9) {
         return readImageMetadataFromHeader(buffer);
+      }
+      if (offset + 4 > buffer.length) {
+        break;
       }
       const length = buffer.readUInt16BE(offset + 2);
       if (length < 2) {

@@ -27,11 +27,15 @@ class PhotoPermissionsTest {
 
   @Test
   @Config(sdk = [34])
-  fun api34TreatsSelectedPhotoPermissionAsPhotoAccess() {
+  fun api34TellsSelectedPhotosFromTheWholeLibrary() {
     val app = RuntimeEnvironment.getApplication()
     shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
 
     assertTrue(hasPhotoReadPermission(app))
+    assertEquals(PhotoAccess.Selected, readPhotoAccess(app))
+
+    shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES)
+    assertEquals(PhotoAccess.All, readPhotoAccess(app))
   }
 
   @Test

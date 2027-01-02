@@ -2,6 +2,8 @@ import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
 } from "../../accepted-session-spawn.js";
+import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findMediaGenerationOperation,
   isTerminalMediaGenerationStatus,
@@ -32,6 +34,22 @@ type ReplayMetadataAttempt = Pick<
   | "successfulCronAdds"
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "messagingToolSentTargets" | "acceptedSessionSpawns">>;
+
+export function didModelStaySilent(
+  attempt: Pick<EmbeddedRunAttemptResult, "terminal" | "currentAttemptAssistant">,
+): boolean {
+  const answer = attempt.currentAttemptAssistant;
+  const failure = resolveAssistantFailoverFacts(answer);
+  return (
+    projectAgentRunAttemptTerminal(attempt.terminal).idleTimedOut ||
+    (answer?.stopReason === "error" &&
+      answer.content.length === 0 &&
+      failure?.reason === "timeout" &&
+      failure.retryAfterMs === undefined &&
+      (answer.errorCode === "openclaw.provider_headers_timeout" ||
+        /^request timed out\b/i.test(answer.errorMessage ?? "")))
+  );
+}
 
 export function isCurrentAttemptReplaySafe(
   attempt: Pick<EmbeddedRunAttemptResult, "replayMetadata" | "currentAttemptReplayMetadata">,

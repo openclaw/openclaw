@@ -146,15 +146,20 @@ the direct API.
 
     ### Billing and `claude -p`
 
-    Agent SDK, `claude -p`, and third-party app usage draw from the signed-in
-    subscription's usage limits; the separate monthly Agent SDK credit is paused.
-    Console/API-key logins use pay-as-you-go billing. Anthropic can change this, so
-    check `claude auth status` and `/status` when billing matters. See Anthropic's
-    [CLI reference](https://code.claude.com/docs/en/cli-usage),
-    [Agent SDK with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
-    [Pro or Max plan](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan),
-    [Team or Enterprise plan](https://support.claude.com/en/articles/11845131-using-claude-code-with-your-team-or-enterprise-plan),
-    and [Manage Claude Code costs](https://code.claude.com/docs/en/costs).
+    Anthropic [counts `claude -p` and Agent SDK usage toward your plan limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+    when you sign in with your Claude plan. If Anthropic treats a Claude CLI request as
+    [third-party use](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account),
+    it may charge you for extra usage instead (checked December 23, 2026).
+
+    You may see this HTTP 400 error in Claude CLI.
+
+    > Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.
+
+    To continue at extra cost, open [Settings → Usage](https://claude.ai/settings/usage)
+    in Claude, turn on **Usage credits**, and [add funds](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans).
+
+    Check `claude auth status` and `/status` to see which account you're using.
+    Console and API key logins use [API billing](https://code.claude.com/docs/en/costs).
 
     For shared production automation, use an Anthropic API key.
 
@@ -238,7 +243,7 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 - **Forced tools:** Opus and Sonnet 5.5/5.6 and Fable 5.1 reject forced calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
 - **Progress updates:** Opus and Sonnet 5.5/5.6, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
 - **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
-- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
+- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests keep tool results until compaction. [Server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests) is optional.
 
 ## Live model discovery
 
@@ -250,6 +255,21 @@ Anthropic is unreachable, it uses its built-in list.
 <a id="safety-refusal-fallback-claude-opus-5-and-fable-5" />
 
 <a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
+
+## Streaming output for Claude 5 models
+
+For Anthropic Messages requests to Claude 5 models (every 5.x Opus, Sonnet,
+Haiku, Fable, and Mythos model), OpenClaw holds streamed text and thinking until
+Anthropic returns the final stop reason, then delivers them together. A
+mid-stream safety refusal therefore never exposes partial text.
+
+- This applies to every auth method, including token and OAuth logins. It is
+  separate from the [safety refusal fallback](#safety-refusal-fallback), which
+  only API-key requests use.
+- Chat clients see no progressive text for these models. The first text
+  arrives when the answer is complete, so a higher thinking effort means a
+  longer wait before anything appears.
+- There is no setting to turn it off. Earlier Claude models stream as usual.
 
 ## Safety refusal fallback
 
@@ -317,7 +337,9 @@ Approve the node pairing update when a node first offers these commands. On a
 [multi-user](/concepts/multi-user) Gateway, non-admins see only sessions adopted by
 their own profile. Discovery reads at most 64 MiB across 10,000 files, then reports
 `DISCOVERY_TRUNCATED`; search by exact session ID to find older sessions. API clients
-use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read`).
+use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read` for
+Gateway-local sessions; paired-node Claude sessions invoke node commands and require
+`operator.write`).
 
 To continue a Gateway-local `claude-cli` session, type in its composer
 (`sessions.catalog.continue`, `operator.write`). OpenClaw copies up to 200 items or

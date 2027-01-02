@@ -15,7 +15,7 @@ import { iterateAnsiSegments } from "../../../packages/terminal-core/src/ansi-se
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
-import { SelectListInput } from "./select-list-input.js";
+import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface SearchableSelectListTheme extends SelectListTheme {
   searchPrompt: (text: string) => string;
@@ -87,6 +87,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       ? this.smartFilter(query)
       : this.items.filter((item) => (this.expanded ? !item.expandsCollapsed : !item.collapsed));
     this.selectedIndex = 0;
+    this.windowStart = undefined;
   }
 
   private smartFilter(query: string): SearchableSelectItem[] {
@@ -176,6 +177,12 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       ),
     );
     lines.push("");
+    const { start, end } = this.optionWindow(
+      lines,
+      this.maxVisible,
+      this.selectedIndex,
+      this.filteredItems.length,
+    );
 
     const query = this.input.getValue().trim();
 
@@ -194,16 +201,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       .toSorted((a, b) => b.length - a.length)
       .map((token) => new RegExp(escapeRegExp(token), "gi")));
 
-    const startIndex = Math.max(
-      0,
-      Math.min(
-        this.selectedIndex - Math.floor(this.maxVisible / 2),
-        this.filteredItems.length - this.maxVisible,
-      ),
-    );
-    const endIndex = Math.min(startIndex + this.maxVisible, this.filteredItems.length);
-
-    for (let i = startIndex; i < endIndex; i++) {
+    for (let i = start; i < end; i++) {
       const item = this.filteredItems[i];
       if (!item) {
         continue;
@@ -212,11 +210,17 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       const prefix = isSelected ? "→ " : "  ";
       const prefixWidth = prefix.length;
       const displayValue =
-        sanitizeRenderableLine(this.getItemLabel(item)) ||
-        sanitizeRenderableLine(item.value) ||
+        sanitizeRenderableLine(this.getItemLabel(item), this.screenReader) ||
+        sanitizeRenderableLine(item.value, this.screenReader) ||
         "(unnamed)";
 
-      const description = sanitizeRenderableLine(item.description ?? "");
+      const description = sanitizeRenderableLine(item.description ?? "", this.screenReader);
+      if (this.screenReader) {
+        lines.push(
+          renderScreenReaderOption(safeWidth, isSelected, i + 1, displayValue, description),
+        );
+        continue;
+      }
       if (description && safeWidth > SearchableSelectList.DESCRIPTION_LAYOUT_MIN_WIDTH) {
         const availableWidth = safeWidth - prefixWidth - SearchableSelectList.RIGHT_MARGIN_WIDTH;
         const spacingWidth = SearchableSelectList.DESCRIPTION_SPACING_WIDTH;
@@ -246,7 +250,7 @@ export class SearchableSelectList extends SelectListInput implements Component, 
       lines.push(truncateToWidth(isSelected ? this.theme.selectedText(line) : line, safeWidth, ""));
     }
 
-    if (this.filteredItems.length > this.maxVisible) {
+    if (!this.screenReader && this.filteredItems.length > this.maxVisible) {
       const scrollInfo = `${this.selectedIndex + 1}/${this.filteredItems.length}`;
       lines.push(truncateToWidth(this.theme.scrollInfo(`  ${scrollInfo}`), safeWidth, ""));
     }

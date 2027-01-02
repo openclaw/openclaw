@@ -1,13 +1,13 @@
 import type { AgentProfileV2PromptSource, AgentProfileV2Resolved } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderSystemPromptContributionContext } from "../plugins/provider-authentication.types.js";
-import { resolveGpt5PromptOverlayMode } from "./gpt5-prompt-overlay.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
+import { profileInteractionStyleEnabled } from "./model-profiles/openai-personality.js";
 import type {
   ProviderSystemPromptContribution,
   ProviderSystemPromptSectionId,
 } from "./system-prompt-contribution.js";
-import { PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES } from "./system-prompt-manifest.js";
+import { MODEL_PROFILE_PROMPT_BUDGET_BYTES } from "./system-prompt-manifest.js";
 
 type ProfilePromptOrigins = NonNullable<
   ProviderSystemPromptContributionContext["profilePromptOrigins"]
@@ -25,13 +25,20 @@ function unsupportedProfilePrompt(message: string): never {
 
 function inlinePromptText(
   source: AgentProfileV2PromptSource | null | undefined,
+  field: keyof typeof MODEL_PROFILE_PROMPT_BUDGET_BYTES,
 ): string | undefined {
   if (source === undefined || source === null) {
     return undefined;
   }
-  if (!("text" in source)) {
+  if (typeof source.text !== "string") {
     unsupportedProfilePrompt(
       "Model profile prompt files require a pack-local file loader. Use inline text here.",
+    );
+  }
+  const budget = MODEL_PROFILE_PROMPT_BUDGET_BYTES[field];
+  if (Buffer.byteLength(source.text) > budget) {
+    unsupportedProfilePrompt(
+      `Model profile prompt ${field} exceeds its byte budget. Shorten the text to ${budget} UTF-8 bytes or fewer.`,
     );
   }
   return source.text;
@@ -59,21 +66,15 @@ export function prepareModelProfilePrompt(
     if (origin) {
       sectionReplacements[id] = origin.profileId;
     }
-    const text = inlinePromptText(source);
-    if (text !== undefined) {
-      sectionOverrides[id] = text;
+    if (id !== "tool_call_style") {
+      const text = inlinePromptText(source, id);
+      if (text !== undefined) {
+        sectionOverrides[id] = text;
+      }
     }
   }
-  const stablePrefix = inlinePromptText(prompt?.instructions);
-  const dynamicSuffix = inlinePromptText(prompt?.runtimeInstructions);
-  if (
-    dynamicSuffix !== undefined &&
-    Buffer.byteLength(dynamicSuffix) > PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES
-  ) {
-    unsupportedProfilePrompt(
-      `Model profile runtime instructions exceed the dynamic suffix byte budget. Shorten the text to ${PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES} UTF-8 bytes or fewer.`,
-    );
-  }
+  const stablePrefix = inlinePromptText(prompt?.instructions, "instructions");
+  const dynamicSuffix = inlinePromptText(prompt?.runtimeInstructions, "runtimeInstructions");
   const contribution =
     stablePrefix !== undefined ||
     dynamicSuffix !== undefined ||
@@ -101,13 +102,15 @@ export function resolveModelProfilePrompt(
 ): ProviderSystemPromptContribution | undefined {
   const contribution = prompt?.contribution;
   if (
-    !contribution ||
-    prompt?.origins.sectionReplacements?.interaction_style !== "openclaw/gpt-5" ||
-    resolveGpt5PromptOverlayMode(config, undefined, { providerId }) !== "off"
+    contribution?.sectionOverrides?.interaction_style === undefined ||
+    profileInteractionStyleEnabled(
+      prompt?.origins.sectionReplacements?.interaction_style,
+      config,
+      providerId,
+    )
   ) {
     return contribution;
   }
-  const sectionOverrides = { ...contribution.sectionOverrides };
-  delete sectionOverrides.interaction_style;
+  const { interaction_style: _style, ...sectionOverrides } = contribution.sectionOverrides;
   return Object.freeze({ ...contribution, sectionOverrides: Object.freeze(sectionOverrides) });
 }

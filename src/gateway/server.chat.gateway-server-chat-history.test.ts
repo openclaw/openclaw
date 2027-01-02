@@ -1,9 +1,17 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  settleNotifyOnExit,
+} from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import {
   resolveSqliteScope,
@@ -95,6 +103,73 @@ describe("gateway server chat", () => {
       { sessionKey: "main" },
     );
   };
+
+  test.each([
+    ["reset by a person", "reset", false, false],
+    ["started anew by a person", "new", false, false],
+    ["reset with its tail kept", "reset", true, true],
+    ["expired overnight", "daily", true, true],
+    ["expired while idle", "idle", true, true],
+    ["expired without a tail", "daily", false, true],
+  ])(
+    "decides on offline messages after the chat was %s",
+    async (_label, reason, kept, admitted) => {
+      await withMainSessionStore(async () => {
+        await writeMainChatSessionTranscript([
+          { type: "message", id: "seed", message: { role: "user", content: "original" } },
+          {
+            type: "reset",
+            id: "boundary",
+            parentId: "seed",
+            timestamp: new Date(0).toISOString(),
+            reason,
+            ...(kept ? { firstKeptEntryId: "seed" } : {}),
+          },
+        ]);
+        dispatchInboundMessageMock.mockResolvedValue({});
+        const send = (key: string, fields: Record<string, unknown> = {}) =>
+          sendChat(key, {
+            sessionId: "sess-main",
+            expectedLeafEntryId: "seed",
+            queueMode: "followup",
+            ...fields,
+          });
+        const offline = { expectedSessionId: "sess-main" };
+        for (const key of ["offline-first", "offline-second"]) {
+          expect(await send(key, offline)).toMatchObject(
+            admitted
+              ? { ok: true }
+              : { ok: false, error: { details: { reason: "active-leaf-changed" } } },
+          );
+        }
+        expect(await send("online")).toMatchObject({ ok: true });
+        expect(
+          await send("offline-reviewed", { ...offline, expectedLeafEntryId: "boundary" }),
+        ).toMatchObject({ ok: true });
+      });
+    },
+  );
+
+  test("recognizes an offline message sent again after a lost reply and a reset", async () => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      dispatchInboundMessageMock.mockResolvedValue({});
+      const send = () =>
+        sendChat("offline-once", {
+          sessionId: "sess-main",
+          expectedSessionId: "sess-main",
+          expectedLeafEntryId: "seed",
+          queueMode: "followup",
+        });
+      expect(await send()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(dispatchInboundMessageMock).toHaveBeenCalledOnce());
+      expect((await rpcReq(ws, "sessions.reset", { key: "main" })).ok).toBe(true);
+      expect(await send()).toMatchObject({ ok: true });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+    });
+  });
 
   test("admits only one competing idle send and retries the other from its original leaf", async ({
     signal,
@@ -204,6 +279,42 @@ describe("gateway server chat", () => {
         release.resolve();
         second.close();
       }
+    });
+  });
+
+  test("refuses an idle-only send while the agent waits for a command it yielded for", async () => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      const command = createProcessSessionFixture({ id: "awaited-command", backgrounded: true });
+      Object.assign(command, {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        scopeKey: "agent:main:main",
+      });
+      addSession(command);
+      onTestFinished(() => deleteSession(command.id));
+      const send = (key: string) =>
+        sendChat(key, {
+          sessionId: "sess-main",
+          expectedSessionId: "sess-main",
+          expectedLeafEntryId: "seed",
+          requireIdle: true,
+        });
+      void markProcessAwaitedByYield(command, "yielded-run");
+      expect(await send("while-waiting")).toMatchObject({
+        ok: false,
+        error: { retryable: true, details: { reason: "chat-session-busy" } },
+      });
+      markExited(command, 0, null, "completed");
+      settleNotifyOnExit(command);
+      dispatchInboundMessageMock.mockResolvedValueOnce({});
+      expect(await send("after-the-result")).toMatchObject({
+        ok: true,
+        payload: { status: "started" },
+      });
+      await waitForAgentRunDrained("after-the-result");
     });
   });
 

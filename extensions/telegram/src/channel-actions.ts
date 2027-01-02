@@ -134,6 +134,16 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       ...(discovery.isEnabled("editForumTopic") ? ["topic-edit" as const] : []),
     ];
     const schema: ChannelMessageToolSchemaContribution[] = [];
+    if (discovery.isEnabled("createForumTopic")) {
+      schema.push({
+        properties: {
+          continueSession: optionalBoolean(
+            "For topic-create only: continue the current session in the new topic when its owner explicitly asks to move this conversation. Shares the entire existing context with future topic participants. Omit for a separate conversation or summary-only sharing.",
+          ),
+        },
+        visibility: "all-configured",
+      });
+    }
     if (discovery.pollEnabled) {
       schema.push({
         properties: {
@@ -298,11 +308,13 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         mediaReadFile: ctx.mediaReadFile,
         agentId: ctx.agentId ?? undefined,
         sessionKey: ctx.sessionKey,
+        senderIsOwner: ctx.senderIsOwner,
         inboundEventKind: ctx.inboundEventKind,
         gatewayClientScopes: ctx.gatewayClientScopes,
         deliveryRetryOwner: ctx.deliveryRetryOwner,
         onPlatformSendDispatch: ctx.onPlatformSendDispatch,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+        signal: ctx.abortSignal,
         skipQueue: ctx.skipQueue,
         ...(ctx.conversationReadOrigin
           ? { conversationReadOrigin: ctx.conversationReadOrigin }

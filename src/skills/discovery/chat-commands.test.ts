@@ -147,11 +147,31 @@ describe("skill commands", () => {
   });
 
   it("expands positional bundle arguments once and preserves the original argument string", () => {
-    const command = makeCommand("diffdocs");
-    const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
-    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
-      "Compare old.md against new.md.",
-    );
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
+    for (const [args, expected] of [
+      ["old.md new.md", "Compare old.md against new.md."],
+      ["C:\\ D:\\", "Compare C:\\ against D:\\."],
+      [
+        String.raw`C:\docs\old.md D:\docs\new.md`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+      [
+        String.raw`"C:\docs\old.md" "D:\docs\new.md"`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+    ]) {
+      for (const invocation of ["/diffdocs", "/skill diffdocs"]) {
+        for (const template of [
+          "Compare $ARGUMENTS[0] against $ARGUMENTS[1].",
+          "Compare $0 against $1.",
+        ]) {
+          const promptTemplate = `${template}\n$ARGUMENTS`;
+          expect(expand(`${invocation} ${args}`, [{ ...command, promptTemplate }]).body).toBe(
+            `${expected}\n${args}`,
+          );
+        }
+      }
+    }
     const args = '"old $1.md" new\\ file.md "" #123';
     expect(
       expand(`/skill diffdocs ${args}`, [
@@ -290,6 +310,29 @@ describe("skill commands", () => {
         execOverrides: { security: "allowlist" },
       }),
     );
+  });
+
+  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
+    const dashboard = makeCommand("dashboard_2", "dashboard");
+    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    for (const skillCommands of [
+      [dashboard, numbered],
+      [numbered, dashboard],
+    ]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard-2",
+          skillCommands,
+        })?.command,
+      ).toBe(numbered);
+      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+    }
   });
 
   it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {

@@ -228,16 +228,18 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     prepared: activePrepared,
   } = preparation;
 
-  const catalogWait = createSessionModelCatalogWait(
-    [
-      params.signal,
-      client?.connectionSignal,
-      operatorAuthority?.signal,
-      client?.internal?.operatorRunAuthority?.signal,
-      client?.internal?.operatorAccessAuthority?.signal,
-    ],
-    "The session was not changed",
-  );
+  const newWait = () =>
+    createSessionModelCatalogWait(
+      [
+        params.signal,
+        client?.connectionSignal,
+        operatorAuthority?.signal,
+        client?.internal?.operatorRunAuthority?.signal,
+        client?.internal?.operatorAccessAuthority?.signal,
+      ],
+      "The session was not changed",
+    );
+  const catalogWait = newWait();
   const catalogs = createSessionPatchCatalogPreparation(
     (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
     params.diagnostics,
@@ -464,6 +466,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                                 existingEntry,
                               )),
                           archivedBy: archiveActor,
+                          archivedWithParent: params.archivedWithParent,
                           deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
                           operatorAuthority,
@@ -492,6 +495,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
+                          hydrateThinkingCatalog: false,
+                          waitForRuntimeChoice:
+                            params.targets.length > 1 ? newWait().run : catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });
@@ -658,7 +664,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -668,6 +677,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   store: groupStore,
                   followSharingRegistration: params.followSharingRegistration,
                   targets: group,
+                  onResponseBaseline: params.onResponseBaseline,
                   project: projectGroup,
                   timing: groupTiming,
                 });
@@ -747,11 +757,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
 
   timing?.mark("effects");
-  const archivedSessionsCommitted = await patchEffects.publishSessionPatchEffects({
+  const effects = await patchEffects.publishSessionPatchEffects({
     cfg,
     context: params.context,
     callerScopes,
-    callerCanManageCron: callerIsAdmin,
+    callerCanManageCron: params.canManageCron ?? callerIsAdmin,
+    readSessionSharing: params.readSessionSharing,
     requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
@@ -780,7 +791,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
   return {
     ok: true as const,
-    archivedSessionsCommitted,
+    ...effects,
     operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],

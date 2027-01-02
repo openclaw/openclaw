@@ -54,4 +54,13 @@ struct ShareComposeStateTests {
         let controls = ShareComposeControlState.resolve(status: .blocked("invalid image"), hasDraftText: true)
         #expect(controls == ShareComposeControlState(isSendEnabled: false, isCancelEnabled: true, isEditable: true))
     }
+
+    @Test func `a repeated share keeps its key until the text or chat changes`() {
+        var identity = ShareSendIdentity()
+        let first = identity.key(message: "Look at this", sessionKey: "main")
+        #expect(identity.key(message: "Look at this", sessionKey: "main") == first)
+        let edited = identity.key(message: "Look at that", sessionKey: "main")
+        let moved = identity.key(message: "Look at that", sessionKey: "agent:molty:ios-1")
+        #expect(Set([first, edited, moved]).count == 3)
+    }
 }

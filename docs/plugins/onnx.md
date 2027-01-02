@@ -81,20 +81,22 @@ The downloadable models use FP32 graphs. For licenses and conversion sources, se
 [GLiNER2](https://github.com/fastino-ai/GLiNER2), and
 [DeBERTa](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0).
 
-For Instruct models, use the installed plugin's `dist/scripts/export-gliclass-instruct.py`
-helper with the pinned Python packages listed by `--help`. Supply a local copy of
-the exact official checkpoint revision printed by `openclaw onnx models`:
+For Instruct models, run the installed plugin's `dist/scripts/export-gliclass-instruct.mjs`
+helper with Node.js. When upgrading an existing export script, replace
+`python export-gliclass-instruct.py` with `node export-gliclass-instruct.mjs` and keep
+the same arguments. Supply the exact local checkpoint revision printed by `openclaw onnx models`:
 
 ```sh
-python export-gliclass-instruct.py --model edge \
+node export-gliclass-instruct.mjs --model edge \
   --source /path/to/checkpoint \
   --output /path/to/models/gliclass-instruct-edge-v1.0
 openclaw onnx verify gliclass-instruct-edge-v1.0 --model-dir /path/to/models
 ```
 
-The helper verifies the source files, runs without remote model code or downloads,
-and creates a new directory with the graph, tokenizer, and `model.json`. OpenClaw
-checks a local export against its own manifest, not against a published hash.
+The helper verifies the checkpoint and four tokenizer/config files. It reconstructs
+the pinned FP32 graph locally and writes the graph, tokenizer, and `model.json` to
+a new directory. If publication stops before `model.json` appears, rerun with a fresh
+output directory. OpenClaw checks a local export against its own manifest.
 Few-shot example sections are not supported by this export.
 
 ## Question semantics

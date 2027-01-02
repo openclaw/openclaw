@@ -370,20 +370,21 @@ export async function runSqliteSessionReclamation(
           plan.kind === "maintenance-statistics" ||
           plan.kind === "maintenance-age"
         ) {
-          const admitted = await withSessionEntryWorker(
+          const claim = await withSessionEntryWorker(
             plan.databaseOptions,
             undefined,
             assertRequestCurrent,
-            (owner, source) => owner.runExisting(source, async () => true),
+            (owner, source) =>
+              owner.runExisting(source, async () => owner.captureGenerationClaim()),
             undefined,
             execution,
             signal,
           );
           const identity = execution.fileIdentity;
-          if (!admitted || !identity) {
+          if (!claim || !identity) {
             throw new Error("SQLite session reclamation lost its prepared database");
           }
-          const claim = execution.captureGenerationClaim();
+          claim.assertCurrent();
           return await runWorker(
             claim,
             identity,
@@ -500,7 +501,6 @@ function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan
 }
 
 const BACKGROUND_RECLAMATION_PLAN_KINDS = new Set<SqliteArchiveReclamationPlan["kind"]>([
-  "maintenance-pages",
   "history-eviction",
   "maintenance-finalize",
   "lifecycle-projection-plan",
@@ -567,13 +567,7 @@ async function runPreparedSqliteSessionReclamation(
           try {
             assertCommitAllowed(operation);
             publishCommitted = prepareReclamationPublication(plan, identity);
-            if (
-              ![
-                "lifecycle-projection-plan",
-                "archive-publish-prepare",
-                "maintenance-pages",
-              ].includes(plan.kind)
-            ) {
+            if (!["lifecycle-projection-plan", "archive-publish-prepare"].includes(plan.kind)) {
               conversations.begin();
             }
           } catch (error) {

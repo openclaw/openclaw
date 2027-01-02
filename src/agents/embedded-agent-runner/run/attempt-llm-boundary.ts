@@ -5,7 +5,6 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
-import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
 import {
   hasLegacyRuntimeContextEnvelope,
   RUNTIME_CONTEXT_BEGIN_MARKER,
@@ -22,7 +21,11 @@ import {
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { memoizeFrozenPlainDataProjection } from "../../../shared/immutable-data.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { readSenderArrival } from "../../date-time.js";
+import {
+  buildTimestampPrefix,
+  readSenderArrival,
+  shouldSkipTimestampInjection,
+} from "../../date-time.js";
 import {
   escapeInternalRuntimeContextDelimiters,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -192,9 +195,6 @@ type PromptContextTransform = (
   messages: AgentMessage[],
   signal?: AbortSignal,
 ) => Promise<AgentMessage[]>;
-
-const BOUNDARY_TIMESTAMP_ENVELOPE_RE = /^\[.*\d{4}-\d{2}-\d{2} \d{2}:\d{2}/;
-const BOUNDARY_CRON_TIME_MARKER = "Current time: ";
 
 const projectStoredReplayMessage = memoizeFrozenPlainDataProjection((message: AgentMessage) =>
   annotateCrossSessionMessage(projectRecordedModelPrompt(message)),
@@ -644,12 +644,10 @@ function stampUserTextWithMessageTimestamp(
   if (
     includeTimestamp === false ||
     !timezone ||
-    !text.trim() ||
-    BOUNDARY_TIMESTAMP_ENVELOPE_RE.test(text) ||
-    text.includes(BOUNDARY_CRON_TIME_MARKER) ||
-    text.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) ||
     typeof timestamp !== "number" ||
-    !Number.isFinite(timestamp)
+    !Number.isFinite(timestamp) ||
+    text.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) ||
+    shouldSkipTimestampInjection(text)
   ) {
     return text;
   }

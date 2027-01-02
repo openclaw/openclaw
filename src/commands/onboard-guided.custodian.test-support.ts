@@ -341,6 +341,7 @@ export function setupGuidedCustodianTestSuite() {
         path: "/tmp/openclaw.json",
         issues: [],
         config: localOnboarding.persisted.config ?? {},
+        sourceConfigBeforeMigrations: localOnboarding.persisted.config,
       };
     });
   });

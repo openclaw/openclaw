@@ -1,5 +1,4 @@
 import { serialize } from "node:v8";
-import { zstdCompressSync } from "node:zlib";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
@@ -7,10 +6,16 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
+import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
+import {
+  currentSqliteOperationTiming,
+  type PostgresOperationTrace,
+  withSqliteReaderOwner,
+} from "../infra/sqlite-reader-lifecycle.js";
 import { readSourceJournalMode } from "../infra/sqlite-readonly-location.js";
 import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
@@ -18,8 +23,11 @@ import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { pluginMetadataReadOperations } from "../plugins/plugin-metadata-state.read.worker.js";
+import {
+  CLI_ADMISSION_BUDGET_REQUEST,
+  remainingStateReadAdmissionMs,
+} from "./artifact-preserving-state-reads.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
   closeIdleOpenClawStateReadConnections,
@@ -52,6 +60,21 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
 ): Promise<OpenClawStateReadReply> {
   // SAFETY: Only the typed state-read pool sends requests on this private worker port.
   const input = message as OpenClawStateReadRequest;
+  const postgres: PostgresOperationTrace | undefined = input.postgresTrace
+    ? { trace: input.postgresTrace, batch: { statements: [], dropped: 0 } }
+    : undefined;
+  const startedAt = postgres ? performance.now() : 0;
+  const stampReply = (reply: OpenClawStateReadReply): OpenClawStateReadReply =>
+    postgres?.used
+      ? {
+          ...reply,
+          postgres: {
+            ...postgres.batch,
+            startedAt: performance.timeOrigin + startedAt,
+            durationMs: performance.now() - startedAt,
+          },
+        }
+      : reply;
   let sourceAdmitted: true | undefined;
   let nativeCleanupFailure: OpenClawStateReadReply["nativeCleanupFailure"];
   try {
@@ -132,20 +155,50 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        withStateDatabaseColdAdmission(
-          { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-          () =>
-            openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
-              input.databasePath,
-              input.context.environment,
-              (error) => {
-                nativeCleanupFailure = {
-                  error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-                };
-              },
-              true,
-            ),
-        );
+        const checkFresh = () =>
+          openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
+            input.databasePath,
+            input.context.environment,
+            (error) => {
+              nativeCleanupFailure = {
+                error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
+              };
+            },
+            true,
+          );
+        const admit = (busyTimeoutMs: number) =>
+          withStateDatabaseColdAdmission(
+            { databasePath: input.databasePath, busyTimeoutMs },
+            checkFresh,
+          );
+        const deadline = input.cliAdmissionDeadlineNs;
+        let retryUntil = deadline === "host" ? 0n : deadline;
+        for (;;) {
+          try {
+            admit(remainingStateReadAdmissionMs(retryUntil));
+            break;
+          } catch (error) {
+            if (
+              deadline !== "host" ||
+              !channel ||
+              !(error instanceof StateDatabaseAdmissionPendingError) ||
+              error.databasePath !== input.databasePath
+            ) {
+              throw error;
+            }
+            const requestedAt = process.hrtime.bigint();
+            const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
+            response.consumed();
+            if (typeof response.input !== "bigint") {
+              throw error;
+            }
+            if (response.input <= 0n) {
+              admit(0);
+              break;
+            }
+            retryUntil = requestedAt + response.input;
+          }
+        }
       }
       const { command } = input;
       if (command.type === "admit") {
@@ -159,6 +212,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             input.expectedIdentity,
           );
           const db = connection.database.db;
+          let success = false;
           try {
             if (!isPostgresSqlConnection(db)) {
               throw new Error("PostgreSQL discovery snapshot requires PostgreSQL state");
@@ -170,10 +224,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
                 .prepare("SELECT pg_export_snapshot() AS snapshot")
                 .get()?.snapshot;
             const response = await channel.request(snapshot);
+            const readSucceeded = response.input === true;
             response.consumed();
+            success = readSucceeded;
           } finally {
             try {
-              if (db.isTransaction) {
+              if (success && isPostgresSqlConnection(db) && db.isTransaction) {
+                commitPostgresReadSnapshot(db);
+              } else if (db.isTransaction) {
                 // sqlite-allow-raw: Release the exporting PostgreSQL transaction after its consumer settles.
                 db.exec("ROLLBACK");
               }
@@ -212,7 +270,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           ok: true,
           type: command.type,
           sourceAdmitted: true,
-          snapshot: ownedWorkerBytes(zstdCompressSync(serialize([snapshot, command.input.action]))),
+          snapshot: ownedWorkerBytes(serialize([snapshot, command.input.action])),
         };
       }
       if (command.type === "plugins.metadata.read") {
@@ -348,7 +406,15 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const execute = () =>
       withSqliteReaderOwner(
         { operation: input.command.type, ownerKind: "worker" },
-        () => runWithSqliteWorkerStateContext(input.context, executeRead),
+        () => {
+          if (postgres) {
+            const timing = currentSqliteOperationTiming();
+            if (timing) {
+              timing.transactions.postgres = postgres;
+            }
+          }
+          return runWithSqliteWorkerStateContext(input.context, executeRead);
+        },
         undefined,
         log,
       );
@@ -366,16 +432,32 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     ) {
       nativeCleanupFailure ??= { error: undefined };
     }
-    return nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply;
+    return stampReply(nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply);
   } catch (value) {
+    if (
+      sourceAdmitted &&
+      (input.command.type === "meetingTranscripts.readEntries" ||
+        input.command.type === "meetingTranscripts.libraryEntry")
+    ) {
+      const { TranscriptLibraryError } = await import("../transcripts/store-errors.js");
+      if (value instanceof TranscriptLibraryError) {
+        return stampReply({
+          ok: true,
+          sourceAdmitted: true,
+          type: input.command.type,
+          result: value.toReadFailure(),
+          ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
+        });
+      }
+    }
     const error = toStringifiedError(value);
-    return {
+    return stampReply({
       ok: false,
       sourceAdmitted,
       message: error.message,
       error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
       ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
-    };
+    });
   }
 };
 

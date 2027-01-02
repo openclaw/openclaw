@@ -545,6 +545,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Matrix live lane
@@ -677,6 +678,7 @@ jobs:
         if: steps.resolve_buzz.outputs.available == 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Buzz live lane
@@ -753,6 +755,11 @@ jobs:
           cache-mode: restore
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
+
+      - name: Prepare pinned TDLib before leasing
+        if: hashFiles('.agents/skills/telegram-e2e-userbot/scripts/user-driver.mjs') != ''
+        working-directory: .agents/skills/telegram-e2e-userbot/runtime
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
 
       - &qa_live_required_credentials_step
         name: Validate required QA credential env

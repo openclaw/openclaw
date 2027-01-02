@@ -1,19 +1,13 @@
 //! Product-neutral bridge from an authenticated sidecar session into the
 //! bounded node command runtime.
 
-use std::{
-    collections::BTreeSet,
-    future::Future,
-    io::{self, Write},
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use serde::{de::Error as _, ser::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::runtime::serialized_json_within_limit;
 use crate::sidecar_protocol::SidecarChannelLiveness;
 use crate::{
     CancellationToken, ClientErrorClass, CommandRuntime, HandlerError, InvocationContext,
@@ -892,7 +886,7 @@ async fn evaluate_sidecar_admission<A: SidecarCapabilityAdapter + ?Sized>(
         return Err(nonportable_json());
     }
     let invocation_ref = SidecarInvocationRef::from(&context.invocation);
-    if !runtime_message_within_limit(
+    if !serialized_json_within_limit(
         &SidecarRuntimeMessageRef::AdmissionRequest {
             invocation: invocation_ref,
         },
@@ -923,7 +917,7 @@ async fn evaluate_sidecar_admission<A: SidecarCapabilityAdapter + ?Sized>(
             }
         },
     };
-    if !runtime_message_within_limit(
+    if !serialized_json_within_limit(
         &SidecarRuntimeMessageRef::AdmissionDecision {
             invocation_id: &context.invocation.id,
             decision: &decision,
@@ -952,7 +946,7 @@ async fn evaluate_sidecar_invocation<A: SidecarCapabilityAdapter + ?Sized>(
         return Err(nonportable_json());
     }
     let invocation_ref = SidecarInvocationRef::from(&context.invocation);
-    if !runtime_message_within_limit(
+    if !serialized_json_within_limit(
         &SidecarRuntimeMessageRef::Invoke {
             invocation: invocation_ref,
         },
@@ -986,7 +980,7 @@ async fn evaluate_sidecar_invocation<A: SidecarCapabilityAdapter + ?Sized>(
     if !invocation_result_is_portable(&result) {
         return Err(nonportable_json());
     }
-    if !runtime_message_within_limit(
+    if !serialized_json_within_limit(
         &SidecarRuntimeMessageRef::Result {
             invocation_id: &context.invocation.id,
             result: &result,
@@ -1055,7 +1049,7 @@ fn validate_status_budget(
             reason: Some(SidecarRuntimeReason::DeliverySaturated),
         },
     };
-    if runtime_message_within_limit(&worst_case, max_payload_bytes) {
+    if serialized_json_within_limit(&worst_case, max_payload_bytes) {
         Ok(())
     } else {
         Err(SidecarRuntimeBridgeError::StatusMessageTooLarge)
@@ -1163,31 +1157,6 @@ fn minimum_bridge_failure_bytes() -> usize {
         })
         .max()
         .unwrap_or(1)
-}
-
-fn runtime_message_within_limit<T: Serialize>(message: &T, limit: usize) -> bool {
-    let mut writer = PayloadSizeLimiter { written: 0, limit };
-    serde_json::to_writer(&mut writer, message).is_ok()
-}
-
-struct PayloadSizeLimiter {
-    written: usize,
-    limit: usize,
-}
-
-impl Write for PayloadSizeLimiter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let remaining = self.limit.saturating_sub(self.written);
-        if bytes.len() > remaining {
-            return Err(io::Error::other("sidecar payload limit exceeded"));
-        }
-        self.written += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 const fn disconnect_reason(reason: LifecycleDisconnectReason) -> SidecarRuntimeReason {
