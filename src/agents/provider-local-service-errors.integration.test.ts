@@ -162,6 +162,7 @@ it.each(["bypass", "managed", "env-proxy", "trusted"] as const)(
     const port = await fixture.claimPort();
     const proxy = `http://127.0.0.2:${port}`;
     try {
+      vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
       vi.stubEnv("OPENCLAW_PROXY_ACTIVE", route === "managed" ? "1" : "0");
       for (const key of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) {
         vi.stubEnv(key, proxy);
