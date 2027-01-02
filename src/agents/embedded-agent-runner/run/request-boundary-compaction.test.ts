@@ -106,6 +106,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import * as cacheTtl from "../cache-ttl.js";
 import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
@@ -454,6 +455,7 @@ async function fixture(
       typeof createRequestBoundaryCompaction
     >[0]["holdCompactionReadiness"];
     modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
+    promptCacheTtl?: string;
     projectedHistory?: true;
     shortenedHistory?: true;
     attachedMedia?: { imageSessionKey: string; workspaceDir: string };
@@ -543,6 +545,7 @@ async function fixture(
           isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
           modelSwitch: options.modelSwitch,
+          promptCacheTtl: options.promptCacheTtl,
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           imageSessionKey: options.attachedMedia?.imageSessionKey,
@@ -3497,6 +3500,7 @@ describe("idle summary held by keep-warm", () => {
       >["beforeBoundaryCompaction"];
       savesNotesAfterTurn?: boolean;
       modelSwitch?: NonNullable<Parameters<typeof fixture>[0]>["modelSwitch"];
+      promptCacheTtl?: string;
       extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
       summary?: string;
       resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
@@ -3546,6 +3550,7 @@ describe("idle summary held by keep-warm", () => {
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
         savesNotesAfterTurn: options.savesNotesAfterTurn,
         modelSwitch: options.modelSwitch,
+        promptCacheTtl: options.promptCacheTtl,
         extension: options.extension,
         resolveOutputTokens: options.resolveOutputTokens,
         createLateSummaryWriter: options.createLateSummaryWriter,
@@ -4377,6 +4382,57 @@ describe("idle summary held by keep-warm", () => {
       expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
       expect(checkpoint).toHaveBeenCalledTimes(saves);
       expect(loadSessionEntry(f.scope)?.idleSummary?.applied).toBe(owed || undefined);
+    },
+  );
+
+  it.each([
+    { history: "leaves room for the reply", replyTokens: 500, cachedMs: 12 * 60 * 60_000 },
+    { history: "leaves no room for the reply", replyTokens: 1_500, cachedMs: 0 },
+  ])(
+    "offers the cached history to owed notes only when it $history",
+    async ({ replyTokens, cachedMs }) => {
+      const lifetime = vi
+        .spyOn(cacheTtl, "resolveReplayCacheLifetimeMs")
+        .mockImplementation(({ promptCacheTtl }) =>
+          promptCacheTtl === "12h" ? 12 * 60 * 60_000 : 30 * 60_000,
+        );
+      onTestFinished(() => lifetime.mockRestore());
+      const f = await idleSession({
+        endedAt: Date.now(),
+        beforeBoundaryCompaction: vi.fn(async () => "flushed"),
+        promptCacheTtl: "12h",
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: replyTokens }),
+      });
+      promptCacheKeepWarmState.held.clear();
+      replies = ["summary"];
+      await expect(f.prepareRequest(7_200)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      const owed = expectDefined(loadSessionEntry(f.scope)?.idleSummary, "owed notes");
+      expect(owed.notesOwed).toBe(true);
+      expect(owed.expiresAt - owed.endedAt).toBe(cachedMs);
+    },
+  );
+
+  it.each([
+    { replyTokens: 500, reusesHistory: true },
+    { replyTokens: 1_500, reusesHistory: false },
+  ])(
+    "offers the history of a prepared summary to owed notes with $replyTokens reply tokens: $reusesHistory",
+    async ({ replyTokens, reusesHistory }) => {
+      const f = await idleSession({
+        endedAt: Date.now(),
+        beforeBoundaryCompaction: vi.fn(async () => "flushed"),
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: replyTokens }),
+      });
+      expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      await expect(f.prepareRequest(7_200)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const owed = expectDefined(loadSessionEntry(f.scope)?.idleSummary, "owed notes");
+      expect(owed.notesOwed).toBe(true);
+      expect(owed.expiresAt > Date.now()).toBe(reusesHistory);
     },
   );
 

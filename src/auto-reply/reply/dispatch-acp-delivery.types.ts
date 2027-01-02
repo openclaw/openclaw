@@ -13,6 +13,7 @@ import type { FinalizedMsgContext, FinalizedRuntimeMsgContext } from "../templat
 import type { ReplyPayload } from "../types.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
 import type { InboundMessageAuditTerminalRecorder } from "./dispatch-from-config.types.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import type { ReplyDispatchKind, ReplyDispatcher } from "./reply-dispatcher.types.js";
 
@@ -106,6 +107,7 @@ export type AcpDispatchAttemptParams = Omit<
   bypassForCommand: boolean;
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
+  onMediaTitleSource?: InternalGetReplyOptions["onMediaTitleSource"];
   turnAdoption?: PluginHookReplyDispatchContext["turnAdoption"];
   userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;

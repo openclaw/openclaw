@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
+export type RecordingLeaf = string | null | { leaf: string; runId: string };
+
 export type TranscriptEntryAnchor = Readonly<{
   agentId: string;
   sessionId: string;

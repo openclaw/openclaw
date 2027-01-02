@@ -116,6 +116,16 @@ export function runSessionTranscriptReconcileOperation<T>(
   return promise;
 }
 
+export class TranscriptLeaseCleanupError extends AggregateError {
+  constructor(errors: unknown[], cause: unknown) {
+    super(
+      errors,
+      "Transcript lease cleanup incomplete; restart OpenClaw before deleting this agent",
+      { cause },
+    );
+  }
+}
+
 export async function finishSessionTranscriptReconcileTask<T>({
   operation,
   task,
@@ -166,13 +176,7 @@ export async function finishSessionTranscriptReconcileTask<T>({
       plannerFailure = plannerRelease.failure;
     }
   } catch (error) {
-    const failure = new Error(
-      `Transcript lease cleanup incomplete; restart OpenClaw before deleting this agent: ${toStringifiedError(error).message}`,
-      { cause: error },
-    );
-    throw outcome.ok
-      ? failure
-      : new AggregateError([outcome.error, failure], failure.message, { cause: failure });
+    throw new TranscriptLeaseCleanupError(outcome.ok ? [error] : [outcome.error, error], error);
   } finally {
     worker.close();
     worker.removeAllListeners();

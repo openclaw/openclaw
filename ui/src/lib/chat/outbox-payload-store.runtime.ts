@@ -212,15 +212,12 @@ function recordingPrefix(
   );
 }
 
-export async function recoverClosedRecordings(
+export async function findClosedRecordings(
   owner: Pick<PayloadOwner, "gatewayOwner" | "recoveryScope">,
   scope: StoredChatOutboxScope,
-  current: () => boolean,
-  known: (id: string) => boolean,
-  accepted: (runId: string) => boolean,
-): Promise<ChatQueueItem[]> {
-  if (typeof indexedDB === "undefined" || typeof IDBKeyRange === "undefined" || !current()) {
-    return [];
+) {
+  if (typeof IDBKeyRange === "undefined") {
+    return undefined;
   }
   const database = await openControlUiDatabase();
   const prefix = recordingPrefix(owner, scope);
@@ -230,65 +227,7 @@ export async function recoverClosedRecordings(
       .objectStore(OUTBOX_PAYLOAD_STORE)
       .getAllKeys(IDBKeyRange.bound(prefix, prefix + "\uffff")),
   );
-  if (!keys.length || !current()) {
-    return [];
-  }
-  const tabId = await outboxPayloadTab();
-  const locks = await globalThis.navigator?.locks?.query?.();
-  const active = new Set(locks?.held?.map((lock) => lock.name));
-  const result = new Map<string, ChatQueueItem>();
-  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
-  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-  const completed = transactionComplete(transaction);
-  for (const key of keys) {
-    const value: unknown = await requestResult(store.get(key));
-    if (!current()) {
-      break;
-    }
-    if (
-      typeof key !== "string" ||
-      !isRecord(value) ||
-      !isRecord(value.owner) ||
-      !isRecord(value.recording) ||
-      value.key !== key ||
-      value.owner.gatewayOwner !== owner.gatewayOwner ||
-      value.owner.recoveryScope !== owner.recoveryScope ||
-      typeof value.owner.tabId !== "string" ||
-      (value.owner.tabId !== tabId && active.has(`openclaw-outbox:${value.owner.tabId}`))
-    ) {
-      continue;
-    }
-    const attachmentPayload = { key, tabId, recoveryScope: owner.recoveryScope };
-    const item = normalizeStoredQueueItem({ ...value.recording, attachmentPayload }, scope);
-    const target = recordingTarget(item?.attachments);
-    if (
-      !item ||
-      !target ||
-      item.id !== value.owner.queueId ||
-      item.sessionKey !== scope.sessionKey ||
-      item.agentId !== scope.agentId ||
-      !item.sendRunId ||
-      known(item.id)
-    ) {
-      continue;
-    }
-    if (accepted(item.sendRunId)) {
-      store.delete(key);
-      continue;
-    }
-    const previous = result.get(item.sendRunId);
-    if (previous?.attachmentPayload) {
-      if (item.savedRecording !== "local" || previous.savedRecording === "local") {
-        store.delete(key);
-        continue;
-      }
-      store.delete(previous.attachmentPayload.key);
-    }
-    store.put({ ...value, owner: { ...value.owner, tabId } });
-    result.set(item.sendRunId, item);
-  }
-  await completed;
-  return [...result.values()];
+  return keys.length ? { database, keys, owner, scope } : undefined;
 }
 
 export async function persistRecordingOutcome(item: ChatQueueItem, next: string | null) {

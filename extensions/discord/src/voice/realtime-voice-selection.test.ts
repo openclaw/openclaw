@@ -311,7 +311,7 @@ defineDiscordVoiceTests(
       const player = new DiscordRealtimePlayer(entry.audio);
       const answer = createDeferred<string>();
       const cancellation = new AbortController();
-      const context = { senderIsOwner: true, speakerLabel: "Owner" };
+      const context = { senderIsOwner: true, speakerLabel: "Owner", session: entry };
       const runAgentTurn = vi.fn(() => answer.promise);
       const createSpeaker = async (sessionId: string, voiceOverride: string) =>
         new DiscordRealtimeSpeakerSession({

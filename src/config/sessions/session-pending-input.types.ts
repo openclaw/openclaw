@@ -59,6 +59,7 @@ export type SessionPendingInputAppend = {
     runId: string;
     originSourceJson: string;
     independentSessionOnly: boolean;
+    directAgentRequest?: boolean;
     deferredChatRecovery?: InternalSessionEntry["resumeAfterRestart"];
     sourcePolicy: unknown;
   };

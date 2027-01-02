@@ -2,6 +2,7 @@ import { classifyAgentRunTerminalOutcome } from "@openclaw/normalization-core/ag
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { assertMemoryRecordingLeaf } from "./recording-leaf.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -303,6 +304,9 @@ export function createSessionActorMemoryPending(
           : undefined;
       options.admit("transaction", grant);
       if (input.kind === "stage") {
+        if (!row && input.recordingLeaf !== undefined) {
+          assertMemoryRecordingLeaf(state.events, input.recordingLeaf);
+        }
         const nextSeq =
           [...state.pendingInputs.values()].reduce((max, value) => Math.max(max, value.seq), 0) + 1;
         const staged: SessionPendingInputRow = row

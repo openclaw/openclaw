@@ -56,7 +56,10 @@ async function verifyCustody(page: Page) {
   });
   await page.locator(".chat-bubble").getByText(progress, { exact: true }).waitFor();
   const correction = "This also happens outside Claude CLI";
-  const bubble = page.locator(".chat-group.user", { hasText: correction });
+  const bubble = page.locator(".chat-group.user .chat-bubble", { hasText: correction });
+  const steering = page.locator('.chat-group.user .chat-bubble[data-steering="true"]', {
+    hasText: correction,
+  });
   await composer.fill(correction);
   await gateway.deferNext("chat.send");
   await composer.press("Control+Enter");
@@ -65,8 +68,9 @@ async function verifyCustody(page: Page) {
   expect(sent.params).toMatchObject({ queueMode: "steer" });
   const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
   await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
-  await expectCount(queued, 1);
-  await expectCount(bubble, 0);
+  await expectCount(steering, 1);
+  await expectCount(bubble, 1);
+  await expectCount(queued, 0);
   await gateway.setMethodResponse("chat.history", {
     ...history,
     inputReceipts: [{ runId: pendingRunId, state: "pending", queued: true }],
