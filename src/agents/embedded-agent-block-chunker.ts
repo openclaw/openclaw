@@ -338,7 +338,10 @@ export class EmbeddedBlockChunker {
     }
     const wholeFence = fenceSpans[0]?.start === 0 && fenceSpans[0].end === source.length;
     const baseUnsafe = tables.length ? mergeBreakSpans([...fenceSpans, ...tables]) : fenceSpans;
-    const mayHaveInlineCode = !wholeFence && /`[^`]+`/u.test(source);
+    const firstBacktick = !wholeFence ? source.indexOf("`") : -1;
+    const lastBacktick = firstBacktick >= 0 ? source.lastIndexOf("`") : -1;
+    const mayHaveInlineCode =
+      firstBacktick >= 0 && lastBacktick > firstBacktick && /`[^`]+`/u.test(source);
     let resolvedInlineCode: BreakSpan[] | undefined;
     const getInlineCode = (): readonly BreakSpan[] => {
       if (!mayHaveInlineCode) {
@@ -349,18 +352,17 @@ export class EmbeddedBlockChunker {
       );
       return resolvedInlineCode;
     };
-    const isSafeBreak = (index: number): boolean => {
-      if (!isSafeFenceBreak(baseUnsafe, index)) {
-        return false;
-      }
-      if (!mayHaveInlineCode) {
-        return true;
+    const inlineCodeAt = (index: number): BreakSpan | undefined => {
+      if (!mayHaveInlineCode || index <= firstBacktick || index > lastBacktick) {
+        return undefined;
       }
       if (resolvedInlineCode === undefined && !couldBeInsideInlineCode(source, index, maxChars)) {
-        return true;
+        return undefined;
       }
-      return isSafeFenceBreak(getInlineCode(), index);
+      return findFenceSpanAt(getInlineCode(), index);
     };
+    const isSafeBreak = (index: number): boolean =>
+      isSafeFenceBreak(baseUnsafe, index) && !inlineCodeAt(index);
     const spans = { fences: fenceSpans, tables, unsafe: baseUnsafe };
     const originalIndex = (index: number) =>
       removedFenceInfo.reduce(
@@ -442,12 +444,9 @@ export class EmbeddedBlockChunker {
           : this.#pickBreakIndex(
               { ...params, force },
               view,
-              source,
               spans,
               isSafeBreak,
-              mayHaveInlineCode,
-              () => resolvedInlineCode !== undefined,
-              getInlineCode,
+              inlineCodeAt,
               chunking,
               minBreak,
               start,
@@ -622,12 +621,9 @@ export class EmbeddedBlockChunker {
   #pickBreakIndex(
     { force, mutablePreview }: BlockChunkDrain,
     buffer: string,
-    source: string,
     spans: BreakSpans,
     isSafeBreak: (index: number) => boolean,
-    mayHaveInlineCode: boolean,
-    hasResolvedInlineCode: () => boolean,
-    getInlineCode: () => readonly BreakSpan[],
+    inlineCodeAt: (index: number) => BreakSpan | undefined,
     chunking: BlockReplyChunking,
     minCharsOverride?: number,
     offset = 0,
@@ -718,12 +714,7 @@ export class EmbeddedBlockChunker {
       const index =
         wholeEnd ||
         (firstGraphemeClusterLength(graphemeSource) >= forcedBreakIndex ? forcedBreakIndex : 0);
-      const inline =
-        mayHaveInlineCode &&
-        (hasResolvedInlineCode() ||
-          couldBeInsideInlineCode(source, offset + index, chunking.maxChars))
-          ? findFenceSpanAt(getInlineCode(), offset + index)
-          : undefined;
+      const inline = inlineCodeAt(offset + index);
       if (inline && inline.start > offset) {
         const beforeCode = inline.start - offset;
         return {
@@ -741,15 +732,18 @@ function couldBeInsideInlineCode(source: string, index: number, maxChars: number
   if (index <= 0 || index >= source.length) {
     return false;
   }
-  const prevTick = source.lastIndexOf("`", index - 1);
-  if (prevTick < 0 || index - prevTick >= maxChars) {
+  const leftStart = Math.max(0, index - maxChars + 1);
+  const prevOffset = source.slice(leftStart, index).lastIndexOf("`");
+  if (prevOffset < 0) {
     return false;
   }
-  const nextTick = source.indexOf("`", index);
-  if (nextTick < 0 || nextTick - prevTick >= maxChars) {
+  const prevTick = leftStart + prevOffset;
+  const rightEnd = Math.min(source.length, prevTick + maxChars);
+  const nextOffset = source.slice(index, rightEnd).indexOf("`");
+  if (nextOffset < 0) {
     return false;
   }
-  return !/\n[ \t]*\r?\n/.test(source.slice(prevTick, nextTick));
+  return !/\n[ \t]*\r?\n/.test(source.slice(prevTick, index + nextOffset));
 }
 
 function skipLeadingNewlines(value: string, start = 0): number {

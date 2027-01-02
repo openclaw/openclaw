@@ -115,16 +115,17 @@ function* numberStreamCases(minChars: number) {
 
 describe("EmbeddedBlockChunker", () => {
   it.each([
-    ["prefix words ", "`a b`", "", "a b"],
-    ["abcdefghijk ", "``x! y``", " after", "x! y"],
-    ["x".repeat(15), "`word`", "z", "word"],
+    ["prefix words ", "`a b`", "", "a b", 8, 18],
+    ["abcdefghijk ", "``x! y``", " after", "x! y", 8, 18],
+    ["x".repeat(15), "`word`", "z", "word", 8, 18],
+    ["x".repeat(10), "`abcdefghij`", "tail", "abcdefghij", 18, 8],
   ])(
     "keeps fitting inline code intact in streamed blocks for %s%s%s",
-    (prefix, code, tail, body) => {
+    (prefix, code, tail, body, minChars, maxChars) => {
       const source = prefix + code + tail;
-      const maxChars = 18;
+      const effectiveMax = Math.max(minChars, maxChars);
       const { chunks, metadata } = streamChunks(
-        paragraphChunker(8, maxChars),
+        paragraphChunker(minChars, maxChars),
         source,
         source.length,
       );
@@ -135,7 +136,7 @@ describe("EmbeddedBlockChunker", () => {
           .map((span) => text.slice(span.start, span.end));
       });
       expect(styledCode).toEqual([body]);
-      expectChunksWithinLength(chunks, maxChars);
+      expectChunksWithinLength(chunks, effectiveMax);
       expectSourceCoverage(metadata, source);
     },
   );
@@ -150,7 +151,7 @@ describe("EmbeddedBlockChunker", () => {
         const { chunks, metadata } = streamChunks(chunker, source, 1);
         expect(chunks).toEqual([source]);
         expectSourceCoverage(metadata, source);
-        expect(parse.mock.calls.length).toBeLessThanOrEqual(1);
+        expect(parse.mock.calls.length).toBe(0);
       } finally {
         parse.mockRestore();
       }
