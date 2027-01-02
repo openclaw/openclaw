@@ -607,7 +607,7 @@ it.each(["confirmation", "webhook"] as const)(
   },
 );
 
-it.each(["webhook", "confirmation", "status", "local"] as const)(
+it.each(["webhook", "confirmation", "status", "local", "automatic"] as const)(
   "reconciles a committed late ID before %s",
   async (retry) => {
     const store = await createDelayedStore({
@@ -635,6 +635,32 @@ it.each(["webhook", "confirmation", "status", "local"] as const)(
       "Synthetic lost event acknowledgement",
     );
     expect(await store.read("held")).toMatchObject({ providerCallId: "real-leg" });
+    if (retry === "automatic") {
+      const lookup = vi
+        .spyOn(store.provider, "getCallStatus")
+        .mockResolvedValue({ status: "completed", isTerminal: true });
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
+        { providerCallId: "real-leg" },
+      ]);
+      expect(await store.manager.getCallFromMemoryOrStore("held")).toMatchObject({
+        providerCallId: "real-leg",
+      });
+      expect(await store.manager.getCallFromMemoryOrStore("real-leg")).toMatchObject({
+        callId: "held",
+      });
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+      expect(lookup).not.toHaveBeenCalled();
+      const settled = createDeferred<void>();
+      store.manager.onCallUpdated = () => settled.resolve();
+      await store.manager.processEvent({ ...event, id: "retry-after-status" });
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({ providerCallId: "real-leg" });
+      await settled.promise;
+      expect(await store.manager.getPendingRecoveries()).toEqual([]);
+      expect(await store.read("held")).toMatchObject({ endReason: "completed" });
+      expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+      return;
+    }
     if (retry === "status" || retry === "local") {
       if (retry === "status") {
         expect(await store.manager.getPendingRecoveries()).toMatchObject([
