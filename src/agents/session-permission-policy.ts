@@ -9,6 +9,7 @@ import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js"
 export async function prepareRunSessionPermissionPolicy(params: {
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   root: string;
+  sourceRoot?: string;
   mode?: SessionPermissionMode;
   fullAccessConsentSessionId?: string;
   config?: OpenClawConfig;
@@ -42,6 +43,9 @@ export async function prepareRunSessionPermissionPolicy(params: {
     root: params.root,
     mode: SESSION_PERMISSION_BY_EXEC_MODE[exec.mode],
     sourceMode: mode,
+    ...(params.sourceRoot && params.sourceRoot !== params.root
+      ? { sourceRoot: params.sourceRoot }
+      : {}),
     ...(exec.mode === "full" ? consent : {}),
     execPolicy: {
       security: exec.security,

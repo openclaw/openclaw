@@ -21,6 +21,7 @@ export async function resolveOpenClawReferencePaths(
   params: ResolveOpenClawReferencePathParams,
 ): Promise<{
   docsPath: string | null;
+  docsCandidates: string[];
   sourcePath: string | null;
 }> {
   const resolveReference = async (directory: string, marker: string) => {
@@ -51,12 +52,17 @@ export async function resolveOpenClawReferencePaths(
   };
   const packageRoot = await resolveOpenClawPackageRoot(params);
   const workspaceDir = params.workspaceDir?.trim();
+  const docsCandidates = [
+    ...new Set(
+      [
+        workspaceDir ? await resolveReference(path.join(workspaceDir, "docs"), "docs.json") : null,
+        packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null,
+      ].filter((candidate): candidate is string => candidate !== null),
+    ),
+  ];
   return {
-    docsPath:
-      (workspaceDir
-        ? await resolveReference(path.join(workspaceDir, "docs"), "docs.json")
-        : null) ??
-      (packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null),
+    docsPath: docsCandidates[0] ?? null,
+    docsCandidates,
     sourcePath: packageRoot ? await resolveReference(packageRoot, ".git") : null,
   };
 }

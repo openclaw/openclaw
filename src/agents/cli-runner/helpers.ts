@@ -24,6 +24,10 @@ import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import {
+  prepareEffectiveExecPolicy,
+  preparePromptExecPolicy,
+} from "../agent-tools.execution-policy.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
@@ -37,13 +41,17 @@ import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
+import type { ParticipationCeiling } from "../participation-ceiling.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import {
+  resolveEffectiveToolFsWorkspaceOnly,
+  resolveStoredSessionPermissionPolicy,
+} from "../tool-fs-policy.js";
 import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
 import { escapeCliFileReferences } from "./session-history.js";
@@ -128,9 +136,11 @@ export async function buildCliAgentSystemPrompt(params: {
   messageToolHints?: string[];
   ownerNumbers?: string[];
   docsPath?: string;
+  docsPathCandidates?: readonly string[];
   sourcePath?: string;
   tools: AgentTool[];
   capabilityToolNames?: string[];
+  nativeWebSearchAvailable?: boolean;
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -139,6 +149,11 @@ export async function buildCliAgentSystemPrompt(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  participationCeiling?: ParticipationCeiling;
+  scheduledExecTarget?: Parameters<typeof prepareEffectiveExecPolicy>[0]["scheduledExecTarget"];
+  execOverrides?: Parameters<typeof prepareEffectiveExecPolicy>[0]["execOverrides"];
+  provider?: string;
+  modelId?: string;
 }) {
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   const defaultModelRef = resolveDefaultModelForAgent({
@@ -180,6 +195,10 @@ export async function buildCliAgentSystemPrompt(params: {
       blind: params.preparedSessionEntry?.blindPrompt,
     },
   });
+  const sessionPermissionPolicy = resolveStoredSessionPermissionPolicy(
+    params.preparedSessionEntry,
+    params.workspaceDir,
+  );
   return buildConfiguredAgentSystemPrompt({
     promptContribution: params.promptContribution,
     config: params.config,
@@ -187,6 +206,8 @@ export async function buildCliAgentSystemPrompt(params: {
     preparedModelRuntime: params.preparedModelRuntime,
     preparedTtsPreferences: params.preparedTtsPreferences,
     agentId: params.agentId,
+    sessionPermissionPolicy,
+    participationCeiling: params.participationCeiling,
     workspaceDir: params.workspaceDir,
     runtimeCwd,
     extraSystemPrompt: params.extraSystemPrompt,
@@ -196,6 +217,18 @@ export async function buildCliAgentSystemPrompt(params: {
     ownerNumbers: params.ownerNumbers,
     reasoningTagHint: false,
     docsPath: params.docsPath,
+    docsPathCandidates: params.docsPathCandidates,
+    nativeWebSearchAvailable: params.nativeWebSearchAvailable,
+    ...preparePromptExecPolicy({
+      config: params.config,
+      agentId: params.agentId,
+      model: { provider: params.provider, id: params.modelId },
+      execOverrides: params.execOverrides,
+      sessionPermissionPolicy,
+      participationCeiling: params.participationCeiling,
+      scheduledExecTarget: params.scheduledExecTarget,
+      sessionId: params.sessionId,
+    }),
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",

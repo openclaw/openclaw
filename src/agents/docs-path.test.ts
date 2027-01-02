@@ -39,6 +39,7 @@ describe("resolveOpenClawReferencePaths", () => {
     using exists = vi.spyOn(syncFs, "existsSync");
     expect(await resolveOpenClawReferencePaths({ cwd: root })).toEqual({
       docsPath: complete ? path.join(root, "docs") : null,
+      docsCandidates: complete ? [path.join(root, "docs")] : [],
       sourcePath: complete ? root : null,
     });
     expect(exists).not.toHaveBeenCalled();
@@ -108,7 +109,11 @@ describe("resolveOpenClawReferencePaths", () => {
       cwd: scenario === "remote-alias" ? workspaceDir : root,
       sandbox,
     });
-    expect(references).toEqual({ docsPath, sourcePath });
+    expect(references).toEqual({
+      docsPath,
+      docsCandidates: docsPath ? [docsPath] : [],
+      sourcePath,
+    });
     expect(realpath).not.toHaveBeenCalled();
     expect(exists).not.toHaveBeenCalled();
   });

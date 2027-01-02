@@ -6,13 +6,22 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  decideSessionExecutionGrant,
+  prepareAgentRunAdmission,
+  prepareSystemAgentRunAdmission,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
-import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
+import {
+  createParticipationTestAuthority,
+  prepareParticipationTestRun,
+} from "./participation-ceiling.test-support.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
+import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 import { resolveAttemptWorkspaceSandbox, resolveHarnessWorkspace } from "./workspace-sandbox.js";
 import { readRegistryWorktrees } from "./worktrees/registry-read.js";
@@ -206,6 +215,87 @@ it("uses only admitted participation authority for the original root and permiss
       expect(workspace.sessionPermissionRoot).toBe(root);
       expect(workspace.effectiveFsWorkspaceOnly).toBe(true);
       expect(workspace.sessionPermissionPolicy).toMatchObject({ root, mode: "read-only" });
+    } finally {
+      admission.close();
+    }
+  });
+});
+
+it("keeps destination and participant roots separate from admission through the prompt", async () => {
+  await withOpenClawTestState({ label: "invited-participant-roots" }, async (state) => {
+    const repo = state.path("repo");
+    const destinationRoot = state.path("repo/docs");
+    const participantRoot = state.path("guest");
+    await fs.mkdir(destinationRoot, { recursive: true });
+    await fs.mkdir(participantRoot, { recursive: true });
+    const ceiling = {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:invited",
+      permission: "workspace",
+      source: {
+        agentId: "main",
+        sessionId: "guest-session",
+        lifecycleRevision: null,
+        creatorProfileId: "guest",
+        root: participantRoot,
+      },
+    } as const;
+    const authority = createParticipationTestAuthority(ceiling);
+    const grant = decideSessionExecutionGrant({
+      permissionMode: "workspace",
+      sessionRoot: destinationRoot,
+      operatorAuthority: authority,
+    });
+    expect(grant).toMatchObject({
+      sessionRoot: participantRoot,
+      destinationSessionRoot: destinationRoot,
+    });
+    const admission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef("invited-participant-roots"),
+      operatorAuthority: authority,
+      executionGrant: grant,
+      facts: {
+        runId: "invited-participant-roots",
+        agentId: "main",
+        ingress: { kind: "system", boundary: "test", state: "present" },
+      },
+    });
+    try {
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, "invited"),
+        cwd: repo,
+        sessionRoot: grant.sessionRoot,
+        permissionMode: grant.permissionMode,
+        admittedRunContext: await admission.admit("embedded"),
+        config: sandboxConfig({ mode: "off" }),
+      });
+      expect(workspace.sessionPermissionRoot).toBe(participantRoot);
+      expect(workspace.sessionPermissionPolicy).toMatchObject({
+        root: participantRoot,
+        sourceRoot: destinationRoot,
+      });
+      const promptParams = {
+        workspaceDir: state.workspaceDir,
+        runtimeCwd: repo,
+        config: {},
+        toolNames: ["read"],
+      };
+      const owner = await buildConfiguredAgentSystemPrompt({
+        ...promptParams,
+        sessionPermissionPolicy: { mode: "workspace", root: destinationRoot },
+      });
+      const participant = await buildConfiguredAgentSystemPrompt({
+        ...promptParams,
+        sessionPermissionPolicy: workspace.sessionPermissionPolicy,
+        participationCeiling: ceiling,
+      });
+      const scratchLine = (prompt: string) =>
+        prompt.split("\n").find((line) => line.includes("tools.fs.workspaceOnly ON"));
+      expect(scratchLine(owner)).toContain(`\`${destinationRoot}/.openclaw/tmp/\``);
+      expect(scratchLine(participant)).toBe(scratchLine(owner));
+      expect(participant).toContain(`\`${participantRoot}/.openclaw/tmp/\``);
     } finally {
       admission.close();
     }

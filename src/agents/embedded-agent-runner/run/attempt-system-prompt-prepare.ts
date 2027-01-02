@@ -21,6 +21,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { preparePromptExecPolicy } from "../../agent-tools.execution-policy.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import { prepareAutomationsPrompt } from "../../automations-prompt.js";
 import {
@@ -42,12 +43,14 @@ import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { REMINDER_OFFERS_OFF, REMINDER_OFFERS_ON } from "../../runtime-facts-prompt.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
+import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
 import {
   callableAgentToolNames,
   type buildConfiguredAgentSystemPrompt,
 } from "../../system-prompt-config.js";
 import { buildSystemPromptReport, measureSystemPromptText } from "../../system-prompt-report.js";
+import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -104,11 +107,17 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     | "sandboxSessionKey"
     | "sessionAgentId"
   > & {
+    sessionPermissionPolicy?: EmbeddedAttemptSetup["sessionPermissionPolicy"];
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
     recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
     getProviderRuntimeHandle: () => import("../../../plugins/provider-hook-runtime.js").ProviderRuntimePluginHandle;
   };
-  referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
+  referencePaths?: Omit<
+    Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>,
+    "docsCandidates"
+  > & {
+    docsCandidates?: string[];
+  };
   remoteWorkspace?: boolean;
   workerPlacement?: boolean;
   toolSchemaDirectoryPrompt?: () => string | undefined;
@@ -461,6 +470,24 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 
+  const readEffectiveExecPolicy = (
+    sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
+  ) =>
+    preparePromptExecPolicy({
+      config: attempt.config,
+      agentId: params.setup.sessionAgentId,
+      model: { provider: attempt.provider, id: attempt.modelId },
+      execOverrides: {
+        ...attempt.execOverrides,
+        ...(sessionPermissionPolicy
+          ? { mode: resolveSessionPermissionExecMode(sessionPermissionPolicy) }
+          : {}),
+      },
+      sessionPermissionPolicy,
+      participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      scheduledExecTarget: attempt.scheduledToolPolicy?.execTarget,
+      sessionId: attempt.sessionId,
+    });
   const promptInputs: Parameters<typeof buildAttemptSystemPrompt>[0] = {
     isRawModelRun: params.isRawModelRun,
     transformSystemPrompt: (systemPrompt) =>
@@ -478,6 +505,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
+      sessionPermissionPolicy: params.setup.sessionPermissionPolicy,
+      participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      requireWorkspaceOnly: attempt.requireWorkspaceOnly || attempt.trigger === "memory",
       reasoningLevel: attempt.reasoningLevel ?? "off",
       extraSystemPrompt,
       ownerNumbers: attempt.ownerNumbers,
@@ -486,6 +516,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       codeModeActive: params.codeModeActive,
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
       docsPath: openClawReferences.docsPath ?? undefined,
+      docsPathCandidates: openClawReferences.docsCandidates,
+      ...readEffectiveExecPolicy(params.setup.sessionPermissionPolicy),
       sourcePath: openClawReferences.sourcePath ?? undefined,
       workspaceNotes: params.bootstrap.workspaceNotes.length
         ? params.bootstrap.workspaceNotes
@@ -556,10 +588,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
+  let currentSessionPermissionPolicy = params.setup.sessionPermissionPolicy;
   const readToolPromptInputs = (offered: PromptTools, permissionChanged = false) => {
     const tools = [...offered];
     return {
       mode: attempt.permissionMode,
+      sessionPermissionPolicy: currentSessionPermissionPolicy,
       tools,
       directTools: directPromptTools(tools),
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
@@ -674,8 +708,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
     prepareToolPrompt: (
       effectiveTools: PromptTools = params.effectiveTools,
-      { permissionChanged = false }: { permissionChanged?: boolean } = {},
+      options: {
+        permissionChanged?: boolean;
+        sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+      } = {},
     ): Promise<SystemPromptRefresh> => {
+      const { permissionChanged = false } = options;
+      if ("sessionPermissionPolicy" in options) {
+        currentSessionPermissionPolicy = options.sessionPermissionPolicy;
+      }
       // Code Mode can retain the same control schemas and catalog while a
       // nested tool becomes inert. Compare the cached directory text too.
       const inputs = {
@@ -687,6 +728,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         toolPromptPreparation.codeModeDirectory === inputs.codeModeDirectory &&
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
+        toolPromptPreparation.sessionPermissionPolicy === inputs.sessionPermissionPolicy &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
         toolPromptPreparation.catalogEntries === catalogEntries &&
         toolPromptPreparation.tools.length === tools.length &&
@@ -712,6 +754,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           );
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
+          sessionPermissionPolicy: inputs.sessionPermissionPolicy,
+          ...readEffectiveExecPolicy(inputs.sessionPermissionPolicy),
           tools: directTools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,

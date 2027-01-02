@@ -29,6 +29,7 @@ export async function withSystemAgentOverviewSources<T>(
     vi.spyOn(docsPaths, "resolveOpenClawReferencePaths").mockResolvedValue({
       sourcePath: "/tmp/openclaw",
       docsPath: "/tmp/openclaw/docs",
+      docsCandidates: ["/tmp/openclaw/docs"],
     }),
   ];
   try {

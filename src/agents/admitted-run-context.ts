@@ -74,6 +74,8 @@ export type ExecutionGrant = Readonly<{
   scheduledOwnerReadOnly?: true;
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
+  /** Destination session root when sessionRoot carries an invited participant's root. */
+  destinationSessionRoot?: string;
   /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
   permissionCeiling?: SessionPermissionMode;
 }>;
@@ -92,9 +94,13 @@ export function decideSessionExecutionGrant(params: {
     params.senderPermissionMode,
     params.permissionMode,
   );
+  const participantRoot = params.operatorAuthority?.participationCeiling?.source?.root;
   return {
     permissionMode: params.permissionMode,
-    sessionRoot: params.operatorAuthority?.participationCeiling?.source?.root ?? params.sessionRoot,
+    sessionRoot: participantRoot ?? params.sessionRoot,
+    ...(participantRoot && params.sessionRoot
+      ? { destinationSessionRoot: params.sessionRoot }
+      : {}),
     ...(permissionCeiling ? { permissionCeiling } : {}),
   };
 }

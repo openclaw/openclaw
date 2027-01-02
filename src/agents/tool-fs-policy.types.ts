@@ -6,6 +6,7 @@ export type PreparedSessionPermissionPolicy = Readonly<{
   mode: SessionPermissionMode;
   fullAccessConsentSessionId?: string;
   sourceMode?: SessionPermissionMode;
+  sourceRoot?: string;
   execPolicy?: ExecPolicyCeiling;
 }>;
 

@@ -206,6 +206,16 @@ export type AgentSystemPromptParams = {
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
+  /** Pre-resolved file-tool root for scratch guidance when cwd sits outside it. */
+  fsScratchRoot?: string;
+  /** This turn's admitted file-tool root when it differs from the session root. */
+  fsTurnScratchRoot?: string;
+  /** A local docs copy exists but this run cannot reach it. */
+  localDocsUnavailable?: boolean;
+  /** Local docs are reachable only through the shell, not the confined read tool. */
+  localDocsShellOnly?: boolean;
+  /** Backend-native web search retained for this turn (no OpenClaw web tool listed). */
+  nativeWebSearchAvailable?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -370,10 +380,24 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
       : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
+  const scratchRoot =
+    params.fsWorkspaceOnly === true && params.fsScratchRoot?.trim() && !sandboxedRuntime
+      ? sanitizeForPromptLiteral(params.fsScratchRoot.trim())
+      : undefined;
+  const scratchGuidance = scratchRoot
+    ? `under the file-tool root ${scratchRoot}, preferably \`${scratchRoot.replace(/[/\\]+$/, "")}/.openclaw/tmp/\``
+    : `in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\``;
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
-      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
+      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay ${scratchGuidance}. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
       : "";
+  const turnScratchRoot =
+    params.fsWorkspaceOnly === true && params.fsTurnScratchRoot?.trim() && !sandboxedRuntime
+      ? sanitizeForPromptLiteral(params.fsTurnScratchRoot.trim())
+      : undefined;
+  const turnScratchGuidance = turnScratchRoot
+    ? `This turn's file tools are bound to ${turnScratchRoot}; scratch files for this turn go under \`${turnScratchRoot.replace(/[/\\]+$/, "")}/.openclaw/tmp/\`, not the session scratch path above.`
+    : "";
   const directorySection = hasSeparateRuntimeCwd
     ? [
         "## Directory Roles",
@@ -418,7 +442,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
-        sandboxed: sandboxedRuntime,
+        localDocsUnavailable: sandboxedRuntime || params.localDocsUnavailable === true,
+        localDocsShellOnly: params.localDocsShellOnly === true,
+        nativeWebSearchAvailable: params.nativeWebSearchAvailable,
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 
@@ -493,7 +519,10 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         controlUiLinkBase: params.controlUiLinkBase,
         mcpServerInstructions: params.mcpServerInstructions,
       }),
-    workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
+    workspace_guidance: () => [
+      !hasSeparateRuntimeCwd && workspaceGuidance,
+      !separateTurn && turnScratchGuidance,
+    ],
     tool_workflow: () => [
       renderOpenClawToolWorkflowHints && [
         !visibleTools.has("exec") &&
@@ -700,6 +729,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     SYSTEM_PROMPT_SECTIONS.filter((section) => TURN_ENVIRONMENT_SECTIONS.has(section.id)).map(
       (section) => sectionRenderers[section.id](),
     ),
+    turnScratchGuidance,
     hasExec && `Exec approvals: ${buildExecApprovalPendingGuidance(execApprovalUi)}`,
     acpThreadLines(),
     reasoningLine,

@@ -3,14 +3,16 @@ export function buildDocumentationSection(params: {
   sourcePath?: string;
   readToolName?: string;
   availableTools: ReadonlySet<string>;
-  sandboxed: boolean;
+  localDocsUnavailable: boolean;
+  localDocsShellOnly?: boolean;
+  nativeWebSearchAvailable?: boolean;
 }): string[] {
   const docsPath = params.docsPath?.trim();
   const sourcePath = params.sourcePath?.trim();
-  const webRetrieval = ["web_fetch", "web_search", "browser"].some((name) =>
-    params.availableTools.has(name),
-  );
-  const docsUnavailable = params.sandboxed && !docsPath && !webRetrieval;
+  const webRetrieval =
+    params.nativeWebSearchAvailable === true ||
+    ["web_fetch", "web_search", "browser"].some((name) => params.availableTools.has(name));
+  const docsUnavailable = params.localDocsUnavailable && !docsPath && !webRetrieval;
   const capabilityChecks = [
     params.availableTools.has("session_status")
       ? "`session_status` with `capabilities=true`"
@@ -29,7 +31,9 @@ export function buildDocumentationSection(params: {
     sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
     "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
     docsPath
-      ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
+      ? params.localDocsShellOnly
+        ? `OpenClaw behavior: read docs first via \`exec\` shell commands${params.readToolName ? ` (the confined \`${params.readToolName}\` tool cannot open this path)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
+        : `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : docsUnavailable
         ? "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."
         : "OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",

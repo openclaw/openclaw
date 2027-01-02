@@ -638,6 +638,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           : { ...baseExecOverrides };
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
+          sourceRoot: params.setup.sessionPermissionPolicy?.sourceRoot,
           mode: attempt.permissionMode,
           permissionCeiling: readPolicyPermissionCeiling(attempt.admittedRunContext),
           fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
@@ -649,6 +650,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
         const nextTools = await constructTools(permission, toolAbortSignal);
         toolsRaw.splice(0, toolsRaw.length, ...nextTools);
+        return permission;
       },
       get webSearchUnconfigured() {
         return webSearchUnconfigured;

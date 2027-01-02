@@ -338,6 +338,8 @@ export async function prepareCliSystemPrompt({
     ] as const);
   return buildCliAgentSystemPrompt({
     ...params,
+    participationCeiling:
+      params.participationCeiling ?? requester?.operatorAuthority?.participationCeiling,
     requesterProfileId,
     prepareSessionProjectGuidance: sessionProjectGuidanceSource({
       workspaceDir: runtimeCwd,
@@ -440,7 +442,7 @@ export async function prepareCliPromptSources(params: {
   const { run, workspaceDir, cwd, agentId } = params;
   const [openClawReferences, preparedSkills] = await settleCurrentReadPreparations([
     params.skipTurnPreparation
-      ? { docsPath: null, sourcePath: null }
+      ? { docsPath: null, docsCandidates: [], sourcePath: null }
       : import("../docs-path.js").then(({ resolveOpenClawReferencePaths }) =>
           resolveOpenClawReferencePaths({
             workspaceDir,

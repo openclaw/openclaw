@@ -1553,10 +1553,20 @@ async function prepareCliRunContextWithinReadFence(
             messageToolHints,
             ownerNumbers: params.ownerNumbers,
             docsPath: openClawReferences.docsPath ?? undefined,
+            docsPathCandidates: openClawReferences.docsCandidates,
             sourcePath: openClawReferences.sourcePath ?? undefined,
             skillsPrompt: preparedSkills.prompt,
             tools: promptTools,
             capabilityToolNames: [...promptToolNames, ...nativeFileTools],
+            nativeWebSearchAvailable:
+              nativeWebSearchEnabled &&
+              params.disableTools !== true &&
+              (params.cliToolAvailability?.native ?? []).some(
+                (name) =>
+                  backendResolved.projectNativeToolAuthority?.([name]).includes("web_search") &&
+                  isCliNativeToolCallable(params, name, backendResolved),
+              ),
+            scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,
@@ -1564,6 +1574,9 @@ async function prepareCliRunContextWithinReadFence(
             agentId: sessionAgentId,
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
+            execOverrides: params.execOverrides,
+            provider: params.provider,
+            modelId,
           });
     let systemPrompt = !skipsSystemPromptBuild
       ? (backendResolved.transformSystemPrompt?.({

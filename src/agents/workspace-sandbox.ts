@@ -8,6 +8,7 @@ import {
   createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
   readPolicyPermissionCeiling,
+  readRunExecutionGrant,
   resolveAdmittedRunActiveAssertion,
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
@@ -50,6 +51,7 @@ export type WorkspaceSandboxParams = Pick<
   Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
     startSandboxInBackground?: boolean;
     admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+    preparedRunAdmission?: EmbeddedRunAttemptParams["preparedRunAdmission"];
     placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
   };
 
@@ -278,13 +280,16 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             ? (sandbox.workspaceCwd ?? sandbox.workspaceDir)
             : resolvedWorkspace;
         const requestedCwd = params.cwd ? resolveUserPath(params.cwd) : undefined;
-        const sessionPermissionRoot =
-          participationCeiling?.source?.root ??
-          (projectedWorkspace
-            ? sandbox.workspaceDir
-            : (params.sessionRoot ?? (await fs.realpath(resolvedWorkspace))));
+        const destinationSessionRoot = readRunExecutionGrant(params)?.destinationSessionRoot;
+        const sessionOwnRoot = projectedWorkspace
+          ? sandbox.workspaceDir
+          : (destinationSessionRoot ??
+            params.sessionRoot ??
+            (await fs.realpath(resolvedWorkspace)));
+        const sessionPermissionRoot = participationCeiling?.source?.root ?? sessionOwnRoot;
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
+          sourceRoot: sessionOwnRoot,
           mode: params.permissionMode,
           permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
           fullAccessConsentSessionId,

@@ -67,6 +67,7 @@ export type QueuedAgentRunParams = {
   memberRoleIds?: string[];
   permissionMode?: SessionEntry["permissionMode"];
   sessionRoot?: string;
+  destinationSessionRoot?: string;
   permissionCeiling?: SessionEntry["permissionMode"];
   blindPrompt?: SessionEntry["blindPrompt"];
   modelSelectionLocked?: boolean;

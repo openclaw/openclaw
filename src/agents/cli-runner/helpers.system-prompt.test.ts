@@ -398,4 +398,30 @@ describe("buildCliAgentSystemPrompt", () => {
     expect(prompt).toContain("`send`: `target` + `message`; target required this turn");
     expect(prompt).not.toContain("current source is default target");
   });
+
+  it("uses the scheduled exec target when choosing CLI docs guidance", async () => {
+    const base = {
+      workspaceDir: "/workspace",
+      config: {
+        tools: {
+          fs: { workspaceOnly: true },
+          exec: { host: "auto", mode: "allowlist" },
+        },
+      },
+      docsPath: "/opt/openclaw/docs",
+      docsPathCandidates: ["/opt/openclaw/docs"],
+      sourcePath: "/opt/openclaw",
+      tools: [createStubTool("read"), createStubTool("exec")],
+      modelDisplay: "test/model",
+    } as const;
+    const unscheduled = await buildCliAgentSystemPrompt(base);
+    expect(unscheduled).not.toContain("/opt/openclaw/docs");
+    expect(unscheduled).toContain("say the docs could not be checked");
+    const scheduled = await buildCliAgentSystemPrompt({
+      ...base,
+      scheduledExecTarget: { host: "gateway", ask: "always" },
+    });
+    expect(scheduled).toContain("Docs: /opt/openclaw/docs");
+    expect(scheduled).toContain("read docs first via `exec` shell commands");
+  });
 });
