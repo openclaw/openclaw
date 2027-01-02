@@ -47,6 +47,10 @@ export function unverifiedDockerBind({ source, destination }: BindMapping): Erro
   );
 }
 
+function isAccessDenied(error: unknown) {
+  return hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM");
+}
+
 function bindIdentity(file: string) {
   try {
     const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -54,7 +58,7 @@ function bindIdentity(file: string) {
       ? { identity: restrictedShellObjectKey(stat), directory: stat.isDirectory() }
       : undefined;
   } catch (error) {
-    if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+    if (isAccessDenied(error)) {
       return undefined;
     }
     throw error;
@@ -79,6 +83,7 @@ function* projectDockerSource(
       (other) =>
         other.destination !== view.destination && isPathInside(view.destination, other.destination),
     );
+    const covered = (file: string) => covers.some((cover) => isPathInside(cover.destination, file));
     let current = view.destination;
     const remaining = source.slice(view.source.length).split(path.sep).filter(Boolean).toReversed();
     let followed = links;
@@ -98,18 +103,29 @@ function* projectDockerSource(
         continue views;
       }
       const next = path.join(current, part);
-      if (covers.some((cover) => isPathInside(cover.destination, next))) {
+      if (covered(next)) {
         yield undefined;
         continue views;
       }
-      if (!fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        current = next;
-        continue;
+      let target: string;
+      try {
+        if (!fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          current = next;
+          continue;
+        }
+        if (++followed > 40) {
+          throw new Error("Too many symbolic links in Docker bind source.");
+        }
+        target = fs.readlinkSync(next);
+      } catch (error) {
+        if (!isAccessDenied(error)) {
+          throw error;
+        }
+        if (covered(path.join(next, ...remaining.toReversed()))) {
+          yield undefined;
+        }
+        continue views;
       }
-      if (++followed > 40) {
-        throw new Error("Too many symbolic links in Docker bind source.");
-      }
-      const target = fs.readlinkSync(next);
       if (path.isAbsolute(target)) {
         yield* projectDockerSource(
           [target, ...remaining.toReversed()].join(path.sep),

@@ -26,17 +26,16 @@ export async function trackDeferredShellLaunch() {
     throw error;
   });
   const finished = createDeferredCore();
-  let watcher: fs.FSWatcher | undefined;
-  try {
-    watcher = fs.watch(dir, () => {
-      if (!fs.existsSync(pending)) {
+  const poll = setInterval(() => {
+    fs.stat(pending, (error) => {
+      if (error?.code === "ENOENT") {
         finished.resolve();
       }
     });
-    watcher.on("error", () => watcher?.close());
-  } catch {}
+  }, 50);
+  poll.unref();
   const result = finished.promise.then(async () => {
-    watcher?.close();
+    clearInterval(poll);
     try {
       const original = await file.stat({ bigint: true });
       if (original.nlink === 0n) {

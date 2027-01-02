@@ -100,6 +100,53 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/link.*tool.*recreate/i);
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "checks an inaccessible Docker projection without dropping existing pins or covers",
+    async () => {
+      const parent = path.join(root, "shared");
+      const source = "/host/shared/nested/extra";
+      const mounts = [
+        ...((await resolveDockerSourceNamespace(engine)) ?? []),
+        namespaceBind("/host/shared", parent),
+      ];
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(mounts);
+      const mapped = namespaceBind(source, "/exports");
+      const binds = [source + ":/exports:rw"];
+      fs.mkdirSync(path.join(parent, "nested/extra"), { recursive: true });
+      const visible = await prepare("rw", { binds });
+      fs.chmodSync(parent, 0);
+      try {
+        expect(() => assertDockerBindsCurrent(visible.pinnedBinds, [mapped])).toThrow(/exports/);
+        const plan = await prepare("rw", { binds });
+        assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+        for (const wrong of [
+          { source: "/other" },
+          { destination: "/other" },
+          { writable: false },
+        ]) {
+          expect(() =>
+            assertDockerBindsCurrent(plan.pinnedBinds, [{ ...mapped, ...wrong }]),
+          ).toThrow(/exports/);
+        }
+        vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+          ...mounts,
+          namespaceBind("/host/cover", path.join(parent, "nested/extra")),
+        ]);
+        await expect(prepare("rw", { binds })).rejects.toThrow(/exports/);
+        const alias = path.join(root, "empty");
+        vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+          ...mounts,
+          namespaceBind(source, alias),
+        ]);
+        const alternate = await prepare("rw", { binds });
+        fs.renameSync(alias, alias + ".old");
+        expect(() => assertDockerBindsCurrent(alternate.pinnedBinds, [mapped])).toThrow(/exports/);
+      } finally {
+        fs.chmodSync(parent, 0o700);
+      }
+    },
+  );
+
   it("allows edits but detects replacement or disappearance before a delayed launch", async () => {
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
     const file = path.join(root, "agent/data/runner");

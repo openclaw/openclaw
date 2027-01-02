@@ -298,7 +298,11 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand, shellBinding?: GatewayShellBinding) {
+async function runCron(
+  command = grantCommand,
+  shellBinding?: GatewayShellBinding,
+  signal = controller.signal,
+) {
   const result = await processGatewayAllowlist({
     shellBinding,
     env: process.env as Record<string, string>,
@@ -316,7 +320,7 @@ async function runCron(command = grantCommand, shellBinding?: GatewayShellBindin
     agentId: "main",
     runId: "cron-run-1",
     ask: "on-miss",
-    signal: controller.signal,
+    signal,
   });
   if (result.releaseSpawn) {
     releases.push(result.releaseSpawn);
@@ -748,6 +752,63 @@ it.skipIf(process.platform === "win32")(
     } finally {
       await disposeDurableProcesses();
     }
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["setup", "delivery"])(
+  "releases the scheduled grant before command exit on watch %s failure",
+  async (failure) => {
+    vi.stubEnv("OPENCLAW_SERVICE_MARKER", "test");
+    vi.stubEnv("SHELL", "/bin/sh");
+    const command = "echo running > started; until test -e release; do sleep 0.1; done";
+    await prepareCronRun(true, null, undefined, command);
+    const request = {
+      command,
+      env: { HOME: workdir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      workdir,
+    };
+    const shellBinding = await bindHostExecShell(request);
+    const first = await runCron(command, shellBinding);
+    const cancel = new AbortController();
+    const next = await runCron(command, shellBinding, cancel.signal);
+    expectApproved(first);
+    expectApproved(next);
+    const watch = fs.watch.bind(fs);
+    using unavailable = vi.spyOn(fs, "watch");
+    unavailable.mockImplementationOnce((dir) => {
+      if (failure === "setup") {
+        throw new Error("watch unavailable");
+      }
+      const watcher = watch(dir);
+      queueMicrotask(() => watcher.emit("error", new Error("watch failed")));
+      return watcher;
+    });
+    const execution = await runExecFixture({
+      ...request,
+      shellBinding,
+      timeoutSec: 15,
+      beforeSpawn: first.revalidateBeforeExecution,
+      assertCurrent: first.assertCurrent,
+      releaseSpawn: first.releaseSpawn,
+      settleShell: first.settleShell,
+      initiateSpawn: first.initiateSpawn,
+    });
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(workdir, "started"))).toBe(true), {
+        timeout: 5000,
+      });
+      const pending = next.revalidateBeforeExecution?.();
+      cancel.abort();
+      const settled = vi.fn();
+      void pending?.then(settled);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+      expect((await pending)?.details.status).toBe("failed");
+      expect(await readGrantUseCounts()).toEqual([1]);
+    } finally {
+      fs.writeFileSync(path.join(workdir, "release"), "");
+      expect((await execution.promise).exitCode).toBe(0);
+    }
+    expect(await readGrantUseCounts()).toEqual([1]);
   },
 );
 
