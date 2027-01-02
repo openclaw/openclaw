@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { unexpectedPatchError } from "./sessions-patch-errors.js";
 
@@ -23,5 +24,15 @@ it("tells callers to refresh a conflicting session patch without exposing the op
     message:
       "Another update changed this session first, so yours was not saved. Refresh the session and retry.",
     retryable: true,
+  });
+});
+
+it("tells callers to refresh without automatic retry when worker settlement is unknown", () => {
+  const unknown = new SqliteWorkerError("Accepted write outcome is unknown", "outcome-unknown");
+  expect(unexpectedPatchError("agent:main:private", unknown)).toEqual({
+    code: "UNAVAILABLE",
+    message:
+      "Session patch settlement could not be confirmed. Refresh the session before retrying.",
+    retryable: false,
   });
 });

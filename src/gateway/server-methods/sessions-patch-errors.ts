@@ -8,6 +8,7 @@ import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../config/sessions/li
 import { ARCHIVE_UNDO_CHANGED } from "../../config/sessions/session-archive-undo.js";
 import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
@@ -46,6 +47,14 @@ export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
     return error.reason === "session-changed"
       ? sessionChangedError(key)
       : errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true });
+  }
+  if (hasSqliteWorkerOutcomeUnknown(error)) {
+    sessionLog.warn(`sessions.patch: outcome unknown for ${key}: ${formatErrorMessage(error)}`);
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      "Session patch settlement could not be confirmed. Refresh the session before retrying.",
+      { retryable: false },
+    );
   }
   sessionLog.warn(`sessions.patch: target failed for ${key}: ${formatErrorMessage(error)}`);
   const message = "Session patch failed unexpectedly. Retry the request.";

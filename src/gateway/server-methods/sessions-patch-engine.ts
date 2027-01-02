@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type {
   ErrorShape,
@@ -14,6 +15,8 @@ import { isInternalSessionEffectsKey } from "../../config/sessions/internal-sess
 import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
@@ -79,6 +82,65 @@ import { preparePersonalModelSelection } from "./users-model-account-access.js";
 const { resolveSessionUnreadAck, validateSessionUnreadAck } = sessionUnreadAck;
 
 type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTransition>>;
+
+async function reconcileUnknownGroupArchiveOutcome(params: {
+  agentId: string;
+  storePath: string;
+  env?: NodeJS.ProcessEnv;
+  operation: GroupMutationOperation;
+  replacementsByGroupIndex: ReadonlyMap<number, SessionEntryCanonicalReplacement>;
+}): Promise<MutationOutcome[] | undefined> {
+  const replacements = params.operation.replacements;
+  if (!replacements?.length || params.operation.result.kind !== "complete") {
+    return undefined;
+  }
+  try {
+    const read = await readSessionEntriesFromStoreInWorker({
+      agentId: params.agentId,
+      storePath: params.storePath,
+      ...(params.env ? { env: params.env } : {}),
+      sessionKeys: replacements.map((replacement) => replacement.sessionKey),
+    });
+    const byKey = new Map(read.entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    for (const replacement of replacements) {
+      const current = byKey.get(replacement.sessionKey);
+      if (
+        !current ||
+        !isSameSessionOccurrence(current, replacement.entry) ||
+        current.archivedAt !== replacement.entry.archivedAt ||
+        current.archiveReason !== replacement.entry.archiveReason ||
+        !isDeepStrictEqual(current.archivedBy, replacement.entry.archivedBy)
+      ) {
+        return undefined;
+      }
+    }
+    const receipts = params.operation.archiveReceipts;
+    if (receipts) {
+      for (const replacement of replacements) {
+        const receipt = receipts.get(replacement.sessionKey);
+        const current = byKey.get(replacement.sessionKey);
+        if (
+          receipt &&
+          current &&
+          isSameSessionOccurrence(current, replacement.entry) &&
+          current.archivedAt !== undefined
+        ) {
+          receipt.outcome.archiveUndoToken = receipt.token;
+        }
+      }
+    }
+    return params.operation.result.outcomes.map((outcome, groupIndex) => {
+      if (!outcome.ok || !outcome.applied) {
+        return outcome;
+      }
+      const replacement = params.replacementsByGroupIndex.get(groupIndex);
+      const current = replacement ? byKey.get(replacement.sessionKey) : undefined;
+      return current ? { ...outcome, entry: current } : outcome;
+    });
+  } catch {
+    return undefined;
+  }
+}
 
 export async function executeSessionPatchMutations(params: ExecuteSessionPatchMutationsParams) {
   const { client } = params;
@@ -354,6 +416,33 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               let groupCommitted = false;
               let commitGuardRejected = false;
               let isolateRetry = false;
+              const afterLifecycleCommit: Array<() => void> = [];
+              let lastProjected: GroupMutationOperation | undefined;
+              let lastReplacementsByGroupIndex = new Map<
+                number,
+                SessionEntryCanonicalReplacement
+              >();
+              const settleGroupOutcomes = async (groupOutcomes: MutationOutcome[]) => {
+                for (const [groupIndex, target] of group.entries()) {
+                  const outcome = groupOutcomes[groupIndex]!;
+                  outcomes[target.index] = outcome;
+                  if (outcome.ok) {
+                    recordSessionStatusModelPatchOutcome(outcome.applied);
+                  }
+                  if (outcome.ok && outcome.applied) {
+                    modelSelection.refreshSessionPatchQueuedSelection({
+                      cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
+                      entry: outcome.entry,
+                      directClient,
+                      patch: target.fullPatch,
+                      target: byPatch.get(target)!,
+                      agentId: target.targetAgentId,
+                      catalog: (await catalogs.available(target.targetAgentId))?.entries,
+                    });
+                  }
+                }
+              };
               try {
                 const selectedSessionKeys = group.flatMap((target) => [
                   target.key,
@@ -361,7 +450,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   ...target.initialTarget.storeKeys,
                 ]);
                 const archiveTransitions = new Map<number, ArchiveTransition>();
-                const afterLifecycleCommit: Array<() => void> = [];
                 const originalGuards = group.map(({ index }) =>
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
@@ -392,9 +480,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   );
                   const labelOwners = new SessionLabelOwnerIndex(workingStore);
                   const replacements: SessionEntryCanonicalReplacement[] = [];
+                  const replacementsByGroupIndex = new Map<
+                    number,
+                    SessionEntryCanonicalReplacement
+                  >();
                   const projectedOutcomes: MutationOutcome[] = [];
                   const archiveReceipts: NonNullable<GroupMutationOperation["archiveReceipts"]> =
                     new Map();
+                  commitGuardRejected = false;
+                  lastProjected = undefined;
+                  lastReplacementsByGroupIndex = replacementsByGroupIndex;
                   if (
                     group.length > 1 &&
                     group.some((target) => typeof target.fullPatch.archived === "boolean")
@@ -408,7 +503,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         .catch(() => undefined);
                     }
                   }
-                  for (const target of group) {
+                  for (const [groupIndex, target] of group.entries()) {
                     try {
                       if (params.operatorAuthority) {
                         assertSessionPatchCommitAllowed({
@@ -708,6 +803,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           replacement.outcome,
                         );
                         replacements.push(replacement.replacement);
+                        replacementsByGroupIndex.set(groupIndex, replacement.replacement);
                         const { entry } = replacement.outcome;
                         afterLifecycleCommit.push(() => cancelSupersededSnooze(target, params));
                         if (!existingEntry && params.onCreatedSessionCommitted) {
@@ -731,11 +827,13 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       });
                     }
                   }
-                  return {
+                  const operation: GroupMutationOperation = {
                     replacements,
                     archiveReceipts,
                     result: { kind: "complete", outcomes: projectedOutcomes },
                   };
+                  lastProjected = operation;
+                  return operation;
                 };
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
@@ -774,26 +872,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 if (result.kind !== "complete") {
                   throw new Error("Session patch catalog preparation did not complete");
                 }
-                const groupOutcomes = result.outcomes;
-                for (const [groupIndex, target] of group.entries()) {
-                  const outcome = groupOutcomes[groupIndex]!;
-                  outcomes[target.index] = outcome;
-                  if (outcome.ok) {
-                    recordSessionStatusModelPatchOutcome(outcome.applied);
-                  }
-                  if (outcome.ok && outcome.applied) {
-                    modelSelection.refreshSessionPatchQueuedSelection({
-                      cfg,
-                      operatorPolicy: operatorAuthority?.modelPolicy,
-                      entry: outcome.entry,
-                      directClient,
-                      patch: target.fullPatch,
-                      target: byPatch.get(target)!,
-                      agentId: target.targetAgentId,
-                      catalog: (await catalogs.available(target.targetAgentId))?.entries,
-                    });
-                  }
-                }
+                await settleGroupOutcomes(result.outcomes);
               } catch (error) {
                 const confirmedRollback =
                   !groupCommitted &&
@@ -806,11 +885,31 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                   isolateRetry = true;
                 } else {
-                  for (const target of group) {
-                    outcomes[target.index] = {
-                      ok: false,
-                      error: unexpectedPatchError(target.key, error),
-                    };
+                  const reconciled =
+                    options?.isolateOnPreCommitFailure &&
+                    !groupCommitted &&
+                    hasSqliteWorkerOutcomeUnknown(error) &&
+                    lastProjected
+                      ? await reconcileUnknownGroupArchiveOutcome({
+                          agentId: first.targetAgentId,
+                          storePath: first.storePath,
+                          env: storage?.env,
+                          operation: lastProjected,
+                          replacementsByGroupIndex: lastReplacementsByGroupIndex,
+                        })
+                      : undefined;
+                  if (reconciled) {
+                    groupCommitted = true;
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                    await settleGroupOutcomes(reconciled);
+                  } else {
+                    for (const target of group) {
+                      outcomes[target.index] = {
+                        ok: false,
+                        error: unexpectedPatchError(target.key, error),
+                      };
+                    }
                   }
                 }
               } finally {
