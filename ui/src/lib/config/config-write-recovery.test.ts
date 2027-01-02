@@ -574,6 +574,35 @@ describe("config write recovery", () => {
     expect(state.configFormDirty).toBe(true);
     expect(canReloadControlUiDocument()).toBe(false);
   });
+  it("does not take an unreadable file for a saved removal", async () => {
+    const before = { count: 1 };
+    let snapshot: Record<string, unknown> = {
+      config: before,
+      sourceConfig: before,
+      raw: JSON.stringify(before),
+      hash: "before",
+      valid: true,
+      issues: [],
+    };
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) =>
+      method === "config.get" ? snapshot : method === "config.set" ? answer.promise : {},
+    );
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.removeFormValue(["count"]);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    const issues = [{ path: "", message: "JSON5 parse failed" }];
+    snapshot = { config: {}, sourceConfig: {}, raw: null, hash: "broken", valid: false, issues };
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configSnapshot?.hash).toBe("broken");
+    expect(state.configValid).toBe(false);
+    expect(state.configIssues).toEqual(issues);
+    expect(state.configFormDirty).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
   it("does not take someone else's applied settings for its own Apply", async () => {
     let config: Record<string, unknown> = { count: 1 };
     let hash = "saved";
