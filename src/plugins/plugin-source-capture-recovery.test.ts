@@ -251,7 +251,12 @@ it("preserves the preparation cause when synchronous token cleanup also fails", 
   });
   const mkdtemp = fs.mkdtempSync.bind(fs);
   vi.spyOn(fs, "mkdtempSync").mockImplementation((...args) => {
-    if (ownedRoot && args[0].startsWith(path.join(ownedRoot, "captures") + path.sep)) {
+    if (
+      ownedRoot &&
+      path
+        .toNamespacedPath(args[0])
+        .startsWith(path.toNamespacedPath(path.join(ownedRoot, "captures") + path.sep))
+    ) {
       throw primary;
     }
     return mkdtemp(...args);
@@ -396,7 +401,8 @@ it.each([
     await sweepPluginSourceCapturesForTest(stateDir);
     const managed = path.join(stateDir, "tmp", "plugin-captures");
     const failure = Object.assign(new Error("Fixture capture allocation refused"), { code });
-    const managedPath = (file: fs.PathLike) => String(file).startsWith(managed + path.sep);
+    const managedPath = (file: fs.PathLike) =>
+      path.toNamespacedPath(String(file)).startsWith(path.toNamespacedPath(managed + path.sep));
     const acquire = stagingToken.acquireSqliteStagingToken;
     const realpath = fs.realpathSync.native;
     const mkdir = fs.mkdirSync.bind(fs);
