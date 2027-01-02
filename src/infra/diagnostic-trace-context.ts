@@ -223,7 +223,6 @@ export function freezeDiagnosticTraceContext(
       ...(context.spanId ? { spanId: context.spanId } : {}),
       ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
       ...(context.parentKind ? { parentKind: context.parentKind } : {}),
-      ...("exportedParent" in context ? { exportedParent: context.exportedParent } : {}),
       ...(context.httpRequest ? { httpRequest: true as const } : {}),
       ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
     }),

@@ -1,7 +1,4 @@
-import {
-  copyDiagnosticTraceOrigin,
-  needsDiagnosticTraceSnapshot,
-} from "./diagnostic-trace-origin.js";
+import { copyDiagnosticTraceOrigin, isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 
 const immutableSnapshots = new WeakSet<object>();
 
@@ -11,7 +8,7 @@ export function cloneDiagnosticValueForListener<T extends object>(value: T, owne
   }
   if (
     owned &&
-    !needsDiagnosticTraceSnapshot(value) &&
+    !("trace" in value && isLocalDiagnosticSpan(value.trace)) &&
     Object.getOwnPropertySymbols(value).length === 0 &&
     Object.values(value).every((nested) => isImmutableDiagnosticValue(nested))
   ) {

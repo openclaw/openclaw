@@ -1104,14 +1104,16 @@ test("keeps harness, usage and delivery under the turn or caller after tool chur
     trace: createChildDiagnosticTraceContext(tracked),
     ...completed,
   });
-  emit({
-    type: "exec.process.completed",
-    target: "host",
-    mode: "child",
-    commandLength: 12,
-    trace: tracked,
-    ...completed,
-  });
+  for (const scope of [tracked, createChildDiagnosticTraceContext(tracked)]) {
+    emit({
+      type: "exec.process.completed",
+      target: "host",
+      mode: "child",
+      commandLength: 12,
+      trace: scope,
+      ...completed,
+    });
+  }
   const caller = createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID });
   const usage = {
     type: "model.usage",
@@ -1149,9 +1151,11 @@ test("keeps harness, usage and delivery under the turn or caller after tool chur
   expect(turns).toHaveLength(2);
   const dispatch = turns.find((span) => span.attributes["openclaw.channel"] === "web")!;
   expect(dispatch.spanId).not.toBe(tracked.spanId);
+  const execs = spans.filter((span) => span.name === "openclaw.exec");
+  expect(execs).toHaveLength(2);
   for (const child of [
     spans.find((span) => span.attributes["openclaw.channel"] === "hook"),
-    spans.find((span) => span.name === "openclaw.exec"),
+    ...execs,
   ]) {
     expect.soft(child).toMatchObject({ traceId: dispatch.traceId, parentSpanId: dispatch.spanId });
   }
@@ -1205,7 +1209,16 @@ test("keeps the exported turn after eviction without accepting changed copies", 
   expect
     .soft(JSON.stringify(createChildDiagnosticTraceContext(publicCopy!)))
     .not.toContain(original.traceId);
-  const queued = structuredClone(createChildDiagnosticTraceContext(local));
+  const direct = createChildDiagnosticTraceContext(local);
+  expect
+    .soft(Object.keys(direct).toSorted())
+    .toEqual(["parentKind", "parentSpanId", "spanId", "traceFlags", "traceId"]);
+  expect.soft(JSON.stringify(direct).includes(original.traceId)).toBe(false);
+  expect
+    .soft(JSON.stringify(freezeDiagnosticTraceContext(direct)).includes(original.spanId))
+    .toBe(false);
+  const queued = freezeDiagnosticTraceContext(direct);
+  const publicClone = structuredClone(queued);
   expect(queued).toMatchObject({
     traceId: local.traceId,
     parentSpanId: local.spanId,
@@ -1227,25 +1240,34 @@ test("keeps the exported turn after eviction without accepting changed copies", 
   const call = { ...runBase, callId: "late", trace: createChildDiagnosticTraceContext(local) };
   emit({ type: "model.call.started", ...call });
   emit({ type: "model.call.completed", ...call, durationMs: 1 });
+  emit({
+    type: "message.delivery.completed",
+    channel: "telegram",
+    deliveryKind: "text",
+    resultCount: 1,
+    durationMs: 1,
+    trace: queued,
+  });
   const changed = { ...queued, parentSpanId: "aabbccddeeff0011" };
-  const altered = structuredClone(queued);
-  if (!("exportedParent" in altered) || !altered.exportedParent) {
-    throw new Error("missing exported parent on the queued copy");
-  }
-  Object.assign(altered.exportedParent, { traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` });
-  for (const scope of [queued, createChildDiagnosticTraceContext(wire), early, changed, altered]) {
+  for (const scope of [
+    queued,
+    createChildDiagnosticTraceContext(wire),
+    early,
+    changed,
+    publicClone,
+  ]) {
     emit({ type: "model.usage", usage: { input: 1 }, trace: scope });
   }
   await waitForDiagnosticEventsDrained();
   const children = sdk.exporter
     .getFinishedSpans()
     .filter((span) => span.name === "openclaw.model.usage");
-  const attempt = sdk.exporter
-    .getFinishedSpans()
-    .find((span) => span.name === "openclaw.model.call");
-  expect
-    .soft(attempt?.parentSpanContext)
-    .toMatchObject({ traceId: original.traceId, spanId: original.spanId });
+  for (const name of ["openclaw.model.call", "openclaw.message.delivery"]) {
+    const span = sdk.exporter.getFinishedSpans().find((item) => item.name === name);
+    expect
+      .soft(span?.parentSpanContext, name)
+      .toMatchObject({ traceId: original.traceId, spanId: original.spanId });
+  }
   expect(children).toHaveLength(5);
   expect(observed).toHaveLength(5);
   expect(JSON.stringify(observed[0])).not.toContain(original.traceId);
