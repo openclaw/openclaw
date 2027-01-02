@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import {
   checkAbi,
@@ -453,7 +453,15 @@ exit 31`,
   assert.deepEqual(result, { alive: false, exitCode: 31, pids: [] });
   const pid = Number(read(join(cwd, "child")));
   assert.ok(Number.isSafeInteger(pid) && pid > 1);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  if (process.platform === "linux") {
+    try {
+      assert.match(read(`/proc/${pid}/status`), /^State:\s+Z\b/mu);
+    } catch (error) {
+      assert.equal(error.code, "ENOENT");
+    }
+  } else {
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  }
 });
 
 await test(
@@ -475,6 +483,34 @@ await test(
   },
 );
 
+await test("Ctrl-C cleans the workspace and socket directory after a synchronous probe", (t) => {
+  const cwd = scratch(t);
+  mkdirSync(join(cwd, "relative"));
+  const script = `
+    import { spawnSync } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    import { withSmokeWorkspace, withUiEnvironment } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
+    await withSmokeWorkspace((root) => withUiEnvironment({}, ({TMPDIR}) => {
+      writeFileSync("created.json", JSON.stringify([root, TMPDIR]));
+      const child = spawnSync("/bin/sh", ["-c", 'kill -INT "$PPID"']);
+      if (child.status !== 0) throw new Error("could not interrupt probe");
+    }));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd,
+    env: { ...process.env, TMPDIR: "relative" },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /interrupted by SIGINT/u);
+  const [root, sockets] = json(join(cwd, "created.json"));
+  assert.ok(isAbsolute(root));
+  assert.equal(basename(dirname(root)), "relative");
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(sockets), false);
+});
+
 await test("interruption reaps the private group before the probe reports failure", (t) => {
   const cwd = scratch(t);
   const command = tool(
@@ -482,9 +518,9 @@ await test("interruption reaps the private group before the probe reports failur
     'echo $$ > leader\nkill -INT "$PPID"\nexec sleep 30',
   );
   const script = `
-   import { launchProbe, isolatedEnvironment } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
+   import { launchProbe, isolatedEnvironment, withSmokeWorkspace } from ${JSON.stringify(new URL("./packaged-runtime-smoke.mjs", import.meta.url).href)};
    const [cwd,command]=process.argv.slice(1);
-   await launchProbe([command],cwd,"interrupted",{cwd,env:isolatedEnvironment(cwd+"/home")});
+   await withSmokeWorkspace((root, signal) => launchProbe([command],cwd,"interrupted",{cwd,signal,env:isolatedEnvironment(root+"/home")}));
  `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, cwd, command], {
     cwd,

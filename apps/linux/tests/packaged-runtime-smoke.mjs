@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { constants as osConstants, machine, tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 const runtimePath = "usr/lib/OpenClaw/desktop-runtime";
@@ -455,14 +455,21 @@ export function withUiEnvironment(env, runUi) {
   }
 }
 
-function childPids(pid) {
-  const list = spawnSync("ps", ["-e", "-o", "pid=,ppid="], { encoding: "utf8" });
+function processTable(columns) {
+  const list = spawnSync("ps", ["-e", "-o", columns], { encoding: "utf8" });
   if (exitStatus(list)) {
     throw new Error("Failed to enumerate AppImage processes");
   }
+  return list.stdout
+    .trim()
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/u));
+}
+
+function childPids(pid) {
   const children = new Map();
-  for (const line of list.stdout.trim().split("\n")) {
-    const [child, parent] = line.trim().split(/\s+/u).map(Number);
+  for (const row of processTable("pid=,ppid=")) {
+    const [child, parent] = row.map(Number);
     if (!children.has(parent)) {
       children.set(parent, []);
     }
@@ -489,18 +496,26 @@ function groupSignal(pid, signal) {
   }
 }
 
+function onlyZombies(pid) {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const members = processTable("pgid=,stat=").filter(([group]) => Number(group) === pid);
+  return members.length > 0 && members.every(([, state]) => state.startsWith("Z"));
+}
+
 async function stopGroup(pid) {
   for (const signal of ["SIGTERM", "SIGKILL"]) {
     if (!groupSignal(pid, signal)) {
       return;
     }
     const end = performance.now() + 5000;
-    do {
-      await delay(30);
-      if (!groupSignal(pid, 0)) {
+    for (let wait = 30; performance.now() < end; wait = Math.min(250, wait * 2)) {
+      await delay(wait);
+      if (!groupSignal(pid, 0) || onlyZombies(pid)) {
         return;
       }
-    } while (performance.now() < end);
+    }
   }
   throw new Error("AppImage process group did not terminate");
 }
@@ -532,7 +547,8 @@ function captureProbe(leader, output, label) {
   return { alive: true, exitCode: null, pids };
 }
 
-export async function launchProbe(command, output, label, { cwd, env, duration = 5000 }) {
+export async function launchProbe(command, output, label, { cwd, env, duration = 5000, signal }) {
+  signal?.throwIfAborted();
   const app = withFile(join(output, label + ".log"), "w", (fd) =>
     spawn(command[0], command.slice(1), {
       cwd,
@@ -545,16 +561,8 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   app.once("error", reject);
   app.once("exit", (code, signal) => finish(signal ? -osConstants.signals[signal] : code));
   const timer = setTimeout(() => finish(null), duration);
-  let interruptedBy;
-  const interruption = () => new Error(`${label} interrupted by ${interruptedBy}`);
-  const interrupt = (signal) => {
-    interruptedBy ??= signal;
-    reject(interruption());
-  };
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
-  for (const signal of signals) {
-    process.on(signal, interrupt);
-  }
+  const interrupt = () => reject(signal.reason);
+  signal?.addEventListener("abort", interrupt, { once: true });
   let status;
   try {
     const exitCode = await promise;
@@ -564,20 +572,13 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
         : { alive: false, exitCode, pids: [] };
   } finally {
     clearTimeout(timer);
-    try {
-      if (app.pid) {
-        await stopGroup(app.pid);
-      }
-    } finally {
-      for (const signal of signals) {
-        process.off(signal, interrupt);
-      }
+    signal?.removeEventListener("abort", interrupt);
+    if (app.pid) {
+      await stopGroup(app.pid);
     }
   }
   // A signal can arrive after the sample resolves, while the launcher group is stopping.
-  if (interruptedBy) {
-    throw interruption();
-  }
+  signal?.throwIfAborted();
   return status;
 }
 
@@ -797,13 +798,44 @@ function inspectLibraries(output, appdir, apprun, binary) {
     .join(":");
 }
 
-async function qualify(appimage, output, root, options) {
+async function checkInterruption(signal) {
+  // Synchronous probes defer signal delivery until the event loop resumes.
+  await setImmediate();
+  signal.throwIfAborted();
+}
+
+export async function withSmokeWorkspace(probe) {
+  const controller = new AbortController();
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
+  const interrupt = (name) => controller.abort(new Error("AppImage smoke interrupted by " + name));
+  for (const name of signals) {
+    process.on(name, interrupt);
+  }
+  try {
+    const root = mkdtempSync(resolve(tmpdir(), "openclaw-packaged-smoke-"));
+    let result;
+    try {
+      result = await probe(root, controller.signal);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    await checkInterruption(controller.signal);
+    return result;
+  } finally {
+    for (const name of signals) {
+      process.off(name, interrupt);
+    }
+  }
+}
+
+async function qualify(appimage, output, root, options, signal) {
   const env = isolatedEnvironment(join(root, "home"));
-  const fuse = await launchProbe([appimage], output, "fuse-launch", { cwd: root, env });
+  const fuse = await launchProbe([appimage], output, "fuse-launch", { cwd: root, env, signal });
   if (options["require-fuse"] && !fuse.alive) {
     throw new Error(`FUSE launch exited with ${fuse.exitCode}`);
   }
   const extraction = run(output, "extract.log", [appimage, "--appimage-extract"], { cwd: root });
+  await checkInterruption(signal);
   if (extraction) {
     throw new Error(`AppImage extraction exited with ${extraction}`);
   }
@@ -818,6 +850,7 @@ async function qualify(appimage, output, root, options) {
   const legacyRuntimeAllowed = Boolean(options["allow-legacy-runtime"]);
   const abi = collectAbiReport(appimage, appdir, { allowLegacyRuntime: legacyRuntimeAllowed });
   checkAbi(output, abi);
+  await checkInterruption(signal);
   const shell = { ...env, LD_LIBRARY_PATH: inspectLibraries(output, appdir, apprun, binary) };
   const tools = resolveGStreamerTools(options["gstreamer-tools-dir"]);
   if (
@@ -828,8 +861,14 @@ async function qualify(appimage, output, root, options) {
   const shells = probeShells(output, appdir, shell);
   const image = options["shell-container"];
   const containerShells = image ? probeShells(output, appdir, shell, image) : null;
+  await checkInterruption(signal);
   const gstreamer = probeGStreamer(appdir, output, shell, generateMedia(root, output), tools);
-  const extracted = await launchProbe([apprun], output, "extract-launch", { cwd: appdir, env });
+  await checkInterruption(signal);
+  const extracted = await launchProbe([apprun], output, "extract-launch", {
+    cwd: appdir,
+    env,
+    signal,
+  });
   if (!extracted.alive) {
     throw new Error(`Extracted AppRun exited with ${extracted.exitCode}`);
   }
@@ -889,13 +928,9 @@ async function main() {
     throw new Error(`SHA-256 mismatch: got ${sha256}`);
   }
   collectHost(output, appimage);
-  const root = mkdtempSync(join(tmpdir(), "openclaw-packaged-smoke-"));
-  let report;
-  try {
-    report = await qualify(appimage, output, root, values);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const report = await withSmokeWorkspace((root, signal) =>
+    qualify(appimage, output, root, values, signal),
+  );
   writeFileSync(
     join(output, "summary.json"),
     JSON.stringify(
