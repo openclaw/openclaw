@@ -10,6 +10,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { persistRecordingOutcome } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
+  namesQueuedConversation,
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
@@ -412,7 +413,7 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         const deliveryLeafEntryId =
-          prepared.intent || prepared.offlineTarget || prepared.admissionPending
+          prepared.intent || prepared.admissionPending || namesQueuedConversation(prepared)
             ? prepared.expectedLeafEntryId
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
@@ -436,14 +437,12 @@ export async function sendPreparedChatQueueItem(
             : {}),
           settingsPrepared,
           reviewIsCurrent: options?.reviewIsCurrent,
-          ...(recording || sendingItem.offlineTarget
+          ...(recording || namesQueuedConversation(sendingItem)
             ? { expectedSessionId: recording?.sessionId ?? sendingItem.sessionId }
             : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
-          ...(prepared.queueMode && !options?.omitQueueMode
-            ? { queueMode: prepared.queueMode }
-            : {}),
+          ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
           ...(prepared.replacesQueued ? { replacesQueued: prepared.replacesQueued } : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
           ...(recording

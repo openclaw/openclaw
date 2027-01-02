@@ -68,6 +68,13 @@ export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQu
   );
 }
 
+export function namesQueuedConversation(item: ChatQueueItem): boolean {
+  return (
+    item.offlineTarget !== undefined ||
+    (!item.intent && Boolean(item.sessionId) && item.expectedLeafEntryId !== undefined)
+  );
+}
+
 export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueItem): boolean {
   return (
     left.id === right.id &&
@@ -84,10 +91,8 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
       JSON.stringify(recordingTarget(right.attachments)) &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
-    (!left.offlineTarget ||
-      (left.sessionId === right.sessionId &&
-        left.expectedLeafEntryId === right.expectedLeafEntryId &&
-        left.queueMode === right.queueMode)) &&
+    (!namesQueuedConversation(left) || left.expectedLeafEntryId === right.expectedLeafEntryId) &&
+    (!left.offlineTarget || left.queueMode === right.queueMode) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     sameQueuedDeliveryDestination(left, right) &&
@@ -285,7 +290,7 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
-  } else if (item.offlineTarget && !item.intent && entry.admissionPending !== true) {
+  } else if (item.offlineTarget) {
     item.queueMode = offlineQueueMode(text);
   }
   if (attachments.length) {
@@ -379,7 +384,7 @@ export function normalizeStoredQueueItem(
   }
   if (
     entry.expectedLeafEntryId === null ||
-    ((item.intent || item.offlineTarget || item.admissionPending) &&
+    ((item.intent || item.sessionId || item.admissionPending) &&
       typeof entry.expectedLeafEntryId === "string")
   ) {
     item.expectedLeafEntryId = entry.expectedLeafEntryId;

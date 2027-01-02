@@ -79,7 +79,6 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
-  omitQueueMode?: boolean;
   idleConfirmed?: boolean;
   userInitiated?: boolean;
   refreshTarget?: ChatRefreshSendTarget;
@@ -693,13 +692,6 @@ async function drainStoredChatOutbox(
     }
     lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
-    if (result === "failed" && acceptedItem.offlineTarget && !item.offlineTarget) {
-      updateQueuedMessage(host, item.id, (entry) =>
-        entry.sendState === "failed"
-          ? { ...entry, offlineTarget: undefined, queueMode: item.queueMode }
-          : entry,
-      );
-    }
     if (result === "storage-failed") {
       return stop();
     }

@@ -11,7 +11,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  offlineQueueMode,
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
@@ -153,7 +152,6 @@ const resetRetryState = (
   };
   if (reviewed || (renewAdmission && entry.offlineTarget)) {
     retry.sessionId = host.currentSessionId ?? entry.sessionId;
-    retry.offlineTarget = host.currentSessionId ? "captured" : entry.offlineTarget;
     retry.expectedLeafEntryId = reviewedLeafEntryId(host);
     retry.routingSessionKey = entry.routingSessionKey ?? host.sessionKey;
   }
@@ -368,9 +366,7 @@ export async function retryChatDelivery(
         userInitiated,
         canDispatch,
         reviewIsCurrent,
-        ...(retriesFailedDelivery && !item.offlineTarget
-          ? { allowActiveRunSend: true, omitQueueMode: !item.queueMode }
-          : {}),
+        ...(retriesFailedDelivery && !item.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
     : undefined;
   const drain = scheduleStoredChatOutboxDrain(
@@ -533,23 +529,17 @@ export async function reconcileStoredChatOutboxHead(
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
     let accepted = current;
-    const captures = !visible && !item.offlineTarget && !item.localCommandName;
+    const captures =
+      !visible &&
+      !item.offlineTarget &&
+      !item.localCommandName &&
+      !item.admissionPending &&
+      item.expectedLeafEntryId === undefined;
     if (targetSessionId && (!item.sessionId || captures)) {
       const bound = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sessionId: targetSessionId,
-        ...(captures
-          ? {
-              offlineTarget: "captured" as const,
-              queueMode: entry.intent
-                ? undefined
-                : (entry.queueMode ?? offlineQueueMode(entry.text)),
-              expectedLeafEntryId:
-                entry.expectedLeafEntryId === undefined
-                  ? (row.activeLeafEntryId ?? null)
-                  : entry.expectedLeafEntryId,
-            }
-          : {}),
+        ...(captures ? { expectedLeafEntryId: row.activeLeafEntryId ?? null } : {}),
       }));
       if (!bound) {
         return storageFailed();

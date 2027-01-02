@@ -168,7 +168,6 @@ export function settleQueuedChatSendFailure(
         ? updateQueuedSendItem(host, storageMode, id, (item) => ({
             ...item,
             admissionPending: true,
-            ...(item.sessionId ? { offlineTarget: "captured" as const } : {}),
             expectedLeafEntryId: err.expectedLeafEntryId,
             sendState: "waiting-reconnect",
             sendError: undefined,

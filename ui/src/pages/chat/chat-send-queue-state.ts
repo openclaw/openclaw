@@ -2,6 +2,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
+  namesQueuedConversation,
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
   hasValidQueuedRoutingSessionKey,
@@ -77,7 +78,7 @@ export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
 }
 
 export function queuedChatRejectionState(item: ChatQueueItem): "held" | "failed" {
-  return hasAttemptedChatDelivery(item) && item.offlineTarget !== undefined ? "held" : "failed";
+  return hasAttemptedChatDelivery(item) && namesQueuedConversation(item) ? "held" : "failed";
 }
 
 export function resolveQueuedChatLeaf(
