@@ -33,17 +33,18 @@ vi.mock("../../commands/models/list.probe.js", async () => {
 import { modelsProbeHandlers } from "./models-probe.js";
 import { expectRpcResult } from "./rpc-response.test-support.js";
 
-const handler = expectDefined(modelsProbeHandlers["models.probe"], "models.probe handler");
-
-function summary(results: AuthProbeSummary["results"]) {
-  return { results };
-}
-
-async function probe(params: Record<string, unknown>, cfg: OpenClawConfig = {}) {
+async function callProbe(
+  method: "models.probe" | "models.probeBatch",
+  params: Record<string, unknown>,
+  cfg: OpenClawConfig = {},
+) {
   const respond = vi.fn();
   const warn = vi.fn();
-  await handler({
-    req: { type: "req", id: "probe-1", method: "models.probe", params },
+  await expectDefined(
+    modelsProbeHandlers[method],
+    `${method} handler`,
+  )({
+    req: { type: "req", id: "probe-1", method, params },
     params,
     client: null,
     isWebchatConnect: () => false,
@@ -51,6 +52,13 @@ async function probe(params: Record<string, unknown>, cfg: OpenClawConfig = {}) 
     context: { getRuntimeConfig: () => cfg, logGateway: { warn } } as never,
   } as GatewayRequestHandlerOptions);
   return { respond, warn };
+}
+
+const probe = (params: Record<string, unknown>, cfg: OpenClawConfig = {}) =>
+  callProbe("models.probe", params, cfg);
+
+function summary(results: AuthProbeSummary["results"]) {
+  return { results };
 }
 
 function expectFailure(respond: ReturnType<typeof vi.fn>, error: object) {
@@ -84,6 +92,22 @@ beforeEach(() => {
   mocks.resolveDefaultAgentId.mockReturnValue("main");
   mocks.runAuthProbes.mockReset();
   mocks.runAuthProbes.mockResolvedValue(summary([]));
+});
+
+it("checks the CLI's models only in the sign-in folder the Gateway uses", async () => {
+  const failed = target({ model: "openai/gpt-5.5", profileId: "openai:work", status: "auth" });
+  mocks.runAuthProbes.mockResolvedValue(summary([{ ...failed, error: "rejected private-detail" }]));
+  const options = { timeoutMs: 1.5, concurrency: 1, maxTokens: 1, profileIds: ["openai:work"] };
+  const selection = { providers: ["openai"], modelCandidates: ["openai/gpt-5.5"] };
+  const check = (agentDir: string) =>
+    callProbe("models.probeBatch", { agentId: "writer", agentDir, ...selection, ...options });
+  expectFailure((await check("/tmp/agent-saved")).respond, {
+    details: { agentDir: "/tmp/agent-writer" },
+  });
+  expect(mocks.runAuthProbes).not.toHaveBeenCalled();
+  const { respond } = await check("/tmp/agent-writer");
+  expectProbe({ agentDir: "/tmp/agent-writer", ...selection, options });
+  expectSuccess(respond, { results: [{ ...failed, error: "Authentication failed." }] });
 });
 
 it("rejects invalid parameters before running a probe", async () => {
@@ -229,6 +253,16 @@ it.each([
     "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
   ],
   ["rate_limit", undefined, "The provider rate limit was reached."],
+  [
+    "unknown",
+    "model_not_confirmed",
+    "The provider did not confirm that the checked model replied. Check the model and provider settings, then retry.",
+  ],
+  [
+    "format",
+    "no_visible_text",
+    "The provider returned no visible text. If you set a token limit for this check, raise or remove it, then retry.",
+  ],
 ] as const)("reports safe %s guidance for %s", async (status, reasonCode, error) => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([target({ status, reasonCode, error: "private diagnostic" })]),

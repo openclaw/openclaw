@@ -249,6 +249,96 @@ describe("inherited auth-profile usage persistence", () => {
     expect(loadPersistedAuthProfileStore(childAgentDir)?.usageStats?.[PRIMARY_ID]).toBeUndefined();
   });
 
+  it("settles after token renewal, sibling traffic, or expiry, but rejects account swap or new limits", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const saved = () => loadPersistedAuthProfileStore(mainAgentDir)!;
+    const cooling = (modelId: string) =>
+      isProfileInCooldown(saved(), PRIMARY_ID, undefined, modelId);
+    const oauth = {
+      ...createOAuthRefreshCredential({
+        access: "synthetic-access",
+        refresh: "synthetic-refresh",
+        expires: start + 60_000,
+      }),
+      accountId: "checked-account",
+    };
+    const usageStats = {
+      [PRIMARY_ID]: {
+        cooldownModel: "checked",
+        cooldownReason: "rate_limit" as const,
+        cooldownUntil: start + 3_600_000,
+      },
+    };
+    const writeOAuth = (patch: Partial<typeof oauth> = {}) =>
+      writeMainStore({
+        version: 1,
+        profiles: { [PRIMARY_ID]: { ...oauth, ...patch } },
+        usageStats,
+      });
+    writeOAuth();
+    const renewed = prepareAuthProfileModelProbe({
+      store: ensureAuthProfileStore(childAgentDir),
+      agentDir: childAgentDir,
+      profileId: PRIMARY_ID,
+      modelId: "checked",
+    });
+    assert("settle" in renewed, "expected the selected model cooldown to be recoverable");
+    writeOAuth({ accountId: "other-account", access: "synthetic-other" });
+    await expect(renewed.settle()).rejects.toThrow("changed during the check");
+    writeOAuth({ access: "synthetic-renewed", refresh: "synthetic-renewed-refresh" });
+    await renewed.settle();
+    expect(cooling("checked")).toBe(false);
+
+    const apiKey = { type: "api_key" as const, provider: "openai", key: "synthetic-key" };
+    const setup = async () => {
+      writeMainStore({ version: 1, profiles: { [PRIMARY_ID]: apiKey } });
+      const target = {
+        store: ensureAuthProfileStore(mainAgentDir),
+        profileId: PRIMARY_ID,
+        agentDir: mainAgentDir,
+      };
+      const limit = (modelId: string, retryAfterMs: number) =>
+        markAuthProfileFailure({ ...target, modelId, reason: "rate_limit", retryAfterMs });
+      await limit("checked", 60_000);
+      const probe = prepareAuthProfileModelProbe({
+        ...target,
+        store: ensureAuthProfileStore(mainAgentDir),
+        modelId: "checked",
+      });
+      assert("settle" in probe, "expected the selected model cooldown to be recoverable");
+      return { probe, target, limit };
+    };
+
+    const active = await setup();
+    clock.mockReturnValue(start + 1_000);
+    await markAuthProfileSuccess({ ...active.target, provider: "openai", modelId: "sibling" });
+    await active.limit("limited", 120_000);
+    await active.probe.settle();
+    expect([cooling("checked"), cooling("limited")]).toEqual([false, true]);
+    expect(saved().usageStats?.[PRIMARY_ID]?.lastUsed).toBe(start + 1_000);
+
+    clock.mockReturnValue(start);
+    const relimited = await setup();
+    await relimited.limit("checked", 180_000);
+    await expect(relimited.probe.settle()).rejects.toThrow("changed during the check");
+    expect(cooling("checked")).toBe(true);
+
+    const blocked = await setup();
+    await markAuthProfileBlockedUntil({
+      ...blocked.target,
+      blockedUntil: start + 180_000,
+      source: "wham",
+    });
+    await expect(blocked.probe.settle()).rejects.toThrow("changed during the check");
+    expect(cooling("checked")).toBe(true);
+
+    const expired = await setup();
+    clock.mockReturnValue(start + 61_000);
+    await expired.probe.settle();
+    expect(cooling("checked")).toBe(false);
+  });
+
   it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
     const profileId = "anthropic:limited";
     const modelId = "checked";

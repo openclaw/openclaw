@@ -28,6 +28,15 @@ const mocks = vi.hoisted(() => ({
     agentId: _opts.agent,
   })),
   wizard: vi.fn(async () => {}),
+  activateOnline: vi.fn(
+    async (
+      opts: { profileId: string; agent?: string },
+      _runtime: unknown,
+      requestOwner: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+    ) => {
+      await requestOwner("openclaw.setup.activate", opts);
+    },
+  ),
 }));
 
 // mock-isolation: A delegated command must not initialize mutation-capable config.
@@ -74,7 +83,10 @@ vi.mock("../commands/models/auth-list.js", async (importOriginal) => ({
   modelsAuthListCommand: mocks.domain,
 }));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
-vi.mock("../commands/models/auth-activate.js", () => ({ modelsAuthActivateCommand: mocks.domain }));
+vi.mock("../commands/models/auth-activate.js", () => ({
+  modelsAuthActivateCommand: mocks.domain,
+  activateSavedSignInOnGateway: mocks.activateOnline,
+}));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
 vi.mock("../commands/models/auth-logout.js", () => ({ modelsAuthLogoutCommand: mocks.domain }));
 // mock-isolation: Refusal must precede provider prompts, config loads, and store access.
@@ -108,7 +120,6 @@ function expectNoLocalAdmission() {
 
 it.each([
   "add",
-  "activate synthetic:manual",
   "logout synthetic:manual --yes",
   "setup-token --provider synthetic",
   "paste-token --provider synthetic",
@@ -125,6 +136,18 @@ it.each([
     expectNoLocalAdmission();
   },
 );
+
+it("activates a saved sign-in through the live owner without local admission", async () => {
+  await runAuth(["--agent", "writer", "auth", "activate", "synthetic:manual"]);
+  expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+    method: "openclaw.setup.activate",
+    params: { profileId: "synthetic:manual", agent: "writer" },
+    localPortOverride: 18789,
+    requireLocalBackendSharedAuth: true,
+    requiredCapabilities: ["local-state-owner-routing-v1", "models-auth-activate-owner-v1"],
+  });
+  expectNoLocalAdmission();
+});
 
 it.each([
   ["list", { profiles: [] }],

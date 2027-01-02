@@ -23,6 +23,7 @@ it.each([
   ],
   ["health.ping", "operator.read", { since: "2026.12" }],
   ["usage.account", "operator.admin", { since: "2026.12", lifetime: "observation" }],
+  ["models.probeBatch", "operator.admin", { since: "2026.12" }],
   ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],

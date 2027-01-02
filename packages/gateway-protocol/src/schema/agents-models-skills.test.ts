@@ -178,6 +178,14 @@ it("ModelsProbe schemas: accepts bounded request and secret-free result shapes",
     { provider: "openai", profileId: "work", timeoutMs: 20_000, agentId: "writer" },
     { provider: "openai", agentId: "" },
   );
+  accepts(S.ModelsProbeBatchParamsSchema, {
+    agentId: "writer",
+    agentDir: "/agents/writer",
+    providers: ["openai"],
+    modelCandidates: ["openai/gpt-5.5"],
+    timeoutMs: 1.5,
+    concurrency: 2,
+  });
   accepts(S.ModelsProbeResultSchema, {
     provider: "openai",
     status: "ok",

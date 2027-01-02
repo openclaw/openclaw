@@ -683,7 +683,7 @@ export function startGatewayConfigReloader(
     if (followUp.mode === "none") {
       return acceptSourceOnly(`config reload skipped by writer intent (${followUp.reason})`);
     }
-    const plan = await buildPlan(pluginLifecycle);
+    const { plan, pluginUpdateRequired } = await buildPlan(pluginLifecycle);
     if (!pluginLifecycle) {
       plan.drainedPluginInstances = drainedPluginInstances;
     }
@@ -695,7 +695,7 @@ export function startGatewayConfigReloader(
       plan.restartGateway = true;
       plan.restartReasons.push(followUp.reason);
     }
-    if (application?.requireImmediateApplication && (plan.restartGateway || plan.reloadPlugins)) {
+    if (application?.requireImmediateApplication && (plan.restartGateway || pluginUpdateRequired)) {
       throw new Error(
         "The plugin or restart requirement changed before activation. Complete that update separately, then retry the saved sign-in.",
       );

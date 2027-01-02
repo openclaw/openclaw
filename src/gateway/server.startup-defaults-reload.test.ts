@@ -3,6 +3,10 @@ import { expect, it } from "vitest";
 import { loadPublishedGatewayReplyDispatchRuntime } from "../agents/prepared-model-runtime.js";
 import { writeConfigFile } from "../config/config.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  attachRuntimeConfigWriteApplication,
+  createRuntimeConfigWriteApplication,
+} from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -31,7 +35,7 @@ it("preserves computed defaults from cold startup through a live config reload",
         },
       },
     },
-    plugins: { allow: ["anthropic"] },
+    plugins: { allow: ["anthropic", "litellm"] },
     gateway: { auth: { mode: "token", token } },
   };
   let server: Awaited<ReturnType<typeof startGatewayServerCore>> | undefined;
@@ -52,6 +56,7 @@ it("preserves computed defaults from cold startup through a live config reload",
         bind: "loopback",
         auth: { mode: "token", token },
         controlUiEnabled: false,
+        hotReloadRecovery: () => ({ status: "emitted" }),
       });
     });
     await server!.startupSettled;
@@ -80,10 +85,34 @@ it("preserves computed defaults from cold startup through a live config reload",
       getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
     ).toMatchObject({ enabled: true, status: "loaded" });
     expect(reloadedConfig.models?.providers?.anthropic?.models).toEqual([]);
+    const litellm = () =>
+      getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "litellm")?.status;
+    expect(litellm()).not.toBe("loaded");
+    const application = createRuntimeConfigWriteApplication(undefined, {
+      requireImmediateApplication: true,
+    });
+    await writeConfigFile(
+      {
+        ...nextSourceConfig,
+        agents: {
+          ...nextSourceConfig.agents,
+          defaults: { model: { primary: "litellm/claude-opus-4-6" } },
+        },
+      },
+      attachRuntimeConfigWriteApplication(
+        { runtimeRefresh: { requireImmediateApplication: true } },
+        application,
+      ),
+    );
+    await expect(application.result).resolves.toBe("applied");
+    expect(litellm()).toBe("loaded");
+    const selectedSourceConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+    const selectedModel = getRuntimeConfig().agents?.defaults?.model;
+
     const accessConfig = {
-      ...nextSourceConfig,
+      ...selectedSourceConfig,
       plugins: {
-        allow: ["anthropic", "muse"],
+        allow: ["anthropic", "muse", "litellm"],
         entries: { muse: { enabled: true } },
       },
     };
@@ -92,12 +121,10 @@ it("preserves computed defaults from cold startup through a live config reload",
         runtimeRefresh: { requireImmediateApplication: true },
       }),
     ).rejects.toThrow("Update or enable the selected provider plugin");
-    expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(nextSourceConfig);
+    expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(selectedSourceConfig);
     await writeConfigFile(accessConfig);
     expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject(accessConfig);
-    expect(getRuntimeConfig().agents?.defaults?.model).toEqual(
-      initialConfig.agents?.defaults?.model,
-    );
+    expect(getRuntimeConfig().agents?.defaults?.model).toEqual(selectedModel);
   } finally {
     await server?.close({ reason: "runtime defaults reload test complete" });
     await state.cleanup();

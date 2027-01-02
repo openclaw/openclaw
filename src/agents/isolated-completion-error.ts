@@ -22,3 +22,9 @@ export class IsolatedCompletionError extends Error {
     this.retryableRateLimit = options?.retryableRateLimit === true;
   }
 }
+
+export class CheckedModelNotConfirmedError extends IsolatedCompletionError {
+  constructor() {
+    super("output-rejected", "The provider did not confirm the checked model.");
+  }
+}

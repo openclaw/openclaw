@@ -28,6 +28,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
+import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "./oauth-identity.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -62,6 +63,7 @@ import {
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
+  hasSameModelCooldown,
   projectVerifiedModelCooldownRecovery,
   releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
@@ -169,22 +171,28 @@ export function prepareAuthProfileModelProbe(params: {
   profileId: string;
   modelId: string;
   agentDir?: string;
+  verifyBearer?: boolean;
 }) {
-  const { store, profileId, modelId, agentDir } = params;
+  const { store, profileId, modelId, agentDir, verifyBearer = true } = params;
   const stats = store.usageStats?.[profileId];
-  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
+  const preparedAt = Date.now();
+  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId, preparedAt);
   const profile = store.profiles[profileId];
   const fingerprint = (apiKey?: string) =>
     fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
-  const saved = fingerprint(
-    profile?.type === "oauth"
-      ? profile.access
-      : profile?.type === "token"
-        ? profile.token
-        : undefined,
-  );
+  const saved = verifyBearer
+    ? fingerprint(
+        profile?.type === "oauth"
+          ? profile.access
+          : profile?.type === "token"
+            ? profile.token
+            : undefined,
+      )
+    : undefined;
   const binding = {
-    matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved,
+    ...(verifyBearer
+      ? { matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved }
+      : {}),
     async recordSharedLimit({ message, retryAfterMs }: FailoverSignal) {
       if (retryAfterMs && hasSharedRateLimitEvidence(message)) {
         await markAuthProfileFailure({ ...params, reason: "rate_limit", message, retryAfterMs });
@@ -202,13 +210,20 @@ export function prepareAuthProfileModelProbe(params: {
       const updated = await updateOwnedAuthProfileUsage(store, profileId, {
         agentDir,
         updater(current) {
-          if (
-            !isDeepStrictEqual(current.profiles[profileId], credential) ||
-            !isDeepStrictEqual(current.usageStats?.[profileId], stats)
-          ) {
+          const stored = current.profiles[profileId];
+          const refreshed =
+            credential.type === "oauth" &&
+            stored?.type === "oauth" &&
+            hasOAuthIdentity(credential) &&
+            isSafeToCopyOAuthIdentity(credential, stored);
+          const latest = current.usageStats?.[profileId];
+          const settled = hasSameModelCooldown(stats, latest, modelId)
+            ? projectVerifiedModelCooldownRecovery(latest, modelId, preparedAt)
+            : undefined;
+          if ((!refreshed && !isDeepStrictEqual(stored, credential)) || !settled) {
             throw new Error("The checked account or its cooldown changed during the check.");
           }
-          current.usageStats = { ...current.usageStats, [profileId]: recovered };
+          current.usageStats = { ...current.usageStats, [profileId]: settled };
           return true;
         },
       });
