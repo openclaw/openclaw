@@ -4079,6 +4079,7 @@ describe("prepareCliRunContext", () => {
 
       const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
       expect(fresh.openClawHistoryPrompt).toContain("What is in this screenshot?");
+      expect(fresh.singleUseImageReplay).toBe(false);
       expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
         requestCaption,
       );
@@ -4473,9 +4474,16 @@ describe("prepareCliRunContext", () => {
       await SessionManager.open(sessionTarget, dir).appendMessageAsync(
         makeUserMessage("earlier limited context in @notes.txt and @\u202fsecret.txt", 2),
       );
-      await SessionManager.open(sessionTarget, dir).appendMessageAsync(
-        makeUserMessage((note ?? "long note ").repeat(1_000), 3),
-      );
+      const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
+      const saved = await saveMediaBuffer(png, "image/png");
+      const screenshot = {
+        ...makeUserMessage((note ?? "long note ").repeat(1_000), 3),
+        __openclaw: {
+          media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      };
+      await SessionManager.open(sessionTarget, dir).appendMessageAsync(screenshot);
       setCliBackendForPrepareTest({
         id: "google-gemini-cli",
         pluginId: "google",
@@ -4505,6 +4513,7 @@ describe("prepareCliRunContext", () => {
         sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
       );
       expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
+      expect(context.singleUseImageReplay).toBe(singleUse);
       expect(runAuthorizedPromptBuild).toHaveBeenCalledWith(
         expect.objectContaining({
           continuity:
@@ -4521,6 +4530,9 @@ describe("prepareCliRunContext", () => {
           : "earlier limited context in \\@notes.txt and \\@\u202fsecret.txt",
       );
       expect(context.openClawHistoryPrompt).toContain("limited follow-up on @current.txt");
+      expect(context.historyImages?.map((image) => image.data)).toEqual(
+        singleUse ? [png.toString("base64")] : undefined,
+      );
       const sent = context.openClawHistoryPrompt?.replaceAll(" @a", " \\@a");
       const quoted = JSON.stringify(sent).replaceAll("'", "''''");
       expect(Buffer.byteLength(quoted)).toBeLessThan(padding || note ? 116_000 : 30_000);

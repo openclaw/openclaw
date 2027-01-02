@@ -441,9 +441,13 @@ it.each([
   { savedFile: "available", attached: "1", transport: "file references" },
   { savedFile: "missing", attached: "none", transport: "file references" },
   { savedFile: "available", attached: "1", transport: "an input session" },
+  { savedFile: "single-use-history", attached: "1", transport: "an input session" },
+  { savedFile: "reusable-history", attached: "1", transport: "an input session" },
   { savedFile: "missing", attached: "none", transport: "an input session" },
+  { savedFile: "cache-blocked", attached: "1", transport: "an input session" },
+  { savedFile: "cache-blocked-current", attached: "1", transport: "an input session" },
 ])(
-  "sends recovered fork screenshots and the new attachment to Gemini as $transport when the saved file is $savedFile",
+  "prepares recovered and current Gemini images as $transport ($savedFile)",
   async ({ savedFile, attached, transport }) => {
     const dir = forkTempDirs.make("openclaw gemini-fork-");
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
@@ -469,26 +473,58 @@ it.each([
     context.workspaceDir = dir;
     context.preparedBackend.backend.imageArg = "@";
     context.preparedBackend.backend.imagePathScope = "workspace";
-    context.params.images = [
-      { type: "image", data: current.toString("base64"), mimeType: "image/png" },
-    ];
+    const historyOnly = savedFile === "cache-blocked" || savedFile.endsWith("-history");
+    context.singleUseImageReplay = savedFile !== "reusable-history";
+    context.params.images = historyOnly
+      ? []
+      : [{ type: "image", data: current.toString("base64"), mimeType: "image/png" }];
+    if (savedFile.startsWith("cache-blocked")) {
+      await fs.writeFile(path.join(dir, ".openclaw-cli-images"), "not a directory");
+    }
     context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
     context.historyImages = history?.historyImages;
-    let session: { prompt: string; images: readonly { data: string }[] } | undefined;
+    let session:
+      | {
+          prompt: string;
+          images: readonly { data: string }[];
+          getEnv?: (name: string) => string | undefined;
+          singleUseImageReplay?: boolean;
+        }
+      | undefined;
     if (transport === "an input session") {
+      context.preparedBackend.skillEnv = {
+        GEMINI_SANDBOX: "docker",
+        GEMINI_CLI_SYSTEM_DEFAULTS_PATH: "/nonexistent/openclaw-gemini-child-defaults.json",
+      };
       context.backendResolved.openInputSession = (input) => {
         session = input;
         return undefined;
       };
     }
     mockOutput(["done"]);
-    await executePreparedCliRun(context, undefined, {
+    const execution = executePreparedCliRun(context, undefined, {
       forkImages: history?.historyImages,
       ...(history?.historyImages?.length && { promptImages: context.params.images }),
     });
-    const expectedImages = savedFile === "available" ? [png, current] : [current];
+    if (savedFile === "cache-blocked-current") {
+      await expect(execution).rejects.toThrow(".openclaw-cli-images");
+      expect(supervisorSpawnMock).not.toHaveBeenCalled();
+      return;
+    }
+    await execution;
+    const expectedImages = [
+      ...(savedFile === "missing" ? [] : [png]),
+      ...(historyOnly ? [] : [current]),
+    ];
     if (transport === "an input session") {
       assert(session);
+      expect(session.getEnv?.("GEMINI_SANDBOX")).toBe("docker");
+      expect(session.singleUseImageReplay).toBe(
+        historyOnly && savedFile !== "reusable-history" ? true : undefined,
+      );
+      expect(session.getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).toBe(
+        "/nonexistent/openclaw-gemini-child-defaults.json",
+      );
       expect(session.prompt).toContain("[Screenshot 1]");
       expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
       expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
@@ -499,11 +535,23 @@ it.each([
     assert("input" in spawnInput && typeof spawnInput.input === "string");
     const prompt = spawnInput.input;
     expect(prompt).toContain("[Screenshot 1]");
-    expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    if (savedFile === "cache-blocked") {
+      expect(prompt).toContain("Earlier screenshots are unavailable.");
+      expect(prompt).not.toContain("Screenshot file references in order:");
+      expect(prompt).not.toContain("Attached screenshots in order:");
+    } else if (transport === "an input session") {
+      expect(prompt).toContain(`Screenshot file references in order: ${attached}.`);
+      expect(prompt).toContain("report the screenshots as unavailable");
+      expect(prompt).not.toContain("Attached screenshots in order:");
+    } else {
+      expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    }
     const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
       file ? [file.replace(/\\(.)/gu, "$1")] : [],
     );
-    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(expectedImages);
+    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(
+      savedFile === "cache-blocked" ? [] : expectedImages,
+    );
   },
 );
 

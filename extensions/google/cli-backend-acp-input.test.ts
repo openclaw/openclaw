@@ -89,10 +89,21 @@ describe("Gemini CLI image turns", () => {
     { label: "tool hooks", settings: { hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } } },
     { label: "a sandbox", settings: { tools: { sandbox: "docker" } } },
     { label: "an enabled sandbox object", settings: { tools: { sandbox: { enabled: true } } } },
+    {
+      label: "a block-commented sandbox",
+      settings: '{"tools":{"sandbox": /* isolate tools */ "docker"}}',
+    },
+    {
+      label: "a line-commented sandbox",
+      settings: '{"tools":{"sandbox": // isolate tools\n "docker"}}',
+    },
   ])("keeps the file route when workspace Gemini settings define $label", async ({ settings }) => {
     await withTempDir("openclaw-gemini-acp-ws-", async (cwd) => {
       await fs.mkdir(path.join(cwd, ".gemini"));
-      await fs.writeFile(path.join(cwd, ".gemini", "settings.json"), JSON.stringify(settings));
+      await fs.writeFile(
+        path.join(cwd, ".gemini", "settings.json"),
+        typeof settings === "string" ? settings : JSON.stringify(settings),
+      );
       const backend = buildGoogleGeminiCliBackend();
       expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeUndefined();
       vi.stubEnv("GEMINI_SANDBOX", "false");
@@ -101,6 +112,79 @@ describe("Gemini CLI image turns", () => {
       vi.stubEnv("GEMINI_SANDBOX", "docker");
       expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeUndefined();
     });
+  });
+
+  it.each([".env", ".gemini/.env"])(
+    "keeps the native route for a trusted %s sandbox",
+    async (file) => {
+      await withTempDir("openclaw-gemini-dotenv-", async (root) => {
+        const cwd = path.join(root, "physical", "workspace");
+        const parent = path.dirname(cwd);
+        const home = path.join(root, "home");
+        await fs.mkdir(path.join(cwd, ".gemini"), { recursive: true });
+        await fs.mkdir(path.join(home, ".gemini"), { recursive: true });
+        const trustFile = path.join(home, ".gemini", "trustedFolders.json");
+        const env: Record<string, string> = {
+          GEMINI_CLI_HOME: home,
+          GEMINI_CLI_TRUSTED_FOLDERS_PATH: path.relative(cwd, trustFile),
+        };
+        const backend = buildGoogleGeminiCliBackend();
+        const open = (singleUseImageReplay = true, directory = cwd) =>
+          backend.openInputSession?.({
+            prompt: "look",
+            images: [image],
+            cwd: directory,
+            getEnv: (name) => env[name],
+            singleUseImageReplay,
+          });
+        await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=docker\n");
+        expect(open()).toBeDefined();
+        await fs.writeFile(
+          trustFile,
+          "/* trusted workspace */\n" +
+            JSON.stringify({ [await fs.realpath(cwd)]: "TRUST_FOLDER" }),
+        );
+        expect(open()).toBeUndefined();
+        expect(open(false)).toBeDefined();
+        for (const value of ["false", ""]) {
+          env.GEMINI_SANDBOX = value;
+          expect(open()).toBeDefined();
+        }
+        delete env.GEMINI_SANDBOX;
+        await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=false\n");
+        expect(open()).toBeDefined();
+        await fs.mkdir(path.join(parent, ".gemini"));
+        await fs.writeFile(path.join(parent, ".gemini", ".env"), "GEMINI_SANDBOX=docker\n");
+        if (file === ".env") {
+          expect(open()).toBeUndefined();
+        } else {
+          expect(open()).toBeDefined();
+        }
+        await fs.rm(path.join(cwd, file));
+        const linked = path.join(root, "linked-workspace");
+        await fs.symlink(cwd, linked, "junction");
+        env.GEMINI_CLI_TRUSTED_FOLDERS_PATH = trustFile;
+        expect(open(true, linked)).toBeUndefined();
+        await fs.writeFile(path.join(parent, ".gemini", ".env"), "GEMINI_SANDBOX=false\n");
+        expect(open(true, linked)).toBeDefined();
+      });
+    },
+  );
+
+  it("reads the child sandbox through the host environment lookup", () => {
+    const backend = buildGoogleGeminiCliBackend();
+    const input = {
+      prompt: "look",
+      images: [image],
+      cwd: "/nonexistent/openclaw-gemini-acp-workspace",
+    };
+    expect(backend.openInputSession?.(input)).toBeDefined();
+    expect(
+      backend.openInputSession?.({
+        ...input,
+        getEnv: (name) => (name === "GEMINI_SANDBOX" ? "docker" : undefined),
+      }),
+    ).toBeUndefined();
   });
 
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
@@ -315,18 +399,45 @@ describe("Gemini CLI image turns", () => {
     expect(result).not.toHaveProperty("stats");
   });
 
-  it("keeps the file route when system defaults from GEMINI_CLI_SYSTEM_DEFAULTS_PATH define tool hooks", async () => {
-    await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
-      const defaults = path.join(dir, "defaults.json");
-      await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
-      vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
-      expect(
-        buildGoogleGeminiCliBackend().openInputSession?.({
-          prompt: "look",
-          images: [image],
-          cwd: dir,
-        }),
-      ).toBeUndefined();
-    });
-  });
+  it.each(["gateway", "child", "child-relative", "child-relative-symlink"])(
+    "keeps the file route when %s system defaults require it",
+    async (source) => {
+      await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
+        const physical = path.join(dir, "physical", "workspace");
+        await fs.mkdir(physical, { recursive: true });
+        const symlinked = source === "child-relative-symlink";
+        const cwd = symlinked ? path.join(dir, "workspace-link") : physical;
+        if (symlinked) {
+          await fs.symlink(physical, cwd, "junction");
+        }
+        const defaults = path.join(path.dirname(physical), "defaults.json");
+        const selector = source.startsWith("child-relative") ? "../defaults.json" : defaults;
+        await fs.writeFile(
+          defaults,
+          JSON.stringify(
+            symlinked ? { tools: { sandbox: "docker" } } : { hooks: { BeforeTool: [] } },
+          ),
+        );
+        if (source === "gateway") {
+          vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
+        }
+        const open = () =>
+          buildGoogleGeminiCliBackend().openInputSession?.({
+            prompt: "look",
+            images: [image],
+            cwd,
+            singleUseImageReplay: symlinked,
+            getEnv:
+              source === "gateway"
+                ? undefined
+                : (name) => (name === "GEMINI_CLI_SYSTEM_DEFAULTS_PATH" ? selector : undefined),
+          });
+        expect(open()).toBeUndefined();
+        if (symlinked) {
+          await fs.writeFile(defaults, JSON.stringify({ tools: { sandbox: false } }));
+          expect(open()).toBeDefined();
+        }
+      });
+    },
+  );
 });

@@ -7,6 +7,11 @@ import type {
   CliBackendInputSessionStdin,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  canonicalPath,
+  mayLoadGeminiCliSandboxEnv,
+  readGeminiCliSettingsText,
+} from "./cli-backend-dotenv.js";
 
 const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
@@ -34,7 +39,10 @@ function systemSettingsPath(): string {
     : "/etc/gemini-cli/settings.json";
 }
 
-function settingsFiles(cwd: string): string[] {
+function settingsFiles(
+  cwd: string,
+  defaultsPath = process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH,
+): string[] {
   const home = process.env.GEMINI_CLI_HOME || os.homedir();
   const system = systemSettingsPath();
   const extensions = path.join(home, ".gemini", "extensions");
@@ -50,8 +58,9 @@ function settingsFiles(cwd: string): string[] {
   return [
     path.join(home, ".gemini", "settings.json"),
     system,
-    process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH ||
-      path.join(path.dirname(system), "system-defaults.json"),
+    defaultsPath
+      ? path.resolve(canonicalPath(cwd, cwd), defaultsPath)
+      : path.join(path.dirname(system), "system-defaults.json"),
     path.join(cwd, ".gemini", "settings.json"),
     ...extensionHooks,
   ];
@@ -59,14 +68,21 @@ function settingsFiles(cwd: string): string[] {
 
 const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabled"\s*:\s*true)/;
 
-export function canUseGeminiCliAcp(cwd: string): boolean {
-  const sandbox = process.env.GEMINI_SANDBOX?.trim().toLowerCase();
+export function canUseGeminiCliAcp(
+  cwd: string,
+  getEnv?: (name: string) => string | undefined,
+  singleUseImageReplay = false,
+): boolean {
+  const sandbox = (getEnv?.("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }
-  return !settingsFiles(cwd).some((file) => {
+  if (singleUseImageReplay && mayLoadGeminiCliSandboxEnv(cwd, getEnv)) {
+    return false;
+  }
+  return !settingsFiles(cwd, getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).some((file) => {
     try {
-      const text = fs.readFileSync(file, "utf8");
+      const text = readGeminiCliSettingsText(file);
       return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
     } catch {
       return false;

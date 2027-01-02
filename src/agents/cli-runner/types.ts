@@ -277,6 +277,7 @@ export type PreparedCliRunContext = {
   };
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
+  singleUseImageReplay?: boolean;
   resumeContext?: string;
   freshForkImageContext?: string;
   forkImages?: RunCliAgentParams["images"];

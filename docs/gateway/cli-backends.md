@@ -255,7 +255,7 @@ Claude gets attached images as native image blocks, with `@file` expansion disab
 
 With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
 
-Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
+Gemini ACP (`--acp`, 0.34.0+) skips `@file`. Hooks/sandboxing use `@path`, ignored since 0.69.0. Tool-limited follow-ups replay images; even shadowed/excluded `.env` sandboxing retains native routing. New attachments may stall ([0.74.1](https://github.com/google-gemini/gemini-cli/blob/b562fd5bb55fe49ecd85f68a8d96c9e14d81f2a0/packages/cli/src/gemini.tsx#L705), checked 2027-01-02).
 
 <a id="plugin-owned-defaults" />
 
