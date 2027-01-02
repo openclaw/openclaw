@@ -122,7 +122,14 @@ it("keeps saved speech keys scoped while preserving explicit keys and fallbacks"
         ELEVENLABS_API_KEY: undefined,
         XI_API_KEY: undefined,
         OPENAI_API_KEY: undefined,
+        OPENAI_BASE_URL: undefined,
         OPENAI_TTS_BASE_URL: undefined,
+        AZURE_SPEECH_KEY: undefined,
+        AZURE_SPEECH_API_KEY: undefined,
+        SPEECH_KEY: undefined,
+        AZURE_SPEECH_REGION: undefined,
+        SPEECH_REGION: undefined,
+        AZURE_SPEECH_ENDPOINT: undefined,
         GOOGLE_API_KEY: undefined,
         GEMINI_API_KEY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
@@ -147,9 +154,14 @@ it("keeps saved speech keys scoped while preserving explicit keys and fallbacks"
             provider: "google",
             key: "synthetic-google-profile",
           },
+          "azure-speech:manual": {
+            type: "api_key",
+            provider: "azure-speech",
+            key: "synthetic-azure-profile",
+          },
         },
       });
-      const plugins = { allow: ["elevenlabs", "openai", "google", "feishu"] };
+      const plugins = { allow: ["elevenlabs", "openai", "google", "azure-speech", "feishu"] };
       let expectedKey = "synthetic-profile-key";
       const received: unknown[] = [];
       await withServer(
@@ -349,13 +361,89 @@ it("keeps saved speech keys scoped while preserving explicit keys and fallbacks"
           expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get("authorization")).toBe(
             "Bearer sk-synthetic-openai-profile",
           );
+          process.env.OPENAI_BASE_URL = "https://models.example.test/v1";
+          const environment: OpenClawConfig = {
+            plugins,
+            tts: {
+              provider: "openai",
+              providers: { openai: { baseUrl: process.env.OPENAI_BASE_URL } },
+            },
+          };
+          setRuntimeConfigSnapshot(environment, environment);
+          fetch.mockResolvedValueOnce(
+            new Response(Buffer.from([1, 2, 3]), {
+              headers: { "content-type": "audio/mpeg" },
+            }),
+          );
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "openai",
+              transport: "local",
+            }),
+          ).resolves.toMatchObject({ ok: true, provider: "openai" });
+          expect(fetch.mock.calls[2]?.[0]).toBe("https://models.example.test/v1/audio/speech");
+          setRuntimeConfigSnapshot(builtin, builtin);
+          fetch.mockResolvedValueOnce(
+            new Response(Buffer.from([1, 2, 3]), {
+              headers: { "content-type": "audio/mpeg" },
+            }),
+          );
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "openai",
+              transport: "local",
+            }),
+          ).rejects.toThrow(/saved Models key/);
+          expect(fetch).toHaveBeenCalledTimes(3);
+          delete process.env.OPENAI_BASE_URL;
+
+          const regional: OpenClawConfig = {
+            plugins,
+            tts: {
+              provider: "azure-speech",
+              providers: { "azure-speech": { region: "eastus" } },
+              persona: "west",
+              personas: {
+                west: { providers: { "azure-speech": { region: "westus", baseUrl: null } } },
+              },
+            },
+          };
+          setRuntimeConfigSnapshot(regional, regional);
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "azure-speech",
+              transport: "local",
+            }),
+          ).rejects.toThrow(/saved Models key/);
+          expect(fetch).toHaveBeenCalledTimes(3);
+          const matchingRegion: OpenClawConfig = {
+            ...regional,
+            tts: { provider: "azure-speech", providers: { "azure-speech": { region: "eastus" } } },
+          };
+          setRuntimeConfigSnapshot(matchingRegion, matchingRegion);
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "azure-speech",
+              transport: "local",
+            }),
+          ).resolves.toMatchObject({ ok: true, provider: "azure-speech" });
+          expect(fetch.mock.calls[3]?.[0]).toBe(
+            "https://eastus.tts.speech.microsoft.com/cognitiveservices/v1",
+          );
+          expect(
+            new Headers(fetch.mock.calls[3]?.[1]?.headers).get("ocp-apim-subscription-key"),
+          ).toBe("synthetic-azure-profile");
           const catalog: OpenClawConfig = {
             ...google,
             tts: { provider: "google", providers: { google: { baseUrl } } },
           };
           setRuntimeConfigSnapshot(catalog, catalog);
           expect((await runTtsVoices("google")).length).toBeGreaterThan(0);
-          expect(fetch).toHaveBeenCalledTimes(2);
+          expect(fetch).toHaveBeenCalledTimes(4);
           expect(received).toEqual([]);
         },
       );

@@ -90,15 +90,30 @@ describe("resolveConfig", () => {
     expect(resolveProviderConfig({ providers: { minimax } })).toMatchObject(minimax);
   });
 
-  it("keeps trusted MINIMAX_API_HOST fallback for TTS baseUrl", () => {
-    vi.stubEnv("MINIMAX_API_HOST", "https://api.minimax.io/anthropic");
+  it.each([
+    ["https://api.minimax.io/anthropic", "https://api.minimax.io"],
+    ["https://api.minimaxi.com/anthropic", "https://api.minimaxi.com"],
+  ])("keeps the Models API host %s for saved speech keys", async (apiHost, baseUrl) => {
+    vi.stubEnv("MINIMAX_API_HOST", apiHost);
     vi.stubEnv("MINIMAX_TTS_MODEL", "speech-01-turbo");
     vi.stubEnv("MINIMAX_TTS_VOICE_ID", "Chinese (Mandarin)_Gentle_Boy");
-    expect(resolveProviderConfig({})).toMatchObject({
-      baseUrl: "https://api.minimax.io",
+    const providerConfig = resolveProviderConfig({});
+    expect(providerConfig).toMatchObject({
+      baseUrl,
       model: "speech-01-turbo",
       voiceId: "Chinese (Mandarin)_Gentle_Boy",
     });
+    const context = { cfg: {}, providerConfig, timeoutMs: 30000 };
+    expect(await provider.canUseSavedModelApiKey?.(context, "synthesis")).toBe(true);
+    expect(
+      await provider.canUseSavedModelApiKey?.(
+        {
+          ...context,
+          providerConfig: { ...providerConfig, baseUrl: "https://speech.example.test" },
+        },
+        "synthesis",
+      ),
+    ).toBe(false);
   });
 });
 

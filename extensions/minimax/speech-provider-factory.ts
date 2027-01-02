@@ -19,6 +19,7 @@ import {
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MINIMAX_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import { resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
 
 const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimax.io";
 const MINIMAX_TTS_MODELS = [
@@ -198,7 +199,7 @@ export function buildMinimaxSpeechProvider({
             cfg,
             provider: "minimax",
             baseUrl: readMinimaxProviderConfig(providerConfig, cfg).baseUrl,
-            defaultBaseUrl: resolveConfiguredPortalTtsBaseUrl(cfg) ?? DEFAULT_MINIMAX_TTS_BASE_URL,
+            defaultBaseUrl: resolveMinimaxCatalogBaseUrl(),
             normalizeBaseUrl: normalizeMinimaxTtsBaseUrl,
           })
         : undefined,

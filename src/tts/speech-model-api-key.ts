@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
@@ -12,7 +13,9 @@ export function canUseSpeechModelApiKey(params: {
   normalizeBaseUrl?: (baseUrl: string) => string | undefined;
 }): boolean {
   const modelBaseUrl =
-    resolveMergedModelProviderConfig(params.cfg, params.provider)?.baseUrl ?? params.defaultBaseUrl;
+    normalizeOptionalString(
+      resolveMergedModelProviderConfig(params.cfg, params.provider)?.baseUrl,
+    ) ?? params.defaultBaseUrl;
   if (!modelBaseUrl) {
     return false;
   }

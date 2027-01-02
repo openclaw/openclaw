@@ -15,6 +15,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveOpenAIDefaultBaseUrl } from "./base-url.js";
 import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
@@ -350,7 +351,7 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
             cfg,
             provider: "openai",
             baseUrl: normalizeOpenAIProviderConfig(providerConfig, "resolved").baseUrl,
-            defaultBaseUrl: DEFAULT_OPENAI_BASE_URL,
+            defaultBaseUrl: resolveOpenAIDefaultBaseUrl(),
             normalizeBaseUrl: normalizeOpenAITtsBaseUrl,
           })
         : undefined,

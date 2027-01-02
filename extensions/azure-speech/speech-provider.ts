@@ -231,11 +231,18 @@ export function buildAzureSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeAzureSpeechProviderConfig(rawConfig),
     canUseSavedModelApiKey: ({ cfg, providerConfig }) => {
       const config = readAzureSpeechProviderConfig(providerConfig);
+      const defaults = normalizeAzureSpeechFields(
+        {
+          region:
+            cfg?.tts?.providers?.["azure-speech"]?.region ?? cfg?.tts?.providers?.azure?.region,
+        },
+        undefined,
+      );
       return canUseSpeechModelApiKey({
         cfg,
         provider: "azure-speech",
         baseUrl: normalizeAzureSpeechBaseUrl(config) ?? "",
-        defaultBaseUrl: normalizeAzureSpeechBaseUrl({ region: config.region }),
+        defaultBaseUrl: defaults.baseUrl,
         normalizeBaseUrl: (baseUrl) => normalizeAzureSpeechBaseUrl({ baseUrl }),
       });
     },
