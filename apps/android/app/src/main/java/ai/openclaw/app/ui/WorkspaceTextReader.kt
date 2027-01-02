@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.chat.ChatReadableTextBody
 import ai.openclaw.app.ui.chat.copyChatText
 import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -10,15 +11,12 @@ import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,19 +56,14 @@ internal fun WorkspaceTextReader(
       if (text.isNullOrEmpty()) {
         content()
       } else {
-        // One selectable block, so a selection can reach the last line of the original.
-        SelectionContainer(Modifier.widthIn(max = 760.dp).verticalScroll(rememberScrollState())) {
-          Text(
-            text = text.trimEnd(),
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .background(ClawTheme.colors.codeBg)
-                .padding(start = 26.dp, top = 16.dp, end = 26.dp, bottom = 30.dp),
-            style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Medium, lineHeight = 19.9.sp),
-            color = ClawTheme.colors.codeText,
-          )
-        }
+        ChatReadableTextBody(
+          text = remember(text) { text.trimEnd() },
+          style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Medium, lineHeight = 19.9.sp),
+          color = ClawTheme.colors.codeText,
+          modifier = Modifier.widthIn(max = 760.dp),
+          contentModifier = Modifier.background(ClawTheme.colors.codeBg),
+          contentPadding = PaddingValues(start = 26.dp, top = 16.dp, end = 26.dp, bottom = 30.dp),
+        )
       }
     }
   }

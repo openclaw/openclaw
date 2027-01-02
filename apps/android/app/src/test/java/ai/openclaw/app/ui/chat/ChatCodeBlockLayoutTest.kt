@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
@@ -16,10 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -28,9 +32,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
@@ -148,6 +156,54 @@ class ChatCodeBlockLayoutTest {
     )
     composeRule.onNodeWithText("Show all", substring = true).assertDoesNotExist()
     assertCopiedSource(code)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun readableTextChunksPreserveSourceLinesAndSelectAllCopiesWholeDocument() {
+    assertEquals(emptyList<String>(), chatReadableTextChunks(""))
+    val longLine = "a".repeat(4_096) + "b"
+    assertEquals(listOf(longLine), chatReadableTextChunks(longLine))
+    val doc = "\n" + (1..150).joinToString("\n") { if (it == 41) "" else "line-$it" }
+    val chunks = chatReadableTextChunks(doc)
+    assertTrue(chunks.size >= 4)
+    assertTrue(chunks.all { it.isNotEmpty() })
+    assertEquals(doc, chunks.joinToString("\n"))
+
+    val selectionState = SelectionState()
+    show {
+      ChatReadableTextBody(doc, ClawTheme.type.mono, ClawTheme.colors.text, Modifier.fillMaxSize(), selectionState = selectionState)
+    }
+    composeRule.onNodeWithText("line-150", substring = true).assertDoesNotExist()
+    val firstChunk = composeRule.onNodeWithText("line-1", substring = true)
+    val (_, layout) = renderedText("line-1")
+    val chunkText = layout.layoutInput.text.text
+    val hit = layout.getBoundingBox(chunkText.indexOf("line-1") + 2).center
+
+    composeRule.runOnIdle { selectionState.selectAll() }
+    composeRule.waitForIdle()
+    firstChunk.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+    composeRule.waitForIdle()
+    val copied =
+      clipboard.primaryClip
+        ?.getItemAt(0)
+        ?.text
+        ?.toString()
+    assertEquals(doc, copied)
+
+    firstChunk.performMouseInput {
+      moveTo(hit)
+      doubleClick(hit)
+    }
+    composeRule.waitForIdle()
+    firstChunk.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+    composeRule.waitForIdle()
+    val partial =
+      clipboard.primaryClip
+        ?.getItemAt(0)
+        ?.text
+        ?.toString()
+    assertEquals("line", partial)
   }
 
   private fun show(
