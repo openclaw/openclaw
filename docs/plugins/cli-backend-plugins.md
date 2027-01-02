@@ -212,13 +212,14 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 
 ## Advanced backend hooks
 
-`CliBackendPlugin` can also define:
+`CliBackendPlugin` optional hooks:
 
 | Hook                               | Use                                                                               |
 | ---------------------------------- | --------------------------------------------------------------------------------- |
-| `normalizeConfig(config, context)` | Normalize the registered static adapter with runtime context                      |
+| `normalizeConfig(config, context)` | Normalize backend configuration                                                   |
 | `resolveExecutionArgs(ctx)`        | Add request-scoped flags such as thinking effort or side-question isolation       |
-| `prepareExecution(ctx)`            | Create temporary auth, config, or environment bridges before launch               |
+| `prepareExecution(ctx)`            | Prepare temporary auth, config, or environment bridges                            |
+| `visitForkHistory(ctx, visit)`     | Native fork results                                                               |
 | `transformSystemPrompt(ctx)`       | Apply a final CLI-specific system prompt transform                                |
 | `textTransforms`                   | Bidirectional prompt/output replacements                                          |
 | `defaultAuthProfileId`             | Prefer a specific OpenClaw auth profile                                           |

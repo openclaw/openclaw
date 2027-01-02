@@ -144,9 +144,11 @@ export async function runCliRecovery<TAttempt>(params: {
         workspaceDir: context.workspaceDir,
         config: runParams.config,
         abortSignal: signal,
-        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
-          context.contextWindowInfo?.tokens ?? 0,
-        ),
+        escapeFileReferences:
+          Boolean(context.freshForkRetry) && context.preparedBackend.backend.imageArg === "@",
+        maxHistoryChars:
+          context.freshForkRetry?.maxHistoryChars ??
+          resolveAutoCliSessionReseedHistoryChars(context.contextWindowInfo?.tokens ?? 0),
       });
       if (!historyInput) {
         throw err;

@@ -1,4 +1,4 @@
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import type { ModelThinkingLevel, ToolResultMessage } from "@openclaw/llm-core/types";
 import type { NormalizedUsage } from "../agents/usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ContextEngineHostCapability } from "../context-engine/types.js";
@@ -353,6 +353,27 @@ export type CliBackendToolAvailabilityEnforcement = "execution-args" | "prepare-
 
 export type CliBackendSideQuestionToolMode = "disabled";
 
+export type CliBackendForkHistoryTurn = {
+  index: number;
+  startedAt: number;
+  completedAt: number;
+};
+
+export type CliBackendForkToolResult = Pick<
+  ToolResultMessage,
+  "toolCallId" | "toolName" | "isError" | "timestamp"
+> & { text: string };
+
+export type CliBackendVisitForkHistory = (
+  context: {
+    nativeId: string;
+    env: Readonly<Record<string, string | undefined>>;
+    turns: readonly CliBackendForkHistoryTurn[];
+    abortSignal?: AbortSignal;
+  },
+  visit: (replyIndex: number, result: CliBackendForkToolResult) => void,
+) => Promise<boolean>;
+
 type CliBackendExactToolAvailabilityVersionPolicy = Readonly<{
   stableMinimum: string;
   prereleaseMinimums?: Readonly<Record<string, string>>;
@@ -430,6 +451,7 @@ type CliBackendPluginBase = {
     | CliBackendPreparedExecution
     | null
     | undefined;
+  visitForkHistory?: CliBackendVisitForkHistory;
   resolveExecutionArgs?: CliBackendResolveExecutionArgs;
   encodeInput?: (input: { prompt: string; images: readonly CliBackendInputImage[] }) =>
     | {

@@ -1621,6 +1621,19 @@ async function prepareCliRunContextWithinReadFence(
             throughCheckpointId: params.cliSessionResumeAt,
           }
         : undefined;
+    const forkHistory =
+      includeTurnContext &&
+      backendResolved.visitForkHistory &&
+      sessionEntryForkedFromParent(params.sessionEntry) &&
+      executionTarget.kind !== "node" &&
+      !preparedExecution?.singleUseSession &&
+      preparedBackendFinal.backend.sessionMode !== "none" &&
+      cliHistoryAdmission?.replaysHistory
+        ? {
+            visit: backendResolved.visitForkHistory,
+            env: resolveCliChildEnv(preparedBackendFinal).env,
+          }
+        : undefined;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1638,6 +1651,7 @@ async function prepareCliRunContextWithinReadFence(
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
           claudeForkHistory,
+          forkHistory,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
           recoverForkImages:
@@ -1770,16 +1784,17 @@ async function prepareCliRunContextWithinReadFence(
     }
     const quoted = historyPromptCurrentTurn.replace(/["\\$`!]/gu, "$&$&").replace(/['@]/gu, "0000");
     const room = Math.floor((114_000 - Buffer.byteLength(quoted)) / 4);
+    const maxHistoryChars =
+      backendResolved.id === "google-gemini-cli"
+        ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
+        : autoReseedHistoryChars;
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           forkRequesterImageUrls: sessionPromptContext?.forkRequesterImageUrls,
           preferRecentImageTurns: backendResolved.id === "google-gemini-cli",
           prompt: historyPromptCurrentTurn,
-          maxHistoryChars:
-            backendResolved.id === "google-gemini-cli"
-              ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
-              : autoReseedHistoryChars,
+          maxHistoryChars,
           escapeFileReferences: backendResolved.config.imageArg === "@",
           workspaceDir,
           config: runConfig,
@@ -1970,7 +1985,11 @@ async function prepareCliRunContextWithinReadFence(
       claudeForkHistory,
       freshForkRetry:
         historyInput && sessionPromptContext?.recoverFork
-          ? { prompt: historyPromptCurrentTurn, recover: sessionPromptContext.recoverFork }
+          ? {
+              prompt: historyPromptCurrentTurn,
+              maxHistoryChars,
+              recover: sessionPromptContext.recoverFork,
+            }
           : undefined,
       resumeContext: sessionPromptContext?.resumeContext,
       freshForkImageContext: sessionPromptContext?.freshForkImageContext,
