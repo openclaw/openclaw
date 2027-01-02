@@ -38,8 +38,15 @@ const person = { channelId: "discord", accountId: "default", senderId: "999" };
 const owner: Source = { kind: "channel-owner", sender: person };
 const none: Source = { kind: "unavailable", reason: "no-source" };
 const slackDm = { channel: "slack", to: "channel:D1", accountId: "default" };
-const slackDelivery = (user: string, nativeChannelId: string) => {
-  const context = { channel: "slack", to: `user:${user}`, accountId: "default" };
+const ORG_MAIN = "agent:main:main:account:default:team:t1";
+const orgDm = {
+  channel: "slack",
+  to: "team:T1:channel:D1",
+  accountId: "default",
+  threadId: "100.1",
+};
+const slackDelivery = (user: string, nativeChannelId: string, workspace = "") => {
+  const context = { channel: "slack", to: `${workspace}user:${user}`, accountId: "default" };
   return normalizeSessionDeliveryState({
     context,
     origin: { provider: "slack", chatType: "direct", to: context.to, nativeChannelId },
@@ -462,6 +469,39 @@ it.for([
     source: slackOwner,
     entry: { delivery: slackDelivery("U2", "D1") },
     saved: { route: { ...slackDm, threadId: "100.1" } },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message from the requester",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1", "team:T1:") },
+    saved: { route: orgDm },
+    sentTo: { ...orgDm },
+    notices: [NOTE],
+  },
+  {
+    name: "an org-wide Slack direct message with the same user ID in another workspace",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1", "team:T2:") },
+    saved: { route: orgDm },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message from another person",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U2", "D1", "team:T1:") },
+    saved: { route: orgDm },
+    notices: [],
+  },
+  {
+    name: "an org-wide Slack direct message saved for another channel",
+    sessionKey: ORG_MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D2", "team:T1:") },
+    saved: { route: orgDm },
     notices: [],
   },
   {
