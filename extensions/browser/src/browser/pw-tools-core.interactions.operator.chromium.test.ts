@@ -24,6 +24,7 @@ const pages: Record<string, string> = {
     if(e.key==="r")embed.src="/frame?reload="+Date.now();
     if(e.key==="d")embed.src="http://localhost:PORT/frame";})</script>`,
   "/frame": `<p>embedded frame</p>`,
+  "/no-eval": `<input id="q"><script>window.eval=()=>{throw new Error("eval is disabled")}</script>`,
 };
 
 const keys = (text: string): BrowserOperatorInput[] =>
@@ -131,6 +132,15 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       expect(await select.evaluate((node) => node.matches(":open"))).toBe(false);
     },
   );
+
+  it("keeps sending input after a click on a page that blocks eval", async () => {
+    const { page, send } = await openFormPage("/no-eval");
+    const field = (await page.locator("#q").boundingBox())!;
+    expect(
+      await send([{ kind: "clickCoords", x: field.x + 4, y: field.y + 4 }, ...keys("abc")]),
+    ).toMatchObject({ sent: 4 });
+    expect(await page.locator("#q").inputValue()).toBe("abc");
+  });
 
   it("withholds keys that follow a navigation from the new document", async () => {
     const { page, send } = await openFormPage();

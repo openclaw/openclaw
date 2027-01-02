@@ -69,16 +69,7 @@ async function dispatchOperatorInput(
       return;
     case "clickCoords":
       await page.mouse.click(input.x, input.y);
-      return await readPanelSelect(page).catch((error: unknown) => {
-        if (
-          page.isClosed() ||
-          (error instanceof Error &&
-            /execution context was destroyed|frame was detached/i.test(error.message))
-        ) {
-          return;
-        }
-        throw error;
-      });
+      return await readPanelSelect(page).catch(() => undefined);
   }
 }
 
