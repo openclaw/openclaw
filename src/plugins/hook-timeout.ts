@@ -35,21 +35,16 @@ export const withHookTimeout = async <T>(
   const timedOut = (): never => {
     throw new Error(`timed out after ${timeoutMs}ms`);
   };
-  let completed = false;
+  let completedInTime = false;
   try {
-    const remainingMs = start
-      ? Math.max(0, Math.ceil(timeoutMs - (performance.now() - start.monotonicMs)))
-      : timeoutMs;
-    const result = await raceWithTimeout(promise, remainingMs, timedOut, { ref: !options.unref });
-    if (start && performance.now() - start.monotonicMs >= timeoutMs) {
-      timedOut();
-    }
-    completed = result !== HOOK_REPLACED;
+    const result = await raceWithTimeout(promise, timeoutMs, timedOut, { ref: !options.unref });
+    completedInTime =
+      result !== HOOK_REPLACED && (!start || performance.now() - start.monotonicMs < timeoutMs);
     return result;
   } finally {
     abortListener?.[Symbol.dispose]();
     if (!signal?.aborted) {
-      wait?.close(completed);
+      wait?.close(completedInTime);
     }
   }
 };

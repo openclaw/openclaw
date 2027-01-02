@@ -474,7 +474,7 @@ describe("prompt hook invocation", () => {
               throw new PluginInstanceUnavailableError("test-plugin", finish.promise);
             }
             vi.setSystemTime(2_000);
-            return finish.promise.then(() => ({ prependContext: "Expired context" }));
+            return finish.promise.then(() => ({ prependContext: "Returned context" }));
           },
         },
       ]);
@@ -482,11 +482,17 @@ describe("prompt hook invocation", () => {
         const pending = createHookRunner(registry).runBeforePromptBuild(phaseEvent, {}, undefined, {
           watchdog,
         });
-        vi.setSystemTime(outcome === "removed during reload" ? 420_000 : 481_000);
+        if (outcome === "removed during reload") {
+          vi.setSystemTime(420_000);
+        } else {
+          await vi.advanceTimersByTimeAsync(479_000);
+        }
         finish.resolve();
         const result = await pending;
         expect(watchdog.decide().reason).toBe("semantic_stall");
-        expect(result).toBeUndefined();
+        expect(result).toEqual(
+          outcome === "removed during reload" ? undefined : { prependContext: "Returned context" },
+        );
       } finally {
         finish.resolve();
         watchdog.close();
@@ -752,7 +758,7 @@ describe("before_prompt_build dispatch", () => {
     { elapsedMs: 0.25, timely: true },
     { elapsedMs: 1, timely: false },
   ])(
-    "uses elapsed time for a cache-only Knowledge hook crossing a clock tick ($elapsedMs ms)",
+    "keeps the winning cache-only index and credits only a timely return ($elapsedMs ms)",
     async ({ elapsedMs, timely }) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       let now = 0;
@@ -776,7 +782,7 @@ describe("before_prompt_build dispatch", () => {
           },
         ]);
         const result = await runner.runBeforePromptBuild(phaseEvent, {}, budget, wait);
-        expect(result?.appendSystemContext).toBe(timely ? "Pinned index" : undefined);
+        expect(result?.appendSystemContext).toBe("Pinned index");
         expect(wait.watchdog.beginWait.mock.calls[0]?.[0].deadlineAtMs).toBe(1_001);
         expect(wait.close).toHaveBeenCalledExactlyOnceWith(timely);
       } finally {

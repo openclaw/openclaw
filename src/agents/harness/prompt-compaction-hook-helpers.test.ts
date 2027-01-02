@@ -4,6 +4,7 @@ import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as updateStatusState from "../../infra/update-status-state.js";
 import {
   createDiagnosticEmbeddedRunOwner,
@@ -120,8 +121,8 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     }
   });
 
-  it("protects only the admitted caller and only until each prompt hook settles or expires", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  it("protects the admitted caller's prompt waits and retains its pinned instructions on retry", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
     vi.setSystemTime(0);
     const watchdog = createSessionControllerWatchdog({
       startedAtMs: 0,
@@ -136,6 +137,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     const entered = createDeferredCore();
     const second = createDeferredCore();
     const authorized = createDeferredCore();
+    const index = vi.fn(() => ({ appendSystemContext: "Pinned index" }));
     const ctx = { agentId: "main", sessionKey: "agent:main:prompt", runId: "prompt-run" };
     const caller = {
       ...ctx,
@@ -161,15 +163,17 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         },
         { timeoutMs: stallAt + 20 },
       ),
+      promptHook(index, { pluginId: "knowledge", registrationId: "standing-memory-index" }),
       promptHook(
         async () => {
           authorized.resolve();
           await second.promise;
           return { appendContext: "late" };
         },
-        { requiresToolAuthority: true, timeoutMs: 7 },
+        { pluginId: "knowledge", registrationId: "claim-search", requiresToolAuthority: true },
       ),
     );
+    registerAgentRunContext(ctx.runId, ctx);
     const pending = build(ctx.runId);
     try {
       await entered.promise;
@@ -186,9 +190,9 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       first.resolve();
       await authorized.promise;
       expect(watchdog.snapshot().waits).toEqual([
-        { kind: "deferred_maintenance", deadlineAtMs: stallAt + 7 },
+        { kind: "deferred_maintenance", deadlineAtMs: stallAt + 1_000 },
       ]);
-      expect(watchdog.decide(stallAt + 7)).toMatchObject({
+      expect(watchdog.decide(stallAt + 1_000)).toMatchObject({
         reason: "progress",
         deadlineAtMs: 2 * stallAt,
       });
@@ -196,13 +200,26 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         semanticProgressAtMs: 0,
         lastProgressReason: "tool:completed",
       });
-      await vi.advanceTimersByTimeAsync(7);
-      await expect(pending).resolves.toMatchObject({ prompt: "initial\n\nhello" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const initial = await pending;
+      expect(initial.prompt).toBe("initial\n\nhello");
+      expect(initial.developerInstructions).toContain("Pinned index");
       expect(watchdog.snapshot().waits).toEqual([]);
       expect(watchdog.decide(2 * stallAt)).toMatchObject({
         reason: "semantic_stall",
         deadlineAtMs: 2 * stallAt,
       });
+
+      second.resolve();
+      index.mockImplementationOnce(() => {
+        vi.advanceTimersByTime(2);
+        return { appendSystemContext: "Pinned index" };
+      });
+      await expect(build(ctx.runId)).resolves.toEqual(initial);
+      expect(index).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ hookInvocation: expect.objectContaining({ cacheOnly: true }) }),
+      );
 
       observeWaits.mockClear();
       installHooks(promptHook(probe));
@@ -212,6 +229,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       first.resolve();
       second.resolve();
       await pending;
+      clearAgentRunContext(ctx.runId);
       watchdog.close();
       vi.useRealTimers();
     }
