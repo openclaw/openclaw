@@ -647,6 +647,9 @@ export function applyConfiguredProviderOverrides(params: {
     catalogCompat,
     configuredRoute: resolvedTransport,
     configuredCompat: thinkingOverride?.compat,
+    ...(configuredModel?.metadataSource === "models-add"
+      ? {}
+      : { provider: params.provider, owners: params.providerMetadataOwners }),
   });
   let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
   if (configuredModel?.metadataSource !== "models-add") {

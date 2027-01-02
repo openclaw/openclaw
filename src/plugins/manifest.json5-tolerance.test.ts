@@ -294,7 +294,11 @@ describe("plugin manifest model catalog", () => {
           " DEMO ": {
             family: " demo-family ",
             compatibilityFamily: " moonshot ",
-            openAICompletions: { supportsStreamingUsage: true },
+            openAICompletions: {
+              supportsStreamingUsage: true,
+              honorConfiguredStreamingUsage: true,
+              unknownFlag: true,
+            },
           },
           unowned: { family: "ignored-family" },
           bad: [],
@@ -306,7 +310,7 @@ describe("plugin manifest model catalog", () => {
         demo: {
           family: "demo-family",
           compatibilityFamily: "moonshot",
-          openAICompletions: { supportsStreamingUsage: true },
+          openAICompletions: { supportsStreamingUsage: true, honorConfiguredStreamingUsage: true },
         },
       },
     });

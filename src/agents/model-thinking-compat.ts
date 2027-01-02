@@ -5,11 +5,16 @@ import {
 import type { ThinkingCatalogEntry } from "../auto-reply/thinking.shared.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { Model } from "../llm/types.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import {
   copyProfileDefaultOrigin,
   mergeProfileDefaultOrigin,
 } from "../plugins/provider-manifest-defaults.js";
-import { modelTransportRoutesMatch, type ModelTransportRoute } from "./model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  type ModelTransportRoute,
+  withConfiguredStreamingUsage,
+} from "./model-compat-catalog.js";
 
 export function hasDeclaredModelReasoningEfforts(model: {
   thinkingLevelMap?: unknown;
@@ -91,6 +96,8 @@ export function resolveCatalogOwnedModelCompat(params: {
   catalogCompat?: ModelCompatConfig;
   configuredRoute?: ModelTransportRoute;
   configuredCompat?: ModelCompatConfig;
+  provider?: string;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): ModelCompatConfig | undefined {
   if (
     !params.catalogRoute ||
@@ -98,6 +105,13 @@ export function resolveCatalogOwnedModelCompat(params: {
   ) {
     return params.configuredCompat;
   }
+  return withConfiguredStreamingUsage(resolveCatalogThinkingCompat(params), params);
+}
+
+function resolveCatalogThinkingCompat(params: {
+  catalogCompat?: ModelCompatConfig;
+  configuredCompat?: ModelCompatConfig;
+}): ModelCompatConfig | undefined {
   const configured = params.configuredCompat;
   const thinkingOverrides = projectCatalogThinkingFields(configured, "profile");
   const efforts = configured?.supportedReasoningEfforts;

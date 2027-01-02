@@ -1,4 +1,6 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
@@ -72,14 +74,7 @@ export function modelTransportRoutesMatch(
   }
   // A captured catalog can disagree with the active generation, including having
   // no endpoint declarations at all. Never borrow another generation’s routes.
-  const owners =
-    capturedOwners ??
-    (
-      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
-        allowWorkspaceScopedSnapshot: true,
-      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
-    )?.owners;
-  const endpoints = owners?.providerEndpoints ?? [];
+  const endpoints = resolvePluginOwners(capturedOwners)?.providerEndpoints ?? [];
   const endpointClass = (baseUrl: string) => {
     const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
     const normalizedBaseUrl = baseUrl.toLowerCase();
@@ -110,4 +105,38 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
+}
+
+function resolvePluginOwners(
+  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
+): PluginMetadataSnapshotOwnerMaps | undefined {
+  return (
+    capturedOwners ??
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners
+  );
+}
+
+export function withConfiguredStreamingUsage(
+  compat: ModelCompatConfig | undefined,
+  params: {
+    provider?: string;
+    owners?: PluginMetadataSnapshotOwnerMaps;
+    configuredCompat?: ModelCompatConfig;
+  },
+): ModelCompatConfig | undefined {
+  const value = params.configuredCompat?.supportsUsageInStreaming;
+  if (
+    typeof value !== "boolean" ||
+    !params.provider ||
+    compat?.supportsUsageInStreaming === value ||
+    resolvePluginOwners(params.owners)?.providerRequests?.get(normalizeProviderId(params.provider))
+      ?.openAICompletions?.honorConfiguredStreamingUsage !== true
+  ) {
+    return compat;
+  }
+  return { ...compat, supportsUsageInStreaming: value };
 }
