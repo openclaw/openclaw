@@ -20,6 +20,9 @@ vi.mock("node:module", async (importOriginal) => {
 });
 
 const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+const initialExcludeNetwork = Object.hasOwn(reportSettings, "excludeNetwork")
+  ? reportSettings.excludeNetwork
+  : null;
 
 function resolveTestNativeBindingFilename(isMusl: boolean): string | null {
   const suffixes: Record<string, string | null> = {
@@ -57,7 +60,14 @@ describe("ensureMatrixCryptoRuntime", () => {
     ({ ensureMatrixCryptoRuntime } = await import("./deps.js"));
   });
 
-  afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  afterEach(() => {
+    if (initialExcludeNetwork === null) {
+      Reflect.deleteProperty(reportSettings, "excludeNetwork");
+    } else {
+      reportSettings.excludeNetwork = initialExcludeNetwork;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 
   it.each(["missing", "truncated glibc", "truncated musl"] as const)(
     "bootstraps a %s runtime once, sharing concurrent loads",

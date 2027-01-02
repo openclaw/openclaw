@@ -15,12 +15,20 @@ vi.mock("./sdk-loader.js", async (importOriginal) => ({
 }));
 
 const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+const initialExcludeNetwork = Object.hasOwn(reportSettings, "excludeNetwork")
+  ? reportSettings.excludeNetwork
+  : null;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   vi.stubEnv("COPILOT_CLI_PATH", "");
   vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "");
 });
 afterEach(() => {
+  if (initialExcludeNetwork === null) {
+    Reflect.deleteProperty(reportSettings, "excludeNetwork");
+  } else {
+    reportSettings.excludeNetwork = initialExcludeNetwork;
+  }
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
@@ -90,14 +98,21 @@ describe("Copilot runtime artifacts", () => {
     expect(captured.connection.path).toContain(`${path.sep}replacement${path.sep}`);
     expect(captured.binding).toEqual(original.binding);
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    if (process.platform === "linux") {
+      expect(excluded.length).toBeGreaterThan(0);
+      expect(excluded).not.toContain(false);
+      let failedWithNetworkExcluded: boolean | undefined;
+      getReport.mockImplementationOnce(() => {
+        failedWithNetworkExcluded = reportSettings.excludeNetwork;
+        throw new Error("report failed");
+      });
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
+      expect(failedWithNetworkExcluded).toBe(true);
+      expect(reportSettings.excludeNetwork).toBe(false);
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    }
     await fs.writeFile(nativeCapture, "changed captured runtime");
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
-    expect(excluded).not.toContain(false);
-    getReport.mockImplementation(() => {
-      throw new Error("report failed");
-    });
-    await expect(validateCopilotRuntimeArtifact(original.binding)).resolves.toBe(false);
-    expect(reportSettings.excludeNetwork).toBe(false);
   });
 
   it("requires restart when the loaded SDK changes on disk", async () => {
