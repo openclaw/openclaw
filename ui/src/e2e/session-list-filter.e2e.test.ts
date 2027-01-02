@@ -67,6 +67,7 @@ async function waitForList(gateway: Gateway, previousCount: number) {
 const allAgentsQuery = {
   configuredAgentsOnly: true,
   excludeDock: true,
+  excludeSideChats: true,
   ifRowsRevision: "",
   includeDerivedTitles: true,
   includeGlobal: true,

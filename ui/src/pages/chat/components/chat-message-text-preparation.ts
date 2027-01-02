@@ -37,7 +37,7 @@ export function resolveMessageMarkdownRender(
   const source = recovered ? (disclosure.markdown ?? markdown) : markdown;
   const options: MarkdownRenderOptions = recovered
     ? { ...markdownRenderOptions, mode: "document" }
-    : markdownRenderOptions;
+    : { ...markdownRenderOptions, hexPalette: "stream" };
   return { source, options, recoverFullMessage, recovered };
 }
 

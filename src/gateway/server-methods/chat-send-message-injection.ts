@@ -34,8 +34,10 @@ import {
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -48,6 +50,7 @@ import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
+import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -55,12 +58,18 @@ import {
   type ReplyMessageInjectionAttempt,
   type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
+import {
+  getSessionControllerInjectionPredecessors,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
+import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { waitForReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import {
   beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
@@ -70,10 +79,17 @@ import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-t
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import type { ChatImageContent } from "../chat-attachments.js";
+import {
+  stripAttachmentMarkers,
+  type ChatImageContent,
+  type OffloadedRef,
+} from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
-import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
+import {
+  buildChatSendReplyInjectionText,
+  type ChatSendReplyContextFields,
+} from "./chat-send-reply-context.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { isChatWindowClient, type prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -137,12 +153,14 @@ export function createChatSendMessageInjectionStarter(params: {
     Awaited<ReturnType<typeof prepareChatSendUserTurn>>,
     "ctx" | "isInternalTextSlashCommandTurn" | "replyOptionImages" | "replyOptionMedia"
   >;
+  offloadedRefs?: readonly OffloadedRef[];
   imageOrder: ReplyBackendQueueMessageOptions["imageOrder"];
   documentContext?: ({ status: "rendered" } & InboundDocumentContext) | { status: "failed" };
   userTurnTranscriptRecorder: NonNullable<
     ReplyBackendQueueMessageOptions["userTurnTranscriptRecorder"]
   >;
   replaceQuestion?: () => void;
+  replyContext?: Promise<ChatSendReplyContextFields>;
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -155,6 +173,7 @@ export function createChatSendMessageInjectionStarter(params: {
     : "chat steering rejected; falling back to follow-up dispatch";
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
+  let originalMediaUrls: Array<string | undefined> | undefined;
   const input = params.sourceRef.input;
   const chatInput =
     isControlUiClient(params.request.clientInfo) &&
@@ -202,9 +221,10 @@ export function createChatSendMessageInjectionStarter(params: {
   ): Promise<ReplyMessageInjectionAttempt | undefined>;
   async function start(
     assertRetryCurrent?: () => void,
-    target = params.target,
+    initialTarget = params.target,
     followup?: InternalFollowupRun,
   ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    let target = initialTarget;
     const waitForAutomation = waitsForAutomation(target);
     if (waitForAutomation && input.steer) {
       input.steer.requestedAtSequence = undefined;
@@ -216,8 +236,42 @@ export function createChatSendMessageInjectionStarter(params: {
       params.assertCurrent?.();
       assertRetryCurrent?.();
     };
+    if (input.steer && (await params.replyContext)?.answersAsyncQuestion) {
+      input.steer.allowPendingUserInputAnswer = false;
+    }
     if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
+    }
+    if (activeSteer) {
+      const predecessors = getSessionControllerInjectionPredecessors(input);
+      if (predecessors.length > 0 && canInjectReplyMessageTarget(target)) {
+        const operation = input.mailbox.owner.active;
+        const signal = resolveSessionControllerInjectionSignal(input, params.abortSignal);
+        await racePromiseWithAbortSignal(Promise.all(predecessors), signal);
+        assertCurrent();
+        const captureCurrent = () =>
+          captureSessionActiveSteerTarget({
+            activeRunScopeKey: input.mailbox.owner.id,
+            storePath,
+            sessionKey,
+            agentId,
+            sessionId: operation?.sessionId,
+            runId: activeSteer.runId,
+          });
+        let current = captureCurrent();
+        if (!current && operation && (await waitForReplyOperationBackend(operation, signal))) {
+          assertCurrent();
+          current = captureCurrent();
+        }
+        if (
+          !current ||
+          current[replyMessageInjectionTargetOwner].ownerSettlement !==
+            target[replyMessageInjectionTargetOwner].ownerSettlement
+        ) {
+          return rejected("target_ended");
+        }
+        target = current;
+      }
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
     assertCurrent();
@@ -346,8 +400,10 @@ export function createChatSendMessageInjectionStarter(params: {
         );
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
+      const allowPendingUserInputAnswer =
+        input.steer?.allowPendingUserInputAnswer ?? preparedJoin?.allowPendingUserInputAnswer;
       const replaceQuestion =
-        !followup && preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
+        !followup && preparedJoin && allowPendingUserInputAnswer !== false
           ? params.replaceQuestion
           : undefined;
       phase?.mark("detail.run_admission.steer_delivery");
@@ -367,6 +423,7 @@ export function createChatSendMessageInjectionStarter(params: {
         });
         return rejected("delivery_unavailable");
       }
+      originalMediaUrls ??= ctx.media?.map((fact) => fact.url);
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
@@ -390,13 +447,21 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       const baseText = ctx.BodyForAgent ?? ctx.Body ?? rawMessage;
       const documentContext = rendered?.text.trim();
-      const text =
-        followup?.prompt ??
-        (ctx.media?.length || documentContext || params.documentContext?.status === "failed"
-          ? [buildInboundMediaNoteProjection(ctx).text, baseText.trim(), documentContext]
-              .filter(Boolean)
-              .join("\n\n")
-          : baseText);
+      let text = followup?.prompt ?? baseText;
+      if (
+        !followup &&
+        (ctx.media?.length || documentContext || params.documentContext?.status === "failed")
+      ) {
+        const mediaNote = buildInboundMediaNoteProjection(ctx);
+        const describedRefs = new Set(
+          mediaNote.mediaIndexes.map((index) => originalMediaUrls?.[index]),
+        );
+        const steerBody = stripAttachmentMarkers(
+          baseText,
+          params.offloadedRefs?.filter((ref) => describedRefs.has(ref.mediaRef)) ?? [],
+        );
+        text = [mediaNote.text, steerBody.trim(), documentContext].filter(Boolean).join("\n\n");
+      }
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
       const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
@@ -445,10 +510,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
             : {}),
-          allowPendingUserInputAnswer: replaceQuestion
-            ? false
-            : (input.steer?.allowPendingUserInputAnswer ??
-              preparedJoin?.allowPendingUserInputAnswer),
+          allowPendingUserInputAnswer: replaceQuestion ? false : allowPendingUserInputAnswer,
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {

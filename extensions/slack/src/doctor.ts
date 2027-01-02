@@ -163,14 +163,14 @@ function collectSlackNameKeyedChannelWarnings({ cfg }: { cfg: OpenClawConfig }):
       if (SLACK_AMBIGUOUS_LOWERCASE_CHANNEL_ID_RE.test(channelKey)) {
         warnings.add(
           `${channelsPrefix}.channels."${channelKey}" is ambiguous: it may be a lowercase Slack channel ID or a channel name. ` +
-            `If it is a channel name, it applies only when the Slack lookup at startup resolves it to a channel ID; otherwise ${fallbackDescription}. ` +
+            `If it is a channel name, it applies only once Slack resolves it to a channel ID, at startup or when a message arrives from the channel; otherwise ${fallbackDescription}. ` +
             `Re-key it with the channel's stable ID (e.g. C0123ABCD, from the channel's About details or conversations.info).`,
         );
         continue;
       }
       warnings.add(
         `${channelsPrefix}.channels."${channelKey}" is keyed by a channel name or unsupported ID form, not a Slack channel ID. ` +
-          `Under groupPolicy: "${effectiveGroupPolicy}", a channel name applies only when the Slack lookup at startup resolves it to a channel ID; otherwise ${fallbackDescription}. ` +
+          `Under groupPolicy: "${effectiveGroupPolicy}", a channel name applies only once Slack resolves it to a channel ID, at startup or when a message arrives from the channel; otherwise ${fallbackDescription}. ` +
           `Re-key it with the channel's ID (e.g. C0123ABCD, from the channel's About details or conversations.info).`,
       );
     }

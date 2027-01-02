@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
@@ -20,6 +21,8 @@ import {
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
@@ -69,7 +72,18 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+    createSessionTurnHistory: (scope: object): SessionTurnHistory => ({
+      append: async (messages) => {
+        const saved = [];
+        for (const message of messages) {
+          saved.push((await transcriptMock.appendStrict({ ...scope, message })).result);
+        }
+        return saved;
+      },
+      user: async (persist) => {
+        await persist();
+      },
+    }),
   };
 });
 
@@ -101,9 +115,11 @@ const loopback = (bearer = "b1") => ({
 });
 
 let testState: OpenClawTestState;
+let generation: AbortController;
 const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", timestamp: 1 }];
 
 async function setUpAttempt() {
+  generation = new AbortController();
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
@@ -150,6 +166,7 @@ async function setUpAttempt() {
 }
 
 async function tearDownAttempt() {
+  generation.abort();
   vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
@@ -259,7 +276,7 @@ async function runAttempt(
       harnessId: `acp-${agent}`,
       label: "Fixture ACP",
       command,
-      generationSignal: new AbortController().signal,
+      generationSignal: generation.signal,
       ...(promptTextLimitBytes ? { promptTextLimitBytes } : {}),
       ...(allowThinkLevelClamp !== undefined ? { allowThinkLevelClamp } : {}),
     }),
@@ -774,6 +791,13 @@ function failedToolStream(
   );
 }
 
+it("does not blame a failed tool for a turn the agent cancelled", async () => {
+  failedToolStream(undefined, "cancelled");
+  const result = await runToolsTurn();
+  expect(result.terminal).toMatchObject({ kind: "aborted" });
+  expect(result.assistantTexts).toEqual([]);
+});
+
 const narration = "Checking the inbox.";
 it.each([
   { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
@@ -790,9 +814,12 @@ it.each([
     failedToolStream(final, terminalStatus, said);
     const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
-      [{ message: { content: Array<{ text?: string }> } }]
+      [{ message: { role: string; content: Array<{ text?: string }> } }]
     >;
-    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    const text = calls
+      .filter(([{ message }]) => message.role === "assistant")
+      .flatMap(([{ message }]) => message.content.flatMap((block) => block.text ?? []))
+      .at(-1);
     if (explained) {
       expect(text).toContain("reported a failed tool operation");
     } else {
@@ -1939,13 +1966,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       name: "identified text continued by a blank chunk across a tool start before a token",
       events: [chunk("Hi.", "a"), toolStart, chunk(" ", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "NO_REPLY",
-      visible: "Hi. ",
+      visible: "Hi.",
     },
     {
       name: "an identified short answer continued across a tool start before a token",
       events: [chunk("N", "a"), toolStart, chunk("o", "a"), toolDone, chunk("NO_REPLY", "b")],
       text: "No",
-      visible: "No",
+      visible: "",
     },
     {
       name: "an identified token continued after a later tool start",
@@ -2170,8 +2197,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(
         assistantEvents.every(
           (event) =>
-            event.data.itemId === result.assistantTranscriptIdempotencyKey &&
-            event.data.replaceable === true,
+            String(event.data.itemId).includes(":acp:text:") && event.data.replaceable === true,
         ),
       ).toBe(true);
       expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
@@ -2256,13 +2282,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       .map(([event]) => event)
       .filter((event) => event.stream === "assistant");
     expect(result.assistantTranscriptIdempotencyKey).toEqual(expect.any(String));
-    expect(
-      assistantEvents.every(
-        (event) =>
-          event.data.itemId === result.assistantTranscriptIdempotencyKey &&
-          event.data.replaceable === true,
-      ),
-    ).toBe(true);
+    expect(assistantEvents.every((event) => event.data.replaceable === true)).toBe(true);
+    const liveIds = [...new Set(assistantEvents.map((event) => event.data.itemId))];
+    expect(liveIds).toHaveLength(5);
     const preambleEvents = publishedEvents.filter(
       (event) => event.stream === "item" && event.data.kind === "preamble",
     );
@@ -2281,21 +2303,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       ),
     ).toBe(true);
     expect(preambleEvents.map((event) => event.assistantProjection)).toEqual(
-      Array.from({ length: 4 }, () => ({
-        itemId: result.assistantTranscriptIdempotencyKey,
-        text: "",
-        replace: true,
-      })),
+      liveIds.slice(0, 4).map((itemId) => ({ itemId, text: "", replace: true })),
     );
     expect(assistantEvents.at(-2)?.data).toMatchObject({
-      itemId: result.assistantTranscriptIdempotencyKey,
+      itemId: liveIds[4],
       text: "Set for ",
       delta: "",
       replace: true,
       replaceable: true,
     });
     expect(assistantEvents.at(-1)?.data).toMatchObject({
-      itemId: result.assistantTranscriptIdempotencyKey,
+      itemId: liveIds[4],
       text: "Set for today at 8:00 AM.",
       delta: "today at 8:00 AM.",
       replaceable: true,
@@ -3338,6 +3356,26 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     expect(event).not.toHaveProperty("currentUserMessageId");
   });
 
+  it("releases a finished turn while the harness generation stays live", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const turn = await runInHarnessToolAuthorityForTest(makeInput(), "acpx", async (input) => {
+      const result = await runAcpHarnessAttempt({
+        input: input as AgentHarnessAttemptParamsV2,
+        runtime: makeRuntime(),
+        agent: "fixture",
+        harnessId: "acp-fixture",
+        label: "Fixture ACP",
+        command: ["fixture"],
+        generationSignal: generation.signal,
+      });
+      expect(result.terminal).toEqual({ kind: "ok" });
+      return new WeakRef(input);
+    });
+    vi.clearAllMocks();
+    await expectCollected(turn);
+    expect(generation.signal.aborted).toBe(false);
+  });
+
   it.each([
     { steer: true, rejection: undefined, available: true, accepted: true },
     { steer: true, rejection: "ACP_TURN_NOT_ACTIVE", available: true, accepted: false },
@@ -3389,6 +3427,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       const result = await runAttempt(makeInput(), runtime);
       expect(result.terminal).toEqual({ kind: "ok" });
       expect(handle?.messageInjectionV2?.isAvailable()).toBe(false);
+      const signal = sessionMock.openModelContext.mock.calls[0]?.[1].signal;
+      assert.ok(signal instanceof AbortSignal);
+      expect(signal.aborted).toBe(false);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
       expect(runtime.steerTurn.mock.calls).toEqual(
         available
           ? [
@@ -3509,7 +3551,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     ]);
   });
 
-  it.each(["unsupported", "cancelled", "timed out", "turn ended"] as const)(
+  it.each(["unsupported", "cancelled", "timed out", "turn ended", "generation ended"] as const)(
     "returns input held during startup to the host exactly once when %s",
     async (exit) => {
       const turn = new AbortController();
@@ -3533,11 +3575,15 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
         source.abort(new Error("source cancelled"));
       } else if (exit === "turn ended") {
         turn.abort(new Error("turn ended"));
+      } else if (exit === "generation ended") {
+        generation.abort();
       }
       expect(await held.outcome).toMatch(/^rejected: /);
       capabilities.resolve({ controls: [], steer: true });
       turnEnd.resolve();
-      expect((await result).terminal.kind).toBe(exit === "turn ended" ? "aborted" : "ok");
+      expect((await result).terminal.kind).toBe(
+        exit === "turn ended" || exit === "generation ended" ? "aborted" : "ok",
+      );
       expect(runtime.steerTurn).not.toHaveBeenCalled();
       expect(held.onQueueAccepted).not.toHaveBeenCalled();
       expect(held.onQueueSettled).toHaveBeenCalledOnce();
@@ -4011,18 +4057,29 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m40s.";
 
   it.each([
-    { prefix: "", providerNotice: true },
-    { prefix: "Here is the warning you asked me to quote:\n", providerNotice: false },
+    { text: warning, providerNotice: true },
+    { text: `Here is the warning you asked me to quote:\n${warning}`, providerNotice: false },
+    { text: `The tool returned:\n${warning}`, providerNotice: false, afterTool: true },
+    { text: "⚠ Verification Required", providerNotice: false, afterTool: true },
   ])(
-    "distinguishes a standalone quota warning from a quoted one ($providerNotice)",
-    async ({ prefix, providerNotice }) => {
+    "recognizes only standalone quota notices ($text)",
+    async ({ text, providerNotice, afterTool }) => {
       streamMock.consume.mockImplementation(
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
           await params.onPromptStarted?.({ authoritative: true });
+          if (afterTool) {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              kind: "read",
+              status: "completed",
+              text: "Read example",
+            });
+          }
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: `${prefix}${warning}\n`,
+            text: `${text}\n`,
           });
           return { sawOutput: true, terminalStatus: "completed", stopReason: "end_turn" };
         },
@@ -4036,7 +4093,7 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
           kind: "failed",
           source: "prompt",
           error: {
-            message: "429 Antigravity individual quota reached. Resets in 2h5m40s.",
+            message: "429 Antigravity individual subscription quota reached. Resets in 2h5m40s.",
             status: 429,
             code: "RESOURCE_EXHAUSTED",
             headers: { "retry-after": "7540" },
@@ -4046,7 +4103,7 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
         expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
       } else {
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(result.assistantTexts[0]).toContain(warning);
+        expect(result.assistantTexts[0]).toContain(text);
       }
     },
   );
@@ -4085,34 +4142,66 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     return outcome!;
   }
 
-  it("records exhausted Antigravity generation as failed after completed tools", async () => {
-    const { result, history, shown } = await runBackendErrorTurn([
-      "--antigravity",
-      "--generation-error=failed",
-    ]);
-    const message = "Fixture ACP could not finish generating a response after 4 attempts.";
-    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error: { message } });
-    expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
-    expect(history).toHaveLength(1);
-    expect(shown).toContain("Partial answer.");
-    expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
-      true,
-    );
-    expect(result.assistantTexts).toEqual([]);
-    expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
-      expect.objectContaining({
-        role: "assistant",
-        content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
-      }),
-      expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
-      expect.objectContaining({
-        role: "assistant",
-        stopReason: "error",
-        errorMessage: message,
-        content: [],
-      }),
-    ]);
-  }, 25_000);
+  it.each([
+    {
+      scenario: "failed",
+      error: { message: "Fixture ACP could not finish generating a response after 4 attempts." },
+    },
+    {
+      scenario: "unknown-model",
+      error: {
+        message:
+          "Fixture ACP could not resolve the selected model. Check the model selection before continuing.",
+      },
+    },
+    {
+      scenario: "quota",
+      error: {
+        message: "429 Antigravity individual subscription quota reached. Resets in 53m20s.",
+        status: 429,
+        code: "RESOURCE_EXHAUSTED",
+        headers: { "retry-after": "3200" },
+      },
+    },
+  ])(
+    "records Antigravity failure ($scenario) after completed tools without replay",
+    async ({ scenario, error }) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        `--generation-error=${scenario}`,
+      ]);
+      expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error });
+      expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+      expect(history).toHaveLength(1);
+      if (scenario === "failed") {
+        expect(shown).toContain("Partial answer.");
+      } else {
+        expect(shown).toEqual([]);
+      }
+      if (scenario === "quota") {
+        expect(result.currentAttemptCompletedAssistant).toBe(result.lastAssistant);
+        expect(result.currentAttemptCompletedAssistant?.retryAfterMs).toBe(3_200_000);
+      }
+      expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
+        true,
+      );
+      expect(result.assistantTexts).toEqual([]);
+      expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
+        }),
+        expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
+        expect.objectContaining({
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: error.message,
+          content: [],
+        }),
+      ]);
+    },
+    25_000,
+  );
 
   it.each([
     { kind: "quoted", flags: ["--antigravity", "--generation-error=quoted"] },

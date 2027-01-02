@@ -25,6 +25,7 @@ export type RunWebSearchParams = ResolveWebSearchDefinitionParams & {
 };
 
 export type RunWebSearchResult = {
+  retryable?: boolean;
   provider: string;
   result: Record<string, unknown>;
 };

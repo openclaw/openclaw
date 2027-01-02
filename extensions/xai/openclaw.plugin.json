@@ -39,7 +39,7 @@
   "providerEndpoints": [
     {
       "endpointClass": "xai-native",
-      "hosts": ["api.x.ai"]
+      "hosts": ["api.x.ai", "api.grok.com"]
     },
     {
       "endpointClass": "custom",
@@ -53,6 +53,7 @@
       }
     }
   },
+  "modelSupport": { "discoveryOnlyModelIds": ["grok-5-beta"] },
   "modelCatalog": {
     "providers": {
       "xai": {

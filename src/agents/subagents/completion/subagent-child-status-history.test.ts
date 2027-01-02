@@ -216,6 +216,21 @@ it.each([
   }),
 );
 
+it.each([
+  ["Gateway stopped", "killed"],
+  ["Gateway stopped responding", "failed"],
+])("saves a child that ended with %j as %s", (error, outcome) => {
+  const child = completedChild({
+    agentId: "main",
+    sessionId: "parent",
+    sessionKey: "agent:main:main",
+    storePath: "",
+  });
+  child.endedReason = "subagent-error";
+  child.execution = { ...child.execution, outcome: { status: "error", error } };
+  expect(settledCompletions([child])).toMatchObject([{ outcome }]);
+});
+
 it("saves that OpenClaw lost track of a child", () => {
   const child = {
     ...completedChild({

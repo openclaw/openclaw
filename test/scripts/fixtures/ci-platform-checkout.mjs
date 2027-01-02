@@ -59,7 +59,7 @@ function docsPublisherPackages() {
   };
 }
 
-function prepareDocsPublisher() {
+async function prepareDocsPublisher() {
   const source = fileURLToPath(new URL("../../../", import.meta.url));
   const target = path.join(workspace, "publish");
   // Model the earlier sync step, but execute the real validator from the source
@@ -68,26 +68,8 @@ function prepareDocsPublisher() {
   for (const [name, value] of Object.entries(docsPublisherPackages())) {
     fs.writeFileSync(path.join(target, name), JSON.stringify(value));
   }
-  for (const name of [
-    "lib/docs-markdown.mjs",
-    "lib/docs-redirects.mjs",
-    "check-docs-mdx.mjs",
-    "check-docs-mdx.mts",
-    "lib/arg-utils.runtime.mjs",
-    "lib/numeric-options.mjs",
-    "lib/tsx-cli-shim.mjs",
-    "lib/managed-cleanup-handoff.mts",
-    "lib/local-check-runtime.mts",
-    "tsx.mjs",
-    "docs-mdx-repair.md",
-  ]) {
-    const output = path.join(target, ".openclaw-sync", name);
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.copyFileSync(
-      path.join(source, name === "docs-mdx-repair.md" ? ".github/codex/prompts" : "scripts", name),
-      output,
-    );
-  }
+  const { writeDocsSyncSupportFiles } = await import("../../../scripts/docs-sync-publish.mjs");
+  writeDocsSyncSupportFiles(target);
   fs.mkdirSync(path.join(target, "docs"));
   fs.writeFileSync(path.join(target, "docs", "page.mdx"), "# Valid page\n");
   fs.symlinkSync(
@@ -1242,7 +1224,7 @@ async function supervise() {
   // must retain this path rather than re-enter the fixture's instrumented Git.
   publish("fixture-options.json", { ...options, hostPath: process.env.PATH });
   if (options.docsPublish && options.workingDirectory === "publish") {
-    prepareDocsPublisher();
+    await prepareDocsPublisher();
   }
   fs.mkdirSync(recordsDir);
   fs.writeFileSync(eventsFile, "");

@@ -21,9 +21,8 @@ struct ChatDelegatedActivityRow: View {
             case let .wake(source):
                 ChatDelegatedLine(
                     icon: source == "exec" ? .asset("squareTerminal") : source == "restart"
-                        ? .restart : .asset("bot"),
-                    title: Self.wakeTitle(source),
-                    detail: self.delay)
+                        ? .sfSymbol("arrow.clockwise") : .asset("bot"),
+                    title: [Self.wakeTitle(source), self.delay].compactMap(\.self).joined(separator: " "))
             case let .resumed(yieldedAt, resumedAt):
                 self.resumed(self.handoffSessions(from: yieldedAt, to: resumedAt))
             }
@@ -60,7 +59,6 @@ struct ChatDelegatedActivityRow: View {
                     ChatDelegatedLine(
                         icon: .avatar(child.sessionKey),
                         title: name,
-                        chevron: .zero,
                         detail: detail,
                         marksFailure: failed)
                 }
@@ -153,7 +151,6 @@ struct ChatDelegatedActivityRow: View {
                             ChatDelegatedLine(
                                 icon: .avatar(session.key),
                                 title: session.name,
-                                chevron: .zero,
                                 detail: session.status)
                         }
                         .accessibilityHint(Text("Opens the subagent’s chat"))
@@ -229,85 +226,28 @@ struct ChatDelegatedActivityRow: View {
 /// One activity line: glyph in the transcript's icon column, the words, an optional chevron,
 /// then status and time right after them. Nothing sits at the far edge.
 private struct ChatDelegatedLine: View {
-    enum Icon {
-        case asset(String)
-        case restart
-        case avatar(String)
-    }
-
     static let railIndent: CGFloat = 20
 
-    let icon: Icon
+    let icon: ChatToolRowIcon
     let title: String
     var chevron: Angle?
     var detail: String?
     var marksFailure = false
-    private var iconColumn = ChatTranscriptIconColumn()
-    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptBodySize
-
-    init(icon: Icon, title: String, chevron: Angle? = nil, detail: String? = nil, marksFailure: Bool = false) {
-        self.icon = icon
-        self.title = title
-        self.chevron = chevron
-        self.detail = detail
-        self.marksFailure = marksFailure
-    }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let halfCap = OpenClawChatTypography.bodyUIFont.withSize(self.bodySize).capHeight / 2
-        HStack(alignment: .firstTextBaseline, spacing: self.iconColumn.spacing) {
-            self.glyph
-                .frame(width: self.iconColumn.width, height: self.iconColumn.width)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
-                .accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(verbatim: self.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let chevron {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: self.bodySize * 0.6, weight: .semibold))
-                        .rotationEffect(chevron)
-                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
-                        .accessibilityHidden(true)
-                }
-                if let detail {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        if self.marksFailure {
-                            Image(systemName: "exclamationmark.circle")
-                                .font(.system(size: self.bodySize * 0.8))
-                                .accessibilityHidden(true)
-                        }
-                        Text(verbatim: detail)
-                    }
-                    .fixedSize()
-                    .layoutPriority(1)
-                }
-            }
-            .font(OpenClawChatTypography.transcriptBody)
+        ChatToolRowLabel(
+            icon: self.icon,
+            disclosure: self.chevron,
+            detail: self.detail,
+            marksFailure: self.marksFailure)
+        {
+            Text(verbatim: self.title)
+                .lineLimit(self.typeSize.isAccessibilitySize ? nil : 2)
         }
-        .foregroundStyle(Color(uiColor: .secondaryLabel))
         .chatActionRow()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var glyph: some View {
-        switch self.icon {
-        case let .asset(name):
-            Image(decorative: name, bundle: .module)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-        case .restart:
-            Image(systemName: "arrow.clockwise")
-                .resizable()
-                .scaledToFit()
-                .fontWeight(.medium)
-        case let .avatar(key):
-            OpenClawSubagentAvatar(key: key, size: self.iconColumn.width)
-        }
     }
 }
 #endif

@@ -8,10 +8,7 @@ import {
 } from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
-import {
-  confirmWithBoundAutomations,
-  withBoundAutomationNotice,
-} from "../../components/session-automation-confirm.tsx";
+import { confirmAutomationDelete } from "../../components/session-automation-delete.ts";
 import { notifyConfirmedRestore } from "../../components/session-automation-outcome.ts";
 import {
   formatBatchSessionDeleteErrors,
@@ -177,7 +174,11 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
             title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
             message: sessionDeleteConfirmationMessage(rows),
           };
-    if (!(await confirmDelete(prompt, rows, scope)) || !isRequestScopeCurrent(scope)) {
+    const stillSelected = () => rows.every((row) => state.selectedSessions.get(row.key) === row);
+    if (
+      !(await confirmDelete(prompt, rows, scope, stillSelected)) ||
+      !isRequestScopeCurrent(scope)
+    ) {
       return;
     }
     return deleteSessions(rows.filter((row) => state.selectedSessions.get(row.key) === row));
@@ -194,27 +195,19 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     prompt: { title: string; message: string },
     rows: readonly SessionDeleteRow[],
     scope: SessionsPageRequestScope,
+    stillSelected?: () => boolean,
   ) {
-    const options = {
-      ...prompt,
-      confirmLabel: t("common.delete"),
-      danger: true,
-      signal: scope.signal,
-    };
-    return confirmWithBoundAutomations(
-      {
-        action: "delete",
-        sessions: rows.map((row) => ({
-          key: row.key,
-          agentId: sessionAgentId(row.key, scope.context),
-          label: resolveSessionRowTitle(row),
-          hasAutomation: currentAutomationFlag(row),
-        })),
-        gateway: scope.gateway,
-        signal: scope.signal,
-      },
-      (notice) => showConfirmDialog(notice ? withBoundAutomationNotice(options, notice) : options),
-      Boolean,
+    return confirmAutomationDelete(
+      scope,
+      rows.map((row) => ({
+        key: row.key,
+        sessionId: row.sessionId,
+        agentId: sessionAgentId(row.key, scope.context),
+        hasAutomation: currentAutomationFlag(row),
+      })),
+      prompt,
+      () => isRequestScopeCurrent(scope),
+      stillSelected,
     );
   }
 
@@ -335,11 +328,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return;
     }
     if (
-      !(await confirmMutation({
-        title: t("sessionsView.deleteAllArchivedTitle", { count: String(archivedRows.length) }),
-        message: sessionDeleteConfirmationMessage(archivedRows),
-        signal: scope.signal,
-      })) ||
+      !(await confirmDelete(
+        {
+          title: t("sessionsView.deleteAllArchivedTitle", { count: String(archivedRows.length) }),
+          message: sessionDeleteConfirmationMessage(archivedRows),
+        },
+        archivedRows,
+        scope,
+      )) ||
       !isRequestScopeCurrent(scope)
     ) {
       return;
@@ -557,12 +553,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   async function forkSession(
     key: string,
     fromLastCompleted = false,
+    explicitAgentId?: string,
   ): Promise<SessionsPageMutationResult | void> {
     const scope = captureRequestScope();
     if (!scope) {
       return;
     }
-    const agentId = sessionAgentId(key, scope.context);
+    const agentId =
+      key === "global" && explicitAgentId ? explicitAgentId : sessionAgentId(key, scope.context);
     const createParams = {
       parentSessionKey: key,
       fork: true,

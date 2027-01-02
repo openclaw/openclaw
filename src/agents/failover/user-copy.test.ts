@@ -223,6 +223,31 @@ describe("failover user copy", () => {
     );
   });
 
+  it.each([
+    [
+      "Rate limit reached. Retry in 2402029 seconds.",
+      "Rate limit reached. Retry in 27 days, 19 hours, 14 minutes.",
+    ],
+    ["Quota exceeded. Resets in 7200s.", "Quota exceeded. Resets in 2 hours."],
+    ["Rate limit reached. Retry in 86399 seconds.", "Rate limit reached. Retry in 1 day."],
+    [
+      "Rate limit reached. Retry in 86401 seconds.",
+      "Rate limit reached. Retry in 1 day, 1 minute.",
+    ],
+    [
+      "Rate limit reached. Try again in 15 seconds.",
+      "Rate limit reached. Try again in 15 seconds.",
+    ],
+  ])("renders provider countdowns in readable units: %s", (message, expected) => {
+    const raw = `429 ${JSON.stringify({ error: { message } })}`;
+    const attempts = [
+      { provider: "fixture", model: "model", reason: "rate_limit", error: raw },
+    ] as const;
+    expect(rate(raw)).toBe(`⚠️ ${expected}`);
+    expect(reply({ message: raw })).toBe(`⚠️ ${expected}`);
+    expect(reply({ message: "All models failed (1)", attempts })).toBe(`⚠️ ${expected}`);
+  });
+
   it("renders transient copy from the classified reason", () => {
     const raw = "429 Too Many Requests: model overloaded";
     expect(rate(raw)).toBe(retryCopy);
