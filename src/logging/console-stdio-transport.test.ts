@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { spawnNodeEvalSync } from "../test-utils/node-process.js";
 import { createAsyncConsoleSink } from "./console-stdio-transport.js";
 import { resetLogger, setLoggerOverride } from "./logger.js";
 
@@ -73,15 +73,11 @@ describe("console-stdio-transport", () => {
     `;
     let res;
     try {
-      res = spawnSync(
-        process.execPath,
-        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
-        {
-          cwd: process.cwd(),
-          stdio: ["ignore", outFd, outFd],
-          env: { ...process.env, VITEST: "" },
-        },
-      );
+      res = spawnNodeEvalSync(script, {
+        imports: ["./scripts/tsx.mjs"],
+        stdio: ["ignore", outFd, outFd],
+        env: { ...process.env, VITEST: "" },
+      });
     } finally {
       fs.closeSync(outFd);
     }
