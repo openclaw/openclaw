@@ -25,11 +25,13 @@ import {
   type IncognitoEventOwner,
   isCurrentIncognitoEvent,
 } from "../session-row-projection-access.js";
+import { identity, type Row } from "../session-row-projection-record.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "../session-subscription-keys.js";
+import { SESSION_TRANSCRIPT_CHANGE_REASONS } from "../session-transcript-change-reasons.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -58,6 +60,7 @@ type SessionChange = {
   payload: SessionChangedPayload;
   scope: SessionEventAgentScope | null;
   incognito: IncognitoEventOwner;
+  row?: Row;
 };
 
 type SessionChangeOwner = {
@@ -71,6 +74,7 @@ type PendingSessionChange = {
   owner: SessionChangeOwner;
   key: string;
   latest?: SessionChange;
+  settlement?: SessionChange;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -78,12 +82,12 @@ type PendingSessionChange = {
   work?: Promise<void>;
 };
 
+const SESSION_LIFECYCLE_REASONS: ReadonlySet<string> = new Set(["reset", "delete", "new"]);
 const SESSIONS_CHANGED_DEBOUNCE_MS = 100;
 const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
 const sessionChangeOwners = new WeakMap<object, SessionChangeOwner>();
 const pendingSessionChanges = new Set<PendingSessionChange>();
-
 function ownerFor(context: object): SessionChangeOwner {
   let owner = sessionChangeOwners.get(context);
   if (!owner) {
@@ -138,13 +142,58 @@ function snapshotTarget(payload: SessionChangedPayload, scope: SessionEventAgent
     : undefined;
 }
 
+function holdsSettledRow(change: SessionChange, read: SessionRowReadView | undefined) {
+  const query = snapshotTarget(change.payload, change.scope);
+  const described = change.row && query ? read?.describe(query, change.row) : undefined;
+  return Boolean(described && change.row && identity(described) === identity(change.row));
+}
+
+function isSettlementCurrent(context: SessionChangeContext, change: SessionChange) {
+  const projection = getSessionRowProjection(context);
+  return change.incognito
+    ? isCurrentIncognitoEvent(change.incognito, projection, "unprepared")
+    : Boolean(change.row && projection?.isCurrent(change.row));
+}
+
+function withoutCatalogChange(change: SessionChange): SessionChange {
+  const { catalogChanged, ...payload } = change.payload;
+  return catalogChanged ? { ...change, payload } : change;
+}
+
+function publishSettlement(
+  context: SessionChangeContext,
+  settlement: SessionChange,
+  read: SessionRowReadView | undefined,
+) {
+  try {
+    if (
+      isSettlementCurrent(context, settlement) &&
+      (settlement.incognito
+        ? isCurrentIncognitoEvent(settlement.incognito, getSessionRowProjection(context), read)
+        : holdsSettledRow(settlement, read))
+    ) {
+      broadcastSessionsChanged(
+        context,
+        settlement.payload,
+        settlement.scope,
+        "caller-prepared",
+        read,
+      );
+    }
+  } catch (error) {
+    log.warn("Session settlement publication failed", {
+      error: formatErrorMessageWithCode(error),
+    });
+  }
+}
+
 function resolveSessionDrain(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
   scope: SessionEventAgentScope | null,
   eventReceivers: ReadonlySet<string>,
 ): { connIds: ReadonlySet<string>; subscriptionKey: string } | undefined {
-  if (!payload.sessionKey || !scope?.[1] || !["reset", "delete", "new"].includes(payload.reason)) {
+  if (!payload.sessionKey || !scope?.[1] || !SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
     return undefined;
   }
   const key = resolveSessionStoreKey({
@@ -329,7 +378,11 @@ function releasePendingSessionChange(pending: PendingSessionChange): void {
   }
 }
 
-async function publishSessionChange(context: SessionChangeContext, change: SessionChange) {
+async function publishSessionChange(
+  context: SessionChangeContext,
+  change: SessionChange,
+  settlement?: SessionChange,
+) {
   const { payload, scope, incognito } = change;
   const projection = getSessionRowProjection(context);
   const query = incognito?.query ?? snapshotTarget(payload, scope);
@@ -354,6 +407,9 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   let publicationStarted = false;
   const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
+    if (settlement) {
+      publishSettlement(context, settlement, read);
+    }
     if (incognito && !isCurrentIncognitoEvent(incognito, getSessionRowProjection(context), read)) {
       invalidate();
       return;
@@ -394,6 +450,21 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   }
 }
 
+function takePendingSessionChange(
+  pending: PendingSessionChange,
+): { change: SessionChange; settlement?: SessionChange } | undefined {
+  const { settlement, latest } = pending;
+  pending.settlement = undefined;
+  pending.latest = undefined;
+  if (!latest) {
+    return undefined;
+  }
+  if (!settlement || SESSION_TRANSCRIPT_CHANGE_REASONS.has(latest.payload.reason)) {
+    return { change: latest };
+  }
+  return { change: latest, settlement };
+}
+
 function startPendingSessionChange(pending: PendingSessionChange, leading?: SessionChange): void {
   if (pending.work) {
     return;
@@ -404,10 +475,9 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.latest;
+      const next = takePendingSessionChange(pending);
       if (next) {
-        pending.latest = undefined;
-        await publishSessionChange(pending.context, next);
+        await publishSessionChange(pending.context, next.change, next.settlement);
       } else {
         break;
       }
@@ -467,6 +537,7 @@ export function emitSessionsChanged(
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
     catalogOnly?: boolean;
+    turnStorePath?: string;
   } = {},
 ): void {
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
@@ -525,7 +596,27 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    pending.latest = { payload: latestPayload, scope, incognito };
+    if (pending.settlement && !isSettlementCurrent(context, pending.settlement)) {
+      pending.settlement = undefined;
+    }
+    if (
+      pending.latest?.payload.reason === "agent.input.settled" &&
+      isSettlementCurrent(context, pending.latest)
+    ) {
+      pending.settlement = withoutCatalogChange(pending.latest);
+    }
+    const row =
+      payload.reason === "agent.input.settled" && query && !incognito
+        ? getSessionRowProjection(context)?.capture(
+            options.turnStorePath ? { ...query, storePath: options.turnStorePath } : query,
+          )
+        : undefined;
+    pending.latest = {
+      payload: latestPayload,
+      scope,
+      incognito,
+      ...(row ? { row } : {}),
+    };
     if (pending.due) {
       startPendingSessionChange(pending);
       return;

@@ -23,6 +23,10 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import {
+  emitSessionIdentityMutation,
+  onSessionIdentityMutation,
+} from "../../sessions/session-lifecycle-events.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
@@ -47,6 +51,8 @@ const mocks = vi.hoisted(() => ({
   rowLabel: "first",
 }));
 let unblockBurst: (() => void) | undefined;
+
+const stopGenerationWatches: Array<() => void> = [];
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -73,6 +79,37 @@ function createContext(
 ) {
   setRuntimeConfigSnapshot(config);
   rpcSourceTesting.reset(sources);
+  const describeRow = ({ key, agentId }: { key: string; agentId: string }) => ({
+    key,
+    agentId,
+    storeTarget: {
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    },
+  });
+  const generations = new Map<string, symbol>();
+  const rowId = (row: { key: string; agentId: string; storeTarget: { storePath: string } }) =>
+    `${row.agentId}\0${row.storeTarget.storePath}\0${row.key}`;
+  const generation = (id: string) => {
+    if (!generations.has(id)) {
+      generations.set(id, Symbol(id));
+    }
+    return generations.get(id);
+  };
+  stopGenerationWatches.push(
+    onSessionIdentityMutation((mutation) => {
+      for (const id of generations.keys()) {
+        const [agentId, storePath, key] = id.split("\0");
+        if (
+          agentId === mutation.agentId &&
+          mutation.databaseIdentity === `file:${storePath}` &&
+          key !== undefined &&
+          mutation.previous.sessionKeys.includes(key)
+        ) {
+          generations.set(id, Symbol(id));
+        }
+      }
+    }),
+  );
   const projection = {
     get state() {
       return { rowContext: { projectedAgentRuns: buildProjectedAgentRunIndex() } };
@@ -80,12 +117,19 @@ function createContext(
     ensureMaterialized: async () => {},
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
-    describe: ({ key, agentId }: { key: string; agentId: string }) => ({
-      key,
-      storeTarget: {
-        storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
-      },
-    }),
+    describe: describeRow,
+    capture: (query: { key: string; agentId: string; storePath?: string }) => {
+      const row = describeRow(query);
+      return query.storePath && query.storePath !== row.storeTarget.storePath
+        ? undefined
+        : { ...row, generation: generation(rowId(row)) };
+    },
+    isCurrent: (row: {
+      key: string;
+      agentId: string;
+      storeTarget: { storePath: string };
+      generation: symbol;
+    }) => generations.get(rowId(row)) === row.generation,
     present: ({ key }: { key: string }) => mocks.loadRow(key),
   };
   return {
@@ -181,6 +225,9 @@ beforeEach((context) => {
 });
 
 afterEach(async () => {
+  for (const stop of stopGenerationWatches.splice(0)) {
+    stop();
+  }
   // A timed-out burst must release its held row before the global publication drain.
   unblockBurst?.();
   unblockBurst = undefined;
@@ -675,5 +722,474 @@ describe("sessions.changed coalescing", () => {
     } finally {
       clearAgentRunContext("hidden-worker-run");
     }
+  });
+});
+
+describe("sessions.changed settlement notices", () => {
+  const sessionKey = "agent:main:chat";
+
+  function commitReset(storePath = resolveSessionStorePathCore(undefined, { agentId: "main" })) {
+    emitSessionIdentityMutation({
+      databaseIdentity: `file:${storePath}`,
+      agentId: "main",
+      kind: "reset",
+      previous: { sessionId: "before", sessionKeys: [sessionKey] },
+      current: { sessionId: "before", sessionKeys: [sessionKey] },
+    });
+  }
+
+  async function publish(context: GatewayRequestContext, ...reasons: string[]) {
+    for (const reason of reasons) {
+      if (reason === "patch") {
+        mocks.rowLabel = "patched";
+      }
+      await emitAndSettleLeading(context, { reason, sessionKey });
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    return broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string; status?: string });
+  }
+
+  it("publishes a settlement that a row update would hide, then the row update", async () => {
+    const published = await publish(createContext(), "send", "agent.input.settled", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+    expect(published[1]).not.toHaveProperty("status", "running");
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("replaces a waiting send with its settlement as before", async () => {
+    const published = await publish(createContext(), "patch", "send", "agent.input.settled");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["patch", "agent.input.settled"]);
+    expect(published[1]).not.toHaveProperty("status", "running");
+  });
+
+  it("does not replay a send that a row update replaced", async () => {
+    const published = await publish(createContext(), "create", "send", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["create", "patch"]);
+  });
+
+  it("publishes one settlement when two are separated by a row update", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "agent.input.settled",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("folds repeated settlements into one trailing notice", async () => {
+    const published = await publish(
+      createContext(),
+      "patch",
+      "agent.input.settled",
+      "agent.input.settled",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["patch", "agent.input.settled"]);
+  });
+
+  it("keeps a settlement when a later send is itself replaced by a row update", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "send",
+      "patch",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a settlement that a send replaced when a row update replaces the send", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "send",
+      "patch",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+  });
+
+  it("drops a kept settlement when a later send is the notice that goes out", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "send",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "send"]);
+  });
+
+  it("drops a kept settlement when an abort is the notice that goes out", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "abort",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "abort"]);
+  });
+
+  it("drains a keyed deletion at once instead of preparing the settlement it superseded", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "delete", sessionId: "removed" });
+    await vi.advanceTimersByTimeAsync(100);
+    const beforeRelease = broadcasts(context).map(([event, payload]) => [
+      event,
+      (payload as { reason?: string }).reason,
+    ]);
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeRelease).toContainEqual(["socket.drain", "delete"]);
+    expect(
+      broadcasts(context).map(([, payload]) => (payload as { reason?: string }).reason),
+    ).not.toContain("agent.input.settled");
+  });
+
+  it("drops a kept settlement when a reset commits while its row is prepared", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    commitReset();
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    const reasons = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => (payload as { reason?: string }).reason);
+    expect(reasons).not.toContain("agent.input.settled");
+    expect(reasons).toContain("reset");
+  });
+
+  it("drops a kept settlement once a reset commits, before its notice arrives", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    commitReset();
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+    const reasons = () =>
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason);
+    const beforeNotice = reasons();
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeNotice).not.toContain("agent.input.settled");
+    expect(reasons()).not.toContain("agent.input.settled");
+    expect(reasons()).toContain("reset");
+  });
+
+  it("drops a waiting settlement when a reset commits before a row update arrives", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    commitReset();
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+    const reasons = () =>
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason);
+    const beforeNotice = reasons();
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeNotice).not.toContain("agent.input.settled");
+    expect(beforeNotice).toContain("patch");
+    expect(reasons()).not.toContain("agent.input.settled");
+    expect(reasons()).toContain("reset");
+  });
+
+  it("publishes one settlement per row update while a kept settlement is prepared", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    const prepare = holdExactPreparation(
+      getSessionRowProjection(context)!,
+      Promise.resolve(),
+      held.promise,
+    );
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch", "agent.input.settled", "patch"]);
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a kept settlement when the session store now selects another row", async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const context = createContext(new Set(["conn-1"]), config);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    config.session = { store: "/stores/replacement.sqlite" };
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("drops a settlement whose turn finished after the session store selected another row", async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    const context = createContext(new Set(["conn-1"]), config);
+    const target = { sessionKey, agentId: "main" };
+    const turnStorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    config.session = { store: "/stores/replacement.sqlite" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" }, { turnStorePath });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a settlement whose turn finished in the store that still selects its row", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    const turnStorePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" }, { turnStorePath });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch"]);
+  });
+
+  it("keeps a waiting settlement when another store commits a reset for the same key", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    commitReset("/stores/other.sqlite");
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch"]);
+  });
+
+  it("keeps a kept settlement through another store's reset and its notice", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    commitReset("/stores/other.sqlite");
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "reset"]);
+  });
+
+  it("publishes the row update when the settled row cannot be read", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    vi.spyOn(getSessionRowProjection(context)!, "describe").mockImplementationOnce(() => {
+      throw new Error("synthetic settled row read failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("sends the row update's fallback when no row can be read", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    vi.spyOn(getSessionRowProjection(context)!, "describe").mockImplementation(() => {
+      throw new Error("synthetic row read failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "patch", "update"]);
+  });
+
+  it("publishes the row update when the settled row cannot be presented", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    mocks.loadRow.mockImplementationOnce(() => {
+      throw new Error("synthetic settled row presentation failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("sends only the row update's fallback when no row can be presented", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    mocks.loadRow.mockImplementation(() => {
+      throw new Error("synthetic row presentation failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload, recipients]) => [
+          (payload as { reason?: string }).reason,
+          recipients.size,
+        ]),
+    ).toEqual([
+      ["send", 1],
+      ["patch", 0],
+      ["update", 1],
+    ]);
+  });
+
+  it("leaves a window's catalog change on the trailing row update", async () => {
+    const context = createContext();
+    await emitAndSettleLeading(context, { reason: "send", sessionKey });
+    emitSessionsChanged(context, { reason: "patch", sessionKey, catalogChanged: true });
+    emitSessionsChanged(context, { reason: "agent.input.settled", sessionKey });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { reason: "patch", sessionKey });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; catalogChanged?: true; label?: string });
+    expect(
+      published.map(({ reason, catalogChanged }) => [reason, Boolean(catalogChanged)]),
+    ).toEqual([
+      ["send", false],
+      ["agent.input.settled", false],
+      ["patch", true],
+    ]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a window's catalog change on a settlement that is the trailing notice", async () => {
+    const context = createContext();
+    await emitAndSettleLeading(context, { reason: "send", sessionKey });
+    emitSessionsChanged(context, { reason: "patch", sessionKey, catalogChanged: true });
+    emitSessionsChanged(context, { reason: "agent.input.settled", sessionKey });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; catalogChanged?: true });
+    expect(
+      published.map(({ reason, catalogChanged }) => [reason, Boolean(catalogChanged)]),
+    ).toEqual([
+      ["send", false],
+      ["agent.input.settled", true],
+    ]);
+  });
+
+  it("lets a newer row update replace a waiting row update as before", async () => {
+    const published = await publish(createContext(), "create", "patch", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["create", "patch"]);
   });
 });
