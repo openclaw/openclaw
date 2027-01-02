@@ -422,8 +422,8 @@ async function patchSqliteSessionEntrySnapshot(
       : undefined;
   const sourceAssertion = options.workerGuard?.source;
   const sourceKeys =
-    useWorker && getDatabaseEngineInput("agent")
-      ? sessionSourcePredicateKeys(sourceAssertion)
+    useWorker && getDatabaseEngineInput("agent") && !options.workerGuard?.conversation
+      ? sessionSourcePredicateKeys(targetIdentity.key, sourceAssertion)
       : undefined;
   const chatKeys =
     sourceKeys &&
@@ -514,9 +514,17 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
+        const locality: "same-store" | "cross-store" =
+          !source.nativeSource &&
+          source.checks.every(
+            ({ predicate }) => targetIdentity.key === `file:${predicate.source.databaseIdentity}`,
+          )
+            ? "same-store"
+            : "cross-store";
         if (
           chatKeys &&
           (source.transaction ||
+            (source.checks.length > 0 && locality !== "same-store") ||
             source.checks.some(
               ({ predicate }) =>
                 !chatKeys.includes(predicate.sessionKey) ||
@@ -526,13 +534,6 @@ async function patchSqliteSessionEntrySnapshot(
           await source.release?.();
           throw new Error("Session source changed during patch admission");
         }
-        const locality: "same-store" | "cross-store" =
-          !source.nativeSource &&
-          source.checks.every(
-            ({ predicate }) => targetIdentity.key === `file:${predicate.source.databaseIdentity}`,
-          )
-            ? "same-store"
-            : "cross-store";
         if (ensureIdentitySource && locality !== "same-store") {
           await source.release?.();
           throw new Error("Transaction-local entry authority differs from its writer");

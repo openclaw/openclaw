@@ -285,10 +285,17 @@ export function withPreparedSessionSharingSource(params: {
     }
   };
   return Object.assign(assertCurrent, {
-    sessionSourceKeys: params.targets.map(
-      (target) =>
-        target.resolved?.storeKey ?? target.absentTarget?.canonicalKey ?? target.sessionKey,
-    ),
+    sessionSourceKeys(databaseKey: string) {
+      const keys: string[] = [];
+      for (const target of params.targets) {
+        const route = target.resolved ?? target.absentTarget;
+        if (!route?.readSource || databaseKey !== `file:${route.readSource.databaseIdentity}`) {
+          return undefined;
+        }
+        keys.push(target.resolved?.storeKey ?? route.canonicalKey);
+      }
+      return keys;
+    },
     prepareSessionSource: prepare,
     ...(boundSources.size ? { prepareSessionSourceScope: prepare } : {}),
   });

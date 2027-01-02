@@ -133,8 +133,15 @@ export function captureSessionEntrySourceAssertion(params: {
   const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
   const scope = { ...params.scope, env };
   return Object.assign(() => params.assertCurrent(), {
-    sessionSourceKeys:
-      params.prepareConversations && !params.entryOnly ? undefined : [scope.sessionKey],
+    sessionSourceKeys(databaseKey: string) {
+      if ((params.prepareConversations && !params.entryOnly) || candidates.length !== 1) {
+        return undefined;
+      }
+      return databaseKey.startsWith("file:") &&
+        identities.get(candidates[0]!.physicalPath)?.key === databaseKey
+        ? [scope.sessionKey]
+        : undefined;
+    },
     async prepareSessionSource(): Promise<PreparedSessionSourceAuthority> {
       params.assertHostCurrent?.();
       if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {

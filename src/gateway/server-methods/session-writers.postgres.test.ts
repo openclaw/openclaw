@@ -7,6 +7,12 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
+import { buildConversationIdentity } from "../../config/sessions/conversation-identity.js";
+import {
+  readConversation,
+  registerConversationAddresses,
+} from "../../config/sessions/conversation-registry.js";
+import { resolveConversationRouteFingerprint } from "../../config/sessions/conversation-route-fingerprint.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
@@ -549,59 +555,74 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await inTime(later)).toMatchObject({ label: "later" });
     expect(await blocked()).toBe(1);
   });
-  it.each(["unbound conversation", "session ID", "dynamic session ID"])(
-    "keeps the %s lookup exclusive across chats",
-    async (lookup) => {
-      const [a, b] = pair();
-      const address = {
-        channel: "slack",
-        accountId: "default",
-        kind: "channel" as const,
-        peerId: "channel:C_SYNTHETIC",
-        sessionKey: null,
+  it.each([
+    "unbound conversation",
+    "session ID",
+    "dynamic session ID",
+    "cross-store",
+    "conversation guard",
+  ])("keeps the %s lookup exclusive across chats", async (lookup) => {
+    const [a, b] = pair();
+    const address = {
+      channel: "slack",
+      accountId: "default",
+      kind: "channel" as const,
+      peerId: "channel:C_SYNTHETIC",
+      sessionKey: null,
+    };
+    const { agentId, sessionKey, sessionId, storePath } =
+      lookup === "cross-store" ? chat(undefined, "secondary").scope : b.scope;
+    let conversation;
+    if (lookup === "conversation guard") {
+      const identity = buildConversationIdentity({ ...address, deliveryTarget: address.peerId });
+      assert(identity);
+      await registerConversationAddresses(b.scope, [identity]);
+      const row = await readConversation(b.scope, identity.conversationRef);
+      assert(row);
+      conversation = {
+        conversationRef: identity.conversationRef,
+        expectedRouteFingerprint: resolveConversationRouteFingerprint(row),
       };
-      const { agentId, sessionKey, sessionId, storePath } = b.scope;
-      const check = await captureSessionEntryCurrentCheckAsyncInternal({
-        agentId,
-        storePath,
-        ...(lookup === "unbound conversation"
-          ? { sessionKey, alternatives: [{ conversations: [address] }] }
-          : { sessionId }),
-      });
-      try {
-        const blocked = await hold();
-        await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-        using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
-        let selected: SessionSourceAssertion | undefined;
-        const source = earlier
-          ? createDynamicSessionSourceAssertion(
-              () => selected,
-              () => expect.fail("Source changed during preparation"),
-            )
-          : check.source;
-        const patch = track(
-          applySessionEntryOperation(
-            b.scope,
-            { kind: "fields", patch: { label: "unbound" } },
-            { workerGuard: { source }, skipMaintenance: true },
-          ),
-        );
-        if (earlier) {
-          await poll(pending(storePath)).toBe(1);
-          selected = check.source;
-          earlier.release();
-        }
-        await poll(blocked).toBe(1);
-        const later = send(a, "later");
-        await poll(pending(a.scope.storePath)).toBe(1);
-        await gate!.query("ROLLBACK");
-        expect(await patch).toMatchObject({ label: "unbound" });
-        await later;
-      } finally {
-        check.release();
+    }
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId,
+      storePath,
+      ...(lookup.endsWith("session ID") ? { sessionId } : { sessionKey }),
+      alternatives: lookup === "unbound conversation" ? [{ conversations: [address] }] : undefined,
+    });
+    try {
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
+      let selected: SessionSourceAssertion | undefined;
+      const source = earlier
+        ? createDynamicSessionSourceAssertion(
+            () => selected,
+            () => expect.fail("Source changed during preparation"),
+          )
+        : check.source;
+      const patch = track(
+        applySessionEntryOperation(
+          b.scope,
+          { kind: "fields", patch: { label: "unbound" } },
+          { workerGuard: { source, conversation }, skipMaintenance: true },
+        ),
+      );
+      if (earlier) {
+        await poll(pending(storePath)).toBe(1);
+        selected = check.source;
+        earlier.release();
       }
-    },
-  );
+      await poll(blocked).toBe(1);
+      const later = send(a, "later");
+      await poll(pending(a.scope.storePath)).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect(await patch).toMatchObject({ label: "unbound" });
+      await later;
+    } finally {
+      check.release();
+    }
+  });
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

@@ -105,7 +105,7 @@ export type SessionSourceAssertion = (() => void) & {
   ) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
-  sessionSourceKeys?: readonly string[];
+  sessionSourceKeys?: (databaseKey: string) => readonly string[] | undefined;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
   prepareSessionSourceScope?: () => Promise<PreparedSessionSourceAuthority | undefined>;
   prepareSessionSourceEffect?: () => Promise<PreparedSessionSourceEffect>;
@@ -166,6 +166,7 @@ const composedSources = new WeakMap<
 >();
 
 export function sessionSourcePredicateKeys(
+  databaseKey: string,
   source?: SessionSourceAssertion,
 ): readonly string[] | undefined {
   if (!source?.prepareSessionSource) {
@@ -173,11 +174,11 @@ export function sessionSourcePredicateKeys(
   }
   const sources = composedSources.get(source);
   if (!sources) {
-    return source.sessionSourceKeys;
+    return source.sessionSourceKeys?.(databaseKey);
   }
   const keys: string[] = [];
   for (const part of sources) {
-    const selected = sessionSourcePredicateKeys(part);
+    const selected = sessionSourcePredicateKeys(databaseKey, part);
     if (!selected) {
       return undefined;
     }
