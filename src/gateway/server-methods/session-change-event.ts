@@ -171,7 +171,7 @@ function publishSettlement(
         context,
         settlement.payload,
         settlement.scope,
-        "snapshot-or-invalidate",
+        "caller-prepared",
         read,
       );
     }
