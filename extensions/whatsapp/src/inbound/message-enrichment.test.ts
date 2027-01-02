@@ -104,7 +104,7 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
         });
 
         expect(sentPartialBody).toBe(true);
-        expect(downloadMediaMessage).toHaveResolved();
+        expect(downloadMediaMessage).toHaveResolvedWith(expect.any(Readable));
         expect(enriched?.body).toContain("look at this");
         expect(enriched?.mediaPath).toBeUndefined();
         expect(enriched?.body).toContain("[whatsapp attachment unavailable]");
