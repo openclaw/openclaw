@@ -30,7 +30,10 @@ const suite = createControlUiE2eSuite({
       name: "dm-access-reconnect",
       entrypoint: ["dist/index.js"],
       env: {
+        OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
         OPENCLAW_SKIP_CHANNELS: undefined,
+        OPENCLAW_SKIP_PROVIDERS: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
         VITEST: undefined,
       },
@@ -44,6 +47,7 @@ const suite = createControlUiE2eSuite({
             dmPolicy: "pairing",
           },
         },
+        plugins: { entries: { telegram: { enabled: true } } },
         cron: { enabled: false },
         update: { checkOnStart: false },
       },
@@ -155,11 +159,18 @@ suite.define(() => {
             }),
           );
         };
-        const listed = await owner.cli(["pairing", "list", channel, "--json"]);
+        const plugin = await owner.cli(["plugins", "inspect", channel, "--json"]);
+        console.log(
+          "DM plugin",
+          plugin.code,
+          plugin.stdout.replaceAll(/\s+/g, " ").slice(0, 700),
+          plugin.stderr.slice(0, 300),
+        );
+        const listed = await owner.cli(["gateway", "call", "channels.pairing.list", "--json"]);
         console.log(
           "DM listed",
           listed.code,
-          listed.stdout.slice(0, 400),
+          listed.stdout.replaceAll(/\s+/g, " ").slice(0, 700),
           listed.stderr.slice(0, 300),
         );
         try {
