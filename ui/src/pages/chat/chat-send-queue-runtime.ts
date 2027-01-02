@@ -184,9 +184,6 @@ export function settleQueuedChatSendFailure(
             sendError: undefined,
           }))
         : setState("waiting-reconnect");
-    if (!retained) {
-      return storageFailed();
-    }
     const target = options?.target;
     if (
       target &&
@@ -194,10 +191,13 @@ export function settleQueuedChatSendFailure(
       err instanceof GatewayProtocolRequestTimeoutError &&
       err.method === "chat.send" &&
       !err.requestSent &&
-      retained.sendState === "waiting-reconnect"
+      (!retained || retained.sendState === "waiting-reconnect")
     ) {
-      const item: ChatQueueItem = { ...confirmedReset, sendState: retained.sendState };
+      const item: ChatQueueItem = { ...confirmedReset, sendState: "waiting-reconnect" };
       refusedResets.set(host, { item, target });
+    }
+    if (!retained) {
+      return storageFailed();
     }
     scheduleRetry(retryDelayMs ?? CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";

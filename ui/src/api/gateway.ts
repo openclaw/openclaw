@@ -261,7 +261,10 @@ export class GatewayBrowserClient {
   readonly #awaitingReply = new Map<string, Pending>();
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   readonly #historyChecks = new Map<string, Pending>();
-  #replyProbe?: { active?: WatchTime & { timeoutMs: number }; expired: Set<string> };
+  #replyProbe?: {
+    active?: WatchTime & { timeoutMs: number; earlierPings: Set<string> };
+    expired: Set<string>;
+  };
   #replyPings?: AbortController;
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
@@ -498,7 +501,7 @@ export class GatewayBrowserClient {
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
           if (
-            pending ||
+            (pending && !this.#replyProbe?.active?.earlierPings.has(responseId)) ||
             this.#awaitingReply.has(responseId) ||
             this.#replyProbe?.expired.has(responseId)
           ) {
@@ -984,7 +987,11 @@ export class GatewayBrowserClient {
       if (this.#replyProbe && !active) {
         this.#replyPings?.abort();
         this.#replyPings = undefined;
-        this.#replyProbe.active = { ...now, timeoutMs };
+        this.#replyProbe.active = {
+          ...now,
+          timeoutMs,
+          earlierPings: new Set(this.#inboundSilenceProbe?.sent.keys()),
+        };
       }
       const hello = this.#connectionHello;
       void this.#client

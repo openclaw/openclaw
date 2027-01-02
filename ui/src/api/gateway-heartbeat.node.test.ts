@@ -1038,6 +1038,34 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(wsInstances).toHaveLength(1);
   });
 
+  it.each(["before", "after"])("correlates a wake ping sent %s the reply check", async (when) => {
+    const client = createClient(webchat);
+    const ws = await openChat(client, 0);
+    const waiting = client.request("sessions.list", {}, { timeoutMs: null }).catch(asError);
+    await advanceWithTicks(ws, 58_000);
+    if (when === "before") {
+      client.checkInboundSilence(true);
+    }
+    await vi.advanceTimersByTimeAsync(1_999);
+    await expectReplyTimeout(ws, waiting);
+    await vi.advanceTimersByTimeAsync(1_000);
+    if (when === "after") {
+      client.checkInboundSilence(true);
+    }
+    const checks = probes(ws);
+    expect(checks).toHaveLength(2);
+    const wake = checks[when === "before" ? 0 : 1]!;
+    ws.emitMessage(gatewaySuccessFrame(wake.id, {}));
+    await advanceWithTicks(ws, 13_999);
+    if (when === "before") {
+      await expectReplacement(ws, "gateway first reply timeout");
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toBeNull();
+      expect(wsInstances).toHaveLength(1);
+    }
+  });
+
   it("keeps a newer check when a ping outlives a late application reply", async () => {
     const client = createClient(webchat);
     const ws = await openChat(client, 0);

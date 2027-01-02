@@ -29,6 +29,7 @@ const resetScenarios = [
   "lost ping",
   "lost",
   "refused",
+  "failed refusal write",
   "failed claim",
   "new leaf",
   "new session",
@@ -81,14 +82,19 @@ it.each(resetScenarios)(
     const [{ id, params }] = sends();
     expect(params.message).toBe("/reset");
     const runId = params.idempotencyKey;
-    const claim = scenario === "failed claim";
-    const refused = scenario === "refused" || deferred || claim;
+    const failedWrite =
+      scenario === "failed claim"
+        ? '"sendAttempts":2'
+        : scenario === "failed refusal write"
+          ? '"sendState":"waiting-reconnect"'
+          : undefined;
+    const refused = scenario === "refused" || deferred || Boolean(failedWrite);
     let rejected = 0;
     const write = sessionStorage.setItem.bind(sessionStorage);
     const blocked =
-      claim &&
+      failedWrite &&
       vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
-        if (value.includes(runId) && value.includes('"sendAttempts":2')) {
+        if (value.includes(runId) && value.includes(failedWrite)) {
           rejected++;
           throw new DOMException("quota exceeded", "QuotaExceededError");
         }
