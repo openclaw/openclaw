@@ -1208,7 +1208,9 @@ it("stops work in a group even when its history save fails", async () => {
     });
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     await working;
-    expect(record).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ msg: expect.objectContaining({ text: "/stop" }) }),
+    );
   } finally {
     cache.mockRestore();
   }
