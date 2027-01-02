@@ -469,7 +469,8 @@ function readRoom(params: RequesterToolPolicyParams) {
   if (normalizeChatType(roomOrigin?.chatType) === "direct") {
     return undefined;
   }
-  const channel = resolveSessionKeyConversationScope(sessionKey)?.channel;
+  const scope = resolveSessionKeyConversationScope(sessionKey);
+  const channel = scope?.channel;
   const accountId = roomOrigin?.accountId && normalizeAccountId(roomOrigin.accountId);
   const retired =
     accountId &&
@@ -478,14 +479,16 @@ function readRoom(params: RequesterToolPolicyParams) {
     (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
       scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
         "account not listed");
-  const inThread = roomOrigin?.threadId != null;
+  const threadId = roomOrigin?.threadId;
+  const threadIsRoom =
+    threadId != null && String(threadId).toLowerCase() === scope?.id.toLowerCase();
   const groupParentId = roomOrigin?.threadParentId;
   return {
     sessionKey,
     accountId: retired ? null : accountId,
     groupParentId,
-    groupChannel: roomOrigin?.policyChannel ?? (inThread ? undefined : room?.groupChannel),
-    groupSpace: inThread && !groupParentId ? undefined : room?.space,
+    groupChannel: roomOrigin?.policyChannel ?? (threadId == null ? room?.groupChannel : undefined),
+    groupSpace: threadIsRoom && !groupParentId ? undefined : room?.space,
   };
 }
 
