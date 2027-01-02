@@ -26,9 +26,6 @@ no-scalar-leaf-wrapper extensions/minimax/model-profiles/m31-flash.yml	1
 no-scalar-leaf-wrapper extensions/mistral/model-profiles/api-reasoning.yml	1
 no-scalar-leaf-wrapper extensions/mistral/model-profiles/large-4.yml	1
 no-scalar-leaf-wrapper extensions/mistral/model-profiles/medium-3-5.yml	1
-no-scalar-leaf-wrapper extensions/mistral/model-profiles/mistral-5.yml	1
-no-scalar-leaf-wrapper extensions/mistral/model-profiles/small-4.yml	1
-no-scalar-leaf-wrapper extensions/mistral/model-profiles/zai-glm-5-3.yml	1
 no-scalar-leaf-wrapper extensions/moonshot/model-profiles/kimi-k2-7-code.yml	1
 no-scalar-leaf-wrapper extensions/moonshot/model-profiles/kimi-k3.yml	1
 no-scalar-leaf-wrapper extensions/ollama/model-profiles/cloud-thinking.yml	1
@@ -63,7 +60,7 @@ profile-leaf-count-ratchet extensions/google/model-profiles	3
 profile-leaf-count-ratchet extensions/kimi-coding/model-profiles	2
 profile-leaf-count-ratchet extensions/meta/model-profiles	5
 profile-leaf-count-ratchet extensions/minimax/model-profiles	2
-profile-leaf-count-ratchet extensions/mistral/model-profiles	6
+profile-leaf-count-ratchet extensions/mistral/model-profiles	3
 profile-leaf-count-ratchet extensions/moonshot/model-profiles	2
 profile-leaf-count-ratchet extensions/ollama/model-profiles	1
 profile-leaf-count-ratchet extensions/openai/model-profiles	2

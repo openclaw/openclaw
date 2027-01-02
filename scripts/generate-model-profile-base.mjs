@@ -616,7 +616,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "MISTRAL_SMALL_4",
-    "extensions/mistral/model-profiles/small-4.yml",
+    {
+      profileFile: "extensions/mistral/model-profiles/medium-3-5.yml",
+      pluginId: "mistral",
+      profileName: "mistral-small-4",
+    },
     {
       provider: "mistral",
       model: ["mistral-small-latest", "mistral-small-2603"],
@@ -634,7 +638,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "MISTRAL_5",
-    "extensions/mistral/model-profiles/mistral-5.yml",
+    {
+      profileFile: "extensions/mistral/model-profiles/large-4.yml",
+      pluginId: "mistral",
+      profileName: "mistral-5",
+    },
     {
       provider: "mistral",
       model: ["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"],
@@ -643,7 +651,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "MISTRAL_ZAI_GLM_53",
-    "extensions/mistral/model-profiles/zai-glm-5-3.yml",
+    {
+      profileFile: "extensions/mistral/model-profiles/large-4.yml",
+      pluginId: "mistral",
+      profileName: "mistral-zai-glm-5-3",
+    },
     {
       provider: "mistral",
       model: [
