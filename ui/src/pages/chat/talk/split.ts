@@ -46,6 +46,7 @@ function* segmentReply(text: string): Generator<{ index: number; segment: string
 
 export class SplitTalkTransport implements RealtimeTalkTransport {
   private capture: ComposerDictationSession | null = null;
+  private microphoneMuted = false;
   private closed: RealtimeVoiceCloseOptions["disposition"];
   private runId: string | undefined;
   private chatAbort: AbortController | undefined;
@@ -82,6 +83,11 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     this.callbacks.onInputLevel?.(0);
   }
 
+  setMicrophoneMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
+    this.capture?.setMicrophoneMuted(muted);
+  }
+
   hasEchoCancellation(): boolean {
     return this.capture?.hasEchoCancellation() === true;
   }
@@ -101,7 +107,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           this.callbacks.onStatus?.("listening");
           if (cuePending && !this.closed && this.capture === capture) {
             cuePending = false;
-            this.onReplyCaptureReady?.(capture.hasEchoCancellation());
+            if (!this.microphoneMuted) {
+              this.onReplyCaptureReady?.(capture.hasEchoCancellation());
+            }
           }
         },
         onError: (message) => this.fail(new Error(message)),
@@ -116,6 +124,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     );
     this.capture = capture;
+    if (this.microphoneMuted) {
+      capture.setMicrophoneMuted(true);
+    }
     await capture.start();
   }
 

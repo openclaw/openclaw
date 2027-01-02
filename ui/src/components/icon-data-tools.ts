@@ -167,6 +167,9 @@ export const toolIconData = {
   mic: strokePathData(
     "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3",
   ),
+  micOff: strokePathData(
+    "M2 2l20 20M18.89 13.23A7.12 7.12 0 0 0 19 12v-2M5 10v2a7 7 0 0 0 12 5M15 9.34V5a3 3 0 0 0-5.68-1.33M9 9v3a3 3 0 0 0 5.12 2.12M12 19v3",
+  ),
   volume: strokePathData("M16 5 11 9H7v6h4l5 4Z"),
   volume2: strokeIconData([
     ["polygon", { points: "11 5 6 9 2 9 2 15 6 15 11 19 11 5" }],

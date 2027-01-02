@@ -50,6 +50,49 @@ it("enables the camera only for a healthy video-capable talk session", () => {
   expect(button(failed.container, t("chat.composer.turnCameraOn")).disabled).toBe(true);
 });
 
+it("labels the microphone button by its mute state", () => {
+  const onToggleRealtimeMicrophone = vi.fn();
+  const { container, props } = talk({ onToggleRealtimeMicrophone });
+  const mute = button(container, t("chat.composer.muteMicrophone"));
+  expect(mute.getAttribute("aria-pressed")).toBe("false");
+  mute.click();
+  expect(onToggleRealtimeMicrophone).toHaveBeenCalledOnce();
+  props.realtimeTalkMicrophoneMuted = true;
+  renderComposerInto(container, props);
+  const unmute = button(container, t("chat.composer.unmuteMicrophone"));
+  expect(unmute.getAttribute("aria-pressed")).toBe("true");
+  const connecting = talk({ onToggleRealtimeMicrophone, realtimeTalkStatus: "connecting" });
+  expect(button(connecting.container, t("chat.composer.muteMicrophone")).disabled).toBe(true);
+});
+
+it.each([
+  ["listening", null],
+  ["thinking", null],
+  ["thinking", "Generating response"],
+] as const)("announces the mute apart from the %s status with detail %s", (status, detail) => {
+  const { container, props } = talk({
+    onToggleRealtimeMicrophone: vi.fn(),
+    realtimeTalkStatus: status,
+    realtimeTalkDetail: detail,
+  });
+  const region = (name: string) =>
+    container.querySelector(`[role="status"][aria-live="polite"].agent-chat__${name}-status`);
+  const microphone = region("microphone");
+  const progress =
+    detail ?? t(status === "thinking" ? "chat.voice.asking" : "chat.voice.listening");
+  expect(microphone?.textContent).toBe("");
+  expect(region("voice")?.textContent).toBe(progress);
+  props.realtimeTalkMicrophoneMuted = true;
+  renderComposerInto(container, props);
+  expect(region("microphone")).toBe(microphone);
+  expect(microphone?.textContent).toBe(t("chat.voice.microphoneMuted"));
+  expect(region("voice")?.textContent).toBe(status === "listening" ? "" : progress);
+  props.realtimeTalkMicrophoneMuted = false;
+  renderComposerInto(container, props);
+  expect(microphone?.textContent).toBe("");
+  expect(region("voice")?.textContent).toBe(progress);
+});
+
 it("switches multiple cameras and mirrors a user-facing preview", () => {
   const onSwitchRealtimeCamera = vi.fn();
   const stream = cameraStream("user");

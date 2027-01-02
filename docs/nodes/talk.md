@@ -251,6 +251,7 @@ message. For inbound calls, or outbound calls with an opening message, use
 
 ## Notes
 
+- In browser Talk, **Mute microphone** stops sending your voice without ending the call. Each call starts unmuted.
 - Native speech recognition needs the platform's speech and microphone permissions. Realtime Talk on the Watch needs only microphone permission.
 - `talk.speak` with ElevenLabs uses the Talk format unless the request sets one. Read Aloud and Chat Listen use `tts.speak` and the standard ElevenLabs MP3 format.
 - Android uses local system TTS only when `talk.speak` is unavailable.

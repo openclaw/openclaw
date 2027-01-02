@@ -97,6 +97,12 @@ export class TalkChimes {
     }
   }
 
+  muted(): void {
+    if (this.phase !== "ended") {
+      this.cancel();
+    }
+  }
+
   end(clean: boolean): void {
     if (this.phase === "ended") {
       return;

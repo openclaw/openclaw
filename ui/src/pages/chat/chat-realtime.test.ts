@@ -167,6 +167,8 @@ it.each([false, true])(
     state.realtimeTalk.update({
       realtimeTalkCameraDevices: [{ deviceId: "old-camera", label: "Old camera" }],
     });
+    state.toggleRealtimeTalkMicrophone();
+    const setMuted = vi.spyOn(RealtimeTalkSession.prototype, "setMicrophoneMuted");
     for (const listener of listeners) {
       listener(
         gatewayEventFrame("talk.voice.change", {
@@ -181,7 +183,10 @@ it.each([false, true])(
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");
     expect(read().realtimeTalkSession).not.toBe(oldSession);
+    expect(setMuted.mock.calls).toEqual([[true]]);
+    expect(setMuted.mock.contexts[0]).toBe(read().realtimeTalkSession);
     expect(read()).toMatchObject({
+      realtimeTalkMicrophoneMuted: true,
       realtimeTalkVideoStream: null,
       realtimeTalkCameraDevices: [],
     });
@@ -270,6 +275,19 @@ it.each([false, true])(
     expect(read().realtimeTalkStatus === "error").toBe(!replacement);
   },
 );
+
+it("mutes the current call and starts the next one unmuted", async () => {
+  const setMuted = vi.spyOn(RealtimeTalkSession.prototype, "setMicrophoneMuted");
+  state.toggleRealtimeTalkMicrophone();
+  expect(read().realtimeTalkMicrophoneMuted).toBe(false);
+  await start();
+  state.toggleRealtimeTalkMicrophone();
+  expect(read().realtimeTalkMicrophoneMuted).toBe(true);
+  await state.toggleRealtimeTalk();
+  await start();
+  expect(read().realtimeTalkMicrophoneMuted).toBe(false);
+  expect(setMuted.mock.calls).toEqual([[true]]);
+});
 
 it("retires the completed provider call and accepts a new Talk start on the next tap", async () => {
   const first = await start();

@@ -85,6 +85,8 @@ export class RealtimeTalkSession {
   private transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
   private clientVoiceSessionOwner: ClientVoiceSessionOwner | undefined;
   private canPlayWake: (() => boolean) | undefined;
+  private applyMicrophoneMuted: ((muted: boolean) => void) | undefined;
+  private microphoneMuted = false;
   private chimes: TalkChimes | undefined;
   private readonly callbacks: RealtimeTalkCallbacks;
   private readonly consultRunIds = new Set<string>();
@@ -130,6 +132,7 @@ export class RealtimeTalkSession {
       this.chimes?.end(false);
       this.chimes = undefined;
       this.canPlayWake = undefined;
+      this.applyMicrophoneMuted = undefined;
       this.closed = false;
       this.callbacks.onStatus?.("connecting", t("chat.voice.preparing"));
       if (this.localOptions.talkChimes) {
@@ -162,6 +165,7 @@ export class RealtimeTalkSession {
           (echoCancellation) => this.chimes?.resumedSplitCapture(echoCancellation),
         );
         this.canPlayWake = () => transport.hasEchoCancellation();
+        this.attachMicrophone((muted) => transport.setMicrophoneMuted(muted));
         this.pendingStartup = transport;
         try {
           const result = await transport.start();
@@ -196,6 +200,7 @@ export class RealtimeTalkSession {
         (detail) => this.callbacks.onStatus?.("connecting", detail),
       );
       this.canPlayWake = () => input?.hasEchoCancellation() === true;
+      this.attachMicrophone((muted) => input?.setMuted(muted));
       this.pendingStartup = input;
       try {
         await input.open(this.localOptions.inputDeviceId);
@@ -425,8 +430,25 @@ export class RealtimeTalkSession {
     try {
       return this.retireTransport(options);
     } finally {
+      this.applyMicrophoneMuted = undefined;
+      this.microphoneMuted = false;
       this.chimes?.end(playBye);
       this.callbacks.onStatus?.("idle");
+    }
+  }
+
+  setMicrophoneMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
+    this.applyMicrophoneMuted?.(muted);
+    if (muted) {
+      this.chimes?.muted();
+    }
+  }
+
+  private attachMicrophone(applyMuted: (muted: boolean) => void): void {
+    this.applyMicrophoneMuted = applyMuted;
+    if (this.microphoneMuted) {
+      applyMuted(true);
     }
   }
 

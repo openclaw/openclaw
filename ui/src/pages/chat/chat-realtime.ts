@@ -38,6 +38,7 @@ export type ChatRealtimeState = {
   toggleRealtimeTalk: (playback?: GatewaySpeechPlayback) => Promise<void>;
   toggleRealtimeTalkCamera: () => Promise<void>;
   switchRealtimeTalkCamera: () => Promise<void>;
+  toggleRealtimeTalkMicrophone: () => void;
 };
 
 export type ChatRealtimeView = {
@@ -51,6 +52,7 @@ export type ChatRealtimeView = {
   realtimeTalkVideoCapable: boolean;
   realtimeTalkVideoPending: boolean;
   realtimeTalkCameraError: boolean;
+  realtimeTalkMicrophoneMuted: boolean;
 };
 
 type ChatRealtimeSnapshot = {
@@ -73,6 +75,7 @@ function idleTalkState() {
     realtimeTalkVideoCapable: false,
     realtimeTalkVideoPending: false,
     realtimeTalkCameraError: false,
+    realtimeTalkMicrophoneMuted: false,
     realtimeTalkSession: null,
     realtimeTalkVoiceController: null,
     realtimeTalkPlayback: null,
@@ -234,6 +237,7 @@ export function attachChatRealtimePageActions(
       state.realtimeTalk.snapshot.realtimeTalkVoiceController?.dispose();
       state.realtimeTalk.update({
         realtimeTalkVoiceController: null,
+        realtimeTalkMicrophoneMuted: false,
       });
     }
     const itemPrefix = voiceChange ? `voice-${conversationGeneration}:` : "";
@@ -338,4 +342,12 @@ export function attachChatRealtimePageActions(
       state.realtimeTalk.snapshot.realtimeTalkVideoStream === null,
     );
   state.switchRealtimeTalkCamera = async () => actionsRuntime?.switchRealtimeTalkCamera(state);
+  state.toggleRealtimeTalkMicrophone = () => {
+    const { realtimeTalkMicrophoneMuted, realtimeTalkSession } = state.realtimeTalk.snapshot;
+    if (!realtimeTalkSession) {
+      return;
+    }
+    realtimeTalkSession.setMicrophoneMuted(!realtimeTalkMicrophoneMuted);
+    state.realtimeTalk.update({ realtimeTalkMicrophoneMuted: !realtimeTalkMicrophoneMuted });
+  };
 }

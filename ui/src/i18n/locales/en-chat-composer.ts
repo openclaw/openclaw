@@ -133,6 +133,8 @@ const catalog = {
       switchCamera: "Switch camera",
       turnCameraOff: "Turn camera off",
       turnCameraOn: "Turn camera on",
+      muteMicrophone: "Mute microphone",
+      unmuteMicrophone: "Unmute microphone",
       voiceTranscript: "Voice transcript",
     },
     queue: {
@@ -223,6 +225,7 @@ const catalog = {
       preparing: "Preparing voice session…",
       connecting: "Connecting voice input…",
       listening: "Listening…",
+      microphoneMuted: "Microphone muted",
       selectionFailed: "Couldn’t change the voice. Restart the call.",
       selectionTimedOut: "Voice change timed out. Restart the call.",
       selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",

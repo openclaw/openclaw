@@ -140,6 +140,29 @@ describe("realtime Talk microphone lifetime", () => {
     expect(onEnded).not.toHaveBeenCalled();
   });
 
+  it("mutes without releasing the microphone and stays muted when it reopens", async () => {
+    const tracks = [true, true].map((enabled) =>
+      Object.assign(new EventTarget(), { enabled, stop: vi.fn() }),
+    );
+    const getUserMedia = vi.fn();
+    for (const track of tracks) {
+      getUserMedia.mockResolvedValueOnce({
+        getTracks: () => [track],
+        getAudioTracks: () => [track],
+      });
+    }
+    stubMediaDevices({ getUserMedia });
+    const input = createMicrophoneInput();
+    await input.open(undefined);
+    input.setMuted(true);
+    expect(tracks[0]?.enabled).toBe(false);
+    expect(tracks[0]?.stop).not.toHaveBeenCalled();
+    await input.open(undefined);
+    expect(tracks[1]?.enabled).toBe(false);
+    input.setMuted(false);
+    expect(tracks[1]?.enabled).toBe(true);
+  });
+
   it("cancels permission acquisition without retaining late microphone access", async () => {
     const { track, addEventListener, stream } = microphoneFixture();
     const media = pendingMedia();

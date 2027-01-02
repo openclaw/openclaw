@@ -485,6 +485,10 @@ export class ComposerDictationSession {
     }
   }
 
+  setMicrophoneMuted(muted: boolean): void {
+    this.input.setMuted(muted);
+  }
+
   hasEchoCancellation(): boolean {
     return this.input.hasEchoCancellation();
   }

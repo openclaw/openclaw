@@ -258,6 +258,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;
+  onToggleRealtimeMicrophone?: () => void;
   onSwitchRealtimeCamera?: () => void;
   onDismissRealtimeTalkError?: () => void;
   onDismissRealtimeTalkInputNotice?: () => void;

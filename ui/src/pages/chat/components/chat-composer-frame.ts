@@ -603,11 +603,13 @@ export function createChatComposerContext(
     voiceVideoCapable: props.realtimeTalkVideoCapable,
     voiceVideoEnabled: Boolean(props.realtimeTalkVideoStream),
     voiceVideoPending: props.realtimeTalkVideoPending,
+    voiceMicrophoneMuted: Boolean(props.realtimeTalkMicrophoneMuted),
     onAbort: onStop,
     onSend: (event?: Event, recordingSend?: RecordingSendTarget) =>
       submitDraft(state.composerTextarea?.value ?? props.draft, event, undefined, recordingSend),
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
+    onToggleMicrophone: props.onToggleRealtimeMicrophone,
     microphonePicker,
     readDictation: dictation ? () => dictation : undefined,
     talkReady: devicePicker.realtimeStatus === "ready",

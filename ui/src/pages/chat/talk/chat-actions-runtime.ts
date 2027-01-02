@@ -374,6 +374,9 @@ export async function startChatRealtimeSession(
       : {},
     { inputDeviceId, videoDeviceId, split, playback, talkChimes },
   );
+  if (state.realtimeTalk.snapshot.realtimeTalkMicrophoneMuted) {
+    session.setMicrophoneMuted(true);
+  }
   state.realtimeTalk.update({
     realtimeTalkSession: session,
   });
