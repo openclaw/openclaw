@@ -272,47 +272,53 @@ describe("TemplateUpload", () => {
     },
   );
 
-  it.each(["disconnect", "timeout"])(
-    "keeps an interrupted import visible when %s comes first",
-    async (first) => {
-      const applying = Promise.withResolvers<never>();
-      gateway.plan.mockResolvedValue(plan);
-      gateway.apply.mockReturnValue(applying.promise);
-      const view = await submitReviewedUpload();
-      await waitFor(() => expect(gateway.apply).toHaveBeenCalledOnce());
-      const invalidate = vi.mocked(useGatewayPage).mock.calls[0]![0].invalidateRequests!;
-      const change = {
-        snapshot: createApplicationGatewaySnapshot(),
-        initial: false,
-        sourceChanged: false,
-        clientChanged: false,
-        connectionChanged: true,
-        identityChanged: false,
-        presentationChanged: false,
-        becameConnected: false,
-        becameAvailable: false,
-      };
-      if (first === "disconnect") {
-        invalidate(change);
-      }
-      applying.reject(new Error("Request timed out"));
-      const notice =
-        first === "disconnect" ? "Check Agents before importing again" : "Request timed out";
-      await waitFor(() => expect(view.getByRole("alert").textContent).toContain(notice));
-      if (first === "timeout") {
-        invalidate(change);
-      }
-      invalidate({ ...change, becameConnected: true, becameAvailable: true });
-      flush();
-      expect(view.getByRole("alert").textContent).toContain(notice);
-      expect(view.button("Close")).toBeTruthy();
-      expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
-      expect(gateway.apply).toHaveBeenCalledOnce();
-      invalidate({ ...change, presentationChanged: true, identityChanged: true });
-      flush();
-      expect(view.queryByRole("alert")).toBeNull();
-    },
-  );
+  it.each([
+    ["disconnect", "presentation"],
+    ["timeout", "presentation"],
+    ["disconnect", "client"],
+  ])("keeps the %s notice until the %s changes", async (first, replacement) => {
+    const applying = Promise.withResolvers<never>();
+    gateway.plan.mockResolvedValue(plan);
+    gateway.apply.mockReturnValue(applying.promise);
+    const view = await submitReviewedUpload();
+    await waitFor(() => expect(gateway.apply).toHaveBeenCalledOnce());
+    const invalidate = vi.mocked(useGatewayPage).mock.calls[0]![0].invalidateRequests!;
+    const change = {
+      snapshot: createApplicationGatewaySnapshot(),
+      initial: false,
+      sourceChanged: false,
+      clientChanged: false,
+      connectionChanged: true,
+      identityChanged: false,
+      presentationChanged: false,
+      becameConnected: false,
+      becameAvailable: false,
+    };
+    if (first === "disconnect") {
+      invalidate(change);
+    }
+    applying.reject(new Error("Request timed out"));
+    const notice =
+      first === "disconnect" ? "Check Agents before importing again" : "Request timed out";
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain(notice));
+    if (first === "timeout") {
+      invalidate(change);
+    }
+    invalidate({ ...change, becameConnected: true, becameAvailable: true });
+    flush();
+    expect(view.getByRole("alert").textContent).toContain(notice);
+    expect(view.button("Close")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
+    expect(gateway.apply).toHaveBeenCalledOnce();
+    invalidate({
+      ...change,
+      clientChanged: replacement === "client",
+      presentationChanged: replacement === "presentation",
+      identityChanged: true,
+    });
+    flush();
+    expect(view.queryByRole("alert")).toBeNull();
+  });
 
   it("does not offer Change file or another apply after an uncertain installation failure", async () => {
     gateway.plan.mockResolvedValue(plan);

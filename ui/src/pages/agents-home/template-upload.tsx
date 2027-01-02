@@ -65,8 +65,8 @@ export function TemplateUpload() {
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    invalidateRequests: ({ presentationChanged }) => {
-      if (presentationChanged || !submitted) {
+    invalidateRequests: ({ identityChanged }) => {
+      if (identityChanged || !submitted) {
         reset();
         return;
       }
