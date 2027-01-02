@@ -119,6 +119,7 @@ export function preparedProviderCatalogCredentials(
 type CandidateRequestedTarget = Readonly<{
   modelId: string;
   pinnedProfileId?: string;
+  isPrimary: boolean;
 }>;
 
 type ConfirmedProviderListing = Readonly<{
@@ -132,6 +133,8 @@ type ConfirmedProviderListing = Readonly<{
 
 type ProspectiveProviderSeedScore = Readonly<{
   usable: boolean;
+  canServePrimaryModel: boolean;
+  matchesPrimaryModel: boolean;
   canServeRequestedModel: boolean;
   matchesRequestedModel: boolean;
   providerReady: boolean;
@@ -219,33 +222,32 @@ function collectConfirmedProviderListings(
     }
     const catalog = candidate.inventory.catalog;
     const usableRows = collectSeedProviderRows(catalog, provider, normalizeProvider);
-    if (!isSeedProviderReady(catalog, provider, normalizeProvider, usableRows.length > 0)) {
-      continue;
-    }
     const rowApis = usableRows.flatMap((entry) => (entry.api ? [entry.api] : []));
+    const acceptedOrigins = candidate.inventory.discoveryOrigins.filter(
+      (origin) => normalizeProvider(origin.provider) === provider,
+    );
     for (const outcome of catalog.providerOutcomes ?? []) {
       if (
         normalizeProvider(outcome.provider) !== provider ||
-        outcome.status !== "ready" ||
-        (outcome.listedModelIds === undefined && outcome.modelIdCatalog === undefined)
+        outcome.listedModelIds === undefined
+      ) {
+        continue;
+      }
+      if (
+        outcome.status !== "ready" &&
+        !acceptedOrigins.some((origin) => origin.profileId === outcome.profileId)
       ) {
         continue;
       }
       const listedIds = new Set<string>();
-      for (const id of outcome.listedModelIds ?? []) {
+      for (const id of outcome.listedModelIds) {
         listedIds.add(id.trim().toLowerCase());
-      }
-      for (const id of outcome.modelIdCatalog?.modelIds ?? []) {
-        listedIds.add(id.trim().toLowerCase());
-      }
-      for (const alias of outcome.modelIdCatalog?.aliases ?? []) {
-        listedIds.add(alias.trim().toLowerCase());
       }
       const apis = new Set<string>(rowApis);
       if (outcome.modelAudioInput?.api) {
         apis.add(outcome.modelAudioInput.api);
       }
-      const rawBaseUrl = outcome.modelIdCatalog?.baseUrl ?? outcome.modelAudioInput?.baseUrl;
+      const rawBaseUrl = outcome.modelAudioInput?.baseUrl;
       const baseUrl = rawBaseUrl ? normalizeCatalogRouteBaseUrl(rawBaseUrl) : undefined;
       listings.push({
         candidate,
@@ -327,10 +329,22 @@ function resolveCandidateRequestedTargets(
     ? normalizeProvider(configuredPrimary.provider)
     : undefined;
   const primaryModel = configuredPrimary?.model.trim();
+  const rawSelections = facts.input.runtimePluginSelections ?? [];
+  const uniqueSelectionKeys = new Set(
+    rawSelections
+      .map((selection) => {
+        const provider = selection.provider ? normalizeProvider(selection.provider) : "";
+        const modelId = splitTrailingAuthProfile(selection.modelId?.trim() ?? "").model.trim();
+        return provider && modelId ? `${provider}\0${modelId}` : "";
+      })
+      .filter(Boolean),
+  );
+  const singleExplicitSelection = uniqueSelectionKeys.size === 1;
   const add = (
     rawProvider: string | undefined,
     rawModelId: string | undefined,
     explicitPin?: string,
+    forcePrimary = false,
   ) => {
     const provider = rawProvider ? normalizeProvider(rawProvider) : "";
     const parsed = splitTrailingAuthProfile(rawModelId?.trim() ?? "");
@@ -338,25 +352,30 @@ function resolveCandidateRequestedTargets(
     if (!provider || !modelId) {
       return;
     }
+    const matchesConfiguredPrimary =
+      primaryProvider !== undefined &&
+      primaryModel !== undefined &&
+      provider === primaryProvider &&
+      modelId === primaryModel;
+    const isPrimary = forcePrimary || singleExplicitSelection || matchesConfiguredPrimary;
     const pinnedProfileId =
-      explicitPin ??
-      parsed.profile ??
-      (provider === primaryProvider && modelId === primaryModel ? configuredProfileId : undefined);
+      explicitPin ?? parsed.profile ?? (matchesConfiguredPrimary ? configuredProfileId : undefined);
     const list = requested.get(provider) ?? [];
-    if (
-      !list.some(
-        (existing) => existing.modelId === modelId && existing.pinnedProfileId === pinnedProfileId,
-      )
-    ) {
-      list.push({ modelId, ...(pinnedProfileId ? { pinnedProfileId } : {}) });
+    const existingIndex = list.findIndex(
+      (existing) => existing.modelId === modelId && existing.pinnedProfileId === pinnedProfileId,
+    );
+    if (existingIndex === -1) {
+      list.push({ modelId, ...(pinnedProfileId ? { pinnedProfileId } : {}), isPrimary });
+    } else if (isPrimary && !list[existingIndex]!.isPrimary) {
+      list[existingIndex] = { ...list[existingIndex]!, isPrimary: true };
     }
     requested.set(provider, list);
   };
-  for (const selection of facts.input.runtimePluginSelections ?? []) {
+  for (const selection of rawSelections) {
     add(selection.provider, selection.modelId);
   }
   if (requested.size === 0 && configuredPrimary) {
-    add(configuredPrimary.provider, configuredPrimary.model, configuredProfileId);
+    add(configuredPrimary.provider, configuredPrimary.model, configuredProfileId, true);
   }
   return requested;
 }
@@ -501,45 +520,21 @@ function reconcileProspectiveProviderSlice(params: {
     }
   }
   const providerOutcomes = slice.catalog.providerOutcomes?.map((outcome) => {
-    if (normalizeProvider(outcome.provider) !== provider) {
+    if (normalizeProvider(outcome.provider) !== provider || outcome.listedModelIds === undefined) {
       return outcome;
     }
-    const outcomeBaseUrl = outcome.modelIdCatalog?.baseUrl ?? outcome.modelAudioInput?.baseUrl;
-    const nextListed = outcome.listedModelIds?.filter(
+    const nextListed = outcome.listedModelIds.filter(
       (id) =>
-        !isWithdrawnListedId(id, outcome.profileId, outcomeBaseUrl, outcome.modelAudioInput?.api),
+        !isWithdrawnListedId(
+          id,
+          outcome.profileId,
+          outcome.modelAudioInput?.baseUrl,
+          outcome.modelAudioInput?.api,
+        ),
     );
-    const nextModelIdCatalog = outcome.modelIdCatalog
-      ? {
-          ...outcome.modelIdCatalog,
-          modelIds: outcome.modelIdCatalog.modelIds.filter(
-            (id) =>
-              !isWithdrawnListedId(
-                id,
-                outcome.profileId,
-                outcome.modelIdCatalog!.baseUrl,
-                undefined,
-              ),
-          ),
-          ...(outcome.modelIdCatalog.aliases
-            ? {
-                aliases: outcome.modelIdCatalog.aliases.filter(
-                  (alias) =>
-                    !isWithdrawnListedId(
-                      alias,
-                      outcome.profileId,
-                      outcome.modelIdCatalog!.baseUrl,
-                      undefined,
-                    ),
-                ),
-              }
-            : {}),
-        }
-      : undefined;
     return {
       ...outcome,
-      ...(nextListed !== undefined ? { listedModelIds: nextListed } : {}),
-      ...(nextModelIdCatalog !== undefined ? { modelIdCatalog: nextModelIdCatalog } : {}),
+      listedModelIds: nextListed,
     };
   });
   return {
@@ -584,8 +579,11 @@ function scoreProspectiveProviderSeed(params: {
   const hasUsableRows = usableRows.length > 0;
   const providerReady = isSeedProviderReady(catalog, provider, normalizeProvider, hasUsableRows);
 
+  let matchesPrimaryModel = false;
+  let canServePrimaryModel = false;
   let matchesRequestedModel = false;
   let canServeRequestedModel = false;
+  const primaryMatchedRows: ModelCatalogEntry[] = [];
   const matchedModelRows: ModelCatalogEntry[] = [];
   if (requestedTargets.length > 0 && hasUsableRows) {
     const accountOutcomes = createAccountCatalogOutcomes(catalog.providerOutcomes);
@@ -620,6 +618,10 @@ function scoreProspectiveProviderSeed(params: {
       }
       matchesRequestedModel = true;
       matchedModelRows.push(...targetRows);
+      if (target.isPrimary) {
+        matchesPrimaryModel = true;
+        primaryMatchedRows.push(...targetRows);
+      }
       if (
         evaluation.availability === true &&
         (!evaluation.selectedRoute ||
@@ -628,15 +630,25 @@ function scoreProspectiveProviderSeed(params: {
           ))
       ) {
         canServeRequestedModel = true;
+        if (target.isPrimary) {
+          canServePrimaryModel = true;
+        }
       }
     }
   }
 
-  const routePool = matchedModelRows.length > 0 ? matchedModelRows : usableRows;
+  const routePool =
+    primaryMatchedRows.length > 0
+      ? primaryMatchedRows
+      : matchedModelRows.length > 0
+        ? matchedModelRows
+        : usableRows;
   const usableRouteCount = new Set(routePool.map(seedCatalogRouteKey)).size;
 
   return {
     usable: hasUsableRows || providerReady || hasAcceptedOrigin,
+    canServePrimaryModel,
+    matchesPrimaryModel,
     canServeRequestedModel,
     matchesRequestedModel,
     providerReady,
@@ -652,6 +664,8 @@ function compareProspectiveProviderSeeds(
   right: { candidate: PreparedModelCatalogSeedCandidate; score: ProspectiveProviderSeedScore },
 ): number {
   return (
+    Number(right.score.canServePrimaryModel) - Number(left.score.canServePrimaryModel) ||
+    Number(right.score.matchesPrimaryModel) - Number(left.score.matchesPrimaryModel) ||
     Number(right.score.canServeRequestedModel) - Number(left.score.canServeRequestedModel) ||
     Number(right.score.matchesRequestedModel) - Number(left.score.matchesRequestedModel) ||
     Number(right.score.providerReady) - Number(left.score.providerReady) ||
