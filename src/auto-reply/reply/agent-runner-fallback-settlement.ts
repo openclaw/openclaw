@@ -219,8 +219,7 @@ export async function settleAgentFallbackCycle(params: {
         failureObservation === undefined) ||
         failureReason === "timeout" ||
         failureReason === "unknown" ||
-        // A gateway can surface an upstream transport timeout as a bad gateway response.
-        (failureReason === "server_error" &&
+        (failureObservation?.failoverReason === "server_error" &&
           failureObservation.httpStatus === 502 &&
           failureObservation.providerRuntimeFailureKind === "timeout")) &&
       suppressPendingExecFailureNotice(turn, cycle.runId)
