@@ -94,13 +94,17 @@ export function recordDatabaseRequest(
   const engine = workerDatabase?.engine ?? (postgres ? "postgres" : "sqlite");
   const system = engine === "postgres" ? "postgresql" : "sqlite";
   attrs["db.system.name"] = system;
-  const store = postgres?.statements[0]?.store;
-  if (
-    engine === "postgres" &&
-    store &&
-    postgres?.statements.every((item) => item.store === store)
-  ) {
-    attrs["openclaw.postgresql.store"] = store;
+  if (engine === "postgres" && postgres?.statements.length) {
+    const { store, backendPid } = postgres.statements[0]!;
+    if (store && postgres.statements.every((item) => item.store === store)) {
+      attrs["openclaw.postgresql.store"] = store;
+    }
+    if (
+      backendPid !== undefined &&
+      postgres.statements.every((item) => item.backendPid === backendPid)
+    ) {
+      attrs["openclaw.postgresql.backend_pid"] = backendPid;
+    }
   }
   if (postgres?.dropped) {
     attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
@@ -128,6 +132,9 @@ export function recordDatabaseRequest(
         {
           "db.system.name": "postgresql",
           "openclaw.postgresql.store": statement.store,
+          ...(statement.backendPid !== undefined
+            ? { "openclaw.postgresql.backend_pid": statement.backendPid }
+            : {}),
           ...(statement.namespace ? { "db.namespace": statement.namespace } : {}),
           "db.operation.name": statement.operation,
           ...(statement.collection ? { "db.collection.name": statement.collection } : {}),

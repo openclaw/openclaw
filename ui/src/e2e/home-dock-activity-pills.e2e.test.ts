@@ -15,7 +15,11 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
-import { captureUiProofEnabled, chatMessage } from "./chat-flow.test-support.ts";
+import {
+  captureUiProofEnabled,
+  chatMessage,
+  waitForTranscriptScrollIdle,
+} from "./chat-flow.test-support.ts";
 import {
   publicationMethods,
   publicationOptions,
@@ -138,11 +142,11 @@ suite.define(() => {
             subagent("agent:main:subagent:tests", "Test pass", now - 100),
           ],
           historyMessages: [
-            chatMessage("user", "Can you check the release branch before we ship?"),
-            chatMessage(
-              "assistant",
-              "I started two reviews and opened the fix. I'll report back when checks finish.",
+            ...Array.from({ length: 12 }, (_, index) =>
+              chatMessage(index % 2 ? "user" : "assistant", `Review step ${index + 1}`),
             ),
+            chatMessage("user", "Can you check the release branch before we ship?"),
+            chatMessage("assistant", "I started two reviews."),
           ],
           featureMethods: [
             "chat.history",
@@ -189,9 +193,34 @@ suite.define(() => {
         const strip = (await pills.boundingBox())!;
         const input = (await dock.locator(".agent-chat__input").boundingBox())!;
         const row = (await queued.boundingBox())!;
+        const transcript = dock.locator(".chat-thread");
+        const thread = (await transcript.boundingBox())!;
+        expect(thread.y + thread.height).toBeGreaterThanOrEqual(input.y);
         expect(strip.y + strip.height).toBeLessThanOrEqual(row.y);
         expect(row.y + row.height).toBeLessThanOrEqual(input.y);
-        await queued.locator(".chat-queue__remove").click();
+        const viewport = page.viewportSize()!;
+        await page.setViewportSize({ ...viewport, height: 520 });
+        for (const text of ["Check the docs", "Check the links", "Check the build"]) {
+          await composer.fill(text);
+          await composer.press("Enter");
+          await dock.locator(".chat-queue__item", { hasText: text }).waitFor();
+        }
+        await composer.fill("Review notes\n".repeat(12));
+        await transcript.press("Home");
+        const latest = dock.locator('.chat-scroll-to-bottom[data-visible="true"]');
+        await latest.click();
+        await latest.waitFor({ state: "hidden" });
+        await waitForTranscriptScrollIdle(transcript);
+        const final = (await dock.getByText("I started two reviews.").boundingBox())!;
+        const name = (await dock.locator(".assistant-panel-identity").boundingBox())!;
+        expect(final.y).toBeGreaterThanOrEqual(name.y + name.height);
+        expect(final.y + final.height).toBeLessThanOrEqual((await pills.boundingBox())!.y);
+        await composer.fill("");
+        await page.setViewportSize(viewport);
+        const removals = await dock.locator(".chat-queue__remove").all();
+        for (const remove of removals.toReversed()) {
+          await remove.click();
+        }
         await queued.waitFor({ state: "detached" });
         // The dock sizes the task pill to its title instead of the fixed mobile width.
         const short = await progressGeometry(progress);

@@ -827,6 +827,8 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/worktrees/service.test.ts",
   "src/agents/worktrees/template-cache.test.ts",
   "src/agents/worktrees/template-registry.test.ts",
+  "test/scripts/pr-worktree-provision.hooks.test.ts",
+  "test/scripts/pr-worktree-provision.setup.test.ts",
   "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/pr-worktree-state.test.ts",
   "src/agents/cli-runner/history-boundary.test.ts",

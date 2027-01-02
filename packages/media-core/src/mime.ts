@@ -174,7 +174,7 @@ export function isGifSignature(buffer: Buffer): boolean {
   return /^GIF8[79]a$/.test(buffer.toString("latin1", 0, 6));
 }
 
-function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
+export function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
   if (!WEAKLY_SIGNED_MEDIA_MIMES.has(mime)) {
     return false;
   }

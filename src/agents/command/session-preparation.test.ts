@@ -411,6 +411,10 @@ function registerTelegramFormatPlugin() {
             id: "telegram",
             outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
           }),
+          groups: {
+            resolveSystemPrompt: ({ groupId, accountId }) =>
+              groupId === "1222" && accountId === "configured" ? "Configured rule." : undefined,
+          },
           agentPrompt: {
             inboundFormattingHints: ({ accountId }) => ({
               text_markup: accountId === "rich" ? "markdown_telegram_rich" : "markdown",
@@ -471,6 +475,32 @@ it.each([
     );
   }
 });
+
+it.each(["subagent_settle", "subagent_announce"])(
+  "keeps the chat's configured prompt outside the turn context on %s",
+  async (sourceTool) => {
+    registerTelegramFormatPlugin();
+    const { opts } = await prepare({
+      opts: {
+        message: "Child finished.",
+        channel: "webchat",
+        extraSystemPrompt: sourceTool === "subagent_announce" ? "Use this result once." : undefined,
+        privateCompletion: sourceTool === "subagent_announce" ? true : undefined,
+        inputProvenance: { kind: "inter_session", sourceTool },
+      },
+      sessionKey: "agent:main:main",
+      sessionEntry: {
+        ...telegramConversation,
+        groupId: "-1001",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "telegram:1222", accountId: "configured" },
+          origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+        }),
+      },
+    });
+    expect(splitExtraSystemPrompt(opts).persistent).toBe("Configured rule.");
+  },
+);
 
 it("describes the session's conversation on internal-channel peer turns", async () => {
   registerTelegramFormatPlugin();

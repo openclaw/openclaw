@@ -1,6 +1,12 @@
+import { createMemo } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
+import type {
+  ModelAuthStatusProvider,
+  ModelsProbeResult,
+  SystemAgentSetupActivateResult,
+} from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -47,6 +53,96 @@ export function createModelProviderConfigActions(deps: {
     setBusy,
     setMessage,
   } = deps;
+  let verification: PromiseWithResolvers<SystemAgentSetupActivateResult> | undefined;
+  function closeVerification() {
+    if (!verification) {
+      return;
+    }
+    state.addProvider = null;
+    state.addProviderKey = "";
+    verification.resolve({
+      ok: false,
+      error: t("modelProviders.catalog.verificationCancelled"),
+    });
+  }
+  const keyWizard = createMemo(
+    () =>
+      createWizardLogin({
+        getClient: () => gateway.client,
+        getAgentId: () => state.selectedAgentId,
+        requestFailedMessage: () => t("modelSetup.errors.requestFailed"),
+        sessionExpiredMessage: () => t("modelSetup.wizard.sessionExpired"),
+        onStart: () => {
+          const pending = verification;
+          return (result) => {
+            if (!pending || verification !== pending || !result.done) {
+              return;
+            }
+            if (result.status === "cancelled") {
+              if (keyWizard().runner.cancellationRequested) {
+                closeVerification();
+              }
+            } else if (result.status === "done" && result.modelActivation) {
+              pending.resolve({ ok: true, ...result.modelActivation });
+            } else {
+              pending.resolve({
+                ok: false,
+                status:
+                  "activationRejection" in result ? result.activationRejection?.status : undefined,
+                error: result.error,
+              });
+            }
+          };
+        },
+        onAnswer: (value, includeValue) => {
+          if (verification) {
+            watchVerification(verification, keyWizard().runner.answer(value, includeValue));
+          }
+        },
+        onClose: closeVerification,
+      }),
+    { lazy: true },
+  );
+  function resetVerification() {
+    if (!verification) {
+      return;
+    }
+    verification.resolve({ ok: false });
+    verification = undefined;
+    keyWizard().runner.close({ retireOwner: true });
+  }
+  function watchVerification(
+    pending: PromiseWithResolvers<SystemAgentSetupActivateResult>,
+    task: Promise<unknown>,
+  ) {
+    void task.then(() => {
+      if (verification !== pending) {
+        return;
+      }
+      const phase = keyWizard().runner.state;
+      if (phase.phase === "error" || phase.phase === "cancelled") {
+        pending.resolve({ ok: false, error: phase.message });
+      }
+    }, pending.reject);
+  }
+  async function verifySavedKey(profileId: string): Promise<SystemAgentSetupActivateResult> {
+    const pending = Promise.withResolvers<SystemAgentSetupActivateResult>();
+    verification = pending;
+    watchVerification(
+      pending,
+      keyWizard().runner.activate(
+        { kind: `saved-auth:${encodeURIComponent(profileId)}` },
+        profileId,
+      ),
+    );
+    try {
+      return await pending.promise;
+    } finally {
+      if (verification === pending) {
+        resetVerification();
+      }
+    }
+  }
   function closeKeyEditor() {
     state.keyEditorProvider = null;
     state.keyDraft = "";
@@ -90,7 +186,15 @@ export function createModelProviderConfigActions(deps: {
         agentId: params.agentId,
         profileId: params.profileId,
         provider: params.provider,
+        verify:
+          isGatewayMethodAdvertised(context.gateway.snapshot, "openclaw.setup.activate.start") ===
+          true
+            ? () => verifySavedKey(params.profileId)
+            : undefined,
       });
+      if (!params.ownsProbe()) {
+        return null;
+      }
       state.addStartChat = activated.model ?? null;
       if (activated.model) {
         void context.runtimeConfig.refresh({ background: true });
@@ -185,9 +289,10 @@ export function createModelProviderConfigActions(deps: {
       gateway.isCurrent({ client, epoch: clientEpoch }) && getAgentEpoch() === capturedAgentEpoch;
     const isLatestProbe = clearProbe(provider);
     let refreshedProvider: ModelAuthStatusProvider | undefined;
+    let retryProfileId: string | undefined;
     const result = await mutations.run(
       "apiKey",
-      () =>
+      (_, onPresented) =>
         runModelProviderApiKeyMutation(
           {
             runtimeConfig: context.runtimeConfig,
@@ -223,8 +328,11 @@ export function createModelProviderConfigActions(deps: {
                 };
               }
               setBusy(`check:${key}`, true);
+              if (activate) {
+                onPresented();
+              }
               try {
-                return await checkSavedKey({
+                const message = await checkSavedKey({
                   client,
                   agentId,
                   provider,
@@ -234,6 +342,10 @@ export function createModelProviderConfigActions(deps: {
                   activate,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
                 });
+                if (target && message?.kind === "warning") {
+                  retryProfileId = receipt.profileId;
+                }
+                return message;
               } finally {
                 setBusy(`check:${key}`, false);
               }
@@ -289,7 +401,9 @@ export function createModelProviderConfigActions(deps: {
         return;
       }
       if (state.addProvider === target && state.addProviderKey.trim() === apiKey) {
-        if (!result.warning) {
+        if (retryProfileId) {
+          state.addProvider = { ...target, retry: { profileId: retryProfileId, activate } };
+        } else if (!result.warning && !state.messages.add?.warning) {
           state.addProvider = null;
         }
         state.addProviderKey = "";
@@ -324,6 +438,44 @@ export function createModelProviderConfigActions(deps: {
     );
     if (settled != null && state.defaultsDraft === defaults) {
       state.defaultsDraft = null;
+    }
+  }
+
+  async function retryAddedKey(modelRequired: boolean) {
+    const target = state.addProvider;
+    const connection = gateway.capture();
+    if (!connection || !target?.retry || !canMutate() || state.busy.add) {
+      return;
+    }
+    const agentEpoch = getAgentEpoch();
+    const isCurrent = () => gateway.isCurrent(connection) && agentEpoch === getAgentEpoch();
+    const isLatestProbe = clearProbe(target.provider);
+    setBusy("add", true);
+    try {
+      const message = await checkSavedKey({
+        client: connection.client,
+        agentId: state.selectedAgentId,
+        provider: target.provider,
+        configKey: target.provider,
+        action: "add",
+        profileId: target.retry.profileId,
+        activate: modelRequired && target.retry.activate,
+        ownsProbe: () => isCurrent() && state.addProvider === target && isLatestProbe(),
+      });
+      if (!message || !isCurrent() || state.addProvider !== target) {
+        return;
+      }
+      setMessage(target.provider, message);
+      setMessage("add", message);
+      if (message.kind === "success" && !state.addStartChat) {
+        state.addProvider = null;
+      } else if (message.kind !== "warning") {
+        state.addProvider = { provider: target.provider, profileId: target.profileId };
+      }
+    } finally {
+      if (isCurrent()) {
+        setBusy("add", false);
+      }
     }
   }
 
@@ -381,5 +533,13 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return {
+    closeKeyEditor,
+    mutateApiKey,
+    saveDefaults,
+    addProviderActions,
+    retryAddedKey,
+    keyWizard,
+    resetVerification,
+  };
 }

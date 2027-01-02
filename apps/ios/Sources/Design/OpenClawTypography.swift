@@ -102,6 +102,15 @@ enum OpenClawType {
         self.scaledVariable(.body, weight: Body.bold, size: size, relativeTo: .caption1)
     }
 
+    /// A theme's name in that theme's own face, whichever theme the app is using.
+    static func themeName(in face: OpenClawFontFace, size: CGFloat) -> Font {
+        Font(self.themeNameUIFont(in: face, size: size))
+    }
+
+    static func themeNameUIFont(in face: OpenClawFontFace, size: CGFloat) -> UIFont {
+        face.uiFont(weight: Body.semiBold, size: size)
+    }
+
     static var caption2: Font {
         scaledVariable(.body, weight: Body.regular, size: 11, relativeTo: .caption2)
     }

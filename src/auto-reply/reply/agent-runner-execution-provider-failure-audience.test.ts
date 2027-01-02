@@ -1,6 +1,8 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
+import { buildEmbeddedRunBlockedResult } from "../../agents/embedded-agent-runner/run/blocked-run-result.js";
 import {
   buildPayloads,
   makePayloadAssistant,
@@ -330,6 +332,114 @@ describe("provider failures in configured shared rooms", () => {
       }
     },
   );
+
+  it.each([
+    ["member", member],
+    ["owner", owner],
+    ["private direct chat", dm],
+  ] as const)("fits a failed summary login to the reader: %s", async (_label, ctx) => {
+    const text = "Couldn't sign in to openai. Open Models in the OpenClaw app to sign in again.";
+    const followupRun = await admit(ctx);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(
+      buildEmbeddedRunBlockedResult({
+        text,
+        errorKind: "compaction_failure",
+        errorMessage: `Auto-compaction failed: 401 ${profileId}`,
+        durationMs: 0,
+        agentMeta: { sessionId: "session", provider: "openai", model: "gpt-5.5" },
+        replayInvalid: false,
+        providerFailure: { reason: "auth", rawError: `401 ${profileId}` },
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }));
+    const notice =
+      result.kind === "success" ? result.runResult.payloads?.[0]?.text : result.payload?.text;
+    if (ctx === dm) {
+      expect(notice).toBe(text);
+      return;
+    }
+    expect(notice).toMatch(/couldn’t sign in to the AI service/iu);
+    expect(notice).not.toMatch(privateLabels);
+    if (ctx === owner) {
+      expect(notice).toMatch(/Gateway owner.*Models/u);
+    } else {
+      expectMemberNotice(notice);
+    }
+  });
+
+  it.each([
+    ["gateway_credential_missing", "member", member, /couldn’t sign in/iu],
+    ["gateway_credential_missing", "owner", owner, /credential gateway or vault/iu],
+    ["api_key_expired", "member", member, /key .* has expired/iu],
+    ["api_key_expired", "owner", owner, /replace the expired key/iu],
+  ] as const)("explains %s in a failed summary to the %s", async (code, _label, ctx, expected) => {
+    const followupRun = await admit(ctx);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(
+      buildEmbeddedRunBlockedResult({
+        text: "Private text for openai",
+        errorKind: "compaction_failure",
+        errorMessage: "Auto-compaction failed: Private text for openai",
+        durationMs: 0,
+        agentMeta: { sessionId: "session", provider: "openai", model: "gpt-5.5" },
+        replayInvalid: false,
+        providerFailure: { reason: "auth", rawError: "401 status code", code },
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }));
+    const notice =
+      result.kind === "success" ? result.runResult.payloads?.[0]?.text : result.payload?.text;
+    expect(notice).toMatch(expected);
+    expect(notice).not.toMatch(privateLabels);
+    expect(notice).not.toContain("Models");
+    if (ctx === member) {
+      expectMemberNotice(notice);
+    }
+  });
+
+  it.each([
+    ["a member", member, ownerAllowFrom, false],
+    ["the owner", owner, ownerAllowFrom, false],
+    ["a group without configured owners", member, [], false],
+    ["a private chat", dm, ownerAllowFrom, true],
+  ] as const)("names the provider of an expired key only in private: %s", async (...row) => {
+    const [, ctx, owners, named] = row;
+    const error = new FailoverError("401 status code", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-5.5",
+      status: 401,
+      code: "api_key_expired",
+    });
+    const { text } = await replyTo(error, ctx, owners);
+    expect(text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(text ?? "")).toBe(named);
+  });
+
+  it.each([
+    ["agent:main:discord:channel:123", false],
+    ["agent:main:main", true],
+  ] as const)("fits an expired key to an app message in %s", async (sessionKey, named) => {
+    const followupRun = await admit(dm);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("401 status code", {
+        reason: "auth",
+        provider: "openai",
+        model: "gpt-5.5",
+        status: 401,
+        code: "api_key_expired",
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute({
+      ...createMinimalRunAgentTurnParams({ followupRun, sessionCtx: dm }),
+      sessionKey,
+    });
+    assert(result.kind === "final");
+    expect(result.payload.text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(result.payload.text ?? "")).toBe(named);
+  });
 
   describe("a credential gateway without the provider's key", () => {
     const exhausted = (authMode?: string) => {

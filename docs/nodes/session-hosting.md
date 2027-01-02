@@ -12,6 +12,8 @@ sidebarTitle: "Session hosting"
 
 The macOS menu bar app and the headless node host can host full OpenClaw sessions. This is on by default, except on Windows and on nodes that offer only [some commands](/cli/connect#offer-only-some-commands).
 
+When you use the OpenClaw harness, the device runs workspace tools. The Gateway sends requests to the model using its own credentials. If your device profile still sets `settings.inference: "worker"`, [switch it to Gateway inference](/gateway/cloud-workers/native-inference) before starting a session.
+
 To use a node only for commands, turn hosting off on the node, then restart the app or node host:
 
 ```json5

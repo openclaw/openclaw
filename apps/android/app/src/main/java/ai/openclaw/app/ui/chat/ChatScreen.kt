@@ -229,7 +229,7 @@ internal fun ChatScreen(
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
-  val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
+  val toolActivities by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
@@ -1094,7 +1094,7 @@ internal fun ChatScreen(
     },
     activeRunId = selectedActiveRun.runId,
     activeRunThinking = selectedActiveRun.thinking,
-    pendingToolCalls = pendingToolCalls,
+    pendingToolCalls = toolActivities.forOwner(composerOwner),
     questions = sessionQuestions,
     onReviewConflict = { reviewedConflict = it },
     approvals = approvalRecords,
