@@ -20,14 +20,17 @@ export type DurableProcessRecord = Pick<
   | "cwd"
   | "startedAt"
   | "startedByRunId"
+  | "restartTraceparent"
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
+  | "replyOnExit"
   | "cancellationRequested"
   | "operatorSource"
+  | "sourcePolicy"
 > & {
   kind?: "ordinary";
   sandboxed?: true;

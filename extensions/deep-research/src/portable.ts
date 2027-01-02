@@ -16,13 +16,18 @@ import { parseValue } from "./validation.js";
 import type { ResearchObservation } from "./view-contract.js";
 
 export class SearchRefused extends Error {}
+export class TemporarySearchFailure extends Error {}
 
 export type ResearchIO = {
   complete: (
     prompt: string,
     signal: AbortSignal,
   ) => Promise<{ text: string; tokens?: number; model?: string; route?: ResearchResult["route"] }>;
-  search: (query: string, signal: AbortSignal) => Promise<Array<{ url: string; title: string }>>;
+  search: (
+    query: string,
+    signal: AbortSignal,
+    retry?: boolean,
+  ) => Promise<Array<{ url: string; title: string }>>;
   fetch: (
     url: string,
     signal: AbortSignal,
@@ -334,21 +339,26 @@ export async function runPortableResearch(
     }
   };
   let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
-  const explore = async (queries: string[]) => {
+  const explore = async (queries: string[], retryGapIndex?: number) => {
     if (!webEnabled) {
-      return;
+      return undefined;
     }
+    const retry = retryGapIndex !== undefined;
+    let retryQuery: { query: string; gapIndex: number } | undefined;
     const urls: string[] = [];
     for (const query of queries) {
-      if (seenQueries.has(query)) {
+      if (!retry && seenQueries.has(query)) {
         continue;
       }
       seenQueries.add(query);
       admit("searches");
       try {
-        const hits = await io.search(query, signal);
+        const hits = await io.search(query, signal, retry);
         current();
         urls.push(...hits.map((hit) => hit.url));
+        if (retry) {
+          gaps.splice(retryGapIndex, 1);
+        }
       } catch (error) {
         current();
         if (error instanceof SearchRefused) {
@@ -356,6 +366,12 @@ export async function runPortableResearch(
           usage.searches--;
           gaps.push(error.message);
           break;
+        }
+        if (retry) {
+          continue;
+        }
+        if (!retryQuery && error instanceof TemporarySearchFailure) {
+          retryQuery = { query, gapIndex: gaps.length };
         }
         gaps.push(`Search unavailable: ${query}`);
       }
@@ -381,6 +397,7 @@ export async function runPortableResearch(
     if (failed?.status === "rejected") {
       throw failed.reason;
     }
+    return retryQuery;
   };
   try {
     current();
@@ -423,7 +440,16 @@ export async function runPortableResearch(
       }
       await progress("gathering", `Gathering evidence (round ${round + 1})`);
 
-      await explore(queries.slice(0, budget.searches - usage.searches));
+      const retryQuery = await explore(queries.slice(0, budget.searches - usage.searches));
+      if (
+        retryQuery &&
+        !sources.length &&
+        webEnabled &&
+        usage.searches < budget.searches &&
+        usage.fetches < budget.fetches
+      ) {
+        await explore([retryQuery.query], retryQuery.gapIndex);
+      }
       if (!sources.length) {
         gaps.push("No readable sources were retrieved.");
         break;

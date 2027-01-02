@@ -70,6 +70,48 @@ async function expectMissingPath(operation: Promise<unknown>) {
 
 describe("applyPatch", () => {
   it.each([
+    { name: "launch.cmd", content: "@echo off\n+echo ready", envelope: "\n" },
+    { name: "launch.BAT", content: "@echo off\n+echo ready", envelope: "\r\n" },
+    { name: "legacy.cmd", content: "@echo off\recho ready", envelope: "\n" },
+  ])("creates $name with CMD-compatible line endings", async ({ name, content, envelope }) => {
+    const dir = makeDir();
+    const input = buildAddFilePatch(name, content).replace(/\n/g, envelope);
+
+    await createApplyPatchTool({ cwd: dir }).execute("create-batch", { input });
+
+    expect(await fs.readFile(path.join(dir, name), "utf8")).toBe("@echo off\r\necho ready\r\n");
+  });
+
+  it("keeps new batch line endings through a later update in the same sandbox patch", async () => {
+    const memory = createMemoryPatchSandbox();
+    await applyPatch(
+      `*** Begin Patch
+*** Add File: launch.cmd
++@echo off
++echo before
+*** Update File: launch.cmd
+@@
+-echo before
++echo after
+*** End Patch`,
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/launch.cmd")).toBe("@echo off\r\necho after\r\n");
+  });
+
+  it("preserves existing LF batch content when updating and moving", async () => {
+    const memory = createMemoryPatchSandbox({ "source.cmd": "@echo off\necho before\n" });
+    await applyPatch(
+      buildUpdatePatch("source.cmd", "-echo before\n+echo after", "dest.bat"),
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/dest.bat")).toBe("@echo off\necho after\n");
+    expect(memory.files.has("/sandbox/source.cmd")).toBe(false);
+  });
+
+  it.each([
     { name: "empty", input: "", message: "Provide a patch input." },
     { name: "syntax", input: "bad patch", message: "The first line of the patch" },
     {
@@ -212,6 +254,35 @@ describe("applyPatch", () => {
     expect(memory.files.has("/sandbox/source.txt")).toBe(false);
     expect(result.details.summary.modified).toEqual(["dest.txt"]);
   });
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "keeps moved scripts executable and writable within destination defaults (workspaceOnly=%s)",
+    async (workspaceOnly) => {
+      const { dir, file } = await makeFile("#!/bin/sh\necho old\n", "old.sh");
+      await fs.chmod(file, 0o550);
+      const patch = [
+        "*** Begin Patch",
+        "*** Update File: old.sh",
+        "*** Move to: nested/new.sh",
+        "@@",
+        "-echo old",
+        "+echo moved",
+        "*** Update File: nested/new.sh",
+        "@@",
+        "-echo moved",
+        "+echo final",
+        "*** End Patch",
+      ].join("\n");
+
+      await applyPatch(patch, { cwd: dir, workspaceOnly });
+
+      const moved = path.join(dir, "nested/new.sh");
+      const defaultMode = workspaceOnly ? 0o600 : 0o666 & ~process.umask();
+      expect((await fs.stat(moved)).mode & 0o777).toBe(defaultMode | 0o110);
+      await expect(fs.readFile(moved, "utf8")).resolves.toBe("#!/bin/sh\necho final\n");
+      await expectMissingPath(fs.stat(file));
+    },
+  );
 
   it.each(["./source.txt", "/sandbox/./source.txt", "/sandbox//source.txt"])(
     "updates in place when legacy bridge move target %s names the source file",

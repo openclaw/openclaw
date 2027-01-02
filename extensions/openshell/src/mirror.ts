@@ -975,8 +975,9 @@ async function hostFileSignature(file: string): Promise<string | undefined> {
   return stat.isFile() ? await regularFileSignature(file, stat.mode) : "other";
 }
 
-async function publishMirrorFile(params: {
-  source: string;
+async function publishMirrorEntry(params: {
+  source?: string;
+  directory?: boolean;
   target: string;
   base: string | undefined;
   remote: string | undefined;
@@ -1006,7 +1007,11 @@ async function publishMirrorFile(params: {
     const owner = path.join(stage, MIRROR_OWNER_DIR);
     await fs.mkdir(owner);
     await fs.writeFile(path.join(owner, ".git"), "", { flag: "wx" });
-    await runLimitedFs(fs.copyFile, params.source, incoming);
+    if (params.source) {
+      await runLimitedFs(fs.copyFile, params.source, incoming);
+    } else {
+      await runLimitedFs(fs.writeFile, incoming, "", { flag: "wx" });
+    }
     try {
       await install(incoming, ready);
     } catch (error) {
@@ -1044,6 +1049,24 @@ async function publishMirrorFile(params: {
     const keepHost = local !== params.base;
     if (keepHost && !restore) {
       return local === params.remote ? "none" : "conflict";
+    }
+    if (!keepHost && !params.source) {
+      if (params.directory) {
+        try {
+          await runLimitedFs(() => fs.mkdir(params.target));
+        } catch (error) {
+          if (!hasNodeErrorCode(error, "EEXIST")) {
+            throw error;
+          }
+          restore = false;
+          return "conflict";
+        }
+      } else if (restore && (await lstatIfExists(params.target, "ENOENT"))) {
+        restore = false;
+        return "conflict";
+      }
+      restore = false;
+      return "none";
     }
     const installed = await installIfAbsent(keepHost ? previous : ready);
     restore = false;
@@ -1111,6 +1134,7 @@ async function reconcileMirrorPath(params: {
   sourcePath?: string;
   isShadow?: ShadowMatcher;
   merge?: MirrorMerge;
+  parentCompared: boolean;
   targetPath: string;
   relativePath: string;
   replace: boolean;
@@ -1150,7 +1174,7 @@ async function reconcileMirrorPath(params: {
     if (remote === base) {
       return "other";
     }
-    if (preserveHost || !sourceFile) {
+    if (preserveHost || (!sourceFile && !params.parentCompared)) {
       const local = preserveHost
         ? "other"
         : await mirrorSignature(params.targetPath, params.relativePath, params.excludeDirs, {
@@ -1175,16 +1199,46 @@ async function reconcileMirrorPath(params: {
     return "other";
   }
   let prepareDirectory: (() => Promise<PreservedEntry | "conflict">) | undefined;
+  const publishEntry = async ({ recoveryRoot }: MirrorMerge): Promise<PreservedEntry> => {
+    let failure: Error | undefined;
+    try {
+      const result = await publishMirrorEntry({
+        source: sourceFile,
+        directory: sourceDir !== undefined,
+        target: params.targetPath,
+        base: targetStats?.isDirectory() ? undefined : base,
+        remote,
+        prepareDirectory,
+      });
+      if (result !== "conflict") {
+        return result;
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    return await reportMirrorFailure(
+      recoveryRoot,
+      params.relativePath,
+      sourceFile,
+      sourceDir,
+      params.excludeDirs,
+      failure,
+    );
+  };
   if (sourceDir || targetStats?.isDirectory()) {
     const reconcileDirectoryEntry = async (): Promise<PreservedEntry> => {
       if (targetStats && !targetStats.isDirectory()) {
-        await runLimitedFs(fs.rm, params.targetPath, { force: true });
+        if (merge) {
+          await publishEntry(merge);
+        } else {
+          await runLimitedFs(fs.rm, params.targetPath, { force: true });
+        }
       }
       const preservedEntries = await reconcileMirrorDirectory({
         hostRoot: params.hostRoot,
         sourceDir,
         targetDir: params.targetPath,
-        merge: sourceDir ? merge : undefined,
+        merge,
         isShadow: params.isShadow,
         relativePath: params.relativePath,
         replace: params.replace,
@@ -1220,34 +1274,13 @@ async function reconcileMirrorPath(params: {
         return kept;
       }
     }
-  } else if (targetStats && !(merge && sourceFile)) {
+  } else if (targetStats && !merge) {
     await runLimitedFs(fs.rm, params.targetPath, { force: true });
   }
-  if (sourceFile && merge) {
-    let failure: Error | undefined;
-    try {
-      const result = await publishMirrorFile({
-        source: sourceFile,
-        target: params.targetPath,
-        base: targetStats?.isDirectory() ? undefined : base,
-        remote,
-        prepareDirectory,
-      });
-      if (result !== "conflict") {
-        return result;
-      }
-    } catch (error) {
-      failure = error instanceof Error ? error : new Error(String(error));
-    }
-    await reportMirrorFailure(
-      merge.recoveryRoot,
-      params.relativePath,
-      sourceFile,
-      undefined,
-      params.excludeDirs,
-      failure,
-    );
-  } else if (sourceFile) {
+  if (merge && (sourceFile || targetStats?.isFile())) {
+    return await publishEntry(merge);
+  }
+  if (sourceFile) {
     await runLimitedFs(fs.copyFile, sourceFile, params.targetPath);
   }
   return "none";
@@ -1285,6 +1318,7 @@ async function reconcileMirrorDirectory(params: {
         reconcileMirrorPath({
           hostRoot: params.hostRoot,
           merge: params.merge,
+          parentCompared: !sourceDir,
           isShadow: params.isShadow,
           sourcePath:
             sourceDir && sourceEntries.has(entry) ? path.join(sourceDir, entry) : undefined,

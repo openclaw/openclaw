@@ -22,6 +22,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { buildAttemptMemoryCheckpoint } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
@@ -40,6 +41,7 @@ import {
 } from "../../plugins/memory-state.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { runMemoryFlushIfNeeded as runMemoryFlushIfNeededRaw } from "./agent-runner-memory.js";
@@ -431,6 +433,140 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("saves a switched chat's notes on the previous model and account only", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun: createTestFollowupRun({
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user",
+      }),
+      recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
+      onlyAccount: { authProfileId: "anthropic:work" },
+    });
+    expect(result.outcome).toBe("completed");
+    expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fallbacksOverride: [] }),
+    );
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authProfileId: "anthropic:work",
+        allowAuthProfileFallback: false,
+        modelSelectionLocked: true,
+      }),
+    );
+  });
+
+  it.each([
+    { from: "a fast chat", entry: { fastMode: true }, run: {}, fastMode: true },
+    { from: "a standard chat", entry: { fastMode: false }, run: {}, fastMode: false },
+    { from: "the agent default", entry: {}, run: {}, fastMode: false },
+    {
+      from: "a message with its own speed",
+      entry: { fastMode: false },
+      run: { fastMode: "ultrafast", fastModeOverride: true },
+      fastMode: "ultrafast",
+    },
+  ] as const)("saves notes at the speed of $from", async ({ entry, run, fastMode }) => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry(entry);
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const followupRun = createTestFollowupRun(run);
+    const { provider, model } = followupRun.run;
+    await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun,
+      cfg: {
+        agents: {
+          defaults: {
+            fastModeDefault: false,
+            models: { [`${provider}/${model}`]: { params: { fastMode: !fastMode } } },
+          },
+          entries: { main: {} },
+        },
+      },
+    });
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fastMode }),
+    );
+  });
+
+  it.each([
+    { from: "the turn", run: {}, fallback: undefined },
+    {
+      from: "one message",
+      run: { fastMode: "ultrafast", fastModeOverride: true },
+      fallback: "ultrafast",
+    },
+  ] as const)("hands a speed from $from to the fallback only if it was chosen", async (speed) => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    runEmbeddedAgentMock.mockRejectedValueOnce(new Error("primary failed"));
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      await params
+        .run("anthropic", "claude", {
+          modelRoutingProvenance: modelRoutingProvenance("anthropic", "claude"),
+        })
+        .catch(() => undefined);
+      return {
+        result: await params.run("openai", "flexible", {
+          modelRoutingProvenance: modelRoutingProvenance("anthropic", "claude", "fallback"),
+        }),
+        provider: "openai",
+        model: "flexible",
+        attempts: [],
+      };
+    });
+    const followupRun = createTestFollowupRun({
+      ...speed.run,
+      thinkingCatalog: [
+        { provider: "anthropic", id: "claude", input: ["text"] },
+        { provider: "openai", id: "flexible", input: ["text"] },
+      ],
+    });
+    const checkpoint = buildAttemptMemoryCheckpoint(
+      {
+        sessionId: "session",
+        provider: "anthropic",
+        modelId: "claude",
+        beforeRecoveryCompaction: async ({ servedSpeed, ...recovery }) => {
+          const { outcome } = await runDefaultMemoryFlush(sessionEntry, {
+            storePath,
+            replyOperation: undefined,
+            recoveryContextTokenBudget: recovery.contextTokenBudget,
+            servedSpeed,
+            followupRun: { ...followupRun, run: { ...followupRun.run, ...recovery } },
+            cfg: {
+              agents: {
+                defaults: { models: { "openai/flexible": { params: { serviceTier: "flex" } } } },
+                entries: { main: {} },
+              },
+            },
+          });
+          return outcome;
+        },
+      },
+      8_192,
+      undefined,
+      () => "ultrafast",
+    );
+    await checkpoint?.();
+    expect(
+      runEmbeddedAgentMock.mock.calls.map(([run]) => ({
+        model: run.model,
+        fastMode: run.fastMode,
+      })),
+    ).toEqual([
+      { model: "claude", fastMode: "ultrafast" },
+      { model: "flexible", fastMode: speed.fallback },
+    ]);
+  });
+
   it.each([false, true])(
     "flushes below the threshold only for a pending idle compaction (pending=%s)",
     async (pending) => {
@@ -520,6 +656,82 @@ describe("runMemoryFlushIfNeeded", () => {
       );
     },
   );
+
+  it("lets a background save finish after 30 seconds with a 20-second silence window", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        vi.advanceTimersByTime(15_000);
+        run.onMemoryFlushModelProgress();
+        vi.advanceTimersByTime(15_000);
+        run.abortSignal.throwIfAborted();
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const result = await runDefaultMemoryFlush(entry, {
+        cfg: compactionConfig({ timeoutSeconds: 20, memoryFlush: {} }),
+        backgroundMaintenance: true,
+        storePath: scope.storePath,
+      });
+      expect(result.outcome).toBe("completed");
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "succeeded",
+        compactionCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a busy background flush timeout and admits the next turn", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    const events: string[] = [];
+    let flushSignal: AbortSignal | undefined;
+    let abortedBeforeLimit: boolean | undefined;
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        flushSignal = run.abortSignal;
+        for (let elapsed = 1; elapsed < 15; elapsed++) {
+          vi.advanceTimersByTime(1_000);
+          run.onMemoryFlushModelProgress();
+        }
+        abortedBeforeLimit = run.abortSignal.aborted;
+        vi.advanceTimersByTime(1_000);
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const maintenance = withSessionTurn(scope, async (replyOperation) => {
+        const result = await runDefaultMemoryFlush(entry, {
+          cfg: compactionConfig({ timeoutSeconds: 5, memoryFlush: {} }),
+          backgroundMaintenance: true,
+          replyOperation,
+        });
+        expect(replyOperation?.abortSignal.aborted).toBe(false);
+        events.push(result.outcome);
+      });
+      const nextTurn = withSessionTurn(scope, async () => {
+        events.push("next");
+      });
+      await Promise.all([maintenance, nextTurn]);
+      expect(abortedBeforeLimit).toBe(false);
+      expect(flushSignal?.aborted).toBe(true);
+      expect(events).toEqual(["failed", "next"]);
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "failed",
+        failureCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("cancels without counting a failure when the owning attempt times out mid-flush", async () => {
     const storePath = path.join(rootDir, "sessions.json");

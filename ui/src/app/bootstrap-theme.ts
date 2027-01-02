@@ -22,7 +22,13 @@ import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
-import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
+import {
+  applyTypefaceOverrides,
+  resolveTypefaces,
+  syncTypefaceStylesheets,
+  whenTypefacesReady,
+  type TypefacePair,
+} from "./typography.ts";
 
 function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme | null) {
   return (
@@ -133,10 +139,13 @@ export function createApplicationTheme(
         }
       : settings;
   let appliedPalette: ApplicationThemePalette | null = null;
+  let appliedTypefaces: TypefacePair | null = null;
+  let committedBranding = currentThemeBranding();
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
 
   let presentationGeneration = 0;
+  let cancelPendingTypefaces: (() => void) | undefined;
   let catalog: ReturnType<typeof createThemeCatalog> | undefined;
   let catalogLoading = false;
   let catalogRequested = false;
@@ -144,16 +153,31 @@ export function createApplicationTheme(
   let disposed = false;
   const publish = () => {
     const generation = ++presentationGeneration;
+    cancelPendingTypefaces?.();
+    cancelPendingTypefaces = undefined;
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
     const presentation = presentationPreferences();
     const catalogTheme = catalog?.select(presentation.theme);
     const branding = themeBranding(presentation, catalogTheme);
-    setCurrentThemeBranding(branding);
-    syncThemePaletteStylesheet(presentation.theme, () => {
-      if (generation !== presentationGeneration) {
-        return;
+    const typefaces = resolveTypefaces(
+      presentation.theme,
+      presentation.fontUi,
+      presentation.fontChat,
+    );
+    const waitForTypefaces =
+      appliedTypefaces !== null &&
+      (typefaces.ui !== appliedTypefaces.ui || typefaces.chat !== appliedTypefaces.chat);
+    if (!waitForTypefaces) {
+      committedBranding = branding;
+      setCurrentThemeBranding(branding);
+    }
+    const commit = () => {
+      if (waitForTypefaces) {
+        committedBranding = branding;
+        setCurrentThemeBranding(branding);
       }
+      appliedTypefaces = typefaces;
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
@@ -175,7 +199,26 @@ export function createApplicationTheme(
           },
         );
       }
-    });
+    };
+    let pending = waitForTypefaces ? 2 : 1;
+    const complete = () => {
+      if (generation !== presentationGeneration) {
+        return;
+      }
+      pending -= 1;
+      if (pending > 0) {
+        return;
+      }
+      cancelPendingTypefaces = undefined;
+      commit();
+    };
+    syncThemePaletteStylesheet(presentation.theme, complete);
+    if (waitForTypefaces) {
+      const cancel = whenTypefacesReady(typefaces, complete);
+      if (generation === presentationGeneration && pending > 0) {
+        cancelPendingTypefaces = cancel;
+      }
+    }
     preferencesPublished = true;
     listeners.publish();
   };
@@ -286,8 +329,7 @@ export function createApplicationTheme(
 
   return {
     get branding() {
-      const presentation = presentationPreferences();
-      return themeBranding(presentation, catalog?.theme(presentation.theme));
+      return committedBranding;
     },
     get catalog() {
       if (!catalogRequested) {
@@ -325,6 +367,8 @@ export function createApplicationTheme(
     subscribe: listeners.subscribe,
     dispose() {
       disposed = true;
+      cancelPendingTypefaces?.();
+      cancelPendingTypefaces = undefined;
       catalog?.dispose();
       stopPreferences();
       stopStorage?.();

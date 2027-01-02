@@ -20,6 +20,31 @@ struct SettingsHubTests {
         #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
     }
 
+    @Test func `Settings navigation bar keeps theme font while updating interface style`() throws {
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gateway = GatewayConnectionController(appModel: model, startDiscovery: false)
+        let host = UIHostingController(rootView: SettingsHubScreen(navigationPath: .constant([]))
+            .environment(model).environment(AppAppearanceModel()).environment(gateway).preferredColorScheme(.dark))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+        var pending: [UIViewController] = [host]
+        var navigation: UINavigationController?
+        while let current = pending.popLast() {
+            if let nav = current as? UINavigationController { navigation = nav
+                break
+            }
+            pending += current.children
+        }
+        let nav = try #require(navigation)
+        #expect(nav.navigationBar.overrideUserInterfaceStyle == .dark)
+        #expect(nav.topViewController?.navigationItem.standardAppearance == nil)
+    }
+
     @Test func `Dashboard settings require an active admin session outside demo and screenshots`() {
         let cases: [(connected: Bool, admin: Bool, demo: Bool, screenshot: Bool, dashboard: Bool)] = [
             (true, true, false, false, true),
@@ -532,6 +557,35 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         guard policy == .allow else { return nil }
         let text = try await self.webView.evaluateJavaScript("document.documentElement?.innerText ?? ''")
         return try #require(text as? String)
+    }
+
+    var boardWasChecked: Bool {
+        self.webView.title == "Board checked"
+    }
+
+    func showPendingBoard() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        document.querySelector('openclaw-app').innerHTML = '<main data-panel-skeleton="board"></main>';
+        window.openclawControlUi.snapshot = () => { document.title = 'Board checked'; return {ready: true}; };
+        void 0;
+        """)
+    }
+
+    func showDesktop() async throws {
+        _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
+    }
+
+    func showDocumentRecovery(_ html: String) async throws {
+        _ = try await self.webView.callAsyncJavaScript(
+            "document.body.insertAdjacentHTML('beforeend', html)", arguments: ["html": html], in: nil,
+            contentWorld: .page)
+    }
+
+    func showLegacyConnectionPage() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        delete window.openclawControlUi;
+        document.querySelector('openclaw-app').innerHTML = '<main class="connect-splash"><button>Retry</button></main>';
+        """)
     }
 
     func terminateDocument() {

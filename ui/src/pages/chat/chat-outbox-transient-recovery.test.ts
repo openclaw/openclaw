@@ -12,20 +12,27 @@ import { createTestGatewayClient as clientWithRequest } from "../../test-helpers
 import {
   retryableGatewayError as unavailable,
   gatewayRequestError,
+  suspendingGatewayError,
 } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import "./chat-outbox-readiness.ts";
+import { admitHostQueueItems, idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
 
 function requestTimeout(method: string) {
   return new GatewayProtocolRequestTimeoutError({ method, timeoutMs: 30_000, requestSent: true });
+}
+function pendingAdmission() {
+  const message = "Chat input is being admitted; retry the same request.";
+  return gatewayRequestError("UNAVAILABLE", message, { retryable: true });
 }
 function failStorage() {
   vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
@@ -90,34 +97,81 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it.each(["durable", "volatile", "changed connection"] as const)(
-    "retries a timed-out send only for its current owner (%s)",
-    async (mode) => {
-      const volatile = mode !== "durable";
+  it.each([
+    ["timeout", "durable"],
+    ["timeout", "volatile"],
+    ["timeout", "changed connection"],
+    ["admission", "durable"],
+    ["admission", "volatile"],
+    ["admission", "changed connection"],
+    ["admission", "reset"],
+    ["admission", "same ID reset"],
+    ["admission", "loaded"],
+  ] as const)(
+    "retries an uncertain send only for its current owner (%s, %s)",
+    async (cause, mode) => {
+      const volatile = mode === "volatile" || mode === "changed connection";
       useFakeClock();
       if (volatile) {
         failStorage();
       }
       const send = vi
         .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
-        .mockRejectedValueOnce(requestTimeout("chat.send"));
-      const host = makeChatHost({
-        sessionKey: "agent:main",
-        currentSessionId: "physical-session",
-        chatMessage: "Retain this input",
-        requestHandlers: { "chat.send": send },
+        .mockRejectedValueOnce(
+          cause === "timeout" ? requestTimeout("chat.send") : pendingAdmission(),
+        );
+      const sessionKey = "agent:main";
+      const sessionId = "physical-session";
+      const history = (lifecycleRevision: string) => ({
+        messages: [],
+        sessionInfo: row(sessionKey, { sessionId, lifecycleRevision }),
       });
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatDisplayedLeafEntryId: cause === "admission" ? "original" : null,
+        chatMessage: "Retain this input",
+        requestHandlers: {
+          "chat.startup": history("first"),
+          "chat.history": history("next"),
+          "chat.send": send,
+        },
+      });
+      if (mode === "same ID reset" || mode === "loaded") {
+        await loadChatHistory(host, { startup: true, deferBranches: true });
+        host.chatDisplayedLeafEntryId = "original";
+      }
       await handleSendChat(host);
+      if (cause === "admission") {
+        expect(send.mock.calls[0]?.[0]).toMatchObject({ expectedLeafEntryId: "original" });
+        expect(host.chatQueue[0]?.admissionPending).toBe(true);
+        host.chatDisplayedLeafEntryId = "replacement";
+      }
+      expect(host.chatError).toBeNull();
+      expect(host.chatQueue[0]?.sendError).toBeUndefined();
       expect(host.chatQueue[0]).toMatchObject({ sendState: "waiting-reconnect", sendAttempts: 1 });
       if (volatile) {
         expect(listStoredChatOutboxes(host)).toEqual([]);
       }
       if (mode === "changed connection") {
         host.connectionEpoch += 1;
+      } else if (mode === "same ID reset") {
+        await loadChatHistory(host, { deferBranches: true });
+      } else if (mode === "reset") {
+        host.currentSessionId = "replacement-session";
       }
       await vi.advanceTimersByTimeAsync(499);
       expect(send).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
+      if (mode === "same ID reset" || mode === "reset") {
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(host.chatQueue[0]).toMatchObject(
+          mode === "reset"
+            ? { sendState: "failed" }
+            : { sendState: "held", retryLifecycleRevision: "first" },
+        );
+        return;
+      }
       if (mode === "changed connection") {
         expect(send).toHaveBeenCalledTimes(1);
         expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
@@ -131,23 +185,36 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it("binds a background first attempt and its replay to the physical session", async () => {
+  const cases = ["timeout", "admission", "reset", "replacement"];
+  it.each(cases)("pins background replay after %s", async (cause) => {
     const sessionKey = "agent:main:background";
     const attempts: Record<string, unknown>[] = [];
+    const sessionId = "original-background-session";
+    const history = idleChatHistory(sessionKey);
+    const revision = cause === "timeout" ? undefined : "first";
     const host = makeChatHost({
       currentSessionId: "unrelated-visible-session",
       chatQueue: [{ id: "background", text: "Retained input", createdAt: 1, sessionKey }],
       requestHandlers: {
-        "chat.history": {
-          ...idleChatHistory(sessionKey),
-          sessionId: "original-background-session",
-        },
+        "chat.history": () => ({
+          ...history,
+          sessionInfo: {
+            ...history.sessionInfo,
+            sessionId: attempts.length && cause === "replacement" ? "other" : sessionId,
+            lifecycleRevision: attempts.length && cause === "reset" ? "next" : revision,
+          },
+        }),
         "chat.send": (params: unknown) => {
           const payload = requireRecord(params, "background send");
           attempts.push(payload);
           if (attempts.length === 1) {
             host.connected = false;
-            throw requestTimeout("chat.send");
+            throw cause === "timeout" ? requestTimeout("chat.send") : pendingAdmission();
+          }
+          if (cause === "admission") {
+            throw gatewayRequestError("INVALID_REQUEST", "Conflict", {
+              details: { reason: "chat-request-conflict" },
+            });
           }
           throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session changed" });
         },
@@ -169,7 +236,20 @@ describe("transient outbox delivery recovery", () => {
     host.connected = true;
     host.connectionEpoch += 1;
     await resumeStoredChatOutboxes(host);
+    if (cause === "reset" || cause === "replacement") {
+      expect(attempts).toHaveLength(1);
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendState).toBe("held");
+      return;
+    }
     expect(attempts).toEqual([attempts[0], attempts[0]]);
+    if (cause === "admission") {
+      expect(attempts[0]?.expectedSessionId).toBe(sessionId);
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+        sendState: "held",
+        sendRunId: attempts[0]?.idempotencyKey,
+      });
+      return;
+    }
     expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
       sendState: "failed",
       sendError: "Session changed",
@@ -315,6 +395,74 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
+  it.each([
+    ["chat.send", "durable"],
+    ["chat.history", "durable"],
+    ["chat.send", "volatile"],
+  ] as const)(
+    "retries a %s refusal on request (%s), holds it at the limit, then sends in order",
+    async (method, storage) => {
+      const inputs = storage === "durable" ? ["first input", "second input"] : ["first input"];
+      if (storage === "volatile") {
+        failStorage();
+      }
+      const rejection = unavailable("Chat history is rebuilding. Try again shortly.");
+      let rebuilding = true;
+      let expectedWaits = 12;
+      const attempt = vi.fn();
+      const reject = () => {
+        if (expectedWaits-- > 0) {
+          throw suspendingGatewayError();
+        }
+        attempt();
+        throw rejection;
+      };
+      const accepted: unknown[] = [];
+      const host = makeChatHost({
+        requestHandlers: {
+          "chat.history": () => {
+            if (rebuilding && method === "chat.history") {
+              reject();
+            }
+            return idleChatHistory();
+          },
+          "chat.send": (params: unknown) => {
+            if (rebuilding) {
+              reject();
+            }
+            accepted.push(requireRecord(params, "accepted send").message);
+            return { runId: started(params).runId, status: "ok" };
+          },
+        },
+      });
+      useFakeClock();
+      for (const input of inputs) {
+        host.chatMessage = input;
+        await handleSendChat(host);
+      }
+
+      await vi.advanceTimersByTimeAsync(300_000);
+      const before = attempt.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+      expect(attempt).toHaveBeenCalledTimes(before + 1);
+
+      await vi.advanceTimersByTimeAsync(5_000_000);
+      expect(host.chatQueue.map((item) => item.text)).toEqual(inputs);
+      expect(host.chatQueue[0]).toMatchObject({
+        sendState: "held",
+        sendError: rejection.message,
+      });
+      await vi.advanceTimersByTimeAsync(5_000_000);
+      expect(attempt).toHaveBeenCalledTimes(before + 121);
+
+      rebuilding = false;
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+      await waitForFast(() => expectDrained(host));
+      expect(accepted).toEqual(inputs);
+    },
+  );
+
   it.each(["response", "timeout"])(
     "retries reconnect history after a retryable %s without a socket close",
     async (failure) => {
@@ -387,7 +535,7 @@ describe("transient outbox delivery recovery", () => {
   });
 
   it.each(["sibling", "original", "both", "before refusal", "epoch", "navigation"] as const)(
-    "rechecks guarded busy retry ownership after pane retirement (%s)",
+    "rechecks retry ownership after pane retirement (%s)",
     async (retired) => {
       useFakeClock();
       const offline = makeChatHost({
@@ -407,22 +555,17 @@ describe("transient outbox delivery recovery", () => {
         throw gatewayRequestError("UNAVAILABLE", "Busy", {
           retryable: true,
           retryAfterMs: delay,
-          details: { reason: "chat-session-busy" },
         });
       });
       const original = makeChatHost({
         currentSessionId: "original",
         requestHandlers: { "chat.send": send },
       });
-      original.hello = {
-        ...original.hello!,
-        features: { capabilities: ["chat.send.requireIdle"] },
-      };
       const detachOriginal = chatOutboxOwner(original).subscribe(original);
       onTestFinished(detachOriginal);
       await resumeStoredChatOutboxes(original);
       expect(send).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ requireIdle: true, idempotencyKey: runId }),
+        expect.objectContaining({ idempotencyKey: runId }),
       );
       await vi.advanceTimersByTimeAsync(200);
       const sibling = makeChatHost({
@@ -467,13 +610,12 @@ describe("transient outbox delivery recovery", () => {
   );
 
   it.each(["sibling", "disconnected", "unmounted", "moved", "other client"])(
-    "retains a single claimant across consecutive guarded busy delays (%s)",
+    "retains a single claimant across consecutive retry delays (%s)",
     async (mode) => {
       useFakeClock();
       const busy = gatewayRequestError("UNAVAILABLE", "Busy", {
         retryable: true,
         retryAfterMs: 500,
-        details: { reason: "chat-session-busy" },
       });
       const send = vi.fn(started).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
       const original = makeChatHost({
@@ -485,10 +627,6 @@ describe("transient outbox delivery recovery", () => {
       });
       await handleSendChat(original);
       const runId = original.chatQueue[0]!.sendRunId;
-      original.hello = {
-        ...original.hello!,
-        features: { capabilities: ["chat.send.requireIdle"] },
-      };
       original.connected = true;
       const retire = chatOutboxOwner(original).subscribe(original);
       onTestFinished(retire);
@@ -553,7 +691,6 @@ describe("transient outbox delivery recovery", () => {
       await handleSendChat(host);
       const key = host.chatQueue[0]!.sendRunId;
       host.connected = true;
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
       const stop = chatOutboxOwner(host).subscribe(host);
       const startedResume = resumeStoredChatOutboxes(host);
       stop();
@@ -568,7 +705,6 @@ describe("transient outbox delivery recovery", () => {
         expect(send).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             idempotencyKey: key,
-            requireIdle: true,
             sessionId: "original",
             expectedLeafEntryId: "anchor",
           }),

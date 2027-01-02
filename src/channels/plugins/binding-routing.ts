@@ -245,7 +245,7 @@ export async function resolveRuntimeConversationBindingRouteAsync(
   return result;
 }
 
-/** @deprecated Use resolveRuntimeConversationBindingRouteAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveRuntimeConversationBindingRouteAsync; removal is pending until published plugins have migrated. */
 export function resolveRuntimeConversationBindingRoute(
   params: RuntimeConversationBindingRouteInput & {
     touchBinding?: boolean;

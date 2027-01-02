@@ -132,13 +132,14 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
     !item.localCommandName &&
     (item.sendState === "failed" ||
       item.sendState === "held" ||
-      item.sendState === "waiting-reconnect" ||
+      (item.sendState === "waiting-reconnect" && !item.paused) ||
       (item.sendState === "waiting-idle" && Boolean(item.sendError)))
   );
 }
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
+    !item.waitingForInjection &&
     hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||
