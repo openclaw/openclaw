@@ -77,6 +77,7 @@ import {
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 import {
   isSessionTranscriptLeafControl,
+  parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
@@ -136,10 +137,67 @@ function readLocalBranchPage(
   if (throughSeq === undefined) {
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
-  const metadata = executeSqliteQuerySync(
-    database.db,
-    navigation.where("seq", "<=", throughSeq),
-  ).rows;
+  const readIndexedAncestry = () => {
+    if (projection.hasUnindexedPrefix) {
+      return;
+    }
+    const db = getSessionKysely(database.db);
+    const identities = db
+      .selectFrom("transcript_event_identities")
+      .where("session_id", "=", sessionId)
+      .where("seq", ">=", 0)
+      .where("seq", "<=", throughSeq);
+    const byType = identities.select("seq");
+    const controls = byType
+      .where("event_type", "is", null)
+      .unionAll(byType.where("event_type", "in", ["leaf", "reset"]))
+      .limit(1);
+    if (executeSqliteQueryTakeFirstSync(database.db, controls)) {
+      return;
+    }
+    const coverage = executeSqliteQueryTakeFirstSync(
+      database.db,
+      identities.select((eb) => eb.fn.count("seq").distinct().as("known")),
+    );
+    if (Number(coverage?.known) !== throughSeq + 1) {
+      return;
+    }
+    const ancestors = db
+      .withRecursive("rewrite_path", (query) =>
+        query
+          .selectFrom("transcript_event_identities")
+          .select(["parent_id", "seq"])
+          .where("session_id", "=", sessionId)
+          .where("event_id", "=", leaf)
+          .unionAll(
+            query
+              .selectFrom("transcript_event_identities as parent")
+              .innerJoin("rewrite_path as child", "parent.event_id", "child.parent_id")
+              .select(["parent.parent_id", "parent.seq"])
+              .where("parent.session_id", "=", sessionId)
+              .whereRef("parent.seq", "<", "child.seq"),
+          ),
+      )
+      .selectFrom("rewrite_path")
+      .select("seq");
+    const rows = executeSqliteQuerySync(database.db, navigation.where("seq", "in", ancestors)).rows;
+    let parentId: string | null = null;
+    for (const row of rows) {
+      const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+      if (
+        !entry ||
+        entry.parentId !== parentId ||
+        (row.seq !== throughSeq && entry.leafId !== entry.id)
+      ) {
+        return;
+      }
+      parentId = entry.id;
+    }
+    return parentId === leaf ? rows : undefined;
+  };
+  const metadata =
+    readIndexedAncestry() ??
+    executeSqliteQuerySync(database.db, navigation.where("seq", "<=", throughSeq)).rows;
   const selected = () => {
     const tree = scanSessionTranscriptTree(
       metadata.map((row) => JSON.parse(row.event_json) as unknown),
