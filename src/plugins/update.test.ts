@@ -1586,13 +1586,12 @@ describe("updateNpmInstalledPlugins", () => {
     "repairs only missing required dependencies on a same-version update: %s",
     async (dependencyState) => {
       const projectRoot = makeTrackedTempDir("openclaw-plugin-update-deps", tempDirs);
-      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
-        installPath: path.join(
-          projectRoot,
-          dependencyState === "hoisted" ? "node_modules/@acme" : "extensions",
-          "demo",
-        ),
-      });
+      const installPath = path.join(
+        projectRoot,
+        dependencyState === "hoisted" ? "node_modules/@acme" : "extensions",
+        "demo",
+      );
+      fs.mkdirSync(installPath, { recursive: true });
       writeJson(path.join(installPath, "package.json"), {
         name: "@acme/demo",
         version: "1.2.3",
@@ -1641,9 +1640,10 @@ describe("updateNpmInstalledPlugins", () => {
   );
 
   it("repairs every copied stale dependencies host for unchanged npm plugins without reinstalling them", async () => {
-    const dependencyField = "dependencies";
     const stateDir = makeTrackedTempDir("openclaw-plugin-update-legacy", tempDirs);
-    const plugins = ["email", "calendar"].map((pluginId) => {
+    const pluginIds = ["email", "calendar"];
+    const installs: Record<string, PluginInstallRecord> = {};
+    const staleHostDirs = pluginIds.map((pluginId) => {
       const packageName = `@clawemail/${pluginId}`;
       const installPath = path.join(stateDir, "extensions", pluginId);
       const staleHostDir = path.join(installPath, "node_modules", "openclaw");
@@ -1651,7 +1651,7 @@ describe("updateNpmInstalledPlugins", () => {
       writeJson(path.join(installPath, "package.json"), {
         name: packageName,
         version: "2026.7.1",
-        [dependencyField]: { openclaw: ">=2026.7.1" },
+        dependencies: { openclaw: ">=2026.7.1" },
       });
       writeJson(path.join(staleHostDir, "package.json"), {
         name: "openclaw",
@@ -1663,43 +1663,29 @@ describe("updateNpmInstalledPlugins", () => {
         integrity: "sha512-same",
         shasum: "same",
       });
-      return { pluginId, packageName, installPath, staleHostDir };
+      installs[pluginId] = resolvedNpmInstall(packageName, "2026.7.1", {
+        source: "npm",
+        spec: packageName,
+        installPath,
+        integrity: "sha512-same",
+        shasum: "same",
+      });
+      return staleHostDir;
     });
     installPluginFromNpmSpecMock.mockRejectedValue(new Error("installer should not run"));
 
     const result = await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () =>
-      updateNpmInstalledPlugins({
-        config: {
-          plugins: {
-            installs: Object.fromEntries(
-              plugins.map(({ pluginId, packageName, installPath }) => [
-                pluginId,
-                {
-                  source: "npm" as const,
-                  spec: packageName,
-                  installPath,
-                  resolvedName: packageName,
-                  resolvedVersion: "2026.7.1",
-                  resolvedSpec: `${packageName}@2026.7.1`,
-                  integrity: "sha512-same",
-                  shasum: "same",
-                },
-              ]),
-            ),
-          },
-        },
-        pluginIds: plugins.map(({ pluginId }) => pluginId),
-      }),
+      updateNpmInstalledPlugins({ config: pluginConfig(installs), pluginIds: [...pluginIds] }),
     );
 
     expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
-    for (const { staleHostDir } of plugins) {
+    for (const staleHostDir of staleHostDirs) {
       expect(fs.lstatSync(staleHostDir).isSymbolicLink()).toBe(true);
       expect(fs.realpathSync(staleHostDir)).toBe(fs.realpathSync(process.cwd()));
     }
     expect(result.changed).toBe(true);
     expect(result.outcomes.map(({ pluginId, status }) => ({ pluginId, status }))).toEqual(
-      plugins.map(({ pluginId }) => ({ pluginId, status: "unchanged" })),
+      pluginIds.map((pluginId) => ({ pluginId, status: "unchanged" })),
     );
   });
 
@@ -2171,28 +2157,31 @@ describe("updateNpmInstalledPlugins", () => {
     "reports exact npm dry-runs: $name",
     async ({ targetVersion, status, message, probe }) => {
       const spec = `@acme/demo@${targetVersion}`;
-      const { config, installPath } = createNpmUpdateFixture({
-        pluginId: "demo",
-        packageName: "@acme/demo",
-        installedVersion: "1.2.3",
-        spec,
-        ...(probe
-          ? { registryVersion: "1.2.4", installerVersion: "1.2.3", installerResolvedSpec: spec }
-          : {}),
-      });
-      if (!probe) {
+      let config: OpenClawConfig;
+      if (probe) {
+        config = createNpmUpdateFixture({
+          pluginId: "demo",
+          packageName: "@acme/demo",
+          installedVersion: "1.2.3",
+          spec,
+          registryVersion: "1.2.4",
+          installerVersion: "1.2.3",
+          installerResolvedSpec: spec,
+        }).config;
+      } else {
+        const installPath = createInstalledPackageDir("@acme/demo", "1.2.3");
         installPluginFromNpmSpecMock.mockResolvedValue({
           ok: true,
           pluginId: "demo",
           targetDir: installPath,
           extensions: ["index.ts"],
         });
+        config = createNpmInstallConfig("demo", spec, installPath);
       }
-      const result = await updatePlugin(
-        probe ? config : createNpmInstallConfig("demo", spec, installPath),
-        "demo",
-        { dryRun: true, ...(probe ? { syncOfficialPluginInstalls: false } : {}) },
-      );
+      const result = await updatePlugin(config, "demo", {
+        dryRun: true,
+        ...(probe ? { syncOfficialPluginInstalls: false } : {}),
+      });
       expectRecordFields(result.outcomes[0], {
         pluginId: "demo",
         status,
