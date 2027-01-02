@@ -38,7 +38,8 @@ const noSkillDecorations = {
   editing: undefined,
   hasSkillSyntax: false,
   plain: true,
-  recheckContext: false,
+  images: false,
+  webProse: undefined,
   firstContent: -1,
   leadingEnd: -1,
   maxCommandNameLength: 0,
@@ -64,6 +65,22 @@ export function readComposerSkillChips(
   return skills.length ? skills.filter(skillOutsideWebAddresses(value)) : skills;
 }
 
+function proseEdges(text: string) {
+  if (!text.includes("$") || !text.includes("//")) {
+    return undefined;
+  }
+  const first = text.search(/[^a-zA-Z0-9 ]/u);
+  let last = text.length;
+  while (last && /[a-zA-Z0-9 ]/u.test(text[last - 1]!)) {
+    last--;
+  }
+  const space = text.indexOf(" ", last);
+  return {
+    prefixEnd: /^[a-zA-Z]/u.test(text) ? text.lastIndexOf(" ", first) : -1,
+    suffixStart: space < 0 || text.includes("]:") ? text.length + 1 : space + 1,
+  };
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
   if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
@@ -86,7 +103,8 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
     editing,
     hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
-    recheckContext: value.includes("![") || (value.includes("$") && value.includes("//")),
+    images: value.includes("!["),
+    webProse: proseEdges(value),
     firstContent,
     leadingEnd,
     maxCommandNameLength:
@@ -150,7 +168,8 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
         return value;
       }
     }
-    let reparse = value.recheckContext || value.editing !== undefined;
+    let reparse = value.images || value.editing !== undefined;
+    let webProse = value.webProse;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
         return;
@@ -158,6 +177,25 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const doc = transaction.startState.doc;
       const removed = doc.sliceString(from, to);
       const added = inserted.toString();
+      if (webProse) {
+        if (
+          from !== to ||
+          !/^[a-zA-Z0-9 ]+$/u.test(added) ||
+          transaction.newDoc.length !== doc.length + added.length
+        ) {
+          reparse = true;
+          return;
+        }
+        if (from <= webProse.prefixEnd && (from > 0 || /^[a-zA-Z]/u.test(added))) {
+          webProse = {
+            prefixEnd: webProse.prefixEnd + added.length,
+            suffixStart: webProse.suffixStart + added.length,
+          };
+        } else if (from < webProse.suffixStart) {
+          reparse = true;
+          return;
+        }
+      }
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
@@ -181,7 +219,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
     });
     if (!reparse) {
-      return { ...value, ranges: value.ranges.map(transaction.changes) };
+      return { ...value, webProse, ranges: value.ranges.map(transaction.changes) };
     }
     const text = transaction.newDoc.toString();
     return decorations(

@@ -141,30 +141,23 @@ export function createReferenceComposerBinding(
         : undefined;
       startsGroup = false;
       const standalone = isStandaloneInsertion(inputType);
-      if (standalone || journal.length || !hasCompletedSkill()) {
-        entryHistory = snapshot();
-        if (previousInput) {
-          const history = inputType?.startsWith("history");
-          if (
-            !history &&
-            !continues &&
-            prior?.origin &&
-            prior.origin.value !== previousInput.value
-          ) {
-            retainStep(journal, {
-              inputType: prior.inputType,
-              before: prior.origin,
-              after: previousInput,
-            });
-          }
-          if (history || standalone) {
-            retainStep(journal, {
-              inputType,
-              before: previousInput,
-              after: entryHistory,
-              revertedType: prior?.inputType,
-            });
-          }
+      entryHistory = snapshot();
+      if (previousInput) {
+        const history = inputType?.startsWith("history");
+        if (!history && !continues && prior?.origin && prior.origin.value !== previousInput.value) {
+          retainStep(journal, {
+            inputType: prior.inputType,
+            before: prior.origin,
+            after: previousInput,
+          });
+        }
+        if (history || standalone) {
+          retainStep(journal, {
+            inputType,
+            before: previousInput,
+            after: entryHistory,
+            revertedType: prior?.inputType,
+          });
         }
       }
     }

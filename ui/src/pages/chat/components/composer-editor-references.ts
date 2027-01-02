@@ -138,7 +138,7 @@ export function mountReferenceComposerEditor(
   previousInput?: ComposerMentionSnapshot,
   journal?: readonly NativeComposerStep[],
 ) {
-  const editOrigin = editing?.origin;
+  const editOrigin = editing?.value === input.value ? editing.origin : undefined;
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt =
     editing?.inputType === "insertText" && editing.value === input.value
@@ -159,7 +159,9 @@ export function mountReferenceComposerEditor(
     const recorded = journal?.length
       ? nativeDraftHistory(replayJournal(journal, editOrigin), nativeHistory, editOrigin)
       : undefined;
-    history = recorded ?? previousInput;
+    const typing =
+      editing?.end === input.selectionStart && input.selectionStart === input.selectionEnd;
+    history = recorded ?? (typing ? editOrigin : undefined) ?? previousInput;
   }
   return mountMentionComposerEditor(input, mentions, application, history, avatarUrls, [
     composerSkillExtension(input),

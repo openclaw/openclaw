@@ -1,5 +1,5 @@
 import { redo, undo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { EditorState, StateEffect, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -292,21 +292,27 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
 it("keeps single-line prose edits local and reparses combined indentation", async () => {
   const f = fixture("$clawhub ");
   await expect.poll(f.chip).not.toBeNull();
-  const state = EditorState.create({
-    doc: "$clawhub " + "a".repeat(65_536),
-    extensions: composerSkillExtension(f.input),
-  });
-  const doc = state.doc;
-  const read = vi.spyOn(doc, "sliceString");
-  try {
-    expect(
-      state.update({ changes: { from: doc.length, insert: "x" }, userEvent: "input.type" }).state
-        .doc.length,
-    ).toBe(doc.length + 1);
-    expect(read.mock.calls.length).toBeLessThanOrEqual(8);
-    expect(read.mock.calls.every(([from, to]) => (to ?? doc.length) - from < 100)).toBe(true);
-  } finally {
-    read.mockRestore();
+  const word = "a".repeat(65_536);
+  for (const draft of [`$clawhub ${word}`, `$clawhub https://example.org/${word} today`]) {
+    const state = EditorState.create({
+      doc: draft,
+      extensions: composerSkillExtension(f.input),
+    });
+    const doc = state.doc;
+    const read = vi.spyOn(doc, "sliceString");
+    const stringify = vi.spyOn(Text.prototype, "toString");
+    try {
+      expect(
+        state.update({ changes: { from: doc.length, insert: "x" }, userEvent: "input.type" }).state
+          .doc.length,
+      ).toBe(doc.length + 1);
+      expect(stringify.mock.contexts.some((text) => text.length >= 65_536)).toBe(false);
+      expect(read.mock.calls.length).toBeLessThanOrEqual(8);
+      expect(read.mock.calls.every(([from, to]) => (to ?? doc.length) - from < 100)).toBe(true);
+    } finally {
+      stringify.mockRestore();
+      read.mockRestore();
+    }
   }
   f.input.value = "Intro\n\n  $clawhub";
   syncComposerInput(f.input);

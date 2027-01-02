@@ -727,6 +727,20 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it("undoes the first typing group in a restored URL draft", async () => {
+      const initial = "Review https://example.org/notes Budget $20: ";
+      const { f, input } = withSkill(initial);
+      focusComposerInput(input);
+      selectComposerInput(input, initial.length, initial.length);
+      await vi.dynamicImportSettled();
+      await userEvent.keyboard("$clawhub ");
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(initial);
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue(`${initial}$clawhub `);
+    });
+
     it.each(["typed", "pasted"])("keeps a URL paste and a %s skill undoable", async (mode) => {
       const { f, input } = withSkill("");
       const initial = "Budget $20: ";
