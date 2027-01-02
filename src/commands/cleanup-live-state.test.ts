@@ -806,10 +806,19 @@ it.skipIf(process.platform === "win32")(
     await fs.mkdir(release, { recursive: true });
     await fs.symlink(release, path.join(prefix, "openclaw"));
     const launcher = await writeLauncher(prefix);
-    await fs.unlink(command);
+    const node = state.statePath("tools/node/bin/node");
+    const runtime = "tools/node-v24.24.0";
+    await state.writeText(`${runtime}/bin/node`, "node");
+    await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+    const installerScript =
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec ` +
+      `${[node, launcher].map(quoteCliArg).join(" ")} "$@"\n`;
+    await fs.writeFile(command, installerScript);
     await runCleanup(true, quietRuntime());
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
     await fs.access(launcher);
+    expect(await fs.readFile(command, "utf8")).toBe(installerScript);
+    expect(await fs.readFile(node, "utf8")).toBe("node");
   },
 );
 

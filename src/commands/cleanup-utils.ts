@@ -755,7 +755,6 @@ async function resolveStateCleanupWorkspaces(
   opts?: StateRemovalOptions,
 ) {
   let selectRelease: (() => Promise<void>) | undefined;
-  let managedGitLauncher: string | undefined;
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -812,6 +811,7 @@ async function resolveStateCleanupWorkspaces(
     opts?.preserveInstallation && process.platform === "darwin"
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
+  let managedGitLauncher = kept?.managedGitLauncher;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
   if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
     const env = {

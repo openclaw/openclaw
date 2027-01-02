@@ -152,13 +152,15 @@ export async function resolveMacosInstallationPaths(
     entries.add(cli.serviceBun);
     preserveInstallations.push(cli.current);
   }
+  let managedGitLauncher: string | undefined;
   if (await fs.lstat(cli.releaseLauncher).catch(ignoreMissingPath)) {
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
     if (await isManagedReleaseLauncher(cli.releaseLauncher, env)) {
+      managedGitLauncher = cli.releaseLauncher;
       preserveInstallations.push(path.dirname(cli.releaseLauncher));
     }
   }
-  return { preserveEntries: [...entries], preserveInstallations };
+  return { preserveEntries: [...entries], preserveInstallations, managedGitLauncher };
 }
 
 export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
