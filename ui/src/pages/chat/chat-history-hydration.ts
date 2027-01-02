@@ -608,12 +608,23 @@ export async function hydrateChatHistory(
       delete requests.sendTarget;
     }
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
-    if (run) {
-      const { prepareHistoryStream } =
-        run.events?.length === 0
-          ? await import("./chat-history-live-stream.ts")
-          : await import("./chat-history-progress.ts");
+    let openingCursor: string | undefined;
+    if (run?.events?.length === 0) {
+      const { prepareHistoryStream } = await import("./chat-history-live-stream.ts");
+      applyStream = prepareHistoryStream(run, runResponse.messages);
+    } else if (run) {
+      const { prepareHistoryStream, needsNativeToolHistory } =
+        await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
+      if (
+        !requests.acceptedHistory &&
+        !isHistoryCursor(response) &&
+        !response.windowReset &&
+        response.olderCursor &&
+        needsNativeToolHistory(run, response.messages)
+      ) {
+        openingCursor = response.olderCursor;
+      }
     }
     const heldSession = state.currentSessionId;
     const {
@@ -627,7 +638,8 @@ export async function hydrateChatHistory(
           physical &&
           heldSession !== physical &&
           state.toolStreamOrder.some((id) => state.toolStreamById.get(id)?.retainedAfterSend)
-        : heldSession ||
+        : openingCursor ||
+          heldSession ||
           state.chatStream ||
           state.chatStreamSegments.length ||
           state.toolStreamOrder.length
@@ -638,10 +650,9 @@ export async function hydrateChatHistory(
       return undefined;
     }
     if (
-      beforeReset &&
+      (openingCursor || (beforeReset && heldSession)) &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
-      heldSession &&
       fillHeldHistoryGap
     ) {
       response = await fillHeldHistoryGap(
@@ -652,6 +663,7 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        openingCursor,
       );
       if (!isCurrent()) {
         return undefined;

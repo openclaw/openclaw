@@ -802,6 +802,8 @@ export function buildChatItems(
   applyPersistedToolInvocationBounds(
     items,
     toolItems.map((tool) => tool.projection),
+    segments,
+    currentRunId,
   );
   for (const { projection, runId, afterSend } of toolItems) {
     const views = [
