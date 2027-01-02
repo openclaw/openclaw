@@ -96,13 +96,42 @@ describe("sendMessageSignal receipts", () => {
     }
   });
 
+  const local = (url: string) => ({ kind: "external-native" as const, url });
+  const number = "+15550001111";
+
   it.each([
-    ["dnd", SIGNAL_TEST_CFG, "default"],
-    ["default", accountConfig("external-native", "http://signal.test", "work"), "work"],
-    ["dnd", accountConfig("container", "http://127.0.0.1:8080"), "default"],
-  ])("refuses unknown account %s before any RPC", async (accountId, cfg, configured) => {
-    const opts = { cfg, accountId };
-    const error = `Unknown Signal account "${accountId}". Use a configured account: ${configured}.`;
+    ["a remote default", { account: number, transport: local("http://signal.test") }, "default"],
+    [
+      "only a named account",
+      { accounts: { work: { account: number, transport: local("http://signal.test") } } },
+      "work",
+    ],
+    [
+      "another path on the same port",
+      { account: number, transport: local("http://127.0.0.1:8080/signal") },
+      "default",
+    ],
+    [
+      "a container on the same port",
+      { account: number, transport: { kind: "container" as const, url: "http://127.0.0.1:8080" } },
+      "default",
+    ],
+    ["a disabled default", { enabled: false, account: number }, "default"],
+    [
+      "a default with another number",
+      {
+        account: number,
+        defaultAccount: "work",
+        accounts: {
+          work: { account: "+15550003333", transport: local("http://127.0.0.1:8080") },
+          default: { transport: local("http://signal.test") },
+        },
+      },
+      "default, work",
+    ],
+  ])("refuses an unknown account before any RPC with %s", async (_name, signal, configured) => {
+    const opts = { cfg: { channels: { signal } }, accountId: "dnd" };
+    const error = `Unknown Signal account "dnd". Use a configured account: ${configured}.`;
     await expect(sendMessageSignal(recipient, "hello", opts)).rejects.toThrow(error);
     await expect(sendTypingSignal(recipient, opts)).rejects.toThrow(error);
     await expect(sendReadReceiptSignal(recipient, 1234567890, opts)).rejects.toThrow(error);
@@ -110,13 +139,41 @@ describe("sendMessageSignal receipts", () => {
   });
 
   it.each([
-    ["the default local daemon", { channels: { signal: { account: "+15550001111" } } }, undefined],
-    ["a local daemon URL", accountConfig("external-native", "http://localhost:8080"), undefined],
-    ["an explicit base URL", SIGNAL_TEST_CFG, "http://override.test"],
-  ])("keeps sending for an unlisted account through %s", async (_name, cfg, baseUrl) => {
+    ["the default local daemon", { account: number }, "http://127.0.0.1:8080"],
+    [
+      "a renamed local account",
+      { accounts: { work: { account: number } } },
+      "http://127.0.0.1:8080",
+    ],
+    [
+      "a localhost URL",
+      { account: number, transport: local("http://localhost:8080") },
+      "http://localhost:8080",
+    ],
+    [
+      "a default beside a conflicting account",
+      {
+        account: number,
+        transport: local("http://127.0.0.1:8080"),
+        accounts: {
+          backup: {
+            account: "+15550003333",
+            transport: { kind: "managed-native" as const, httpPort: 8080 },
+          },
+        },
+      },
+      "http://127.0.0.1:8080",
+    ],
+  ])("sends for an unlisted account through %s", async (_name, signal, baseUrl) => {
     signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
-    await send("hello", { cfg, baseUrl, accountId: "dnd" });
-    expectSend({ message: "hello" }, { baseUrl: baseUrl ?? "http://127.0.0.1:8080" });
+    await send("hello", { cfg: { channels: { signal } }, accountId: "dnd" });
+    expectSend({ message: "hello", account: number }, { baseUrl });
+  });
+
+  it("keeps an explicit base URL for an unlisted account", async () => {
+    signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
+    await send("hello", { baseUrl: "http://override.test", accountId: "dnd" });
+    expectSend({ message: "hello" }, { baseUrl: "http://override.test" });
   });
 
   it.each([
