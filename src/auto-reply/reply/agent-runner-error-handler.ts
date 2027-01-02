@@ -43,6 +43,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isSharedChat } from "../../sessions/session-chat-type-shared.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -496,7 +497,9 @@ export async function handleAgentExecutionError(params: {
   const specificAccessCopy = !reply.summaryAsTitle
     ? renderSpecificProviderAccessFailureCopy(
         failoverFacts.specificProviderAccessFailure,
-        isNonDirectConversationContext(turn.sessionCtx) ? undefined : failoverFacts.provider,
+        isSharedChat(turn.sessionCtx.ChatType, turn.sessionKey)
+          ? undefined
+          : failoverFacts.provider,
       )
     : undefined;
   if (specificAccessCopy) {

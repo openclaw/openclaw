@@ -799,11 +799,12 @@ it.each([
 });
 
 it.each([
-  ["direct", "with summary-login"],
-  [undefined, "with summary-login"],
-  ["group", "with your model provider"],
-  ["channel", "with your model provider"],
-] as const)("fits an expired summary key to a %s chat", async (chatType, expected) => {
+  ["direct", "agent:main:main", "with summary-login"],
+  [undefined, "agent:main:main", "with summary-login"],
+  ["group", "agent:main:main", "with your model provider"],
+  ["channel", "agent:main:main", "with your model provider"],
+  ["direct", "agent:main:discord:channel:123", "with your model provider"],
+] as const)("fits an expired summary key to a %s chat in %s", async (chatType, key, expected) => {
   await withRecovery(
     SessionManager.inMemory("/tmp/workspace"),
     "run-summary-expired-key",
@@ -821,7 +822,7 @@ it.each([
       }));
       const outcome = await recoverEmbeddedRunOverflow({
         ...input,
-        runParams: { ...input.runParams, chatType },
+        runParams: { ...input.runParams, chatType, sessionKey: key },
         promptError: new Error(
           "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
         ),

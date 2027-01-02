@@ -12,6 +12,7 @@ import {
   type Model,
 } from "../../../llm/types.js";
 import { recordLiveServingContextLimit } from "../../../plugins/provider-catalog-expiry.js";
+import { isSharedChat } from "../../../sessions/session-chat-type-shared.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatContextOverflowLimitGuidance,
@@ -422,14 +423,13 @@ export async function recoverEmbeddedRunOverflow(
       code: loginFailure.code,
       status: result.failure?.status,
     });
-  const { chatType } = input.runParams;
-  const inGroup = chatType === "group" || chatType === "channel";
+  const shared = isSharedChat(input.runParams.chatType, input.runParams.sessionKey);
   const accessText =
     access === "api_key_rejected"
       ? undefined
       : renderSpecificProviderAccessFailureCopy(
           access,
-          inGroup ? undefined : result.failure?.provider,
+          shared ? undefined : result.failure?.provider,
         );
   const signInText =
     loginFailure &&
