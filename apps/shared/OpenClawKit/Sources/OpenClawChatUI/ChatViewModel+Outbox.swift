@@ -873,7 +873,6 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Reconnect, then try again.")
             return false
         }
-        let storedThinkingLevel = self.capturedThinkingLevel
         if let settingsError = await self.waitForCapabilitySettingsBarrier(
             in: session.key,
             canonicalSessionKey: deliverySessionKey,
@@ -887,7 +886,7 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return false }
         let expectedSessionSettings = self.durableSessionSettingsExpectation()
         let thinking = self.effectiveThinkingLevelForSend(
-            storedThinkingLevel,
+            self.capturedThinkingLevel,
             sessionKey: session.key,
             canonicalSessionKey: deliverySessionKey,
             agentID: agentID,

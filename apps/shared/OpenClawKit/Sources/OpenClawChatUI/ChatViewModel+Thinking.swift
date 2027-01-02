@@ -40,7 +40,7 @@ extension OpenClawChatViewModel {
             acceptedThinkingOverrideClearedByTarget[target] = currentSessionEntry()?.thinkingLevel == nil
         }
         prefersExplicitThinkingLevel = !clearsOverride
-        preferredThinkingLevel = clearsOverride ? "" : next
+        preferredThinkingLevel = next
         thinkingLevel = next
         self.syncThinkingLevelOptions()
         self.updateCurrentSessionThinkingLevel(clearsOverride ? nil : next, sessionKey: sessionKey)

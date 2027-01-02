@@ -1354,19 +1354,21 @@ final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchec
         OpenClawClientDatabases.registerOutboxNewChatMigration(&migrator)
         try migrator.migrate(legacy, upTo: "client-state-outbox-new-chat-v14")
         try await legacy.write { db in
-            for (index, settings) in ["{}", nil, #"{"thinkingLevel":"off"}"#, nil].enumerated() {
+            for (index, settings) in ["{}", nil, nil, #"{"thinkingLevel":"off"}"#, nil].enumerated() {
                 try db.execute(sql: """
                 INSERT INTO outbox_commands(gateway_id, client_uuid, session_key, delivery_session_key,
-                    routing_contract, agent_id, text, thinking, created_at, status, new_chat_settings_json)
+                    routing_contract, agent_id, text, thinking, created_at, status, new_chat_settings_json,
+                    had_unacknowledged_send)
                 VALUES ('gw-a', ?, 'ios-test', 'agent:main:ios-test', 'per-sender|main|main',
-                    'main', 'message', 'off', ?, 'queued', ?)
-                """, arguments: [String(index), index, settings])
+                    'main', 'message', 'off', ?, 'queued', ?, ?)
+                """, arguments: [String(index), index, settings, index == 2])
             }
         }
         try legacy.close()
         let upgraded = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? upgraded.close() }
-        #expect(await upgraded.store(gatewayID: "gw-a").loadCommands().map(\.thinking) == ["", "", "off", "off"])
+        let commands = await upgraded.store(gatewayID: "gw-a").loadCommands()
+        #expect(commands.map(\.thinking) == ["", "", "off", "off", "off"])
     }
 
     @Test func `v9 outbox upgrade preserves drafts attachments routing and FIFO`() async throws {
