@@ -243,6 +243,11 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
 
 ## Evidence model
 
+For observation only, use `record` with a chat, duration and record path.
+Without a configured bot or `--sut-user-id`, events have `isSut: false`
+and the summary leaves bot totals empty. Sending and reply checks still
+require a bot identity.
+
 Each recognized event keeps its raw TDLib update in NDJSON. The summary adds a
 normalized timeline:
 
@@ -336,7 +341,8 @@ If the saved session is signed out, stop the proof and report the credential
 for repair. Only the credential owner should use `node "$driver" login --qr`
 outside a run, in a private interactive terminal with `qrencode` installed.
 Use the existing Test Server configuration and scan with the expected tester.
-The driver verifies that identity before updating the saved display name.
+If Telegram asks for a password, enter it at the hidden terminal prompt.
+Ctrl-C cancels the attempt. The driver verifies that identity before updating the saved display name.
 It does not create accounts or publish credentials.
 
 ## Retained-run recovery

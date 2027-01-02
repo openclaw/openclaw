@@ -1,6 +1,7 @@
 import { runTelegramUserCommand } from "./telegram-user-command.mjs";
 
 process.umask(0o077);
+delete process.env.DEBUG;
 try {
   const result = await runTelegramUserCommand(process.argv.slice(2));
   if (result !== undefined) {

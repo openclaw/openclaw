@@ -234,7 +234,7 @@ export async function runTelegramUserCommand(
   if (login && (!values.qr || !user.config.testerUserId)) {
     throw new Error("Use login --qr with the existing Test Server tester identity");
   }
-  const showQr = login ? ownerLogin(env, diagnostics) : undefined;
+  const repair = login ? ownerLogin(env, diagnostics, input) : undefined;
   const expires = performance.now() + timeoutMs;
   const probe =
     command === "probe" || command === "wait"
@@ -277,7 +277,7 @@ export async function runTelegramUserCommand(
       });
     }
     const version = await duringWindow(
-      (s) => authorizeTelegramUser(client, user, s, showQr),
+      (s) => authorizeTelegramUser(client, user, s, repair),
       expires - performance.now(),
       stop,
     );
@@ -350,7 +350,10 @@ export async function runTelegramUserCommand(
       });
     }
     check();
-    const sutUserId = positive(values["sut-user-id"] ?? user.sutUserId, "SUT user id");
+    const configured = values["sut-user-id"] ?? user.sutUserId;
+    const passive = command === "record" && !initial && !actions;
+    const sutUserId =
+      passive && configured === undefined ? undefined : positive(configured, "SUT user id");
     if (deliver || command === "wait") {
       const from = values["from-bot"]?.replace(/^@+/u, "");
       const sender =

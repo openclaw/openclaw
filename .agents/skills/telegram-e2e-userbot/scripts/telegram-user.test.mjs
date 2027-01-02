@@ -340,11 +340,13 @@ test(
         display += text;
       },
     };
-    const login = () =>
+    const login = (input, signal) =>
       runTelegramUserCommand(["login", "--qr", "--json"], {
         env,
         open: () => client,
         diagnostics,
+        input,
+        signal,
       });
     await assert.rejects(login(), /qrencode/u);
     writeFileSync(
@@ -388,10 +390,82 @@ test(
     client.auth = "authorizationStateReady";
     await assert.rejects(login(), /identity/u);
     client.auth = "authorizationStateWaitPassword";
-    await assert.rejects(login(), /another sign-in step/u);
+    assert.equal((await run("status")).authorized, false);
+    await assert.rejects(login(new PassThrough()), /interactive/u);
     assert.deepEqual(readFileSync(path), saved);
-    assert.equal(client.closed, 4);
-    assert.equal(client.returned, 4);
+    const sample = "  private fixture Ω  ";
+    let submitted = 0;
+    let rejected = false;
+    const invoke = client.invoke.bind(client);
+    client.invoke = async (request) => {
+      if (request._ !== "checkAuthenticationPassword") {
+        return await invoke(request);
+      }
+      submitted++;
+      assert.equal(request.password, sample);
+      if (rejected) {
+        throw new Error("Rejected " + sample);
+      }
+      return { _: "ok" };
+    };
+    const type = async (line, cancel) => {
+      const input = new PassThrough();
+      input.isTTY = true;
+      const state = [];
+      const controller = new AbortController();
+      input.setRawMode = (on) => {
+        state.push(on);
+        input.isRaw = on;
+        if (on) {
+          setImmediate().then(() => {
+            if (cancel) {
+              controller.abort(new Error("owner cancelled"));
+            } else if (line === undefined) {
+              input.end();
+            } else {
+              input.write(line);
+            }
+          });
+        }
+        return input;
+      };
+      try {
+        return await login(input, controller.signal);
+      } finally {
+        assert.deepEqual(state, [true, false]);
+        assert.equal(input.listenerCount("data"), 0);
+      }
+    };
+    client.auth = [
+      "authorizationStateWaitPhoneNumber",
+      first,
+      "authorizationStateWaitPassword",
+      "authorizationStateReady",
+    ];
+    await assert.rejects(type(sample + "\r"), /identity/u);
+    assert.deepEqual(readFileSync(path), saved);
+    client.auth = ["authorizationStateWaitPassword", "authorizationStateReady"];
+    await assert.rejects(type("\x03"), /cancel/u);
+    await assert.rejects(type(undefined), /cancel/u);
+    await assert.rejects(type("", true), /owner cancelled/u);
+    assert.equal(submitted, 1);
+    rejected = true;
+    await assert.rejects(type(sample + "\r"), (error) => {
+      assert.doesNotMatch(String(error), /private fixture/u);
+      return /password/u.test(error.message);
+    });
+    assert.deepEqual(readFileSync(path), saved);
+    rejected = false;
+    save();
+    const restored = await type(sample + "\r");
+    assert.equal(restored.user.id, 43);
+    assert.equal(submitted, 3);
+    assert.doesNotMatch(
+      display + JSON.stringify(restored) + readFileSync(path, "utf8"),
+      /private fixture|tg:\/\//u,
+    );
+    assert.equal(client.closed, 11);
+    assert.equal(client.returned, client.closed);
   },
 );
 
@@ -977,38 +1051,80 @@ test("a probe miss returns a bounded diagnostic and closes all subscriptions", a
   assert.equal(client.closed, 1);
 });
 
-test("observation-only recording captures the selected chat without sending", async (t) => {
-  const { run, root, output, emit } = deliveryFixture(t, () =>
-    assert.fail("observation must not send"),
+for (const source of ["saved", "explicit", "unset"]) {
+  test(`observation-only recording captures the selected chat with ${source} attribution`, async (t) => {
+    const { run, root, output, emit, save } = deliveryFixture(t, () =>
+      assert.fail("observation must not send"),
+    );
+    if (source !== "saved") {
+      save({ sutId: undefined });
+    }
+    const record = join(root, "events");
+    const pending = run(
+      "record",
+      "--chat",
+      "-71",
+      "--seconds",
+      "0.08",
+      "--record",
+      record,
+      "--output",
+      output,
+      ...(source === "explicit" ? ["--sut-user-id", "42"] : []),
+    );
+    await setImmediate();
+    for (const id of [42, -71]) {
+      emit({
+        _: "updateNewMessage",
+        message: { ...delivered(17, id === 42 ? "other chat" : "observed", 42, null), chat_id: id },
+      });
+    }
+    const result = await pending;
+    assert.equal(result.chatId, "-71");
+    assert.equal(result.recordingComplete, true);
+    assert.equal(result.sentAction, null);
+    assert.deepEqual(result.sentMessageIds, []);
+    assert.deepEqual(result.actions, []);
+    assert.deepEqual(result.revisionTexts, ["observed"]);
+    assert.deepEqual(result.sutRevisionTexts, source === "unset" ? [] : ["observed"]);
+    if (source === "unset") {
+      assert.deepEqual(result.sutTotals, {});
+    }
+    const events = readFileSync(record, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(events.find((event) => event.kind === "message").isSut, source !== "unset");
+    assert.doesNotMatch(readFileSync(record, "utf8"), /other chat/u);
+    assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), result);
+  });
+}
+
+test("only passive recording permits absent bot identity", async (t) => {
+  const { run, root, save, calls } = deliveryFixture(t, () =>
+    assert.fail("missing identity must not send"),
   );
+  save({ sutId: undefined, defaultChatId: "42" });
   const record = join(root, "events");
-  const pending = run(
-    "record",
-    "--chat",
-    "-71",
-    "--seconds",
-    "0.08",
-    "--record",
-    record,
-    "--output",
-    output,
-  );
-  await setImmediate();
-  for (const id of [42, -71]) {
-    emit({
-      _: "updateNewMessage",
-      message: { ...delivered(17, id === 42 ? "other chat" : "observed", 42, null), chat_id: id },
-    });
+  const ready = join(root, "ready");
+  const scenario = join(root, "scenario.json");
+  writeFileSync(scenario, JSON.stringify({ actions: [{ type: "forwardBurst", text: "fixture" }] }));
+  for (const argv of [
+    ["send", "--text", "hello"],
+    ["probe", "--text", "hello"],
+    ["wait", "--expect", "hello"],
+    ["record", "--record", record, "--send", "hello"],
+    ["record", "--record", record, "--sut-user-id", "0"],
+    ["record", "--record", record, "--scenario", scenario, "--ready-file", ready],
+  ]) {
+    await assert.rejects(run(...argv), /Invalid SUT user id/u);
   }
-  const result = await pending;
-  assert.equal(result.chatId, "-71");
-  assert.equal(result.recordingComplete, true);
-  assert.equal(result.sentAction, null);
-  assert.deepEqual(result.sentMessageIds, []);
-  assert.deepEqual(result.actions, []);
-  assert.deepEqual(result.sutRevisionTexts, ["observed"]);
-  assert.doesNotMatch(readFileSync(record, "utf8"), /other chat/u);
-  assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), result);
+  assert.equal(
+    calls.some((request) => request._.startsWith("send") || request._ === "forwardMessages"),
+    false,
+  );
+  assert.equal(existsSync(ready), false);
+  assert.equal(existsSync(record), false);
 });
 
 test("direct text and album recordings keep the non-scenario receipt shape", async (t) => {

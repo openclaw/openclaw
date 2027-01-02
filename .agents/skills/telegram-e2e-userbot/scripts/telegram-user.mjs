@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { duringWindow, untilAborted } from "./telegram-client.mjs";
 
 function expandHome(path, env) {
@@ -192,7 +194,44 @@ function qrEncoder(env) {
   return undefined;
 }
 
-export function ownerLogin(env, terminal = process.stderr) {
+async function readOwnerPassword(input, terminal, signal) {
+  signal.throwIfAborted();
+  if (!input.isTTY || input.isRaw || typeof input.setRawMode !== "function") {
+    throw new Error("Password entry requires a private interactive terminal");
+  }
+  const keys = new PassThrough();
+  const prompt = createInterface({ input: keys, terminal: true, historySize: 0 });
+  const close = () => prompt.close();
+  try {
+    input.setRawMode(true);
+    if (!input.isRaw) {
+      throw new Error("Unable to disable terminal echo for password entry");
+    }
+    const answer = new Promise((resolve, reject) => {
+      prompt.once("line", resolve);
+      prompt.once("error", () => reject(new Error("Password input failed")));
+      prompt.once("close", () => reject(new Error("Password entry cancelled")));
+    });
+    prompt.once("SIGTSTP", close);
+    input.once("error", close);
+    input.pipe(keys);
+    terminal.write("Telegram Test Server password (hidden) ");
+    const password = await untilAborted(answer, signal);
+    if (!password || input.readableEnded) {
+      throw new Error("Password entry cancelled");
+    }
+    return password;
+  } finally {
+    input.unpipe(keys);
+    input.off("error", close);
+    prompt.close();
+    keys.destroy();
+    input.setRawMode(false);
+    terminal.write("\n");
+  }
+}
+
+export function ownerLogin(env, terminal = process.stderr, input = process.stdin) {
   if (!terminal.isTTY || env.TELEGRAM_PROOF_AUTHORITY_FILE || env.TELEGRAM_PROOF_PARENT_PID) {
     throw new Error("QR repair requires the tester owner's interactive terminal outside a proof");
   }
@@ -201,7 +240,7 @@ export function ownerLogin(env, terminal = process.stderr) {
     throw new Error("Install qrencode before repairing the Telegram Test Server session");
   }
   let previous;
-  return (link) => {
+  const showQr = (link) => {
     if (typeof link !== "string" || !link.startsWith("tg://login?token=")) {
       throw new Error("Invalid Telegram QR request");
     }
@@ -224,6 +263,7 @@ export function ownerLogin(env, terminal = process.stderr) {
     );
     previous = link;
   };
+  return { showQr, readPassword: (signal) => readOwnerPassword(input, terminal, signal) };
 }
 
 export function telegramDoctor(env, probe) {
@@ -306,7 +346,7 @@ export async function telegramChats(request, configuredChat, limit) {
   return { ok: true, configuredChat, chats };
 }
 
-export async function authorizeTelegramUser(client, user, signal, showQr) {
+export async function authorizeTelegramUser(client, user, signal, repair) {
   const updates = client.iterUpdates();
   let configured = false;
   let requested = false;
@@ -331,7 +371,7 @@ export async function authorizeTelegramUser(client, user, signal, showQr) {
           await untilAborted(client.invoke(user.parameters), signal);
           break;
         case "authorizationStateWaitPhoneNumber":
-          if (!showQr) {
+          if (!repair) {
             return null;
           }
           if (requested) {
@@ -345,12 +385,29 @@ export async function authorizeTelegramUser(client, user, signal, showQr) {
           );
           break;
         case "authorizationStateWaitOtherDeviceConfirmation":
-          if (!showQr) {
+          if (!repair) {
             return null;
           }
           signal.throwIfAborted();
-          showQr(value.authorization_state.link);
+          repair.showQr(value.authorization_state.link);
           break;
+        case "authorizationStateWaitPassword": {
+          if (!repair) {
+            return null;
+          }
+          const password = await repair.readPassword(signal);
+          signal.throwIfAborted();
+          try {
+            await untilAborted(
+              client.invoke({ _: "checkAuthenticationPassword", password }),
+              signal,
+            );
+          } catch {
+            signal.throwIfAborted();
+            throw new Error("Telegram password verification failed");
+          }
+          break;
+        }
         case "authorizationStateReady":
           return version.value;
         case "authorizationStateClosing":
@@ -358,7 +415,7 @@ export async function authorizeTelegramUser(client, user, signal, showQr) {
         case "authorizationStateLoggingOut":
           throw new Error("TDLib closed during authorization");
         default:
-          if (showQr) {
+          if (repair) {
             throw new Error(
               "The tester needs another sign-in step. Ask the account owner to finish it.",
             );
