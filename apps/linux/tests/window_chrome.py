@@ -39,7 +39,6 @@ class WindowChromeFixture:
         )
 
     def geometry(self, window):
-        # xdotool double-counts frame offsets on some X11 window managers.
         info = self.command("xwininfo", "-id", window)
         return {
             key: int(re.search(label + r":\s+(-?\d+)", info).group(1))
@@ -54,7 +53,6 @@ class WindowChromeFixture:
 
     def close_window(self, window):
         self.command("wmctrl", "-ic", window)
-        # wmctrl -lp can dereference a destroyed client before the WM removes it.
         self.until(
             lambda: int(window, 16) not in {
                 int(value, 16) for value in re.findall(
