@@ -547,6 +547,7 @@ describe("resolveRequesterToolPolicies", () => {
     provider: string;
     groups: ChannelPlugin["groups"];
     room: string;
+    thread?: string;
     space: string;
     channels: OpenClawConfig["channels"];
     denied: boolean;
@@ -556,20 +557,26 @@ describe("resolveRequesterToolPolicies", () => {
     setActivePluginRegistry(createTestRegistry([{ pluginId: provider, source: "test", plugin }]));
     onTestFinished(resetPluginRuntimeStateForTest);
     const target = `channel:${room.split(":").slice(4).join(":")}`;
-    await writeSession(room, {
+    const sessionKey = params.thread ? `${room}:thread:${params.thread}` : room;
+    await writeSession(sessionKey, {
       space: params.space,
       delivery: {
         kind: "external",
         route: { channel: provider, target: { to: target } },
         context: { channel: provider, to: target },
-        origin: { provider, chatType: "channel", accountId: "default" },
+        origin: {
+          provider,
+          chatType: "channel",
+          accountId: "default",
+          threadId: params.thread,
+        },
       },
     });
     const policies = await resolvePolicy({
       config: config({ channels: params.channels }),
-      sessionKey: room,
+      sessionKey,
       requesterOrigin: {
-        sessionKey: room,
+        sessionKey,
         messageProvider: "webchat",
         chatType: "direct",
         senderId: "bob",
@@ -770,24 +777,30 @@ describe("resolveRequesterToolPolicies", () => {
   it.each([
     { team: noSearch, channel: search, denied: false },
     { team: noSearch, channel: undefined, denied: true },
-  ])("applies a team's rules to web chat in Teams (denied: $denied)", async (row) => {
-    const channel = "19:channel@thread.tacv2";
-    const groups = msteamsPlugin.groups;
-    await expectRoomRule({
-      provider: "msteams",
-      groups,
-      room: `agent:main:msteams:channel:${channel}`,
-      space: "team-1",
-      channels: {
-        msteams: {
-          teams: {
-            "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+    { thread: "1700000000000", team: noSearch, channel: search, denied: false },
+    { thread: "1700000000000", team: noSearch, channel: undefined, denied: true },
+  ])(
+    "applies a team's rules to web chat in Teams (thread: $thread, denied: $denied)",
+    async (row) => {
+      const channel = "19:channel@thread.tacv2";
+      const groups = msteamsPlugin.groups;
+      await expectRoomRule({
+        provider: "msteams",
+        groups,
+        room: `agent:main:msteams:channel:${channel}`,
+        thread: row.thread,
+        space: "team-1",
+        channels: {
+          msteams: {
+            teams: {
+              "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+            },
           },
         },
-      },
-      denied: row.denied,
-    });
-  });
+        denied: row.denied,
+      });
+    },
+  );
 
   it.each([
     { everywhere: noSearch, channel: search, denied: false },
