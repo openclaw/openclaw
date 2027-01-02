@@ -18,13 +18,23 @@ export type SlackMessageSourceOptions = {
   eventScope?: SlackEventScope;
 };
 
+export type SlackQueuedReplyTarget = {
+  messageId: string;
+  threadId?: string;
+  replyToId?: string;
+  promptThreadId?: string | number;
+  timestamp?: number;
+};
+
 export type PreparedSlackMessage = {
   ctx: SlackMonitorContext;
   account: ResolvedSlackAccount;
   message: SlackMessageEvent;
   relayIdentity?: SlackSendIdentity;
   eventScope?: SlackEventScope;
-  turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"];
+  turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
+    readQueuedReplyTarget?: () => SlackQueuedReplyTarget | undefined;
+  };
   route: ResolvedAgentRoute;
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;

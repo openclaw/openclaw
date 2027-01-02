@@ -39,23 +39,21 @@ beforeEach(() => resetPluginCache());
 const roots: string[] = [];
 const requireFixture = createRequire(import.meta.url);
 
-function writeJson(root: string, name: string, value: unknown) {
-  return writeFile(path.join(root, name), JSON.stringify(value));
-}
-
-function installResolver(f: ReturnType<typeof fixture>, pluginModulePath = f.entry) {
+function installResolver(devSourceRoot: string, pluginModulePath: string) {
   installOpenClawPluginSdkNativeResolver({
     pluginModulePath,
-    devSourceRoot: f.root,
+    devSourceRoot,
     pluginSdkResolution: "dist",
   });
 }
 
-function fixture() {
+function sdkFixture(distSource = 'export const value = "dist";') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-lazy-alias-")));
   roots.push(root);
   fs.mkdirSync(path.join(root, "extensions"));
-  writeJson(root, "package.json", {
+  const write = (name: string, content: string) => writeFile(path.join(root, name), content);
+  const json = (name: string, value: unknown) => write(name, JSON.stringify(value));
+  json("package.json", {
     name: "openclaw",
     type: "module",
     bin: { openclaw: "./openclaw.mjs" },
@@ -64,34 +62,31 @@ function fixture() {
       "./plugin-sdk/unused": "./dist/plugin-sdk/unused.js",
     },
   });
-  const used = writeFile(
-    path.join(root, "dist/plugin-sdk/used.js"),
-    'export const value = "dist";',
-  );
-  const unused = writeFile(
-    path.join(root, "dist/plugin-sdk/unused.js"),
-    'export const value = "unused";',
-  );
-  writeFile(path.join(root, "src/plugin-sdk/used.ts"), 'export const value: string = "source";');
-  const entry = writeFile(
-    path.join(root, "dist/extensions/demo/cli-metadata.cjs"),
-    'module.exports = { marker: "metadata", load: (name) => require(name), loadEsm: (name) => import(name) };',
-  );
-  const write = (name: string, content: string) => writeFile(path.join(root, name), content);
-  const json = (name: string, value: unknown) => writeJson(root, name, value);
+  const used = write("dist/plugin-sdk/used.js", distSource);
+  const unused = write("dist/plugin-sdk/unused.js", 'export const value = "unused";');
+  write("src/plugin-sdk/used.ts", 'export const value: string = "source";');
   const loader = (pluginSdkResolution: "src" | "dist" = "dist") =>
     createPluginModuleLoader({ devSourceRoot: root, pluginSdkResolution });
-  const metadata = () =>
-    loader()(entry) as {
-      load: (name: string) => unknown;
-      loadEsm: (name: string) => Promise<unknown>;
-    };
   const privateSdk = (subpath: string) => {
     vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "0");
     json("scripts/lib/plugin-sdk-private-local-only-subpaths.json", [subpath]);
     write(`dist/plugin-sdk/${subpath}.js`, "export const privateValue = true;");
   };
-  return { root, entry, used, unused, write, json, loader, metadata, privateSdk };
+  return { root, used, unused, write, json, loader, privateSdk };
+}
+
+function metadataFixture(distSource?: string) {
+  const sdk = sdkFixture(distSource);
+  const entry = sdk.write(
+    "dist/extensions/demo/cli-metadata.cjs",
+    'module.exports = { marker: "metadata", load: (name) => require(name), loadEsm: (name) => import(name) };',
+  );
+  const metadata = () =>
+    sdk.loader()(entry) as {
+      load: (name: string) => unknown;
+      loadEsm: (name: string) => Promise<unknown>;
+    };
+  return { ...sdk, entry, metadata };
 }
 
 function externalOwner(source: string) {
@@ -119,7 +114,7 @@ afterEach(() => {
 
 describe("native plugin alias preparation", () => {
   it("returns native SDK filenames without changing Jiti alias targets", () => {
-    const f = fixture();
+    const f = metadataFixture();
     const specifier = "openclaw/plugin-sdk/used";
     const aliases = preparePluginLoaderAliases({
       modulePath: f.entry,
@@ -127,7 +122,7 @@ describe("native plugin alias preparation", () => {
       devSourceRoot: f.root,
       pluginSdkResolution: "dist",
     });
-    installResolver(f);
+    installResolver(f.root, f.entry);
     const jitiTarget = process.platform === "win32" ? f.used.replaceAll("\\", "/") : f.used;
     expect(aliases.resolveAlias(specifier)).toBe(jitiTarget);
     expect(resolvePluginNativeAliasForParent(specifier, f.entry)).toBe(f.used);
@@ -143,11 +138,11 @@ describe("native plugin alias preparation", () => {
   });
 
   it("refreshes canonical parent boundaries with metadata invalidation", () => {
-    const f = fixture();
-    const outside = fixture();
+    const f = metadataFixture();
+    const outside = metadataFixture();
     const parent = path.join(path.dirname(f.entry), "linked-parent.cjs");
     fs.symlinkSync(f.entry, parent);
-    installResolver(f);
+    installResolver(f.root, f.entry);
     const requirePlugin = createRequire(parent);
     const specifier = "@openclaw/plugin-sdk/used";
     expect(requirePlugin.resolve(specifier)).toBe(f.used);
@@ -168,7 +163,7 @@ describe("native plugin alias preparation", () => {
   ] as const)(
     "preserves explicit %s SDK preference in %s",
     async (pluginSdkResolution, environment, expected) => {
-      const f = fixture();
+      const f = sdkFixture();
       const source = f.write(
         "external/index.ts",
         'export { value } from "openclaw/plugin-sdk/used";',
@@ -186,27 +181,22 @@ describe("native plugin alias preparation", () => {
   it.each(["alias", "relative", "host"] as const)(
     "evaluates shared SDK imports before concurrent lazy CJS plugins require them (%s)",
     async (sdkImport) => {
-      const f = fixture();
+      const f = sdkFixture('export { value } from "./leaf.js";');
       f.write("dist/plugin-sdk/leaf.js", 'export const value = "dist";');
-      f.write("dist/plugin-sdk/used.js", 'export { value } from "./leaf.js";');
       const bundledEntry = f.write(
         sdkImport === "host" ? "dist/catalog.cjs" : "dist/extensions/bundled/index.cjs",
         `module.exports = { start: () => import("${sdkImport === "alias" ? "openclaw/plugin-sdk/used" : sdkImport === "host" ? "./plugin-sdk/used.js" : "../../plugin-sdk/used.js"}") };`,
       );
-      const pluginDir = path.join(f.root, "external");
-      writeJson(pluginDir, "package.json", { name: "external-fixture" });
-      writeFile(
-        path.join(pluginDir, "lazy.cjs"),
-        'module.exports = require("openclaw/plugin-sdk/used");',
-      );
-      const entry = writeFile(
-        path.join(pluginDir, "index.cjs"),
+      f.json("external/package.json", { name: "external-fixture" });
+      f.write("external/lazy.cjs", 'module.exports = require("openclaw/plugin-sdk/used");');
+      const entry = f.write(
+        "external/index.cjs",
         'module.exports = { start: () => import("./lazy.cjs") };',
       );
       const owner = externalOwner(entry);
       const load = f.loader();
       if (sdkImport === "host") {
-        installResolver(f, entry);
+        installResolver(f.root, entry);
       }
       const bundled = (
         sdkImport === "host" ? requireFixture(bundledEntry) : load(bundledEntry)
@@ -233,7 +223,7 @@ describe("native plugin alias preparation", () => {
   );
 
   it("loads a workspace alias without reading unrelated SDK artifacts", () => {
-    const f = fixture();
+    const f = metadataFixture();
     f.write("dist/retry/index.js", 'export const value = "family";');
     f.json("extensions/fixture-owner/package.json", { name: "@openclaw/fixture-owner" });
     f.write("extensions/fixture-owner/diagnostic-api.ts", 'export const value = "source";');
@@ -249,8 +239,8 @@ describe("native plugin alias preparation", () => {
   });
 
   it("does not prepare aliases for unrelated requests or unregistered parents", async () => {
-    const f = fixture();
-    const outside = fixture();
+    const f = metadataFixture();
+    const outside = metadataFixture();
     const read = vi.spyOn(fs, "readFileSync");
     const metadata = f.metadata();
     expect(metadata.load("node:path")).toHaveProperty("join");
@@ -272,15 +262,12 @@ describe("native plugin alias preparation", () => {
   it.each(["query", "unregistered", "host", "host-query", "host-unexported"] as const)(
     "keeps native SDK URL evaluation for %s imports",
     async (kind) => {
-      const f = fixture();
-      const outside = fixture();
-      fs.writeFileSync(f.used, "await Promise.resolve(); export const url = import.meta.url;");
-      installResolver(f);
+      const f = metadataFixture("await Promise.resolve(); export const url = import.meta.url;");
+      const outside = kind === "unregistered" ? metadataFixture() : undefined;
+      installResolver(f.root, f.entry);
       const parent = kind.startsWith("host")
         ? f.write("dist/catalog.cjs", "module.exports = { loadEsm: (name) => import(name) };")
-        : kind === "unregistered"
-          ? outside.entry
-          : f.entry;
+        : (outside?.entry ?? f.entry);
       const metadata = createRequire(parent)(parent) as {
         loadEsm: (name: string) => Promise<unknown>;
       };
@@ -303,7 +290,7 @@ describe("native plugin alias preparation", () => {
   );
 
   it("captures private QA denial before late use even if ambient authorization changes", async () => {
-    const f = fixture();
+    const f = metadataFixture();
     f.privateSdk("qa-runtime");
     const metadata = f.metadata();
     vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "1");
@@ -317,7 +304,7 @@ describe("native plugin alias preparation", () => {
   });
 
   it("does not reuse a bundled private alias grant for an external plugin", () => {
-    const f = fixture();
+    const f = metadataFixture();
     f.privateSdk("demoted-helper");
     const external = f.write("external/index.cjs", "module.exports = {};");
     f.json("external/package.json", { name: "external-fixture" });
@@ -330,12 +317,13 @@ describe("native plugin alias preparation", () => {
   });
 
   it("captures private owner denial before a package rename", () => {
-    const f = fixture();
+    const f = sdkFixture();
     vi.stubEnv("OPENCLAW_ENABLE_PRIVATE_QA_CLI", "0");
     const packageName = "@openclaw/llama-cpp-provider";
-    const packageRoot = path.join(f.root, "node_modules", packageName);
-    const manifest = writeJson(packageRoot, "package.json", { name: "external-fixture" });
-    const entry = writeFile(path.join(packageRoot, "index.cjs"), "module.exports = {};");
+    const manifest = f.json(`node_modules/${packageName}/package.json`, {
+      name: "external-fixture",
+    });
+    const entry = f.write(`node_modules/${packageName}/index.cjs`, "module.exports = {};");
     f.write("dist/plugin-sdk/ssrf-runtime-internal.js", "export const privateValue = true;");
     installOpenClawPluginSdkNativeResolver({ pluginModulePath: entry, devSourceRoot: f.root });
     fs.writeFileSync(manifest, JSON.stringify({ name: packageName }));
@@ -345,11 +333,10 @@ describe("native plugin alias preparation", () => {
   });
 
   it("captures stale-dist source fallback before transformer use", () => {
-    const a = fixture();
-    const b = fixture();
+    const a = sdkFixture('export { value } from "./missing.js";');
+    const b = sdkFixture();
     vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", a.root);
     vi.stubEnv("NODE_ENV", "production");
-    fs.writeFileSync(a.used, 'export { value } from "./missing.js";');
     const entry = a.write(
       "extensions/demo/transform.ts",
       'import { value } from "@openclaw/plugin-sdk/used"; export const marker: string = value;',
@@ -380,12 +367,11 @@ describe("native plugin alias preparation", () => {
   ] as const)("keeps late Commander action aliases for %s registration", async (registration) => {
     const nested = registration === "nodes";
     const runRegistration = async () => {
-      const f = fixture();
-      const pluginDir = path.dirname(f.entry);
-      fs.unlinkSync(f.entry);
+      const f = sdkFixture();
+      const pluginDir = "dist/extensions/demo";
       const observed = path.join(f.root, "action.json");
-      const entry = writeFile(
-        path.join(pluginDir, "index.cjs"),
+      const entry = f.write(
+        `${pluginDir}/index.cjs`,
         `module.exports = { id: "demo", register(api) {
       api.registerCli(({ program }) => program.command("late").action(async () => {
         const results = await Promise.allSettled([
@@ -398,11 +384,11 @@ describe("native plugin alias preparation", () => {
       }), { commands: ["late"], descriptors: [{ name: "late", description: "Late import", hasSubcommands: false }], parentPath: ${JSON.stringify(nested ? ["nodes"] : [])} });
     } };`,
       );
-      writeJson(pluginDir, "package.json", {
+      f.json(`${pluginDir}/package.json`, {
         name: "demo",
         openclaw: { extensions: ["./index.cjs"] },
       });
-      writeJson(pluginDir, "openclaw.plugin.json", {
+      f.json(`${pluginDir}/openclaw.plugin.json`, {
         id: "demo",
         configSchema: { type: "object", properties: {} },
         cliCommands: nested

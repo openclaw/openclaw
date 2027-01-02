@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tui";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
@@ -242,9 +243,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const hasTrackedAbortTarget = () => Boolean(state.activeChatRunId || hasPendingSubmit(state));
 
-  const reportCurrentSessionError = (isCurrent: () => boolean, failure: string, error: unknown) => {
+  const reportCurrentSessionError = (isCurrent: () => boolean, action: string, error: unknown) => {
     if (isCurrent()) {
-      chatLog.addSystem(`${failure}: ${formatTuiErrorMessage(error)}`);
+      if (
+        error instanceof GatewayClientRequestTimeoutError &&
+        error.method === "sessions.patch" &&
+        error.requestSent
+      ) {
+        chatLog.addSystem(
+          `${action}: Timed out waiting for the Gateway. The change may still be saved.`,
+        );
+        return;
+      }
+      chatLog.addSystem(`${action} failed: ${formatTuiErrorMessage(error)}`);
     }
   };
 
@@ -253,7 +264,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     parseAgentSessionKey(sessionKey) ? undefined : { agentId };
 
   const runSessionAction = async <T>(
-    failure: string,
+    action: string,
     request: (selection: SessionSelection) => Promise<T>,
     apply: (result: T, isCurrent: () => boolean) => void | Promise<void>,
   ) => {
@@ -267,18 +278,18 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         await apply(result, isCurrent);
       }
     } catch (err) {
-      reportCurrentSessionError(isCurrent, failure, err);
+      reportCurrentSessionError(isCurrent, action, err);
     }
   };
 
   const applySessionSetting = (
     patch: Omit<Parameters<TuiBackend["patchSession"]>[0], "key" | "agentId">,
     success: string | ((result: SessionsPatchResult) => string),
-    failure: string,
+    action: string,
     after: () => void | Promise<void> = refreshSessionInfo,
   ) =>
     runSessionAction(
-      failure,
+      action,
       (selection) =>
         client.patchSession({ key: selection.sessionKey, ...sessionAgent(selection), ...patch }),
       (result) => {
@@ -318,7 +329,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
             await onSelect(item.value);
           }
         } catch (err) {
-          reportCurrentSessionError(isCurrent, "selection failed", err);
+          reportCurrentSessionError(isCurrent, "selection", err);
         }
         tui.requestRender();
       })();
@@ -370,7 +381,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           );
           return;
         }
-        await applySessionSetting({ model: value }, `model set to ${value}`, "model set failed");
+        await applySessionSetting({ model: value }, `model set to ${value}`, "model set");
       },
       picker,
     );
@@ -422,7 +433,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         return;
       }
     } catch (err) {
-      reportCurrentSessionError(picker.ownsPicker, "sessions list failed", err);
+      reportCurrentSessionError(picker.ownsPicker, "sessions list", err);
     }
     selector.onCancel?.();
   };
@@ -472,7 +483,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       await applySessionSetting(
         { [field]: value },
         `${command} set to ${value}`,
-        `${command} failed`,
+        command,
         after ? () => after(value) : undefined,
       );
     };
@@ -688,7 +699,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         return sendCommand();
       }
       return runSessionAction(
-        "goal failed",
+        "goal",
         (selection) => runGoal({ ...selection, command: raw }),
         async (result, isCurrent) => {
           chatLog.addSystem(result.text);
@@ -732,7 +743,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
               : args;
             return `model set to ${resolvedModelRef}`;
           },
-          "model set failed",
+          "model set",
         );
       }
     },
@@ -757,7 +768,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         : (levels.find(({ id }) => id.toLowerCase() === normalized)?.id ??
           levels.find(({ label }) => label.toLowerCase() === normalized)?.id ??
           args);
-      await applySessionSetting({ thinkingLevel }, `thinking set to ${args}`, "think failed");
+      await applySessionSetting({ thinkingLevel }, `thinking set to ${args}`, "think");
     },
     verbose: settingCommand(
       "verbose",
@@ -785,7 +796,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         return;
       }
       const fastMode = reset ? null : args === "auto" ? args : args === "on";
-      await applySessionSetting({ fastMode }, `fast mode set to ${args}`, "fast failed");
+      await applySessionSetting({ fastMode }, `fast mode set to ${args}`, "fast");
     },
     reasoning: settingCommand(
       "reasoning",
@@ -802,7 +813,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           addUnsupportedLocalCommand("usage cost");
           return;
         }
-        return runSessionAction("usage cost failed", runUsageCost, (result) => {
+        return runSessionAction("usage cost", runUsageCost, (result) => {
           chatLog.addSystem(result.text);
         });
       }
@@ -810,7 +821,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         await applySessionSetting(
           { responseUsage: null },
           "usage footer: reset to default",
-          "usage failed",
+          "usage",
           async () => {
             delete state.sessionInfo.responseUsage;
             delete state.sessionInfo.effectiveResponseUsage;
@@ -829,7 +840,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         resolveResponseUsageMode(state.sessionInfo.responseUsage);
       const next =
         normalized ?? (current === "off" ? "tokens" : current === "tokens" ? "full" : "off");
-      await applySessionSetting({ responseUsage: next }, `usage footer: ${next}`, "usage failed");
+      await applySessionSetting({ responseUsage: next }, `usage footer: ${next}`, "usage");
     },
     elevated: settingCommand("elevated", "elevatedLevel", "/elevated <on|off|ask|full>", (args) =>
       ["on", "off", "ask", "full"].includes(args) ? args : undefined,

@@ -3,6 +3,7 @@ import GRDB
 
 extension OpenClawChatSessionSettingsPatch {
     private struct NewChatSettings: Codable {
+        var project: ChatProjectDestination?
         var model: String?
         var thinkingLevel: String?
         var fastMode: OpenClawChatFastMode?
@@ -13,6 +14,7 @@ extension OpenClawChatSessionSettingsPatch {
 
     func newChatSettingsJSON() throws -> String? {
         let settings = NewChatSettings(
+            project: self.project,
             model: self.model.flatMap(\.self),
             thinkingLevel: self.thinkingLevel.flatMap(\.self),
             fastMode: self.fastMode.flatMap(\.self),
@@ -31,6 +33,7 @@ extension OpenClawChatSessionSettingsPatch {
             verboseLevel: settings.verboseLevel.map(Optional.some),
             permissionMode: settings.permissionMode.map(Optional.some),
             toolOverrides: settings.toolOverrides.map(Optional.some))
+        self.project = settings.project
     }
 }
 

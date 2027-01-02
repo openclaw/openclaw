@@ -40,6 +40,8 @@ const signalVerifiedGatewayPidSync =
   vi.fn<typeof import("../../infra/gateway-processes.js").signalVerifiedGatewayPidSync>();
 const stopVerifiedGatewayPid =
   vi.fn<typeof import("../../infra/gateway-processes.js").stopVerifiedGatewayPid>();
+const processHoldsLoopbackPort =
+  vi.fn<typeof import("./restart-port-ownership.js").processHoldsLoopbackPort>();
 const gatewayProcessChecks = createGatewayProcessExpectations(
   findVerifiedGatewayListenerPidsOnPortSync,
   signalVerifiedGatewayPidSync,
@@ -110,6 +112,11 @@ vi.mock("../../infra/gateway-processes.js", () => ({
   formatGatewayPidList: (pids: number[]) => formatGatewayPidList(pids),
 }));
 
+// mock-isolation: The fixture owns process identities; restart-health-external.test.ts covers /proc.
+vi.mock("./restart-port-ownership.js", async (original) => ({
+  ...(await original<typeof import("./restart-port-ownership.js")>()),
+  processHoldsLoopbackPort,
+}));
 vi.mock("../../infra/gateway-lock.js", async (original) => ({
   ...(await original<typeof import("../../infra/gateway-lock.js")>()),
   readActiveGatewayLockPort: () => readActiveGatewayLockPort(),
@@ -205,6 +212,7 @@ function expectListenerHealth(
     delayMs: 500,
     previousLockIdentity: lock,
     waitIndefinitelyForPreviousOwner: false,
+    requireVerifiedListener: false,
     ...(env ? { env } : {}),
   });
 }
@@ -975,6 +983,19 @@ describe("runDaemonRestart health checks", () => {
         pid: 4200,
       });
       expectListenerHealth(720, lockIdentity);
+    });
+
+    it("restarts the lock owner when no listener can be identified", async () => {
+      findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([]);
+      processHoldsLoopbackPort.mockResolvedValue(true);
+
+      await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+
+      expectRestartRpc({ reason: "gateway.restart", target: restartTarget }, 18_789);
+      expect(waitForGatewayHealthyListener).toHaveBeenCalledWith(
+        expect.objectContaining({ requireVerifiedListener: true }),
+      );
+      expectNoCalls(signalVerifiedGatewayPidSync);
     });
 
     it("keeps safe restarts on the exact local lock owner", async () => {

@@ -384,11 +384,11 @@ export async function fetchNpmRegistryTarballWithRetry(params) {
 
 /**
  * @param {string} version
- * @param {string | null} [currentBetaVersion]
+ * @param {string | null} [_currentBetaVersion]
  * @param {string | null} [publishTagOverride]
  * @returns {NpmPublishPlan}
  */
-export function resolveNpmPublishPlan(version, currentBetaVersion, publishTagOverride) {
+export function resolveNpmPublishPlan(version, _currentBetaVersion, publishTagOverride) {
   const parsedVersion = parseReleaseVersion(version);
   if (parsedVersion === null) {
     throw new Error(`Unsupported release version "${version}".`);
@@ -425,22 +425,10 @@ export function resolveNpmPublishPlan(version, currentBetaVersion, publishTagOve
     };
   }
 
-  const normalizedCurrentBeta = currentBetaVersion?.trim();
-  if (normalizedCurrentBeta) {
-    const betaVsStable = compareReleaseVersions(normalizedCurrentBeta, version);
-    if (betaVsStable !== null && betaVsStable > 0) {
-      return {
-        channel: "stable",
-        publishTag: "latest",
-        mirrorDistTags: [],
-      };
-    }
-  }
-
   return {
     channel: "stable",
     publishTag: "latest",
-    mirrorDistTags: ["beta"],
+    mirrorDistTags: [],
   };
 }
 

@@ -1,6 +1,13 @@
 {
   "source": "ui/src/i18n/locales/en-chat-tool-operations.ts and en-chat-tool-labels.ts",
   "labels": {
+    "subagentResultDeliveryFailed": "Couldn’t deliver subagent result",
+    "subagentResultsDeliveryFailed": "Couldn’t deliver subagent results",
+    "subagentResult": "Subagent result",
+    "statusNote": {
+      "fastModeOff": "Fast mode turned off for the rest of this run",
+      "fastModeOn": "Fast mode is back on for the next run"
+    },
     "patch": {
       "move": "Move {source} → {path}",
       "add": "Add {path}",
@@ -11,12 +18,15 @@
     "agentsTimedOut": "{names} timed out",
     "agentsFailed": "{names} failed",
     "agentsStopped": "{names} stopped",
-    "agentsTrackingInterrupted": "Tracking interrupted for {names}",
+    "agentsUpdated": "{names} sent an update",
+    "agentsTrackingInterrupted": "Tracking stopped; result unconfirmed for {names}",
+    "completionTimes": "{count} times",
     "completionAgent": "An agent",
     "completionAgents": "{count} agents",
     "summary": "Summary",
     "toolInput": "Tool input",
     "toolOutput": "Tool output",
+    "operationPreview": "Preview: {action}",
     "rawDetails": "Raw details",
     "executionDetails": "Execution details",
     "launch": {
@@ -27,7 +37,7 @@
         "limitReached": "Couldn't start a subagent. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
         "namedLimitReached": "{name} couldn't start. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
         "interrupted": "Subagent launch interrupted",
-        "unknown": "Subagent launch outcome unknown"
+        "unknown": "Subagent start not confirmed"
       },
       "chat": {
         "running": "Opening child chat",
@@ -79,10 +89,13 @@
       "sentNamed": "Sent message to {name}",
       "replyTimedOut": "Sent · reply timed out",
       "replyTimedOutNamed": "Sent to {name} · reply timed out",
-      "unconfirmed": "Delivery unconfirmed",
-      "unconfirmedNamed": "Delivery unconfirmed · {name}",
       "queued": "Queued message",
       "queuedNamed": "Queued message to {name}",
+      "failed": "Message not sent",
+      "deleted": "Chat deleted",
+      "sendAgain": "Send again",
+      "sendAgainNamed": "Send again to {name}",
+      "sendAgainUnchecked": "Couldn’t check the other chat. Try again.",
       "deferred": "Message deferred",
       "deferredNamed": "Message to {name} deferred",
       "send": "Send message",
@@ -94,6 +107,7 @@
     "waitingForNamedAgents": "Waiting for {names}",
     "waitedForNamedAgents": "Waited for {names}",
     "waitForNamedAgents": "Wait for {names}",
+    "localExecution": "Local",
     "runningCommand": "Running {command}",
     "ranCommand": "Ran {command}",
     "runCommand": "Run {command}",
@@ -202,7 +216,7 @@
       "subagentsPending": "Subagent launches",
       "subagentsPendingContinuation": "subagent launches",
       "failedSummary": "Some actions failed",
-      "blockedSummary": "Blocked",
+      "blockedSummary": "Has blocked activity",
       "skippedSummary": "Skipped actions",
       "unknownSummary": "Outcome unknown",
       "titleOne": "1 operation",
@@ -252,7 +266,7 @@
       "reviewing": "{reviewer} reviewing",
       "approved": "{reviewer} approved",
       "denied": "{reviewer} denied",
-      "timedOut": "{reviewer} timed out",
+      "timedOut": "Review by {reviewer} timed out",
       "aborted": "{reviewer} stopped",
       "risk": "{level} risk",
       "authorization": "{level} authorization",
@@ -300,6 +314,13 @@
     "searchingTools": "Searching tools",
     "searchedTools": "Searched tools",
     "searchTools": "Search tools",
+    "waitingForReview": "Not sent · Waiting for review",
+    "reviewUnavailable": "Review status unavailable",
+    "reviewDenied": "Denied · Not sent",
+    "reviewApproved": "Approved",
+    "reviewRejected": "Not sent. Check your friendship before sending again.",
+    "reviewUnconfirmed": "Send unconfirmed. Check with your friend before sending again.",
+    "reviewHeld": "Review closed",
     "conversationDelivery": {
       "sent": "Sent to conversation",
       "queued": "Message queued",
@@ -3509,7 +3530,8 @@
         "create": {
           "action": "Create Crabbox",
           "running": "Creating Crabbox",
-          "done": "Created Crabbox"
+          "done": "Created Crabbox",
+          "reused": "Reused Crabbox"
         },
         "status": {
           "action": "Check Crabbox",
@@ -3534,7 +3556,8 @@
         "stop": {
           "action": "Stop Crabbox",
           "running": "Stopping Crabbox",
-          "done": "Stopped Crabbox"
+          "done": "Stopped Crabbox",
+          "nothingToStop": "No Crabbox to stop"
         }
       },
       "diffs": {
@@ -3724,7 +3747,8 @@
         "move": {
           "action": "Move chat to project",
           "running": "Moving chat to project",
-          "done": "Moved chat to project"
+          "done": "Moved chat to project",
+          "requested": "Requested project move"
         }
       },
       "subagents": {

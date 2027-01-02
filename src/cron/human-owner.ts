@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
@@ -24,8 +25,8 @@ function refuseUnavailableOwnerCatalog(): never {
   throw new CronHumanOwnerUnavailableError("automation-owner-catalog-unavailable", true);
 }
 
-function requireExistingOwner(ownerId: string | undefined): void {
-  if (!ownerId) {
+function requireExistingOwner(recordedId: string, ownerId: string | undefined): void {
+  if (!ownerId && recordedId !== GATEWAY_OWNER_PROFILE_ID) {
     throw new CronHumanOwnerUnavailableError("automation-owner-removed");
   }
 }
@@ -43,7 +44,7 @@ export function assertCronHumanOwner(job: RecordedJobOwner): void {
   } catch {
     refuseUnavailableOwnerCatalog();
   }
-  requireExistingOwner(ownerId);
+  requireExistingOwner(job.ownerProfileId, ownerId);
 }
 
 export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Promise<void> {
@@ -54,7 +55,7 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   const { profile } = await prepareCurrentUserProfileIdentity(job.ownerProfileId).catch(
     refuseUnavailableOwnerCatalog,
   );
-  requireExistingOwner(profile?.profileId);
+  requireExistingOwner(job.ownerProfileId, profile?.profileId);
 }
 
 export function cronExecutionActor(job: RecordedJobOwner): SessionCreatedActor | undefined {
@@ -86,8 +87,8 @@ export function resolveCronOwnerTransferError(
     return undefined;
   }
   return cronRunsHostCommand(job)
-    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed."
-    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
+    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on. They can take it over on the Automations page first."
+    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on, or an administrator can take it over there.";
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {

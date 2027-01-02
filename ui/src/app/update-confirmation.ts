@@ -15,6 +15,7 @@ export type UpdateProgress = {
   restartScheduled: boolean;
   live: boolean;
   failure: string | null;
+  updated?: boolean;
   failureDetails?: string;
   readError?: string | null;
 };
@@ -48,6 +49,7 @@ export function createUpdateProgressWatcher(context: {
         restartScheduled: update.updateRunRestartScheduled,
         live: update.updateRunLive,
         failure: banner && banner.tone !== "info" && banner.source !== "read" ? banner.text : null,
+        updated: !update.updateRun && banner?.tone === "info",
         failureDetails: banner?.details,
         readError:
           update.updateStatusCheckBanner?.text ?? (banner?.source === "read" ? banner.text : null),

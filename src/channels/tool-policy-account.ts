@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAccountId } from "../routing/account-id.js";
+import { isChannelAccountExplicitlyDisabled } from "./account-config-enabled.js";
 import { getLoadedChannelPlugin } from "./plugins/index.js";
 
 // Scheduled tools run with the process plugin. A request-scoped registry
@@ -29,4 +30,16 @@ export function scheduledAccountStatus(
   } catch {
     return "account list unreadable";
   }
+}
+
+export function isChannelAccountRetired(cfg: OpenClawConfig, channel: string, accountId: string) {
+  const hasAccounts = Object.keys(cfg.channels?.[channel]?.accounts ?? {}).length > 0;
+  return (
+    isChannelAccountExplicitlyDisabled({ cfg, channel, accountId }) ||
+    scheduledAccountStatus(
+      getToolPolicyChannelPlugin(channel),
+      hasAccounts ? { ...cfg, bindings: [] } : cfg,
+      accountId,
+    ) === "account not listed"
+  );
 }

@@ -4,6 +4,7 @@ import { sessionCreatorProfileId } from "../../config/sessions/session-entry-pro
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { normalizeCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
+import type { CronAuthorityReadmission } from "../../gateway/cron-creator-authority-grant.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -25,29 +26,13 @@ export function resolveReplyPersonalCronProfileId(
     : undefined;
 }
 
-export function bindQueuedPersonalCronEditor(profileId: string | undefined) {
-  return profileId
-    ? (runId: string, authority?: AdmittedRunOperatorAuthority) =>
-        resolvePersonalCronProfileId(authority) === profileId
-          ? createCronCreatorAuthorityCapability(
-              runId,
-              { kind: "unknown" },
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              { personalProfileId: profileId, personalEditsOnly: true },
-            )
-          : undefined
-    : undefined;
-}
-
 export function resolveReplyCronChannelRequester(
   context: object,
   params: {
     channel?: string;
     senderId?: string;
     accountId?: string;
+    chatType?: string;
   },
 ) {
   const owner = getCommandOwnerAuthority(context);
@@ -66,7 +51,17 @@ export function resolveReplyCronChannelRequester(
     channel: principal.channelId,
     accountId: principal.accountId,
     senderId: principal.senderId,
+    chatType: params.chatType,
   });
+}
+
+export function bindLinkedSenderReadmission(
+  params: Parameters<typeof createReplyCronAuthorityFactory>[1],
+): CronAuthorityReadmission {
+  return (runId, authority, creationSession) =>
+    params.personalProfileId && resolvePersonalCronProfileId(authority) === params.personalProfileId
+      ? createReplyCronAuthorityFactory({}, { ...params, creationSession })?.(runId)
+      : undefined;
 }
 
 export function createReplyCronAuthorityFactory(

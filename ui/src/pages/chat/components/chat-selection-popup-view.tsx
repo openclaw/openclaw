@@ -19,6 +19,7 @@ import {
   registerChatSelectionPopup,
   removeChatSelectionPopup,
 } from "./chat-selection-popup.tsx";
+import { ownTranscriptScrolls } from "./chat-transcript-scroll-events.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -238,7 +239,10 @@ export function mountChatSelectionPopup(
     "scroll",
     (event) => {
       if (!(event.target instanceof Node) || !popup.contains(event.target)) {
-        if (shouldDismissOnScroll()) {
+        if (
+          shouldDismissOnScroll() &&
+          !(event.target && ownTranscriptScrolls.get(event.target)?.())
+        ) {
           removeChatSelectionPopup();
         }
       }

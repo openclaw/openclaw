@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
@@ -12,7 +13,10 @@ import {
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeEmbed, installNativeWebChrome } from "./native-nav.test-support.ts";
 import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
@@ -65,6 +69,236 @@ async function installScenario(page: Page, operatorScopes?: string[], team = fal
 }
 
 suite.define(() => {
+  it("waits for a tap before focusing a new draft on mobile", async () => {
+    await suite.withPage({ ...mobile, isMobile: true, userAgent: "iPhone" }, async ({ page }) => {
+      await installScenario(page);
+      await page.goto(suite.server.baseUrl + "new");
+      const editor = page.locator(".new-session-page__message");
+      await editor.waitFor();
+      await waitForLayoutSettled(page, ".new-session-page__composer");
+      const focused = () => editor.evaluate((field) => field === document.activeElement);
+      expect(await editor.getAttribute("autofocus")).toBeNull();
+      expect(await focused()).toBe(false);
+      await editor.tap();
+      expect(await focused()).toBe(true);
+    });
+  });
+
+  it.each([
+    ["drawer", ".sidebar-session-toolbar .sidebar-new-session"],
+    ["header", ".header-new-session"],
+    ["sessions", ".sessions-new-session"],
+    ["dashboards", ".dashboards-empty__action"],
+    ["shortcut", ".dashboards-empty__action"],
+  ])("routes mobile %s focus when opening New Session", async (source, selector) => {
+    const gallery = source === "dashboards" || source === "shortcut";
+    const tablet = source === "sessions" || gallery;
+    await suite.withPage(
+      {
+        ...mobile,
+        viewport: tablet ? { width: 951, height: 585 } : mobile.viewport,
+        isMobile: true,
+        userAgent: tablet ? "iPad" : "iPhone",
+      },
+      async ({ page }) => {
+        if (source === "shortcut") {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+        }
+        if (gallery) {
+          await installMockGateway(page, {
+            methodResponses: {
+              "sessions.list": {
+                cases: [
+                  {
+                    match: { hasBoard: true },
+                    response: {
+                      count: 0,
+                      sessions: [],
+                      ts: 1,
+                      path: "",
+                      defaults: { contextTokens: null, model: null, modelProvider: null },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+        } else {
+          await installScenario(page, undefined, true);
+        }
+        await page.goto(suite.server.baseUrl + (gallery ? "dashboards" : "sessions"));
+        if (source === "drawer") {
+          await navigationDrawerToggle(page).tap();
+          await waitForMobileSidebarDrawerOpen(page);
+        }
+        await page.locator(selector).press(source === "shortcut" ? "Meta+Shift+o" : "Enter");
+        await page.locator(".new-session-page__message").waitFor();
+        await page
+          .locator(
+            source === "shortcut" ? ".new-session-page__message:focus" : "#control-ui-main:focus",
+          )
+          .waitFor();
+        if (source === "header" || source === "sessions" || source === "dashboards") {
+          await page.goBack();
+          await page.locator(selector).press("Enter");
+          await page.locator(".new-session-page__message").waitFor();
+          await page.locator("#control-ui-main:focus").waitFor();
+        }
+      },
+    );
+  });
+
+  it.each(["header", "sessions", "history"] as const)(
+    "retires iPad shortcut focus on %s navigation during a cold draft load",
+    async (action) => {
+      await suite.withPage(
+        {
+          ...mobile,
+          viewport:
+            action === "sessions" ? { width: 951, height: 585 } : { width: 768, height: 1024 },
+          isMobile: true,
+          userAgent: "iPad",
+        },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          await installScenario(page, undefined, true);
+          const draftModule = await holdModuleResponse(page, /\/new-session-page-entry[.-]/);
+          await page.goto(suite.server.baseUrl + "sessions");
+          await waitForControlUiGatewayReady(page);
+          const link = page.locator(
+            action === "sessions" ? ".sessions-new-session" : ".header-new-session",
+          );
+          await link.waitFor();
+          if (action !== "history") {
+            await link.focus();
+          }
+          try {
+            await Promise.all([draftModule.request, page.keyboard.press("Meta+Shift+o")]);
+            await page.waitForURL(
+              await link.evaluate((element: HTMLAnchorElement) => element.href),
+            );
+            if (action !== "history") {
+              expect(await link.evaluate((element) => element === document.activeElement)).toBe(
+                true,
+              );
+              await page.keyboard.press("Enter");
+            } else {
+              const draft = page.url();
+              await page.goBack();
+              await page.waitForURL(suite.server.baseUrl + "sessions");
+              await page.goForward();
+              await page.waitForURL(draft);
+            }
+          } finally {
+            draftModule.release();
+          }
+          await page.locator(".new-session-page__message").waitFor();
+          if (action !== "history") {
+            await page.locator("#control-ui-main:focus").waitFor();
+          } else {
+            await waitForLayoutSettled(page, ".new-session-page__composer");
+            expect(await page.locator(".new-session-page__message:focus").count()).toBe(0);
+          }
+        },
+      );
+    },
+  );
+
+  it.each(["creating", "group history"] as const)(
+    "keeps shortcut focus on the requested iPad draft during %s",
+    async (source) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          const gateway = await installMockGateway(page, {
+            sessions: [{ key: "agent:main:work", label: "Drafts", category: "Claws" }],
+            sessionGroups: ["Claws"],
+            featureMethods: [
+              "chat.startup",
+              "sessions.create",
+              "sessions.groups.list",
+              "sessions.groups.put",
+            ],
+          });
+          const grouped = suite.server.baseUrl + "new?agent=main&group=Claws";
+          const held = await holdModuleResponse(
+            page,
+            source === "creating" ? /\/chat[/-]route-entry[.-]/ : /\/new-session-page-entry[.-]/,
+          );
+          try {
+            if (source === "creating") {
+              await page.goto(grouped);
+              await page.locator(".new-session-page__message").fill("Draft for Claws");
+              await gateway.deferNext("sessions.create");
+              await page.locator(".new-session-page__start-submit").tap();
+              await held.request;
+              await page.locator("openclaw-new-session-page").waitFor({ state: "attached" });
+            } else {
+              await page.goto(suite.server.baseUrl + "sessions");
+              await waitForControlUiGatewayReady(page);
+              await page.getByRole("link", { name: "New session in Claws" }).press("Enter");
+              await held.request;
+            }
+            await page.waitForURL(grouped);
+            await page.keyboard.press("Meta+Shift+o");
+            await page.waitForURL(suite.server.baseUrl + "new?agent=main");
+            if (source === "group history") {
+              await page.goBack();
+              await page.waitForURL(grouped);
+            }
+          } finally {
+            held.release();
+          }
+          if (source === "group history") {
+            await page.locator(".new-session-page__message").waitFor();
+            await waitForLayoutSettled(page, ".new-session-page__composer");
+            expect(await page.locator(".new-session-page__message:focus").count()).toBe(0);
+          } else {
+            await page.locator(".new-session-page__message:focus").waitFor();
+          }
+        },
+      );
+    },
+  );
+
+  it.each(["chat", "failed chat"] as const)(
+    "focuses the iPad shortcut destination from %s",
+    async (source) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          if (source === "failed chat") {
+            await installMockGateway(page, {
+              methodResponses: {
+                "sessions.resolve": {
+                  __mockError: { code: "INVALID_REQUEST", message: "Unable to resolve the chat" },
+                },
+              },
+            });
+            await page.goto(suite.server.baseUrl + "chat/main/abcdef01");
+            await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
+          } else {
+            await installScenario(page);
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:research:current"));
+            await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+          }
+          await page.keyboard.press("Meta+Shift+o");
+          await page.locator(".new-session-page__message:focus").waitFor();
+        },
+      );
+    },
+  );
+
   it("docks the mobile New Session composer like the chat composer", async () => {
     await suite.withPage(mobile, async ({ page }) => {
       await installScenario(page, undefined, true);

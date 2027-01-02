@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { mock } from "node:test";
@@ -14,6 +17,101 @@ type Owner = {
 };
 assert(process.argv[2], "Supply the original owner module path");
 const baseline: Owner = await import(pathToFileURL(path.resolve(process.argv[2])).href);
+
+const selected = process.argv[4];
+assert(!selected || selected === "before" || selected === "after");
+const modes = selected
+  ? [selected]
+  : [
+      "warmup-before",
+      "warmup",
+      ...Array.from({ length: 5 }, () => ["before", "after"]).flat(),
+      ...Array.from({ length: 5 }, () => ["control-a", "control-a2"]).flat(),
+    ];
+if (process.argv[3] === "--delegated") {
+  await measureDelegated();
+  await new Promise<void>((resolve) => {
+    process.stdout.write("", () => resolve());
+  });
+  process.exit(0);
+}
+
+async function measureDelegated() {
+  assert.equal(process.platform, "linux");
+  const scope = fs.readFileSync("/proc/self/cgroup", "utf8").trim();
+  assert.match(scope, /^0::\/(?:[^/]+\/)*exec-reclaim-[a-f0-9]+\.service\/control$/u);
+  const root = path.dirname(path.join("/sys/fs/cgroup", scope.slice(3)));
+  assert.equal(fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim(), "");
+  fs.writeFileSync(path.join(root, "cgroup.subtree_control"), "+memory");
+  const charge = 8 * 1024 ** 2;
+  const files = fs.mkdtempSync(path.join(process.cwd(), "exec-reclaim-"));
+  const file = path.join(files, "cache");
+  const reclaim = mock.method(fs.promises, "writeFile");
+  const remove = fs.promises.rmdir;
+  let residualBytes: number | undefined;
+  try {
+    for (const [sample, mode] of modes.entries()) {
+      const owner = mode === "before" || mode === "warmup-before" ? baseline : candidate;
+      const directory = path.join(root, `session-${randomBytes(16).toString("hex")}`);
+      const memory = () => Number(fs.readFileSync(path.join(directory, "memory.current"), "utf8"));
+      const controller = new AbortController();
+      fs.mkdirSync(directory);
+      try {
+        execFileSync(process.execPath, [
+          "-e",
+          `const fs = require("node:fs");
+           fs.writeFileSync(process.argv[1], String(process.pid));
+           fs.writeFileSync(process.argv[2], Buffer.alloc(${charge}), { flag: "wx", flush: true });`,
+          path.join(directory, "cgroup.procs"),
+          file,
+        ]);
+        const initialBytes = memory();
+        assert(initialBytes >= charge, "expected a charged file cache");
+        assert.equal(fs.readFileSync(path.join(directory, "cgroup.procs"), "utf8").trim(), "");
+        owner.startAgentExecCgroupCleanup?.(controller.signal, { info: () => undefined });
+        reclaim.mock.resetCalls();
+        residualBytes = undefined;
+        fs.promises.rmdir = async (target) => {
+          assert.equal(target, directory);
+          residualBytes = memory();
+          await remove(target);
+        };
+        const cpu = process.cpuUsage();
+        const start = performance.now();
+        await owner.reclaimAgentExecCgroup(directory);
+        const elapsedMs = performance.now() - start;
+        const used = process.cpuUsage(cpu);
+        const writes = reclaim.mock.callCount();
+        assert.equal(writes, 1);
+        assert(residualBytes !== undefined && residualBytes <= 1024 ** 2);
+        assert(!fs.existsSync(directory));
+        console.log(
+          JSON.stringify({
+            sample,
+            mode,
+            elapsedMs,
+            cpuMs: (used.user + used.system) / 1000,
+            initialBytes,
+            residualBytes,
+            writes,
+            load: loadavg(),
+          }),
+        );
+      } finally {
+        controller.abort();
+        fs.promises.rmdir = remove;
+        if (fs.existsSync(directory)) {
+          await remove(directory);
+        }
+        fs.rmSync(file, { force: true });
+      }
+    }
+  } finally {
+    mock.restoreAll();
+    fs.rmdirSync(files);
+  }
+}
+
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const original = { writeFile: fs.promises.writeFile, rmdir: fs.promises.rmdir };
 const directories = Array.from(
@@ -63,7 +161,7 @@ mock.method(
     return watcher;
   },
 );
-mock.method(fs.promises, "readFile", async (file: string) => {
+function read(file: string) {
   reads++;
   const state = states.get(path.dirname(file));
   assert(state, `unexpected read ${file}`);
@@ -77,7 +175,29 @@ mock.method(fs.promises, "readFile", async (file: string) => {
     default:
       throw new Error(`unexpected read ${file}`);
   }
+}
+mock.method(fs.promises, "readFile", async (file: string) => read(file));
+mock.method(fs.promises, "open", async (file: string) => {
+  const content = Buffer.from(read(file));
+  let position = 0;
+  return {
+    async read(buffer: Buffer, offset: number, length: number) {
+      const bytesRead = content.copy(buffer, offset, position, position + length);
+      position += bytesRead;
+      return { bytesRead, buffer };
+    },
+    async close() {},
+  };
 });
+mock.method(
+  fs,
+  "readFile",
+  (file: string, options: { buffer: Buffer }, done: (error: null, data: Buffer) => void) => {
+    const bytes = options.buffer.write(read(file));
+    done(null, options.buffer.subarray(0, bytes));
+  },
+);
+syncBuiltinESMExports();
 fs.promises.writeFile = async (file, data) => {
   assert(typeof file === "string" && typeof data === "string");
   assert.equal(path.basename(file), "memory.reclaim");
@@ -98,13 +218,8 @@ fs.promises.rmdir = async (directory) => {
 };
 
 try {
-  const modes = [
-    "warmup",
-    ...Array.from({ length: 5 }, () => ["before", "after"]).flat(),
-    ...Array.from({ length: 5 }, () => ["control-a", "control-a2"]).flat(),
-  ];
   for (const [sample, mode] of modes.entries()) {
-    const owner: Owner = mode === "before" ? baseline : candidate;
+    const owner: Owner = mode === "before" || mode === "warmup-before" ? baseline : candidate;
     states.clear();
     pending.forEach((directory, index) =>
       states.set(directory, {
@@ -136,7 +251,7 @@ try {
       states.get(directory)!.live = false;
       watchers.get(directory)?.emit("change", "change", "cgroup.events");
     }
-    if (mode !== "before") {
+    if (owner.startAgentExecCgroupCleanup) {
       await batchDone;
     }
     const elapsedMs = performance.now() - start;
@@ -145,7 +260,9 @@ try {
     const deadBytes = [...states.values()]
       .filter((state) => !state.live)
       .reduce((sum, state) => sum + state.bytes, 0);
-    assert.equal(removals, mode === "before" ? 0 : 26);
+    assert.equal(removals, owner.startAgentExecCgroupCleanup ? 26 : 0);
+    assert.equal(writes, removals);
+    assert.equal(peakWrites, removals > 0 ? 1 : 0);
     assert.equal(states.get(pending[26]!)!.bytes, 1024 ** 3);
     assert.equal(states.get(pending[27]!)!.bytes, 1024 ** 3);
     controller.abort();
@@ -172,6 +289,7 @@ try {
     watcher.close();
   }
   mock.restoreAll();
+  syncBuiltinESMExports();
   Object.assign(fs.promises, original);
   Object.defineProperty(process, "platform", originalPlatform);
   inspector.disconnect();

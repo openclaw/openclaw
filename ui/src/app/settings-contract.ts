@@ -13,10 +13,13 @@ import type {
 import type { ChatSplitLayout } from "../pages/chat/split-layout-types.ts";
 import type { ImportedCustomTheme } from "./custom-theme.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
-import type { TypefaceId } from "./typography.ts";
 
 export const TEXT_SCALE_STOPS = [90, 100, 110, 125, 140] as const;
 export type TextScaleStop = (typeof TEXT_SCALE_STOPS)[number];
+
+export const normalizeTypefaceOverride = (value: unknown) =>
+  normalizeUiAppearancePreference("ui.fontUi", value);
+type TypefaceId = NonNullable<ReturnType<typeof normalizeTypefaceOverride>>;
 
 const CHAT_SEND_SHORTCUTS = ["enter", "modifier-enter"] as const;
 export type ChatSendShortcut = (typeof CHAT_SEND_SHORTCUTS)[number];

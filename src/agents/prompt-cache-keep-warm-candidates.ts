@@ -1,7 +1,9 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { preparedSessionTargetRelation } from "../config/sessions/prepared-session-store.js";
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
@@ -11,13 +13,19 @@ import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routin
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import type { CompactionResult } from "./runtime/index.js";
 
 export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
-export type ServedRoute = { provider: string; model: string; authProfileId?: string };
+export type ServedAccount = { authProfileId?: string; keyHash?: string };
+export type ServedRoute = {
+  provider: string;
+  model: string;
+  fastMode?: Exclude<FastMode, "auto">;
+} & ServedAccount;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
@@ -44,7 +52,7 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
    * holds it. Earlier versions stored a summary first, so a restored one gets one more attempt
    * before it replaces an active chat's history.
    */
-  notesDue?: true | "restored";
+  notesDue?: true | "return" | "restored";
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };
@@ -53,10 +61,14 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
 /** One summary request at the provider: the history it covers and when it ended. */
 type SummaryRequest = {
   throughEntryId: string;
+  firstKeptEntryId: string;
   tokensBefore: number;
   ended: Promise<void>;
   end: () => void;
 };
+
+/** The history a summary request replaces: its size, and the first message kept beside it. */
+export type SummaryCut = Pick<SummaryRequest, "firstKeptEntryId" | "tokensBefore">;
 
 /** A summary being written in the background for one chat. */
 export type BackgroundSummary = {
@@ -69,11 +81,12 @@ export type BackgroundSummary = {
   idle?: Promise<void>;
   /** An early summary runs, or continues once the idle one ends. */
   early?: true;
+  notesUnclaimed?: true;
   /** A turn waits to apply it, so it stays usable beside that turn's message. */
   awaited?: true;
   signal: AbortSignal;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
-  onAttempt: (throughEntryId: string, tokensBefore?: number) => void;
+  onAttempt: (throughEntryId: string, cut?: SummaryCut) => void;
   onProgress: () => void;
   /** Ends one writer; the summary is done once neither is left. */
   end: (writer: "idle" | "early") => void;
@@ -86,7 +99,7 @@ export type BackgroundSummary = {
 /** Records that a summary request reached the provider, or without one that the last one ended. */
 export function trackSummaryRequest(
   owner: { sent?: SummaryRequest },
-  request?: Pick<SummaryRequest, "throughEntryId" | "tokensBefore">,
+  request?: SummaryCut & Pick<SummaryRequest, "throughEntryId">,
 ) {
   const previous = owner.sent;
   if (request) {
@@ -136,8 +149,10 @@ function followPrefix(prefix: SummarizedPrefix, change: SessionRowChange) {
 // A summary no longer held leaves its session row too.
 function release(idle: PromptCacheIdleCompaction) {
   if (idle.row) {
-    void import("./prompt-cache-idle-summary-store.js").then(({ releaseIdleSummary }) =>
-      releaseIdleSummary(idle),
+    void runOutsideStoreWriterContext(() =>
+      import("./prompt-cache-idle-summary-store.js").then(({ releaseIdleSummary }) =>
+        releaseIdleSummary(idle),
+      ),
     );
   }
 }
@@ -196,8 +211,10 @@ class HeldIdleCompactions {
       }
       for (const idle of summaries) {
         if (followPrefix(idle, change) && idle.row && !idle.pendingAppend) {
-          void import("./prompt-cache-idle-summary-store.js").then(({ persistIdleSummary }) =>
-            this.#holds(key, idle) ? persistIdleSummary(idle) : undefined,
+          void runOutsideStoreWriterContext(() =>
+            import("./prompt-cache-idle-summary-store.js").then(({ persistIdleSummary }) =>
+              this.#holds(key, idle) ? persistIdleSummary(idle) : undefined,
+            ),
           );
         }
       }
@@ -250,7 +267,7 @@ class HeldIdleCompactions {
     };
   }
 
-  discard(key: string, idle: PromptCacheIdleCompaction) {
+  discard(key: string, idle: PromptCacheIdleCompaction, keepRow = false) {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (slot.idle === idle) {
         if (slot.replacing) {
@@ -258,7 +275,9 @@ class HeldIdleCompactions {
         } else {
           this.#remove(key, slot);
         }
-        release(idle);
+        if (!keepRow) {
+          release(idle);
+        }
         return;
       }
     }
@@ -266,6 +285,19 @@ class HeldIdleCompactions {
 
   clear() {
     this.#prepared.clear();
+  }
+
+  forgetRemoved(key: string, storePath: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        [slot.target.storePath, slot.databasePath].some((path) =>
+          sameSessionTranscriptStorePath(path, storePath),
+        ) &&
+        !slot.idle?.pendingAppend
+      ) {
+        this.#remove(key, slot);
+      }
+    }
   }
 
   beginAppend(
@@ -317,6 +349,8 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
+    nearHistoryGuard: new Set<string>(),
+    owedNotes: new Set<string>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
@@ -349,6 +383,8 @@ export function clearPromptCacheKeepWarmState(): void {
     }
   }
   promptCacheKeepWarmState.held.clear();
+  promptCacheKeepWarmState.nearHistoryGuard.clear();
+  promptCacheKeepWarmState.owedNotes.clear();
   promptCacheKeepWarmState.notedSkips.clear();
   promptCacheKeepWarmState.served.clear();
   promptCacheKeepWarmState.recoverAtMs = 0;
@@ -384,6 +420,12 @@ export function notePromptCacheKeepWarmChange(
     promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
+  }
+  if (facts?.kind === "removed" && storePath) {
+    promptCacheKeepWarmState.held.forgetRemoved(
+      promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+      storePath,
+    );
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;

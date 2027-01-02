@@ -1,5 +1,6 @@
 import Combine
 import CoreImage
+import OpenClawKit
 import SwiftUI
 import Testing
 import UIKit
@@ -33,14 +34,53 @@ private struct SourceLine: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: .init(name: "Retired", link: self.link),
-            sharingChanges: self.changes,
-            showsAssistantAvatar: false)
+            sharingChanges: self.changes)
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
-            .environment(\.openClawChatSessionLinkAvailable) { url in
+            .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: self.state.missing) { url in
                 OpenClawChatSessionLink.parse(url, context: nil).map { !self.state.missing.contains($0) }
-            }
+            })
+    }
+}
+
+@MainActor
+@Observable
+private final class RedrawState {
+    var pass = 0
+    @ObservationIgnored var hostRuns = 0
+    @ObservationIgnored var messageRuns = 0
+}
+
+private struct RedrawMessage: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.openClawChatPluginTile) private var pluginTile
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    @Environment(\.openClawChatSessionLinkAvailable) private var isAvailable
+    let state: RedrawState
+
+    var body: some View {
+        self.state.messageRuns += 1
+        return Color.clear
+    }
+}
+
+private struct RedrawHost: View {
+    @State private var links = TranscriptLinkOpener()
+    @State private var session: OpenClawChatSessionLink?
+    let state: RedrawState
+    let app: NodeAppModel
+    let viewModel: OpenClawChatViewModel
+
+    var body: some View {
+        self.state.hostRuns += 1
+        let pass = self.state.pass
+        return RedrawMessage(state: self.state)
+            .modifier(ChatPullRequestLinkSheet(viewModel: self.viewModel))
+            .environment(\.openClawChatPluginTile, OpenClawChatPluginTile { id, _ in AnyView(Text(verbatim: id)) })
+            .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { _ in pass > 0 })
+            .environment(\.openURL, self.links.action(
+                app: self.app, session: self.$session, automation: .init(get: { nil }, set: { _ in _ = pass })))
     }
 }
 
@@ -73,6 +113,8 @@ struct ChatTranscriptTypographyTests {
             let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
             let expected = UIFontMetrics(forTextStyle: .body).scaledFont(for: base, compatibleWith: traits).pointSize
             let actual = font.resolve(in: environment.fontResolutionContext).pointSize
+            let work = OpenClawChatTypography.transcriptWork.resolve(in: environment.fontResolutionContext)
+            #expect(work.pointSize == actual)
             #expect(actual == expected)
             #expect(actual >= 11)
         }
@@ -89,7 +131,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
@@ -120,7 +162,8 @@ struct ChatTranscriptTypographyTests {
                 environment.dynamicTypeSize = size
                 let resolution = environment.fontResolutionContext
                 #expect(normal.font?.resolve(in: resolution).pointSize == code.resolve(in: resolution).pointSize)
-                #expect(strong.font?.resolve(in: resolution).pointSize == emphasizedCode.resolve(in: resolution).pointSize)
+                #expect(strong.font?.resolve(in: resolution).pointSize == emphasizedCode.resolve(in: resolution)
+                    .pointSize)
             }
         }
     }
@@ -193,9 +236,9 @@ struct ChatTranscriptTypographyTests {
                 let pixels = try self.pixels(view
                     .frame(width: 320)
                     .chatMarkdownFileLinks()
-                    .environment(\.openClawChatSessionLinkAvailable) { url in
+                    .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { url in
                         OpenClawChatSessionLink.parse(url, context: nil).map { _ in true }
-                    }
+                    })
                     .environment(\.openClawChatUserAccent, accent)
                     .environment(\.colorScheme, scheme))
                 #expect(self.count(link, in: pixels) > 60, "\(sample) for \(role) in \(scheme)")
@@ -255,11 +298,34 @@ struct ChatTranscriptTypographyTests {
         for isMissing in [false, true] {
             let pixels = try self.pixels(content()
                 .frame(width: 320)
-                .environment(\.openClawChatSessionLinkAvailable) { _ in !isMissing }
+                .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { _ in !isMissing })
                 .environment(\.colorScheme, .light))
             let linked = self.count(ink, in: pixels)
             #expect(isMissing ? linked == 0 : linked > 60, comment)
         }
+    }
+
+    @Test func `messages do not redraw when only the chat around them does`() async throws {
+        let state = RedrawState()
+        let window = try self.window(RedrawHost(
+            state: state,
+            app: NodeAppModel(),
+            viewModel: OpenClawChatViewModel(
+                sessionKey: "main",
+                transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))))
+        defer { self.close(window) }
+        try await Task.sleep(for: .milliseconds(300))
+        state.pass += 1
+        try await Task.sleep(for: .milliseconds(100))
+        let first = state.messageRuns
+        #expect(first > 0)
+        let hostRuns = state.hostRuns
+        for _ in 0..<5 {
+            state.pass += 1
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        #expect(state.hostRuns >= hostRuns + 5)
+        #expect(state.messageRuns == first)
     }
 
     @Test func `the source line follows its chat without flickering`() async throws {
@@ -315,7 +381,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {
@@ -395,11 +462,12 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
-    @Test func `link color is searched once per mode until the accent changes`() {
+    @Test func `link color is searched once per mode until the accent or theme changes`() throws {
         var links = OpenClawChatTheme.MessageLinks()
         var searches = 0
+        var palette = OpenClawThemePalette.native
         func link(_ scheme: ColorScheme, _ accent: Color?, finds result: Color) -> Color {
-            links.link(in: scheme, accent: accent) {
+            links.link(in: scheme, accent: accent, palette: palette) {
                 searches += 1
                 return result
             }
@@ -413,6 +481,9 @@ struct ChatTranscriptTypographyTests {
         #expect(link(.light, nil, finds: .orange) == .orange)
         #expect(link(.dark, .blue, finds: .black) == .green)
         #expect(searches == 3)
+        palette = try #require(OpenClawThemePalette.builtins["tide"])
+        #expect(link(.dark, .blue, finds: .purple) == .purple)
+        #expect(searches == 4)
     }
 
     @Test func `link color stays readable for every accent`() {
@@ -449,6 +520,10 @@ struct ChatTranscriptTypographyTests {
                 }
             }
         }
+        // The app's own accent keeps its brighter dark link, whether the chat names it or not.
+        let named = OpenClawChatTheme.messageLink(in: .dark, accent: OpenClawBrand.accent)
+        let unnamed = OpenClawChatTheme.messageLink(in: .dark, accent: nil)
+        #expect(named.resolve(in: EnvironmentValues()) == unnamed.resolve(in: EnvironmentValues()))
     }
 
     @Test func `answer prose pads code for its fill and marks struck text and links`() throws {
@@ -474,5 +549,41 @@ struct ChatTranscriptTypographyTests {
         var plainFonts = typography.inlineFonts(base: typography.proseFont)
         let plain = ChatMarkdownInlineChips.restyled(source, fonts: &plainFonts)
         #expect(plain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil })
+    }
+
+    @Test func `inline code metrics apply to code and swatches without touching plain prose`() throws {
+        let typography = AssistantTextSegment.Kind.response.markdownTypography
+        let plainSource = try AttributedString(markdown: "Plain prose with *emphasis* and **strong** text.")
+        var plainFonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let styledPlain = ChatMarkdownInlineChips.restyled(plainSource, fonts: &plainFonts)
+        #expect(String(styledPlain.characters) == String(plainSource.characters))
+        #expect(styledPlain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil })
+        #expect(styledPlain.runs.allSatisfy { $0[ChatInlineCodeSwatchAttribute.self] == nil })
+
+        let codeSource = try AttributedString(markdown: "Set `v12` and `#ff0000` before `retry`.")
+        var codeFonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let styledCode = ChatMarkdownInlineChips.restyled(codeSource, fonts: &codeFonts)
+        let insets = styledCode.runs[ChatInlineCodeInsetAttribute.self].compactMap { inset, range in
+            inset.map { ($0, String(styledCode[range].characters), range) }
+        }
+        try #require(insets.count == 3)
+        #expect(insets.map(\.1) == ["v12", "#ff0000", "retry"])
+        let expectedInset = insets[0].0
+        #expect(expectedInset > 0)
+        #expect(insets.allSatisfy { $0.0 == expectedInset })
+
+        let swatches = styledCode.runs[ChatInlineCodeSwatchAttribute.self].compactMap { swatch, range in
+            swatch.map { ($0, String(styledCode[range].characters), range) }
+        }
+        try #require(swatches.count == 1)
+        #expect(swatches[0].1 == "#ff0000")
+        #expect(swatches[0].0.size > 0)
+
+        let swatchRange = swatches[0].2
+        let swatchBefore = styledCode.characters.index(before: swatchRange.lowerBound)
+        let swatchLast = styledCode.characters.index(before: swatchRange.upperBound)
+        #expect(styledCode[swatchBefore..<swatchRange.lowerBound].runs.first?.kern == expectedInset)
+        #expect(styledCode[swatchLast..<swatchRange.upperBound].runs.first?.kern ==
+            expectedInset + swatches[0].0.advance)
     }
 }

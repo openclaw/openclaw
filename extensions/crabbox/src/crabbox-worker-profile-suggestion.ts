@@ -4,6 +4,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
+import { findManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import { loadCrabboxProviderCatalogs } from "./crabbox-worker-machine-options.js";
 import { CRABBOX_SANDBOX_TYPES } from "./crabbox-worker-machine-types.js";
@@ -16,7 +17,9 @@ import {
 } from "./crabbox-worker-profile.js";
 import { CRABBOX_DOCTOR_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
+const CATALOG_REUSE_MS = 60_000;
 const NOT_READY_RECHECK_MS = 60_000;
+const READY_RECHECK_MS = 5 * 60_000;
 const STANDARD_CLASSES = ["tiny", "small", "standard", "fast", "large", "beast"];
 
 type BackendSuggestion = {
@@ -43,7 +46,13 @@ function suggestionSettings(provider: string, target: string, machineClass: stri
 }
 
 function suggestionProfile(settings: Record<string, unknown>) {
-  return { provider: "crabbox", install: "bundle" as const, suspendAfter: "45m", settings };
+  return {
+    provider: "crabbox",
+    install: "bundle" as const,
+    suspendAfter: "45m",
+    readyWorkers: 0,
+    settings,
+  };
 }
 
 function doctorReadiness(stdout: string): string | undefined {
@@ -68,22 +77,29 @@ function doctorReadiness(stdout: string): string | undefined {
     isRecord(failed) && typeof failed.message === "string"
       ? failed.message.replace(/^(?:[\w.-]+=\S+\s+)+/u, "").trim()
       : "";
-  return message || "Crabbox reports this backend is not ready.";
+  return (
+    message ||
+    "Crabbox reports this backend is not ready. Check it in Crabbox, then refresh in a minute."
+  );
 }
 
-async function checkBackend(binary: string, provider: string): Promise<string | undefined> {
+async function checkBackend(
+  binary: string,
+  provider: string,
+  timeoutMs: number,
+): Promise<string | undefined> {
   try {
     const result = await runCrabboxProcess([binary, "doctor", "--provider", provider, "--json"], {
       maxOutputBytes: 256 * 1024,
       killProcessTree: true,
-      timeoutMs: CRABBOX_DOCTOR_TIMEOUT_MS,
+      timeoutMs,
     });
     if (result.termination !== "exit") {
-      return "Crabbox did not finish checking this backend. Refresh to try again.";
+      return "Crabbox did not finish checking this backend. Refresh in a minute to try again.";
     }
     return doctorReadiness(result.stdout);
   } catch {
-    return "Crabbox could not check this backend. Refresh to try again.";
+    return "Crabbox could not check this backend. Refresh in a minute to try again.";
   }
 }
 
@@ -104,7 +120,12 @@ function coveredBackends(profiles: ConfiguredProfiles) {
 export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   warn: (message: string) => void;
 }): WorkerProfileSuggestionsDiscovery {
-  let cached: Promise<BackendCatalog | undefined> | undefined;
+  type CachedCatalog = {
+    result: Promise<BackendCatalog | undefined>;
+    loaded?: BackendCatalog;
+    expiresAt?: number;
+  };
+  let cached: CachedCatalog | undefined;
   type Readiness = {
     result: Promise<string | undefined>;
     settled?: { reason: string | undefined };
@@ -113,7 +134,9 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   const readiness = new Map<string, Readiness>();
 
   const discover = async (): Promise<BackendCatalog | undefined> => {
-    const binary = findCrabboxBinary({ pathEnv: process.env.PATH });
+    const binary =
+      findCrabboxBinary({ pathEnv: process.env.PATH }) ??
+      (await findManagedCrabboxBinary())?.binary;
     if (!binary) {
       return undefined;
     }
@@ -218,43 +241,53 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
   };
 
   const loadCatalog = (refresh: boolean | undefined) => {
-    if (!refresh && cached) {
-      return cached;
+    if (!refresh && cached && (cached.expiresAt === undefined || Date.now() < cached.expiresAt)) {
+      return cached.result;
     }
-    const current: Promise<BackendCatalog | undefined> = discover()
-      .catch((error: unknown) => {
-        dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
-        return undefined;
-      })
-      .then((result) => {
-        if (!result && cached === current) {
-          cached = undefined;
-        }
-        return result;
-      });
+    const previous = refresh ? undefined : cached?.loaded;
+    const current: CachedCatalog = {
+      result: discover()
+        .catch((error: unknown) => {
+          dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
+          return previous;
+        })
+        .then((loaded) => {
+          if (loaded) {
+            current.loaded = loaded;
+            current.expiresAt = Date.now() + CATALOG_REUSE_MS;
+          } else if (cached === current) {
+            cached = undefined;
+          }
+          return loaded;
+        }),
+    };
     cached = current;
-    return current;
+    return current.result;
   };
 
-  const checkReadiness = (binary: string, provider: string) => {
+  const checkReadiness = (binary: string, provider: string, timeoutMs: number) => {
     const existing = readiness.get(provider);
     if (existing && (existing.expiresAt === undefined || Date.now() < existing.expiresAt)) {
       return existing;
     }
     const entry: Readiness = {
-      result: checkBackend(binary, provider).then((reason) => {
+      result: checkBackend(binary, provider, timeoutMs).then((reason) => {
         entry.settled = { reason };
-        if (reason) {
-          entry.expiresAt = Date.now() + NOT_READY_RECHECK_MS;
-        }
+        entry.expiresAt = Date.now() + (reason ? NOT_READY_RECHECK_MS : READY_RECHECK_MS);
         return reason;
       }),
+      ...(existing?.settled && !existing.settled.reason ? { settled: existing.settled } : {}),
     };
     readiness.set(provider, entry);
     return entry;
   };
 
-  return async ({ refresh, profiles, id: requestedId }) => {
+  return async ({
+    refresh,
+    profiles,
+    id: requestedId,
+    checkTimeoutMs = CRABBOX_DOCTOR_TIMEOUT_MS,
+  }) => {
     const catalog = await loadCatalog(refresh);
     if (!catalog) {
       return [];
@@ -280,14 +313,15 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
     }
     return await Promise.all(
       visible.map(async ({ id, provider, suggestion }) => {
-        const check = checkReadiness(catalog.binary, provider);
+        const check = checkReadiness(catalog.binary, provider, checkTimeoutMs);
         const result: SuggestedWorkerProfile = Object.assign({ id }, suggestion);
         if (!refresh && !check.settled) {
           result.unavailableReason = "Checking backend…";
           result.checking = true;
           return result;
         }
-        const unavailableReason = await check.result;
+        const unavailableReason =
+          !refresh && check.settled ? check.settled.reason : await check.result;
         if (unavailableReason) {
           result.unavailableReason = unavailableReason;
         }

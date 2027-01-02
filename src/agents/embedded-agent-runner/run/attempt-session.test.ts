@@ -1,14 +1,22 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { AssistantMessageEventStream } from "@openclaw/llm-core";
 import { Type } from "typebox";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   captureAgent,
   createTurnSequenceStream,
   makeCall,
 } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
+import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
+import {
+  anthropicEvents,
+  createAnthropicResponse,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isEmbeddedMode, setEmbeddedMode } from "../../../infra/embedded-mode.js";
 import {
   EmbeddedPluginApprovalBroker,
@@ -27,16 +35,20 @@ import {
   mcpTool,
   resetCodeModeTestState,
 } from "../../code-mode.test-support.js";
+import { model as makeCatalogModel } from "../../model-catalog-fixtures.test-support.js";
 import type { AgentTool } from "../../runtime/index.js";
+import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   agentSessionQueuePromptContext,
   agentSessionSetPromptPreparation,
 } from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { createWriteTool } from "../../sessions/tools/write.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as toolSearch from "../../tool-search.js";
+import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "../model.js";
 import {
   clearEmbeddedSessionPromptStates,
   retainEmbeddedSessionPromptState,
@@ -239,6 +251,142 @@ function createInput(options?: {
     settingsManager,
   };
 }
+
+describe("required Messages thinking from configured model to foreground request", () => {
+  it.each([
+    { thinkingRequired: true, expected: "high" },
+    { thinkingRequired: false, expected: "off" },
+  ])(
+    "keeps $expected with account requirement $thinkingRequired",
+    async ({ thinkingRequired, expected }) => {
+      const workspace = tempDirs.make("messages-thinking-session-");
+      const provider = "messages-fixture";
+      const modelId = "claude-sonnet-5-5";
+      const authored = makeCatalogModel(modelId, "Messages fixture", {
+        reasoning: false,
+        compat: { thinkingRequired },
+      });
+      const config: OpenClawConfig = {
+        models: {
+          mode: "replace",
+          providers: {
+            [provider]: {
+              api: "anthropic-messages",
+              baseUrl: "https://messages.example.test",
+              models: [authored],
+            },
+          },
+        },
+      };
+      const resolved = await resolveModelAsync(provider, modelId, workspace, config, {
+        ...createEmptyAgentDiscoveryStores(),
+        skipAgentDiscovery: true,
+        workspaceDir: workspace,
+      });
+      if (!resolved.model) {
+        throw new Error(resolved.error);
+      }
+      const model = resolved.model;
+      expect(authored.reasoning).toBe(false);
+      expect(model).toMatchObject({ id: modelId, provider, reasoning: thinkingRequired });
+      expect(model.params?.canonicalModelId).toBeUndefined();
+
+      const requests: Request[] = [];
+      const host = createAiTransportHost({
+        buildModelFetch: () => async (input, init) => {
+          requests.push(new Request(input, init));
+          return createAnthropicResponse(anthropicEvents);
+        },
+      });
+      const transport = createAnthropicMessagesTransportStreamFn();
+      const streamSimple = vi.fn((...args: Parameters<typeof transport>) => {
+        const stream = runWithAiTransportHost(host, () => transport(...args));
+        assert(stream instanceof AssistantMessageEventStream);
+        return stream;
+      });
+      resolved.authStorage.setRuntimeApiKey(provider, "fixture-key");
+      resolved.modelRegistry.registerProvider(provider, {
+        api: "anthropic-messages",
+        streamSimple,
+      });
+
+      const { createAgentSession } =
+        await vi.importActual<typeof import("../../sessions/sdk.js")>("../../sessions/sdk.js");
+      const { DefaultResourceLoader } = await vi.importActual<
+        typeof import("../../sessions/resource-loader.js")
+      >("../../sessions/resource-loader.js");
+      const resourceLoader = new DefaultResourceLoader({ cwd: workspace, agentDir: workspace });
+      await resourceLoader.reload();
+
+      const fixture = createInput();
+      hoisted.getGlobalHookRunner.mockReturnValue(undefined);
+      hoisted.prepareEmbeddedAttemptClientTools.mockReturnValueOnce({
+        ...fixture.clientToolRuntime,
+        allCustomTools: [],
+        sessionToolAllowlist: [],
+      });
+      hoisted.createAgentSession.mockImplementationOnce(
+        (options: Parameters<typeof createAgentSession>[0]) =>
+          createAgentSession({ ...options, resourceLoader }),
+      );
+      const sessionManager = guardSessionManager(SessionManager.inMemory(workspace), {
+        contextWindowTokens: model.contextWindow,
+      });
+      const { activeSession } = await prepareEmbeddedAttemptAgentSession({
+        ...fixture.input,
+        attempt: {
+          ...fixture.input.attempt,
+          config,
+          provider,
+          modelId,
+          model,
+          modelRegistry: resolved.modelRegistry,
+          compactionForbidden: true,
+        },
+        agentCoreThinkingLevel: "high",
+        agentDir: workspace,
+        effectiveCwd: workspace,
+        effectiveWorkspace: workspace,
+        onSessionCreated: () => {},
+        sessionManager,
+      });
+      try {
+        await activeSession.prompt("Hi");
+        expect(activeSession.thinkingLevel).toBe(expected);
+        expect(sessionManager.getEntries()).toContainEqual(
+          expect.objectContaining({ type: "thinking_level_change", thinkingLevel: expected }),
+        );
+        expect(streamSimple).toHaveBeenCalledOnce();
+        expect(streamSimple.mock.lastCall?.[0]).toMatchObject(model);
+        expect(streamSimple.mock.lastCall?.[2]).toMatchObject({
+          reasoning: expected,
+          onPayload: expect.any(Function),
+        });
+        expect(activeSession.agent.state.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "stop",
+        });
+        expect(requests).toHaveLength(1);
+        const [request] = requests;
+        assert(request);
+        const payload: unknown = await request.json();
+        expect(request.method).toBe("POST");
+        expect(payload).toMatchObject({ model: modelId });
+        if (thinkingRequired) {
+          expect(payload).toMatchObject({
+            thinking: { type: "adaptive", display: "summarized" },
+            output_config: { effort: "high" },
+          });
+        } else {
+          expect(payload).toMatchObject({ thinking: { type: "between_tools" } });
+          expect(payload).not.toHaveProperty("output_config");
+        }
+      } finally {
+        activeSession.dispose();
+      }
+    },
+  );
+});
 
 function createSystemUpdateInput() {
   const fixture = createInput();
