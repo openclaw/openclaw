@@ -82,6 +82,7 @@ import {
   captureInboundRequesterOrigin,
   resolveInboundConversationToolPolicy,
 } from "./reply-tool-authority-inbound.js";
+import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 import { createQuietTypingSignaler } from "./reply.test-helpers.js";
 import * as routedReplies from "./route-reply.js";
 import { buildSessionEventContext } from "./session-event-context.js";
@@ -1397,4 +1398,10 @@ it.each([
   expect(ctx.GroupChannel).toBe("#caf");
   const saved = { provider: "discord", threadId: row.threadId, policyChannel: "caf" };
   expect(mergeSessionOrigin(saved, deriveSessionOrigin(ctx))?.policyChannel).toBe("café");
+  const turn = resolveInboundReplyToolAuthorityOverlay({
+    ctx,
+    senderIsOwner: false,
+    disableTools: false,
+  });
+  expect(turn).toMatchObject({ groupChannel: "café", groupParentId: row.groupParentId });
 });

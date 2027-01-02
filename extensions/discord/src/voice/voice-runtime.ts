@@ -162,6 +162,7 @@ export class DiscordVoiceManager {
       destroyed: () => this.destroyed,
       getTranscripts: this.getTranscripts,
       membership: this.membership,
+      updateChannelNames: (channels) => this.updateChannelNames(channels),
       onLeaveFollowState: (guildId) => this.following.clearFollowedGuild(guildId),
       onSessionStopped: (entry, reason, selfStopped) => {
         const lifecycle = this.guildLifecycles.get(entry.guildId);

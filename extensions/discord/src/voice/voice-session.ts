@@ -67,6 +67,7 @@ export class DiscordVoiceSessions {
       discordConfig: DiscordAccountConfig;
       membership: DiscordVoiceMembershipTracker;
       onLeaveFollowState: (guildId: string) => void;
+      updateChannelNames: (channels: Array<{ id: string; name: string }>) => void;
       onSessionStopped: (entry: VoiceSessionEntry, reason: string, selfStopped: boolean) => void;
       receive: DiscordVoiceReceive;
       sessions: Map<string, VoiceSessionEntry>;
@@ -319,7 +320,9 @@ export class DiscordVoiceSessions {
                 groupId: targetChannel.id,
                 groupParentId,
                 groupSpace: targetChannel.guildId,
-                groupChannel: await loadVoiceChannelName(client, groupParentId ?? targetChannel.id),
+                groupChannel: isThread
+                  ? await loadVoiceChannelName(client, groupParentId)
+                  : (targetChannel.name ?? undefined),
               };
         }
         route = resolveAgentRoute({
@@ -481,6 +484,17 @@ export class DiscordVoiceSessions {
 
     this.params.sessions.set(guildId, entry);
     this.params.membership.activate(entry, this.params.botUserId);
+    const sessionNameId = agentSessionContext.groupParentId ?? agentSessionContext.groupId;
+    const nameOf = (id: string) =>
+      id === channelId ? entry.channelName : agentSessionContext.groupChannel;
+    for (const id of new Set([channelId, sessionNameId ?? channelId])) {
+      const known = nameOf(id);
+      void loadVoiceChannelName(this.params.client, id).then((name) => {
+        if (name && nameOf(id) === known) {
+          this.params.updateChannelNames([{ id, name }]);
+        }
+      });
+    }
     entry.pendingRealtime = undefined;
     resolveRealtimeStartup?.(
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : null,

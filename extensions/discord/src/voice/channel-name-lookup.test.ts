@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, vi } from "vitest";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
@@ -23,6 +24,7 @@ defineDiscordVoiceTests((h) => {
     channels: Record<string, object>,
     parentId: string | undefined = PARENT,
     access: object = {},
+    mode: "stt-tts" | "bidi" = "stt-tts",
   ) {
     const names = new Map([
       [PARENT, "lobby"],
@@ -44,11 +46,14 @@ defineDiscordVoiceTests((h) => {
             : { type: h.ChannelType.GuildVoice, name: names.get(id) }),
       } as never;
     });
-    const discord = h.makeVoiceConfig(target ? { agentSession: { mode: "target", target } } : {}, {
-      groupPolicy: "open",
-      allowFrom: ["*"],
-      ...access,
-    });
+    const discord = h.makeVoiceConfig(
+      { mode, ...(target ? { agentSession: { mode: "target", target } } : {}) },
+      {
+        groupPolicy: "open",
+        allowFrom: ["*"],
+        ...access,
+      },
+    );
     const manager = h.createManager(discord, client, {
       channels: { discord: { guilds: { g1: { channels } } } },
     });
@@ -116,6 +121,50 @@ defineDiscordVoiceTests((h) => {
     await voice.renamed([{ id: "1001", name: "lounge" }]);
     expect((await voice.speak()).admitted).toBe(admitted[1]);
     expect(voice.fetchChannel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { place: "the voice channel", target: undefined, id: "1001", mode: "stt-tts" },
+    { place: "the target channel", target: `channel:${PARENT}`, id: PARENT, mode: "stt-tts" },
+    { place: "the target thread's parent", target: `channel:${THREAD}`, id: PARENT, mode: "bidi" },
+  ] as const)("follows a rename of $place while joining in $mode", async ({ target, id, mode }) => {
+    const voice = await join(target, { lobby: deny }, PARENT, {}, mode);
+    const connecting = createDeferred<void>();
+    const connected = createDeferred<void>();
+    const wait = async () => {
+      connecting.resolve();
+      await connected.promise;
+    };
+    if (mode === "bidi") {
+      h.realtimeSessionMock.connect.mockImplementationOnce(wait);
+    } else {
+      h.entersStateMock.mockImplementationOnce(wait as never);
+    }
+    const joining = voice.connect();
+    await connecting.promise;
+    voice.names.set(id, "lounge");
+    await voice.renamed([{ id, name: "lounge" }]);
+    connected.resolve();
+    expect((await joining).ok).toBe(true);
+    expect((await voice.speak()).groupChannel).toBe("lounge");
+  });
+
+  it("joins and answers while the name check after joining hangs", async () => {
+    const voice = await join(`channel:${PARENT}`, { lobby: deny });
+    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
+    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
+    voice.fetchChannel.mockReturnValue(new Promise(() => {}));
+    expect((await voice.connect()).ok).toBe(true);
+    expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
+  });
+
+  it("keeps the target's name when its lookup fails after joining", async () => {
+    const voice = await join(`channel:${PARENT}`, { lobby: deny });
+    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
+    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
+    voice.fetchChannel.mockRejectedValue(new Error("Discord is unavailable"));
+    expect((await voice.connect()).ok).toBe(true);
+    expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
   });
 
   it.each([
