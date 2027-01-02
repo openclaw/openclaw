@@ -485,7 +485,11 @@ export function scheduleSessionMaintenance(
                               if (notesOwed && !notesFailed) {
                                 await clearOwedNotes(key, row);
                               }
-                              if (compactionPending && !notesFailed) {
+                              const compactionDecides =
+                                outcome === "skipped" &&
+                                entry.memoryFlush?.kind === "succeeded" &&
+                                entry.memoryFlush.through !== undefined;
+                              if (compactionPending && !notesFailed && !compactionDecides) {
                                 await settleIdleSummaryNotes(key, heldTarget);
                               }
                             });

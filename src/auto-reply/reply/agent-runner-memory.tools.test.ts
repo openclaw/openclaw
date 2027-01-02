@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assertMemoryFlushPersistenceToolAvailable,
@@ -483,7 +484,8 @@ describe("provider-owned memory flush", () => {
         timestamp,
       });
     const compact = async (timestamp: number) => {
-      await transcript.appendCompactionAsync("Summary", await work(timestamp), 120);
+      const kept = expectDefined(await work(timestamp), "kept entry");
+      await transcript.appendCompactionAsync("Summary", kept, 120);
     };
     runEmbeddedAgentMock.mockImplementation(persist);
     let sessionEntry = entry;

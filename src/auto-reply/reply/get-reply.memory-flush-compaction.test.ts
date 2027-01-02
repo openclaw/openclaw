@@ -173,9 +173,9 @@ async function withLedgerChat(
         ),
       };
       sent.push(current);
-      const replaced = await hook?.(current, request.signal);
-      if (replaced) {
-        return replaced;
+      const reply = await hook?.(current, request.signal);
+      if (reply) {
+        return reply;
       }
       const index = sent.length;
       const wroteNote = current.kind === "flush" && body.includes("Ledger note body");
@@ -296,10 +296,12 @@ function createLedgerFollowupRun(
   });
 }
 
+function offeredRecords(sent: readonly Sent[]): number[] {
+  return sent.filter(({ kind }) => kind === "flush").flatMap(({ records }) => Array.from(records));
+}
+
 function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
-  const offered = new Set(
-    sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : [])),
-  );
+  const offered = new Set(offeredRecords(sent));
   return sent.flatMap(({ kind, records }) =>
     kind === "summary" ? [[...records].filter((id) => !offered.has(id))] : [],
   );
@@ -439,7 +441,7 @@ it(
       rejectSummaries = false;
       expect(await compactionSteps()).toEqual(["summary"]);
       expect(compactions()).toBe(1);
-      const offered = sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : []));
+      const offered = offeredRecords(sent);
       expect(offered).toEqual(expect.arrayContaining(await chat.replaced()));
     }),
 );
@@ -491,7 +493,7 @@ it.each([
       await chat.maintained();
       expect(compactions()).toBe(1);
       const replaced = await chat.replaced();
-      const offered = sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : []));
+      const offered = offeredRecords(sent);
       expect(replaced.length).toBeGreaterThan(0);
       expect(Math.max(...replaced) > flushedAt).toBe(flushes > 0);
       expect(offered).toEqual(expect.arrayContaining(replaced));
