@@ -1671,6 +1671,15 @@ describe("recoverEmbeddedRunAttempt", () => {
       { errorMessage: "Request timed out.", content: [], diagnostics: [] },
     ],
     [
+      "configured header time without any answer",
+      {
+        errorMessage: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+        errorCode: "openclaw.provider_headers_timeout",
+        content: [],
+        diagnostics: [],
+      },
+    ],
+    [
       "configured request time after a started tool call",
       {
         errorMessage: "Request timed out.",

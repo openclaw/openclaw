@@ -593,25 +593,24 @@ export function createEmbeddedRunFailoverRetryController(input: {
           params.replyOperation &&
           getSessionControllerEntryForOperation(params.replyOperation).mailbox;
         const current = mailbox?.claim?.inputs.at(-1)?.sequence ?? 0;
-        const laterTurnWaits = () =>
-          retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
-          mailbox?.entries.some(
-            (entry) =>
-              entry.writtenByPerson &&
-              entry.sequence > current &&
-              entry.custody.enqueued &&
-              entry.phase === "waiting" &&
-              !entry.abortSignal.aborted &&
-              !entry.withdrawalHolds &&
-              !waitsForChatResult(entry),
-          );
         const mustEnd = () => {
-          if (laterTurnWaits()) {
+          const laterTurnWaits =
+            retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
+            mailbox?.entries.some(
+              (entry) =>
+                entry.writtenByPerson &&
+                entry.sequence > current &&
+                entry.custody.enqueued &&
+                entry.phase === "waiting" &&
+                !entry.abortSignal.aborted &&
+                !entry.withdrawalHolds &&
+                !waitsForChatResult(entry),
+            );
+          if (laterTurnWaits) {
             params.replyOperation?.supersede();
             params.abortSignal?.throwIfAborted();
-            return true;
           }
-          return monotonicNow() > deadlineMs;
+          return laterTurnWaits || monotonicNow() > deadlineMs;
         };
         if (mustEnd()) {
           recordDecision("rejected", "retry_delay_unavailable");
@@ -646,11 +645,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
         const tellPerson =
           !retries.silentNoticeSent && retries.idleRetryCount >= SILENT_MODEL_NOTICE_RETRY;
         retries.silentNoticeSent ||= tellPerson;
+        const arrivals = mailbox?.nextSequence;
         await waitWithoutCapacity(
           "model silent",
           () => retry.onWait?.("silent", tellPerson),
           SILENT_MODEL_CHECK_INTERVAL_MS,
-          () => monotonicNow() - now < delayMs && !laterTurnWaits(),
+          () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
         if (mustEnd()) {
           recordDecision("rejected", "retry_delay_unavailable");

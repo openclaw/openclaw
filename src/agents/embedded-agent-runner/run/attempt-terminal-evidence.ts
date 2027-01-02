@@ -42,7 +42,8 @@ export function didModelStaySilent(
     projectAgentRunAttemptTerminal(attempt.terminal).idleTimedOut ||
     (answer?.stopReason === "error" &&
       answer.content.length === 0 &&
-      /^request timed out\b/i.test(answer.errorMessage ?? ""))
+      (answer.errorCode === "openclaw.provider_headers_timeout" ||
+        /^request timed out\b/i.test(answer.errorMessage ?? "")))
   );
 }
 
