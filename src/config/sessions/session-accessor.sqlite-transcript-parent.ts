@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { type Expression, expressionBuilder, sql } from "kysely";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   jsonObjectFieldsForScan,
@@ -443,8 +443,22 @@ export function assertRecordingLeaf(
 function readNavigationIdentity(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   query: ReturnType<typeof selectTranscriptNavigationIdentity>,
+  projection?: CurrentTranscriptProjection,
 ) {
-  return executeSqliteQueryTakeFirstSync(database.db, query.select("ti.seq").limit(1));
+  const selected = query.select("ti.seq").limit(1);
+  return executeSqliteQueryTakeFirstSync(
+    database.db,
+    selected.$if(projection !== undefined, (q) =>
+      q.select((eb) =>
+        eb
+          .case()
+          .when("ti.event_type", "=", "leaf")
+          .then(typedNavigationCount(projection!, eb.ref("ti.seq")))
+          .end()
+          .as("typedCount"),
+      ),
+    ),
+  );
 }
 
 function readActiveTranscriptAppendParentId(
@@ -537,13 +551,14 @@ export function resolveSqliteKeptId(
   return resolveCanonicalParentId(id, createKeptControlReader(projection, beforeSeq));
 }
 
-export function hasTypedNavigationRange(
+export function typedNavigationCount(
   projection: CurrentTranscriptProjection,
-  throughSeq: number,
+  throughSeq: number | Expression<number>,
   excludedTypes: readonly string[] = [],
 ) {
+  const eb = expressionBuilder();
   if (projection.hasUnindexedPrefix) {
-    return false;
+    return eb.lit(0);
   }
   const {
     database,
@@ -560,14 +575,12 @@ export function hasTypedNavigationRange(
     .where("event_type", "is", null)
     .unionAll(byType.where("event_type", "in", ["", ...excludedTypes]))
     .limit(1);
-  if (executeSqliteQueryTakeFirstSync(database.db, unusable)) {
-    return false;
-  }
-  const coverage = executeSqliteQueryTakeFirstSync(
-    database.db,
-    identities.select((eb) => eb.fn.count("seq").distinct().as("known")),
-  );
-  return Number(coverage?.known) === throughSeq + 1;
+  return eb
+    .case()
+    .when(eb.exists(unusable))
+    .then(0)
+    .else(identities.select((q) => q.fn.count<number>("seq").distinct().as("known")))
+    .end();
 }
 
 export function createKeptControlReader(
@@ -594,10 +607,12 @@ export function createKeptControlReader(
     if (cached) {
       return getTranscriptControlParent(cached);
     }
-    const leaf = read(
+    const leaf = readNavigationIdentity(
+      database,
       navigation
         .where("ti.event_id", "=", id)
         .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
+      projection,
     );
     if (leaf && leaf.event_type !== "leaf") {
       return !leaf.event_type && isSessionTranscriptLeafControl(JSON.parse(leaf.event_json))
@@ -614,7 +629,7 @@ export function createKeptControlReader(
     if (control?.id !== id || control.leafId === undefined) {
       throw new Error("Invalid transcript retention selection");
     }
-    if (!hasTypedNavigationRange(projection, leaf.seq)) {
+    if (Number(leaf.typedCount) !== leaf.seq + 1) {
       return fromNavigation(id, leaf.seq);
     }
     const prior = navigation.where("ti.seq", "<", leaf.seq);

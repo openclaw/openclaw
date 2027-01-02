@@ -44,7 +44,7 @@ import {
   resolveTranscriptMessageAppendParent,
   createKeptControlReader,
   findUnindexedNavigationEntry,
-  hasTypedNavigationRange,
+  typedNavigationCount,
   selectTranscriptNavigationRows,
 } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
@@ -139,8 +139,8 @@ function readLocalBranchPage(
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
   const readIndexedAncestry = () => {
-    if (!hasTypedNavigationRange(projection, throughSeq, ["leaf", "reset"])) {
-      return;
+    if (projection.hasUnindexedPrefix) {
+      return undefined;
     }
     const db = getSessionKysely(database.db);
     const ancestors = db
@@ -150,6 +150,11 @@ function readLocalBranchPage(
           .select(["parent_id", "seq"])
           .where("session_id", "=", sessionId)
           .where("event_id", "=", leaf)
+          .where(
+            typedNavigationCount(projection, throughSeq, ["leaf", "reset"]),
+            "=",
+            throughSeq + 1,
+          )
           .unionAll(
             query
               .selectFrom("transcript_event_identities as parent")
@@ -170,7 +175,7 @@ function readLocalBranchPage(
         entry.parentId !== parentId ||
         (row.seq !== throughSeq && entry.leafId !== entry.id)
       ) {
-        return;
+        return undefined;
       }
       parentId = entry.id;
     }
