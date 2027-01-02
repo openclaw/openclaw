@@ -177,8 +177,10 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     next.kind = "agentTurn";
     next.message = next.text;
   }
-  delete next.allowUnsafeExternalContent;
   const kind = next.kind;
+  if (authored || kind !== "agentTurn" || typeof next.allowUnsafeExternalContent !== "boolean") {
+    delete next.allowUnsafeExternalContent;
+  }
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {
       delete next.text;

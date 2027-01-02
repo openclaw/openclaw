@@ -463,7 +463,12 @@ describe("xai x_search tool", () => {
     async (query, scope) => {
       const tool = createXSearchTool(profileContext(`fixture-key-${scope}`));
       expect(tool).not.toBeNull();
-      return (await tool!.execute(scope, { query })).details;
+      const result = await tool!.execute(scope, { query });
+      expect(result.details).toMatchObject({
+        externalContent: { source: "x_search", provider: "xai", untrusted: true, wrapped: true },
+      });
+      expect(JSON.stringify(result.content)).not.toContain("externalContent");
+      return result.details;
     },
   );
 

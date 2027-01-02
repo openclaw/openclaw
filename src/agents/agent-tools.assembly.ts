@@ -402,6 +402,9 @@ export function* assembleOpenClawCodingTools(
     disableMessageTool:
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
+    runTrigger: options?.runTrigger ?? options?.trigger,
+    scheduledRun:
+      options?.scheduledRun === true || gatewayCaller.scheduled === true ? true : undefined,
   };
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];

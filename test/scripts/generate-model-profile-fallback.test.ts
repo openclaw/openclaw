@@ -243,85 +243,191 @@ it("validates selector-only chat routes against their complete ancestry scope", 
   }
 });
 
-const anthropicConfigProfile = [
-  "ANTHROPIC_API_KEY",
-  "extensions/anthropic/model-profiles/api-key-cache.yml",
-  { consumer: "anthropic-api-key-config" },
+const anthropicBootstrap = [
+  "ANTHROPIC_CLAUDE_BOOTSTRAP",
+  "extensions/anthropic/model-profiles/claude-5.yml",
+  { consumer: "anthropic-claude-bootstrap" },
 ] as const satisfies ProfileSource;
-const anthropicCatalogProfile = [
-  "ANTHROPIC_MODERN",
-  "extensions/anthropic/model-profiles/modern-output-limit.yml",
-  { consumer: "anthropic-modern-catalog" },
-] as const satisfies ProfileSource;
+const anthropicBootstrapClass = "openclaw:anthropic-claude-bootstrap";
+const anthropicManifestSource = "extensions/anthropic/openclaw.plugin.json";
+const bootstrapDefaults = {
+  cache: { retention: "none" },
+  generation: { maxOutputTokens: 32_000 },
+  reasoning: { level: "medium" },
+};
+const anthropicCacheTarget = "extensions/anthropic/model-profiles/api-key-cache.generated.ts";
+const anthropicCapacityTarget =
+  "extensions/anthropic/model-profiles/modern-output-limit.generated.ts";
 
-it.each([
-  {
-    recipe: anthropicConfigProfile,
-    classId: "openclaw:anthropic-api-key-config",
-    supported: { cache: { retention: "none" } },
-    unsupported: { cache: { retention: "none" }, tools: { parallelCalls: false } },
-  },
-  {
-    recipe: anthropicCatalogProfile,
-    classId: "openclaw:anthropic-modern-output-limit",
-    supported: { generation: { maxOutputTokens: 32_000 } },
-    unsupported: { generation: { maxOutputTokens: 32_000, temperature: 1 } },
-  },
-])("validates the dedicated bootstrap fields for $recipe.0", async (scenario) => {
-  const { recipe, classId, supported, unsupported } = scenario;
-  const setDefaults = (defaults: Record<string, unknown>) => {
-    const profile = leaf("anthropic-fixture", classId, defaults);
-    put(recipe[1], { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } });
-  };
-  const target = recipe[1].replace(/\.yml$/u, ".generated.ts");
-  setDefaults(supported);
-  const outputs = await generateModelProfileModules([recipe]);
+function bootstrapProfile(defaults: Record<string, unknown>) {
+  const profile = leaf("anthropic-claude-5", anthropicBootstrapClass, defaults);
+  return { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } };
+}
+
+it("projects both authored bootstrap defaults into their own consumer modules", async () => {
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const outputs = await generateModelProfileModules([anthropicBootstrap]);
   expect([...outputs.keys()].toSorted()).toEqual(
     [
-      target,
+      anthropicCacheTarget,
+      anthropicCapacityTarget,
       "src/agents/model-profiles/base.generated.ts",
       "src/plugins/provider-manifest-defaults.generated.ts",
     ].toSorted(),
   );
-  const { code } = await transform(expectDefined(outputs.get(target), target), {
-    loader: "ts",
-    format: "esm",
-  });
-  const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
-  const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
-  expect({ ...compiled }).toEqual({
-    [recipe[0] + "_PROFILE_DEFAULTS"]: supported,
-  });
+  for (const [target, expected] of [
+    [
+      anthropicCacheTarget,
+      { ANTHROPIC_API_KEY_PROFILE_DEFAULTS: { cache: { retention: "none" } } },
+    ],
+    [
+      anthropicCapacityTarget,
+      { ANTHROPIC_MODERN_PROFILE_DEFAULTS: { generation: { maxOutputTokens: 32_000 } } },
+    ],
+  ] as const) {
+    const { code } = await transform(expectDefined(outputs.get(target), target), {
+      loader: "ts",
+      format: "esm",
+    });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+    expect({ ...compiled }).toEqual(expected);
+  }
+});
 
-  setDefaults(unsupported);
-  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+it.each([
+  { generation: bootstrapDefaults.generation, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, generation: bootstrapDefaults.generation },
+  { ...bootstrapDefaults, generation: { maxOutputTokens: 32_000, temperature: 1 } },
+  { ...bootstrapDefaults, tools: { parallelCalls: false } },
+])("rejects incomplete or unprojected Anthropic bootstrap defaults: %j", async (defaults) => {
+  put(anthropicBootstrap[1], bootstrapProfile(defaults));
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
     "Unsupported profile fallback or non-leaf origin",
   );
 });
 
-it("requires a single owner source for a pre-selection consumer", async () => {
-  const profile = leaf("anthropic-config", "openclaw:anthropic-api-key-config", {
-    cache: { retention: "short" },
-  });
-  const owned = {
-    ...profile,
-    appliesTo: { ...profile.appliesTo, providers: ["anthropic"] },
-  };
-  const duplicatePath = "extensions/anthropic/model-profiles/second-config.yml";
-  put(anthropicConfigProfile[1], owned);
-  put(duplicatePath, { ...owned, ...resource("second-config") });
+it("projects only the authored reasoning into the existing selectable Anthropic routes", async () => {
+  const route = { reasoningProfile: "anthropic-claude-5" } as const;
+  const selectedRoutes = [
+    ["ANTHROPIC_SONNET_55", route],
+    ["ANTHROPIC_OPUS_SONNET_5", route],
+    ["ANTHROPIC_MYTHOS_5", route],
+  ] as const satisfies ProfileRegistration[];
+
+  await expect(generateModelProfileModules(selectedRoutes)).rejects.toThrow(
+    "Anthropic family reasoning requires the Claude 5 bootstrap recipe",
+  );
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const outputs = await generateModelProfileModules([...selectedRoutes, anthropicBootstrap]);
+  for (const name of ["anthropic-sonnet-5-5", "anthropic-opus-sonnet-5", "anthropic-mythos-5"]) {
+    const target = "src/agents/model-profiles/" + name + ".generated.ts";
+    const output = expectDefined(outputs.get(target), target);
+    const serialized = output.match(/JSON\.parse\(\s*'([^']+)'/u)?.[1];
+    const profile = parseAgentProfileV2Yaml(expectDefined(serialized, target));
+    expect(profile.extends).toBe("openclaw/base");
+    expect(profile.spec.common?.behavior?.chat?.defaults).toEqual({
+      reasoning: { level: "medium" },
+    });
+  }
+  expect(expectDefined(outputs.get(anthropicCacheTarget), anthropicCacheTarget)).not.toContain(
+    "reasoning",
+  );
+  expect(
+    expectDefined(outputs.get(anthropicCapacityTarget), anthropicCapacityTarget),
+  ).not.toContain("reasoning");
+});
+
+it("requires one Anthropic-owned direct recipe with its exact scope", async () => {
+  const profile = bootstrapProfile(bootstrapDefaults);
+  const duplicate = "extensions/anthropic/model-profiles/duplicate-bootstrap.yml";
+  put(anthropicBootstrap[1], profile);
+  put(duplicate, { ...profile, ...resource("duplicate-bootstrap") });
   await expect(
     generateModelProfileModules([
-      anthropicConfigProfile,
-      ["SECOND_CONFIG", duplicatePath, anthropicConfigProfile[2]],
+      anthropicBootstrap,
+      ["DUPLICATE_BOOTSTRAP", duplicate, anthropicBootstrap[2]],
     ]),
   ).rejects.toThrow("Duplicate pre-selection profile consumer");
 
+  put(cacheSource, profile);
   put(manifestSource, { id: "synthetic", providers: ["anthropic"] });
-  put(cacheSource, owned);
   await expect(
-    generateModelProfileModules([["FOREIGN_CONFIG", cacheSource, anthropicConfigProfile[2]]]),
-  ).rejects.toThrow("Invalid plugin profile fallback owner");
+    generateModelProfileModules([["FOREIGN_BOOTSTRAP", cacheSource, anthropicBootstrap[2]]]),
+  ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+
+  put(anthropicManifestSource, { id: "synthetic", providers: ["anthropic"] });
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
+    "Invalid plugin profile fallback owner",
+  );
+  files.delete(new URL(anthropicManifestSource, root).href);
+
+  put(anthropicBootstrap[1], {
+    ...profile,
+    appliesTo: { ...profile.appliesTo, runtimes: ["embedded", "codex"] },
+  });
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
+    "Invalid profile fallback applicability",
+  );
+
+  put(anthropicBootstrap[1], { ...profile, extends: "openclaw/synthetic-cache" });
+  put(cacheSource, { ...cacheLeaf, appliesTo: undefined });
+  await expect(
+    generateModelProfileModules([anthropicBootstrap, ["FOREIGN_PARENT", cacheSource]]),
+  ).rejects.toThrow("Unsupported profile fallback ancestry or owner");
+});
+
+it("keeps the Anthropic bootstrap recipe out of the actual host registry", async () => {
+  const profile = bootstrapProfile(bootstrapDefaults);
+  put(anthropicBootstrap[1], profile);
+  for (const binding of [undefined, { selector: { classId: anthropicBootstrapClass } }] as const) {
+    await expect(
+      generateModelProfileModules([[anthropicBootstrap[0], anthropicBootstrap[1], binding]]),
+    ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+  }
+  const withBinding = { ...anthropicBootstrap[2], selector: { classId: anthropicBootstrapClass } };
+  await expect(
+    generateModelProfileModules([[anthropicBootstrap[0], anthropicBootstrap[1], withBinding]]),
+  ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+  put(thinkingSource, { ...thinkingLeaf, extends: "openclaw/anthropic-claude-5" });
+  await expect(generateModelProfileModules([anthropicBootstrap, thinking])).rejects.toThrow(
+    "Model profiles cannot inherit the compiler-only Anthropic bootstrap profile",
+  );
+
+  files.delete(new URL(baseSource, root).href);
+  const outputs = await generateModelProfileModules();
+  for (const target of [
+    "src/agents/model-profiles/plugin-bindings.generated.ts",
+    "src/agents/model-profiles/public-ids.generated.ts",
+  ]) {
+    expect(expectDefined(outputs.get(target), target)).not.toContain("anthropic-claude-5");
+  }
+});
+
+it("rejects a collision on the existing bootstrap consumer output", async () => {
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const collidingSource = anthropicCacheTarget.replace(/\.generated\.ts$/u, ".yml");
+  const collidingProfile = leaf("anthropic-collision", "openclaw:anthropic-collision", {
+    cache: { retention: "long" },
+  });
+  put(collidingSource, {
+    ...collidingProfile,
+    appliesTo: { ...collidingProfile.appliesTo, providers: ["anthropic"] },
+  });
+  const collision = [
+    "ANTHROPIC_COLLISION",
+    collidingSource,
+    { provider: "anthropic", classId: "openclaw:anthropic-collision", fallback: "cacheRetention" },
+  ] as const satisfies ProfileSource;
+  for (const sources of [
+    [collision, anthropicBootstrap],
+    [anthropicBootstrap, collision],
+  ]) {
+    await expect(generateModelProfileModules(sources)).rejects.toThrow(
+      "Duplicate model profile output " + anthropicCacheTarget,
+    );
+  }
 });
 
 it("keeps the standalone Mantle transport effort outside the host registry", async () => {
