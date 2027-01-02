@@ -565,11 +565,14 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          const { previousRecall } = clearComposer("all");
+          const resetMode = isChatResetCommand(message);
+          const { previousRecall } = clearComposer(
+            key === "reset" && resetMode !== false ? "draft" : "all",
+          );
           const queued = enqueueChatMessage(
             host,
             message,
-            isChatResetCommand(message) === true,
+            resetMode === true,
             { args: parsed.args, name: key },
             resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser) ??
               undefined,

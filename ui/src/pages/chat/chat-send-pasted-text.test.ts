@@ -189,15 +189,22 @@ const registeredPasteCard = (text: string) =>
     file: new File([text], "pasted-text-2.txt", { type: "text/plain" }),
   });
 
-it.each(["/clear", "/reset", "/reset soft\fReview this", "/reset \r:soft Review this"])(
-  "keeps a pasted-text card staged when %s is cancelled",
-  async (command) => {
-    const notes = "Meeting notes.\n".repeat(80);
+it.each([
+  { command: "/clear", pasteOnly: false },
+  { command: "/reset", pasteOnly: false },
+  { command: "/reset soft\fReview this", pasteOnly: false },
+  { command: "/reset \r:soft Review this", pasteOnly: false },
+  { command: "/reset \r:soft Review this", pasteOnly: true },
+  { command: "/reset soft\0", pasteOnly: true },
+])(
+  "keeps a pasted-text card when $command is cancelled (paste-only: $pasteOnly)",
+  async ({ command, pasteOnly }) => {
+    const notes = `${pasteOnly ? `${command}\n\n` : ""}${"Meeting notes.\n".repeat(80)}`;
     const card = registeredPasteCard(notes);
     const confirmConversationReset = vi.fn(async () => false);
     const host = makeChatHost({
       requestHandlers: {},
-      chatMessage: command,
+      chatMessage: pasteOnly ? "" : command,
       chatAttachments: [card],
       confirmConversationReset,
     });
