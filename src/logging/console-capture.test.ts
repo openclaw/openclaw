@@ -697,12 +697,13 @@ describe("enableConsoleCapture", () => {
       loggingState.streamErrorHandlersInstalled = false;
       enableConsoleCapture({ surviveFullDisk });
       for (const stream of streams) {
-        const write = () =>
-          stream.emit("error", Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }));
-        if (surviveFullDisk) {
-          expect(write).not.toThrow();
-        } else {
-          expect(write).toThrow("ENOSPC");
+        for (const code of ["ENOSPC", "EDQUOT"]) {
+          const write = () => stream.emit("error", Object.assign(new Error(code), { code }));
+          if (surviveFullDisk) {
+            expect(write).not.toThrow();
+          } else {
+            expect(write).toThrow(code);
+          }
         }
       }
     } finally {
