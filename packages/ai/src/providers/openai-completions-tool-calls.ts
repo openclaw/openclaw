@@ -5,7 +5,7 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
 import {
   finalizeTerminalToolCallArguments,
-  MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+  malformedTerminalArgumentsError,
   parseTerminalToolCallArguments,
 } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
@@ -14,58 +14,85 @@ import { projectProviderError } from "../utils/provider-error.js";
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 import { shortHash } from "../utils/hash.js";
 
-const FRAMING_CLOSE_TAG_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/g;
-const FRAMING_OPEN_TAG_RE = /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)/g;
-const FRAMING_DELIMITER = "<!==";
-const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
+const FRAMING_TAG_NAMES = ["arg_key", "arg_value", "tool_call"] as const;
 const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
   "Provider completed tool call with leaked tool-call framing markup in arguments";
 
-const FRAMING_TAG_NAMES = ["arg_key", "arg_value", "tool_call"] as const;
+const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
 
-function execCommandContainsFramingFragment(command: string): boolean {
+function execCommandHasBareFramingCloseTag(command: string): boolean {
   const withoutTrailingSuffix = command.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
-  if (withoutTrailingSuffix.includes(FRAMING_DELIMITER)) {
+  const segments = splitShellQuoteSegments(withoutTrailingSuffix);
+  const bareText = segments
+    .filter((segment) => segment.quoted === false)
+    .map((segment) => segment.text)
+    .join(" ");
+  if (bareText.includes("<!==")) {
     return true;
   }
-  for (const name of FRAMING_TAG_NAMES) {
+  return FRAMING_TAG_NAMES.some((name) => {
     const closeRe = new RegExp(`<\\s*/\\s*${name}\\s*/?>`, "g");
     const openRe = new RegExp(`<\\s*${name}(?:\\s|>)`, "g");
-    const closeTags = withoutTrailingSuffix.match(closeRe);
+    const closeTags = bareText.match(closeRe);
     if (!closeTags) {
+      return false;
+    }
+    const firstClose = bareText.search(new RegExp(`<\\s*/\\s*${name}\\s*/?>`));
+    const firstOpen = bareText.search(openRe);
+    if (firstOpen === -1 || firstClose < firstOpen) {
+      return true;
+    }
+    const openCount = (bareText.match(openRe) ?? []).length;
+    return closeTags.length > openCount;
+  });
+}
+
+function splitShellQuoteSegments(command: string): Array<{ quoted: boolean; text: string }> {
+  const segments: Array<{ quoted: boolean; text: string }> = [];
+  let current = "";
+  let quoted: "'" | '"' | null = null;
+  let escaped = false;
+  for (const char of command) {
+    if (escaped) {
+      current += char;
+      escaped = false;
       continue;
     }
-    const firstCloseIndex = withoutTrailingSuffix.search(new RegExp(`<\\s*/\\s*${name}\\s*/?>`));
-    const firstOpenIndex = withoutTrailingSuffix.search(openRe);
-    if (firstOpenIndex === -1 || firstCloseIndex < firstOpenIndex) {
-      return true;
+    if (char === "\\") {
+      current += char;
+      escaped = true;
+      continue;
     }
-    const openCount = (withoutTrailingSuffix.match(openRe) ?? []).length;
-    if (closeTags.length > openCount) {
-      return true;
+    if (quoted === null && (char === "'" || char === '"')) {
+      if (current) {
+        segments.push({ quoted: false, text: current });
+      }
+      current = "";
+      quoted = char;
+      continue;
     }
+    if (quoted !== null && char === quoted) {
+      if (current) {
+        segments.push({ quoted: true, text: current });
+      }
+      current = "";
+      quoted = null;
+      continue;
+    }
+    current += char;
   }
-  return false;
+  if (current) {
+    segments.push({ quoted: quoted !== null, text: current });
+  }
+  return segments;
 }
 
 function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {
   const command = argumentsValue["command"];
-  if (typeof command !== "string" || !execCommandContainsFramingFragment(command)) {
+  if (typeof command !== "string" || !execCommandHasBareFramingCloseTag(command)) {
     return;
   }
-  const error = new Error(LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE);
-  const diagnostics = {
-    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    argumentChars: command.length,
-    argumentHash: shortHash(command),
-    repairAttempted: false,
-  };
-  Object.assign(error, {
-    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    errorBody: JSON.stringify(diagnostics),
-    cause: diagnostics,
-  });
-  throw error;
+  throw malformedTerminalArgumentsError(command, false, LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE);
 }
 
 const MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES = 256_000;

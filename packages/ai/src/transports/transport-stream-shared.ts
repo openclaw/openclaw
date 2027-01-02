@@ -221,7 +221,7 @@ export class IncompleteToolCallError extends Error {
 
 export const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
 
-function malformedTerminalArgumentsError(
+export function malformedTerminalArgumentsError(
   text: string | undefined,
   repairAttempted: boolean,
   errorMessage: string,

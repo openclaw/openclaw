@@ -954,6 +954,19 @@ describe("openai-completions chat-completions exec framing guard (issue #238596)
     expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
   });
 
+  it("executes a valid command whose quoted argument carries literal framing-like text", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk(
+        "call_1",
+        "exec",
+        JSON.stringify({ command: `printf '%s\\n' '${"</arg_value>"}'` }),
+      ),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
   it("keeps text-bearing payloads on non-exec tools byte-for-byte (CDATA closer)", async () => {
     const content = "<root><![CDATA[Example: " + CLOSER + "]]></root>";
     mockChunksRef.chunks = [
