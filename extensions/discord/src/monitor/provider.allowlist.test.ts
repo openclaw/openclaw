@@ -502,6 +502,7 @@ it.each<{
   name: string;
   channels?: NonNullable<DiscordGuildEntry["channels"]>;
   guilds?: Record<string, DiscordGuildEntry>;
+  guildId?: string;
   chat: { groupId: string; groupParentId?: string; groupChannel: string };
   guildKey?: string;
   lookup?: "fails";
@@ -571,20 +572,26 @@ it.each<{
     chat: { ...room, groupChannel: "café" },
     expected: "Short",
   },
-  ...[
-    ["145", "ops"],
-    ["ops", "145"],
-  ].map((keys) => ({
-    name: `a server configured as ${keys.join(" and ")}`,
-    guilds: Object.fromEntries(
-      keys.map((key) => [
-        key,
-        { channels: key === "ops" ? { general: rule("Name") } : { lobby: rule("Other") } },
-      ]),
-    ),
+  {
+    name: "a server configured by ID, then by name",
+    guildId: "200000000000000001",
+    guilds: {
+      "200000000000000001": { channels: { lobby: rule("Other") } },
+      ops: { channels: { general: rule("Name") } },
+    },
     chat: room,
     expected: "Name",
-  })),
+  },
+  {
+    name: "a server configured by name, then by ID",
+    guildId: "200000000000000001",
+    guilds: {
+      ops: { channels: { general: rule("Name") } },
+      "200000000000000001": { channels: { lobby: rule("Other") } },
+    },
+    chat: room,
+    expected: "Name",
+  },
   {
     name: "a server configured by name",
     guildKey: "ops",
@@ -593,7 +600,8 @@ it.each<{
     expected: "Name",
   },
 ])("gives the hook and a live turn the same prompt: $name", async (row) => {
-  const guildKey = row.guildKey ?? "145";
+  const guildId = row.guildId ?? "145";
+  const guildKey = row.guildKey ?? guildId;
   const lookup = vi.mocked(channels.resolveDiscordChannelAllowlist);
   lookup.mockImplementation(async ({ entries }) => {
     if (row.lookup === "fails") {
@@ -601,8 +609,8 @@ it.each<{
     }
     return entries.map((input) =>
       input.endsWith("/general")
-        ? resolvedChannel(input)
-        : { input, resolved: false, guildId: "145" },
+        ? { ...resolvedChannel(input), guildId }
+        : { input, resolved: false, guildId },
     );
   });
   const guilds = row.guilds ?? { [guildKey]: { channels: row.channels } };
@@ -610,7 +618,7 @@ it.each<{
   const { groupId, groupParentId, groupChannel } = row.chat;
   const slug = normalizeDiscordSlug(groupChannel);
   const live = resolveDiscordChannelConfigWithFallback({
-    guildInfo: resolveDiscordGuildEntry({ guild: { id: "145", name: "Ops" }, guildEntries }),
+    guildInfo: resolveDiscordGuildEntry({ guild: { id: guildId, name: "Ops" }, guildEntries }),
     channelId: groupId,
     ...(groupParentId
       ? {
@@ -630,7 +638,7 @@ it.each<{
       cfg,
       accountId: "work",
       chatType: "channel",
-      groupSpace: "145",
+      groupSpace: guildId,
       recorded: false,
       ...row.chat,
       ...overrides,
