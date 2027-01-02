@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 import { isSteerableQueuedMessage } from "./chat-queue.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
-import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
+import {
+  buildPendingSteeringInput,
+  collectUnreadSteers,
+  localQueueRows,
+  splitUnreadSteers,
+} from "./chat-unread-steers.ts";
 
 type Input = Parameters<typeof collectUnreadSteers>[1][number];
 
@@ -152,5 +159,149 @@ describe("unread steers", () => {
     expect([...splitUnreadSteers(messages, { runId: "run" }).unread.keys()]).toEqual(["steer"]);
     expect(splitUnreadSteers(messages, { runId: null })).toMatchObject({ read: messages });
     expect(splitUnreadSteers(messages, { runId: null }).unread.size).toBe(0);
+  });
+
+  it("places pending steering bubbles after the active stream and before the activity indicator with stable keys across read", () => {
+    const steers = collectUnreadSteers(
+      new Map(),
+      [
+        input("steer-1", { acceptedAt: 2, steerNow: blocked }),
+        input("steer-2", { acceptedAt: 3, steerNow: available }),
+      ],
+      "run-active",
+    );
+    const steeringInputs = steers
+      .map((steer) => buildPendingSteeringInput(steer))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const base = {
+      paneId: "pane-steer",
+      sessionKey: "agent:main:steer",
+      runId: "run-active",
+      runWorking: true,
+      runActive: true,
+      stream: "Drafting reply…",
+      streamStartedAt: 1,
+      streamSegments: [],
+      toolMessages: [],
+      showToolCalls: true,
+    };
+    const prompt = nativeMessage("user", "Initial prompt", 1, { seq: 1 });
+    const preSteerReply = nativeMessage("assistant", "Working on the first part.", 2, {
+      id: "entry-reply-1",
+      seq: 2,
+      runId: "run-active",
+    });
+    const pending = buildChatItems({
+      ...base,
+      stream: "Drafting reply…",
+      runWorking: false,
+      runFinalizing: true,
+      messages: [prompt, preSteerReply],
+      steeringInputs,
+    });
+    expect(pending.map((item) => item.kind)).toEqual([
+      "group",
+      "group",
+      "stream",
+      "group",
+      "reading-indicator",
+    ]);
+    const steerGroup = pending[3];
+    expect(steerGroup?.kind === "group" && steerGroup.key).toBe("group:user:msg:send:steer-1:0");
+    expect(steerGroup?.kind === "group" && steerGroup.messages.length).toBe(2);
+    expect(
+      steerGroup?.kind === "group" && readPendingSendStatus(steerGroup.messages[0]?.message),
+    ).toMatchObject({ state: "steering", steeringRunId: "steer-1" });
+    expect(
+      steerGroup?.kind === "group" && readPendingSendStatus(steerGroup.messages[1]?.message),
+    ).toMatchObject({ state: "steering", steeringRunId: "steer-2", sendNow: true });
+
+    const persistedFirstBeforeStamp = nativeMessage("user", "steer-1", 3, {
+      id: "entry-steer-1",
+      seq: 3,
+      idempotencyKey: "steer-1:user",
+    });
+    const afterFirstReadUnstamped = buildChatItems({
+      ...base,
+      stream: null,
+      messages: [prompt, preSteerReply, persistedFirstBeforeStamp],
+      steeringInputs: steeringInputs.slice(1),
+    });
+    expect(afterFirstReadUnstamped.map((item) => item.kind)).toEqual([
+      "group",
+      "group",
+      "group",
+      "reading-indicator",
+    ]);
+    expect(
+      afterFirstReadUnstamped[2]?.kind === "group" && afterFirstReadUnstamped[2].messages.length,
+    ).toBe(2);
+
+    const persistedFirst = nativeMessage("user", "steer-1", 3, {
+      id: "entry-steer-1",
+      seq: 3,
+      idempotencyKey: "steer-1:user",
+      steerTargetRunId: "run-active",
+    });
+    const afterFirstRead = buildChatItems({
+      ...base,
+      stream: null,
+      messages: [prompt, preSteerReply, persistedFirst],
+      steeringInputs,
+    });
+    expect(afterFirstRead.map((item) => item.kind)).toEqual([
+      "group",
+      "group",
+      "group",
+      "reading-indicator",
+    ]);
+    expect(afterFirstRead[2]?.kind === "group" && afterFirstRead[2].key).toBe(
+      "group:user:msg:send:steer-1:0",
+    );
+    expect(afterFirstRead[2]?.kind === "group" && afterFirstRead[2].messages.length).toBe(2);
+    expect(
+      afterFirstRead[2]?.kind === "group" &&
+        readPendingSendStatus(afterFirstRead[2].messages[0]?.message),
+    ).toBeNull();
+    expect(
+      afterFirstRead[2]?.kind === "group" &&
+        readPendingSendStatus(afterFirstRead[2].messages[1]?.message),
+    ).toMatchObject({ state: "steering", steeringRunId: "steer-2", sendNow: true });
+    const persistedSecond = nativeMessage("user", "steer-2", 4, {
+      id: "entry-steer-2",
+      seq: 4,
+      idempotencyKey: "steer-2:user",
+      steerTargetRunId: "run-active",
+    });
+    const afterAllRead = buildChatItems({
+      ...base,
+      stream: null,
+      messages: [prompt, preSteerReply, persistedFirst, persistedSecond],
+      steeringInputs: [],
+    });
+    expect(afterAllRead.map((item) => item.kind)).toEqual([
+      "group",
+      "group",
+      "group",
+      "reading-indicator",
+    ]);
+    expect(afterAllRead[2]?.kind === "group" && afterAllRead[2].key).toBe(
+      "group:user:msg:send:steer-1:0",
+    );
+    expect(afterAllRead[2]?.kind === "group" && afterAllRead[2].messages.length).toBe(2);
+    const withPostSteerStream = buildChatItems({
+      ...base,
+      stream: "Adjusting reply…",
+      messages: [prompt, preSteerReply, persistedFirst],
+      steeringInputs: steeringInputs.slice(1),
+    });
+    expect(withPostSteerStream.map((item) => item.kind)).toEqual([
+      "group",
+      "group",
+      "group",
+      "stream",
+      "group",
+      "reading-indicator",
+    ]);
   });
 });
