@@ -187,6 +187,37 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       hash.readInt32BE(4),
     ]);
   }
+  async function firstAppend(b: Chat, custody?: NonNullable<ReturnType<typeof capture>>["facts"]) {
+    await using owner = await actorFor(b);
+    const scope = b.scope;
+    const append = {
+      kind: "message" as const,
+      input: {
+        scope,
+        cwd: "/synthetic",
+        messageJson:
+          custody?.messageJson ?? JSON.stringify({ role: "user", content: "first", timestamp: 1 }),
+        pendingInput: custody && { facts: custody },
+      },
+      initialization: { scope, entry: { sessionId: scope.sessionId, updatedAt: 1 } },
+    };
+    const result = await owner.actor.appendTranscriptEvent(
+      { commandId: randomUUID(), phaseId: "first", append },
+      authority,
+    );
+    assert(
+      result.kind === "committed" && "kind" in result.value && result.value.kind === "message",
+    );
+    const { snapshot, pendingInputReceipt } = result.value.value;
+    assert(snapshot.ok && snapshot.value.result);
+    if (custody) {
+      expect(pendingInputReceipt).toEqual({
+        transcriptInputId: custody.transcriptInputId,
+        consumedInputIds: [custody.inputId],
+      });
+    }
+    return snapshot.value.result.messageId;
+  }
   async function firstActorTurn(b: Chat, label?: string) {
     const { agentId, sessionId, sessionKey } = b.scope;
     await using owner = await actorFor(b);
@@ -230,25 +261,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const create = async () => {
         const message = { role: "user" as const, content: "first", timestamp: 1 };
         if (mode === "append") {
-          await using owner = await actorFor(b);
-          const scope = b.scope;
-          const append = {
-            kind: "message" as const,
-            input: { scope, cwd: "/synthetic", messageJson: JSON.stringify(message) },
-            initialization: { scope, entry: { sessionId, updatedAt: 1 } },
-          };
-          const result = await owner.actor.appendTranscriptEvent(
-            { commandId: randomUUID(), phaseId: "first", append },
-            authority,
-          );
-          assert(
-            result.kind === "committed" &&
-              "kind" in result.value &&
-              result.value.kind === "message",
-          );
-          const { snapshot } = result.value.value;
-          assert(snapshot.ok && snapshot.value.result);
-          return snapshot.value.result.messageId;
+          return firstAppend(b);
         }
         if (mode === "manager") {
           const manager = await SessionManager.openAsync(b.scope);
@@ -301,57 +314,77 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await ids(b)).toEqual([b.scope.sessionId + ":first"]);
     expect(await ids(other)).toEqual([]);
   });
-  it.each(["queue", "SQL"])("orders initial label claims in the %s", async (mode) => {
-    const b = chat({ fresh: true });
-    const label = randomUUID();
-    const key = "label:" + label;
-    using held = mode === "queue" ? await reserve(b, undefined, key) : undefined;
-    const blocked = held ? pending(b.scope.storePath) : await hold();
-    if (!held) {
-      await lockKey(b, key);
-    }
-    const result = track(firstActorTurn(b, label));
-    await poll(() => blocked()).toBe(1);
-    held?.release();
-    await gate?.query("ROLLBACK");
-    await result;
-    expect(await ids(b)).toEqual([b.scope.sessionId + ":first"]);
-  });
-  it.each(["source", "unrelated", "SQL"])("blocks custody behind %s", async (mode) => {
-    const b = chat();
-    const { agentId, sessionKey, sessionId, storePath } = b.scope;
-    const user = userInput(sessionId, "move", sessionId + ":user");
-    const receipt = await stage(b.scope, user);
-    assert(receipt);
-    try {
-      const custody = receipt.run(capture)!.facts;
-      await using owner = await actorFor(b);
-      const { version: expected } = await owner.actor.read(authority);
-      using held = mode === "SQL" ? undefined : await reserve(mode === "source" ? b : chat());
-      const blocked = held ? pending(storePath) : await hold();
-      await gate?.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-      const messages = [{ message: receipt.message }];
-      const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages };
-      const turn = { agentId, sessionKey, options, custody, relocation: custody.transcriptInputId };
-      const command = {
-        commandId: randomUUID(),
-        phaseId: "move",
-        expected,
-        lifecycle: {},
-        turn,
-        sessionId,
-      };
-      const result = track(owner.actor.adoptRun(command, authority));
+  it.each(["label", "label SQL", "transcript", "transcript SQL"])(
+    "orders creation by %s",
+    async (mode) => {
+      const b = chat({ fresh: true });
+      const label = mode.startsWith("label") ? "First-" + randomUUID() : undefined;
+      const key = label ? "label:" + label.toLowerCase() : "turn-id:" + b.scope.sessionId;
+      using held = mode.endsWith("SQL") ? undefined : await reserve(chat(), undefined, key);
+      const blocked = held ? pending(b.scope.storePath) : await hold();
+      if (!held) {
+        await lockKey(b, key);
+      }
+      const result = track(firstActorTurn(b, label));
       await poll(() => blocked()).toBe(1);
       held?.release();
       await gate?.query("ROLLBACK");
-      expect(await result).toMatchObject({ kind: "committed" });
-      expect(await ids(b)).toEqual([receipt.inputId]);
-    } finally {
-      receipt.finish("interrupted", "failed");
-      await receipt.settled?.();
-    }
-  });
+      await result;
+      expect(await ids(b)).toEqual([b.scope.sessionId + ":first"]);
+    },
+  );
+  it.each(["source", "unrelated", "SQL", "append", "append SQL"])(
+    "blocks custody behind %s",
+    async (mode) => {
+      const b = chat();
+      const { agentId, sessionKey, sessionId, storePath } = b.scope;
+      const user = userInput(sessionId, "move", sessionId + ":user");
+      const receipt = await stage(b.scope, user);
+      assert(receipt);
+      try {
+        const custody = receipt.run(capture)!.facts;
+        await using owner = await actorFor(b);
+        const { version: expected } = await owner.actor.read(authority);
+        using held = mode.endsWith("SQL")
+          ? undefined
+          : await reserve(mode === "source" ? b : chat());
+        const blocked = held ? pending(storePath) : await hold();
+        await gate?.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+        const messages = [{ message: receipt.message }];
+        const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages };
+        const turn = {
+          agentId,
+          sessionKey,
+          options,
+          custody,
+          relocation: custody.transcriptInputId,
+        };
+        const command = {
+          commandId: randomUUID(),
+          phaseId: "move",
+          expected,
+          lifecycle: {},
+          turn,
+          sessionId,
+        };
+        const result = mode.startsWith("append")
+          ? track(firstAppend(b, custody).then((id) => expect(id).toBe(receipt.inputId)))
+          : track(
+              owner.actor
+                .adoptRun(command, authority)
+                .then((outcome) => expect(outcome).toMatchObject({ kind: "committed" })),
+            );
+        await poll(() => blocked()).toBe(1);
+        held?.release();
+        await gate?.query("ROLLBACK");
+        await result;
+        expect(await ids(b)).toEqual([receipt.inputId]);
+      } finally {
+        receipt.finish("interrupted", "failed");
+        await receipt.settled?.();
+      }
+    },
+  );
   it("does not retire an admitted writer when a peer fails to open", async () => {
     const cfg = await captureRuntimeConfigAsyncReader()();
     const [a, b] = pair("peer", "peer");
