@@ -910,7 +910,14 @@ export async function hydrateChatHistory(
       sessionKey,
       visibleMessages,
     });
-    const hasActiveLeafEntryId = Object.hasOwn(res.sessionInfo ?? {}, "activeLeafEntryId");
+    const hasActiveLeafEntryId =
+      Object.hasOwn(res.sessionInfo ?? {}, "activeLeafEntryId") ||
+      Boolean(
+        res.boundedTail &&
+        previousSessionId &&
+        nextSessionId &&
+        previousSessionId !== nextSessionId,
+      );
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);

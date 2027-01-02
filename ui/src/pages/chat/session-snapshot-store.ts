@@ -572,9 +572,10 @@ export class SessionSnapshotStore implements ChatCacheObserver {
               isCurrent,
             );
             if (isCurrent() && !this.pending.has(sessionKey)) {
-              if (previous && previous.sessionId !== state.snapshot.sessionId) {
+              const replaced = previous && previous.sessionId !== state.snapshot.sessionId;
+              if (replaced && state.snapshot.messages.every(pendingTailEntry)) {
                 await this.delete(sessionKey, "cache-eviction");
-              } else if (!previous?.messages.length) {
+              } else if (replaced || !previous?.messages.length) {
                 state.ifEmpty();
               }
             }

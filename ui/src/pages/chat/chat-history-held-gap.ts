@@ -665,15 +665,18 @@ export function joinPagedHistoryGap(
     return undefined;
   }
   const prior = readChatSessionSnapshot(state.chatMessagesBySession, state, state);
-  if (!prior || prior.sessionId !== state.currentSessionId || !pagination.hasMore) {
+  if (!prior || prior.sessionId !== state.currentSessionId) {
     return undefined;
   }
   const anchor = savedEntry(rawAt(prior.messages, -1));
-  if (!anchor || !messages.some((row) => savedEntry(row)?.key === anchor.key)) {
+  if (
+    pagination.hasMore &&
+    (!anchor || !messages.some((row) => savedEntry(row)?.key === anchor.key))
+  ) {
     pendingHistoryGaps.set(pagination, manualGap);
     return undefined;
   }
-  return reconcileHistoryTail(state, {
+  const joined = reconcileHistoryTail(state, {
     sameLeaf: false,
     previousSessionId: prior.sessionId,
     previousMessages: prior.messages,
@@ -682,6 +685,32 @@ export function joinPagedHistoryGap(
     nextMessages: messages,
     nextPagination: pagination,
   });
+  if (!joined) {
+    return undefined;
+  }
+  const recover: object[] = [];
+  if (!prior.deltaCursor) {
+    const missing = new Set(
+      prior.messages
+        .filter((row) => boundedHistoryRow(row) !== row)
+        .map((row) => savedEntry(row)?.key),
+    );
+    if (missing.size) {
+      joined.messages = joined.messages.map((row) => {
+        const pending = boundedHistoryRow(row);
+        if (pendingTailEntry(row) || !pendingTailEntry(pending)) {
+          return row;
+        }
+        const entry = savedEntry(row);
+        if (!entry || !missing.has(entry.key)) {
+          return row;
+        }
+        recover.push(pending);
+        return pending;
+      });
+    }
+  }
+  return { ...joined, recover };
 }
 
 function reconcileHistoryTail(

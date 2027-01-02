@@ -558,7 +558,8 @@ export function cacheChatSessionSnapshot(
       const messages = rows.map(snapshotHistoryRow);
       cacheChatSessionSnapshot(cache, host, target, { ...partial, messages });
     };
-    if (existing && !retained) {
+    const readable = !incoming.messages.every(pendingTailEntry);
+    if (existing && !retained && !readable) {
       deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     } else if (retained?.messages.length) {
       if (!retained.deltaCursor) {
@@ -569,17 +570,20 @@ export function cacheChatSessionSnapshot(
         }
       }
     } else {
+      if (existing && !retained) {
+        cache.delete(cacheKey);
+      }
       const pending = boundChatSessionSnapshot(incoming);
       if (pending) {
         const observer = chatCacheObservers.get(cache);
         const save = () => {
           if (
-            cache.get(cacheKey) !== existing ||
+            cache.get(cacheKey)?.snapshot !== retained ||
             resolveChatSnapshotKey(host, target) !== cacheKey
           ) {
             return;
           }
-          if (!incoming.messages.every(pendingTailEntry)) {
+          if (readable) {
             saveRows(incoming, incoming.messages);
           }
         };

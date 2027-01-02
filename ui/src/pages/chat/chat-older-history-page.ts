@@ -18,7 +18,7 @@ import {
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { joinPagedHistoryGap } from "./chat-history-held-gap.ts";
+import { joinPagedHistoryGap, recoverTailEntries } from "./chat-history-held-gap.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   captureOlderHistoryWindow,
@@ -33,7 +33,7 @@ import {
   resolveChatHistoryPagination,
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
+import { acquireHistoryRead, chatHistoryRequests } from "./chat-history-state.ts";
 import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
@@ -314,6 +314,15 @@ async function applyOlderHistoryPage({
   }
   state.chatHistoryPagination = joined?.pagination ?? nextPagination;
   commitCurrentChatHistorySnapshot(state);
+  if (joined?.recover.length) {
+    const { read, release } = acquireHistoryRead(chatHistoryRequests(state));
+    const scope = state.client?.recoveryScope;
+    const current = () =>
+      !read.signal.aborted &&
+      !state.client?.offlineRecoveryRetired &&
+      state.client?.recoveryScope === scope;
+    void recoverTailEntries(state, current, read.signal, joined.recover).then(release, release);
+  }
   scheduleChatScroll(state, false);
   return {
     prepended: added > 0 || nextPagination.hasMore,
