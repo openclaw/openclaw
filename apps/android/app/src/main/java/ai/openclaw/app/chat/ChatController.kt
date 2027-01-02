@@ -2922,9 +2922,12 @@ class ChatController internal constructor(
     val gatewayId: String,
     val agentId: String,
     val sessionKey: String,
+    val settings: ChatSessionEntry?,
   )
 
   private var newChatOrigin: NewChatOrigin? = null
+
+  private var newChatDraftSettings: ChatSessionEntry? = null
 
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
@@ -2944,8 +2947,12 @@ class ChatController internal constructor(
       val agent = parent.ownerAgentId
       if (!isUnsentLocalChat()) {
         newChatOrigin =
-          NewChatOrigin(gateway.gatewayId, agent, parent.sessionKey)
-            .takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
+          NewChatOrigin(
+            gateway.gatewayId,
+            agent,
+            parent.sessionKey,
+            currentSelectedSession()?.copy(permissionMode = null, hasPermissionModeMetadata = false, permissionModePending = null),
+          ).takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
       }
       openLocalChat(agent)
     }
@@ -2962,11 +2969,15 @@ class ChatController internal constructor(
       val gateway = currentCacheScope()
       if (gateway == null || _isCreatingSession.value) return false
       val key = newLocalChatKey(agentId)
-      newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }?.let { origin ->
-        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(origin.sessionKey) ?: origin.sessionKey) } }
+      val origin = newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }
+      origin?.let {
+        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(it.sessionKey) ?: it.sessionKey) } }
       }
+      newChatDraftSettings =
+        origin?.settings?.let { mergeChatSessionSettings(ChatSessionEntry(key = key, updatedAtMs = null, ownerAgentId = agentId), it, authoritativeSessionSettings = false) }
       val connected = captureRequestLease(gateway) != null
       val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
+      newChatDraftSettings?.let(::publishSelectedSessionSettings)
       newChatFocusGeneration = chatSelectionGeneration.value
       if (connected) bootstrap(sessionKey = key, generation = generation)
       true
@@ -5888,6 +5899,7 @@ class ChatController internal constructor(
                       preserveSessionSettings =
                         requestSettingsGeneration != settingsPublicationGeneration.get() ||
                           pendingSettingsMutations.containsKey(sessionSettingsKey(sessionKey)),
+                      inheritedSettings = newChatDraftSettings?.takeIf { it.key == sessionKey && history.sessionInfo?.sessionId == null },
                     )
                   latestAppliedRunSnapshot =
                     HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
@@ -10633,6 +10645,7 @@ class ChatController internal constructor(
     publishRunState: Boolean = true,
     includeSessionInfo: Boolean = true,
     preserveSessionSettings: Boolean = false,
+    inheritedSettings: ChatSessionEntry? = null,
   ): ChatSessionEntry? {
     val thinkingLevel = history.thinkingLevel?.trim()?.takeIf(String::isNotEmpty)
     // Full sessionInfo is authoritative even when usage is absent after compaction.
@@ -10641,7 +10654,10 @@ class ChatController internal constructor(
       history.sessionInfo.takeIf { includeSessionInfo }?.copy(hasSessionUsageMetadata = true)
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
-    val entry = info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
+    val entry =
+      info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel).let { received ->
+        inheritedSettings?.let { mergeChatSessionSettings(received, it, authoritativeSessionSettings = false) } ?: received
+      }
     val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
     val list = activeHistoryReads[sequence]?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
     if (list != null && !list.acceptsHistory(entry, sequence)) return currentSelectedSession()

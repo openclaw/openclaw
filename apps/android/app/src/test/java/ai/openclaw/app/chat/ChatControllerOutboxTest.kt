@@ -561,30 +561,63 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun newChatReachesTheGatewayOnlyWithItsFirstMessage() =
+  fun newChatShowsTheSettingsOfTheChatItCameFromAndReachesTheGatewayWithItsFirstMessage() =
     outboxTest {
+      fun settings(
+        model: String,
+        thinking: String,
+        permission: String,
+      ) = buildJsonObject {
+        put("modelProvider", JsonPrimitive("openai"))
+        put("model", JsonPrimitive(model))
+        put("thinkingLevel", JsonPrimitive(thinking))
+        put("permissionMode", JsonPrimitive(permission))
+      }
+
+      fun ChatController.composer(): Triple<String?, String, String?> {
+        val permission = sessions.value.firstOrNull { it.key == sessionKey.value }?.permissionMode
+        return Triple(selectedModelRef.value, thinkingLevel.value, permission?.wireValue)
+      }
+
+      fun ChatController.openDraft(
+        agentId: String,
+        open: () -> Boolean,
+      ) {
+        assertTrue(open())
+        gateway.sessionSettings[agentId to sessionKey.value] = settings("one", "low", "workspace")
+        advanceUntilIdle()
+      }
       gateway.online = true
+      gateway.sessionSettings["main" to "main"] = settings("two", "high", "read-only")
       val chat = controller()
       chat.load("main")
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
+      assertEquals(Triple("openai/two", "high", "read-only"), chat.composer())
+      val inherited = Triple("openai/two", "high", "workspace")
+      val defaults = Triple("openai/one", "low", "workspace")
 
-      assertTrue(chat.startNewChat())
-      advanceUntilIdle()
+      chat.openDraft("main") { chat.startNewChat() }
       assertTrue(chat.isUnsentLocalChat())
-      assertTrue(chat.openLocalChat("scout"))
-      advanceUntilIdle()
+      assertEquals(inherited, chat.composer())
+      chat.openDraft("scout") { chat.openLocalChat("scout") }
       assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))
-      assertTrue(chat.openLocalChat("main"))
+      assertEquals(defaults, chat.composer())
+      chat.openDraft("main") { chat.openLocalChat("main") }
+      val key = chat.sessionKey.value
+      chat.switchSession("main")
       advanceUntilIdle()
+      chat.switchSession(key)
+      advanceUntilIdle()
+      assertEquals(inherited, chat.composer())
       assertTrue(gateway.createdChats.isEmpty())
 
-      val key = chat.sessionKey.value
-      assertTrue(chat.send("Plan the trip"))
+      assertTrue(chat.sendMessageAwaitAcceptance("Plan the trip", chat.thinkingLevel.value, emptyList()))
       advanceUntilIdle()
-      assertEquals(listOf(key), gateway.sentSessionKeys)
+      assertEquals(listOf(key) to listOf("high"), gateway.sentSessionKeys to gateway.sentThinkingLevels)
       val created = gateway.createdChats.single()
       assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
+      assertEquals(defaults, chat.composer())
     }
 
   @Test
