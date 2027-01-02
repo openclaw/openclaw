@@ -10,6 +10,39 @@ const suite = createNewSessionPageE2eSuite();
 const titleMethod = "sessions.title.prepare";
 
 suite.define(() => {
+  it("keeps the prepared title without repeated requests for edits beyond the cap", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["chat.metadata", "chat.startup", "sessions.create", titleMethod],
+        methodResponses: {
+          [titleMethod]: { title: "Release checklist" },
+          "sessions.create": { key: "agent:main:long-title", runStarted: true },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      await page.clock.install();
+      const message = page.locator(".new-session-page__message");
+      const opening = "review the release checklist ".repeat(40);
+      await message.fill(opening);
+      await page.clock.runFor(600);
+      await message.fill(`${opening} and the mobile app`);
+      await page.clock.runFor(400);
+      expect(await gateway.getRequests(titleMethod)).toHaveLength(0);
+      await page.clock.runFor(600);
+      const prepared = await gateway.waitForRequest(titleMethod);
+      expect(prepared.params).toMatchObject({ message: opening.slice(0, 1_000) });
+      await message.fill(`${opening} and the desktop app`);
+      await page.clock.runFor(2_000);
+      expect(await gateway.getRequests(titleMethod)).toHaveLength(1);
+      await page.getByRole("button", { name: "Start session" }).click();
+      const created = await gateway.waitForRequest("sessions.create");
+      expect(created.params).toMatchObject({
+        displayName: "Release checklist",
+        message: `${opening} and the desktop app`,
+      });
+    });
+  });
+
   it("updates a newly created session URL when its generated title arrives without reloading", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const key = "agent:main:dashboard:12345678-1234-4234-8234-123456789abc";
