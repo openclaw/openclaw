@@ -39,6 +39,7 @@ const serialGatewayFiles =
     .concat(
       "chat-attachment-reconnect",
       "chat-queue-control",
+      "config-patch-reconnect",
       "control-ui-plugin-cookie",
       "control-ui-tracing",
       "required-human-action",

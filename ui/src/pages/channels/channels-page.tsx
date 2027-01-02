@@ -253,6 +253,10 @@ export function ChannelsPage() {
       }
     } else {
       schemaLoadStarted = false;
+      const channelId = savingChannel();
+      if (channelId) {
+        setSaveFeedback({ channelId, kind: "interrupted" });
+      }
     }
   }
 
@@ -351,6 +355,7 @@ export function ChannelsPage() {
         };
       })
       .finally(() => setSavingChannel(null));
+    setSaveFeedback(null);
     if (patched) {
       finishChannelSave(channelId, edits, onSaved);
       return true;
@@ -360,7 +365,10 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      if (sent) {
+      if (channelCapability.state.configEdits[channelId] !== edits) {
+        return false;
+      }
+      if (sent && !(config.connected && config.client === client)) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
@@ -402,7 +410,11 @@ export function ChannelsPage() {
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
+    if (
+      config.configSnapshot === previous ||
+      !config.connected ||
+      config.configSnapshot?.valid === false
+    ) {
       interruptedSave ??= pending;
       return;
     }
