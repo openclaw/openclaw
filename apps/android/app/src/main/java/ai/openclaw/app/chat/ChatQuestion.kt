@@ -158,7 +158,6 @@ data class ChatQuestionOutcome(
   val answers: QuestionAnswers? = null,
 )
 
-@Serializable
 data class ChatAsyncQuestion(
   val title: String,
   val options: List<String> = emptyList(),

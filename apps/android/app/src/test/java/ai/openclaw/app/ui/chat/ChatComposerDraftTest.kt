@@ -722,6 +722,17 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun tappedAnswerLeavesCommandsAndOtherRepliesAlone() {
+    val question = ChatReplyTarget("main", "Where?", "ask-1")
+    assertTrue(canAddAnswer("", null, "ask-1"))
+    assertTrue(canAddAnswer("Only today", question, "ask-1"))
+    assertFalse(canAddAnswer("/new", null, "ask-1"))
+    assertFalse(canAddAnswer(" /new", question, "ask-1"))
+    assertFalse(canAddAnswer("", question, "ask-2"))
+    assertFalse(canAddAnswer("", question.copy(excerpt = true), "ask-1"))
+  }
+
+  @Test
   fun queuedSharedTextPreservesArrivalOrder() {
     val first = mergeSharedChatText(sharedText = "first", currentInput = "")
 

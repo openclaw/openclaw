@@ -190,7 +190,7 @@ internal fun ChatMessageList(
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   repliedEntryIds: Set<String> = emptySet(),
-  draftReply: ChatReplyTarget? = null,
+  canAddAnswer: (String) -> Boolean = { true },
   onChooseAnswer: ((ChatReplyTarget, String) -> Unit)? = null,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
@@ -411,15 +411,18 @@ internal fun ChatMessageList(
             }
             val browserTab = browserTabs[item.message.id]
             val automations = turnAutomations[item.message.id]
-            val canAnswer = onChooseAnswer != null && item.message.entryId.let { it != null && it !in repliedEntryIds }
-            val asked = if (canAnswer) item.message.asyncQuestions else emptyList()
+            val questionId = item.message.entryId?.takeIf { onChooseAnswer != null && it !in repliedEntryIds }
+            val asked = if (questionId != null) item.message.asyncQuestions else emptyList()
             if (browserTab == null && automations == null && asked.all { it.options.isEmpty() }) {
               bubble()
             } else {
               Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 bubble()
-                ChatAsyncQuestionChoices(asked, enabled = draftReply == null || draftReply.entryId == item.message.entryId) { question, answer ->
-                  onChooseAnswer?.invoke(ChatReplyTarget(agentName, question.title, item.message.entryId), answer)
+                if (questionId != null) {
+                  val enabled by remember(questionId, canAddAnswer) { derivedStateOf { canAddAnswer(questionId) } }
+                  ChatAsyncQuestionChoices(asked, enabled) { question, answer ->
+                    onChooseAnswer?.invoke(ChatReplyTarget(agentName, question.title, questionId), answer)
+                  }
                 }
                 automations?.let { automationReceipts(it) }
                 browserTab?.let { tab -> ChatBrowserRow(tab, onOpen = { onOpenBrowserTab(tab) }) }

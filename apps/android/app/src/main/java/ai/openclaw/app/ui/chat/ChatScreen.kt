@@ -1126,11 +1126,7 @@ internal fun ChatScreen(
       remember(messages, currentSessionOutboxItems) {
         (messages.filter { it.role == "user" }.mapNotNull { it.replyTo?.entryId } + currentSessionOutboxItems.filter { it.status.isPending }.mapNotNull { it.delivery.replyToId }).toSet()
       },
-    // A draft answers one message, so the choices of other questions wait until it is sent or cleared.
-    draftReply =
-      remember(composerOwner, inputDrafts, attachments) {
-        derivedStateOf { replies[composerOwner]?.takeIf { attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank() } }
-      }.value,
+    canAddAnswer = { canAddAnswer(inputDrafts[composerOwner], replies[composerOwner], it) },
     onChooseAnswer =
       if (
         composerOwnerReady &&

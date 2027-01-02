@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.CHAT_MAX_HUMAN_MENTIONS
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatMentionCandidate
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -490,7 +491,14 @@ internal fun mergeChatDraft(
   }
 }
 
-/** Names the question first, as the web does: a bare "stop" would stop the agent instead of answering it. */
+/** A tap leaves a command, a reply to another message and a quoted passage alone. */
+internal fun canAddAnswer(
+  draft: String,
+  reply: ChatReplyTarget?,
+  questionEntryId: String,
+): Boolean = chatMessageCanSteer(draft) && (reply == null || reply.replyToId == questionEntryId)
+
+/** Names the question first, as the web does: a choice such as "/stop" alone would run as a command. */
 internal fun addAnswer(
   draft: String,
   question: String,

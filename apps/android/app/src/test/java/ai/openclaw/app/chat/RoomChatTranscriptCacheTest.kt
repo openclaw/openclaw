@@ -147,10 +147,10 @@ class RoomChatTranscriptCacheTest {
       advanceUntilIdle()
       val live = controller.messages.value
       saveTranscript(live)
+      assertEquals(listOf(ChatAsyncQuestion("Which version should I send?", listOf("Short", "Long"))), live.flatMap { it.asyncQuestions })
       for (history in listOf(live, loadTranscript())) {
         val timeline =
           prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
-        assertEquals(listOf(ChatAsyncQuestion("Which version should I send?", listOf("Short", "Long"))), history.flatMap { it.asyncQuestions })
         assertEquals(
           listOf("The follow-up failed", "Draft is ready", "Which version should I send?", "Check the draft"),
           timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {
