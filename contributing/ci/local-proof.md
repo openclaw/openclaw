@@ -397,10 +397,12 @@ directly or through a protected store alias. To reuse prek offline, restore both
 the pinned checkout in `repos/` and the compiled hook in `hooks/` at their original
 paths. The installation record needs the Go language version and the
 `extra` map [written by prek](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/hook.rs#L906-L919).
-An installed prek searches protected stores for a completed hook before
-using an empty `PREK_HOME`. With the npm runner, the checker asks prek to
-validate the checkout without fetching. If either part is incomplete, it
-prefers an installed pre-commit runner over a download. If you uninstall Go, the checker can still use the hook offline when
+The checker looks for a completed hook in the configured store, the platform
+default and the private OpenClaw caches, in that order. It asks the selected
+prek runner to validate the checkout without fetching. If validation rejects a
+store, the checker skips it for the rest of that scan. If the npm runner or hook
+is missing, the checker prefers an installed pre-commit runner over a download.
+If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default

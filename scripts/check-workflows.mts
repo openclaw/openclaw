@@ -795,21 +795,23 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   }
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
-  const warm = packaged ? cachedPrekConfig(configText, plan.cache, env) : undefined;
+  const rejected = new Set<string>();
+  const cached = (runner?: typeof local) =>
+    cachedPrekConfig(configText, plan.cache, env, rejected, runner);
+  const prepare = () => preparePrekConfig(configText, plan.cache, rejected);
+  const warm = packaged ? cached() : undefined;
   const scan = (runner: typeof local) => {
-    let config =
-      (runner ? cachedPrekConfig(configText, plan.cache, env, runner) : warm) ??
-      preparePrekConfig(configText, plan.cache);
-    if (!config) {
-      console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runHookRunner(plan, selected, env, installedPreCommit(env), runner);
-    }
-    if (!runner && !warm) {
+    let config = (runner ? cached(runner) : warm) ?? prepare();
+    if (config && !runner && !warm) {
       if (!acquireNpmPrek({ ...env, PREK_HOME: config.home })) {
         console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
         return runHookRunner(plan, selected, env, undefined);
       }
-      config = cachedPrekConfig(configText, plan.cache, env) ?? config;
+      config = cached() ?? (rejected.has(config.home) ? prepare() : config);
+    }
+    if (!config) {
+      console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
+      return runHookRunner(plan, selected, env, installedPreCommit(env), runner);
     }
     const args = ["run", "--config", config.file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: config.home }, selected, tool);

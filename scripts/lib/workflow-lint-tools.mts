@@ -566,28 +566,29 @@ export function acquireNpmPrek(env: NodeJS.ProcessEnv) {
 
 type PrekConfig = { home: string; file: string };
 
-export function cachedPrekAvailable(
+export function probeCachedPrek(
   env: NodeJS.ProcessEnv,
   { home, file }: PrekConfig,
   platform = process.platform,
   local?: ReturnType<typeof installedPrek>,
-) {
+): "ready" | "rejected" | "unavailable" {
   const probe = (...args: string[]) =>
     probePrek({ ...env, PREK_HOME: home }, args, local, true, platform);
   if (!local) {
     const version = probe("--version");
     if (version?.status !== 0 || !isPinnedPrek(version.stdout)) {
-      return false;
+      return "unavailable";
     }
   }
   const config = probe("validate-config", file);
   if (config?.status !== 0) {
-    return false;
+    return config?.status == null ? "unavailable" : "rejected";
   }
   const output = stripVTControlCharacters(config.stderr);
-  return (
-    /^success: All configs are valid$/mu.test(output) && !/^warning: Skipped hooks /mu.test(output)
-  );
+  return /^success: All configs are valid$/mu.test(output) &&
+    !/^warning: Skipped hooks /mu.test(output)
+    ? "ready"
+    : "unavailable";
 }
 
 function cacheExecutable<T extends string | undefined>(
@@ -1682,7 +1683,7 @@ export function withConfiguredHook<T>(
   throw new Error("Cannot stage the configured workflow hook in a private directory.");
 }
 
-function* prekHomes() {
+function* prekHomes(searchWarm: boolean) {
   const configured = process.env.PREK_HOME;
   if (configured) {
     if (/^~(?:[\\/]|$)/u.test(configured)) {
@@ -1693,7 +1694,8 @@ function* prekHomes() {
     } else {
       yield configured;
     }
-  } else {
+  }
+  if (!configured || searchWarm) {
     const cache =
       process.platform === "win32"
         ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
@@ -1710,15 +1712,19 @@ function* prekHomes() {
 function selectPrekConfig(
   contents: string,
   hook: GoHook,
+  rejected: ReadonlySet<string> | undefined,
   accept?: (config: PrekConfig) => boolean,
 ) {
   const bytes = Buffer.from(contents);
   let verificationFailed = false;
   let warmHome: string | undefined;
-  for (const dir of prekHomes()) {
+  for (const dir of new Set(prekHomes(Boolean(accept)))) {
     const store = tryToolInstall(() => protectedPrekHome(dir, hook, Boolean(accept && !warmHome)));
     if (!store) {
       verificationFailed ||= store === undefined;
+      continue;
+    }
+    if (rejected?.has(store.home)) {
       continue;
     }
     let file = tryToolInstall(() => writeHookConfig(store.home, bytes));
@@ -1742,16 +1748,21 @@ export function cachedPrekConfig(
   contents: string,
   hook: GoHook,
   env: NodeJS.ProcessEnv,
+  rejected: Set<string>,
   local?: ReturnType<typeof installedPrek>,
 ) {
-  return selectPrekConfig(contents, hook, (config) =>
-    cachedPrekAvailable(env, config, process.platform, local),
-  );
+  return selectPrekConfig(contents, hook, rejected, (config) => {
+    const result = probeCachedPrek(env, config, process.platform, local);
+    if (result === "rejected") {
+      rejected.add(config.home);
+    }
+    return result === "ready";
+  });
 }
 
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
-export function preparePrekConfig(contents: string, hook: GoHook) {
-  const config = selectPrekConfig(contents, hook);
+export function preparePrekConfig(contents: string, hook: GoHook, rejected?: ReadonlySet<string>) {
+  const config = selectPrekConfig(contents, hook, rejected);
   if (config !== undefined) {
     return config;
   }
@@ -1920,7 +1931,8 @@ function matchesHookRevision(checkout: string, revision: string) {
       return true;
     }
   }
-  const ref = "refs/tags/" + revision;
+  const tag = revision.replace(/^refs\/tags\//u, "");
+  const ref = "refs/tags/" + tag;
   if (
     (revision.length === head.length && /^[a-f0-9]+$/u.test(revision)) ||
     hookGit(checkout, ["check-ref-format", ref]).status !== 0
@@ -1938,7 +1950,7 @@ function matchesHookRevision(checkout: string, revision: string) {
   const [object, flag, description] = readFileSync(fetched, "utf8").split("\n", 1)[0]!.split("\t");
   return (
     flag === "" &&
-    description?.startsWith("tag '" + revision + "' of ") === true &&
+    description?.startsWith("tag '" + tag + "' of ") === true &&
     object !== undefined &&
     object.length === head.length &&
     /^[a-f0-9]+$/u.test(object) &&

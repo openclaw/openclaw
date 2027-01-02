@@ -20,7 +20,7 @@ import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import {
-  cachedPrekAvailable,
+  probeCachedPrek,
   resolveCachedHook,
   runCachedHook,
   goActionlint,
@@ -148,18 +148,26 @@ describe("check-workflows", () => {
       writeCommand(bin, "pnpm.exe", script);
       const home = "C:\\Tests & Tools";
       const config = { home, file: home + "\\hook.yaml" };
-      expect(
-        cachedPrekAvailable({ ...env, npm_execpath: home + "\\pnpm.cmd" }, config, "win32"),
-      ).toBe(false);
+      expect(probeCachedPrek({ ...env, npm_execpath: home + "\\pnpm.cmd" }, config, "win32")).toBe(
+        "unavailable",
+      );
       expect(existsSync(calls)).toBe(false);
-      expect(cachedPrekAvailable(env, config, "win32")).toBe(false);
+      expect(probeCachedPrek(env, config, "win32")).toBe("unavailable");
       expect(readFileSync(calls, "utf8")).toBe("probe\n");
-      expect(cachedPrekAvailable({ ...env, npm_execpath: "pnpm.exe" }, config, "win32")).toBe(true);
+      expect(probeCachedPrek({ ...env, npm_execpath: "pnpm.exe" }, config, "win32")).toBe("ready");
       expect(readFileSync(calls, "utf8")).toBe("probe\nprobe\ncheckout\n");
     },
   );
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-default", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-rejected", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-misplaced", expected: ["probe", "checkout", "offline"], status: 7 },
+    {
+      store: "npm-acquired-rejected",
+      expected: ["probe", "acquire", "probe", "checkout", "offline"],
+      status: 7,
+    },
     { store: "installed-secondary", expected: ["probe", "checkout", "offline"], status: 7 },
     {
       store: "npm-acquired",
@@ -211,12 +219,16 @@ describe("check-workflows", () => {
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
-      const acquire = store === "npm-acquired";
-      const secondary = acquire || store.startsWith("installed-secondary");
+      const acquire = store.startsWith("npm-acquired");
+      const rejected = store.endsWith("-rejected");
+      const secondary = store === "npm-acquired" || store.startsWith("installed-secondary");
+      const fallback = path.join(base, ".cache", "openclaw", "check-workflows", "prek");
       const home =
-        secondary || store.includes("-same-")
-          ? path.join(base, ".cache", "openclaw", "check-workflows", "prek")
-          : path.join(base, "prek");
+        store === "installed-default"
+          ? path.join(base, ".cache", "prek")
+          : secondary || store.includes("-same-")
+            ? fallback
+            : path.join(base, "prek");
       const repo = "https://github.com/rhysd/actionlint";
       const rev = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
       if (store !== "no-repos") {
@@ -277,6 +289,7 @@ describe("check-workflows", () => {
         '  test "$PREK_HOME" = "$PROBED_STORE" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
         '  if [ "$PREK_HOME" = "$EXPECTED_STORE" ]; then echo "$5" > validated; fi',
         "  echo checkout >> calls",
+        ...(rejected ? ["  exit 1"] : []),
         '  test -f "$PREK_HOME/repos/990497df645efd94/.prek-repo.json" || echo "warning: Skipped hooks from 1 uncached repository" >&2',
         store === "unverified" ? "  exit 0" : "  echo 'success: All configs are valid' >&2",
         "  exit 0",
@@ -348,8 +361,9 @@ describe("check-workflows", () => {
       if (store.startsWith("installed-")) {
         writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
       }
-      const configured = secondary ? path.join(base, "empty") : home;
-      if (secondary) {
+      const configured =
+        secondary || store === "installed-default" ? path.join(base, "empty") : home;
+      if (configured !== home) {
         mkdirSync(configured, { mode: 0o700 });
       }
       const result = spawnSync(testNodeExecPath, args, {
@@ -359,7 +373,11 @@ describe("check-workflows", () => {
           PATH: bin,
           HOME: base,
           PROBED_STORE: home,
-          EXPECTED_STORE: store.startsWith("installed-secondary-") ? configured : home,
+          EXPECTED_STORE: rejected
+            ? fallback
+            : store.startsWith("installed-secondary-")
+              ? configured
+              : home,
           PREK_HOME: configured,
           PREK_QUIET: "1",
           SKIP: "zizmor",
@@ -369,7 +387,7 @@ describe("check-workflows", () => {
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(
         expected,
       );
-      if (store === "installed-secondary") {
+      if (store === "installed-secondary" || store === "installed-default") {
         expect(readdirSync(configured)).toEqual([]);
       }
       if (expected.includes("offline")) {
@@ -3447,6 +3465,33 @@ describe("check-workflows", () => {
           git(["-c", "tag.gpgSign=false", "tag", tagged.revision]);
           rmSync(fetched);
           expect(lookup()).toEqual(expected);
+          tagged.revision = "refs/tags/v1.0.0";
+          expect(lookup()).toBeUndefined();
+          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
+          expect(lookup()).toEqual(expected);
+          tagged.revision = "refs/tags/releases/v1.2.3";
+          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
+          for (const wrong of ["branch 'releases/v1.2.3'", "tag 'refs/tags/releases/v1.2.3'"]) {
+            writeFileSync(fetched, revision + "\t\t" + wrong + " of fixture\n");
+            expect(lookup()).toBeUndefined();
+          }
+          writeFileSync(fetched, revision + "\t\ttag 'releases/v1.2.3' of fixture\n");
+          expect(lookup()).toEqual(expected);
+          const different = git([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            revision,
+            "-m",
+            "other",
+          ]);
+          git(["-c", "tag.gpgSign=false", "tag", "releases/v1.2.3", different]);
+          expect(lookup()).toBeUndefined();
+          rmSync(fetched);
           const abbreviated = revision.slice(0, 12);
           for (const ref of [abbreviated, abbreviated.toUpperCase()]) {
             update.prepare("UPDATE repos SET ref = ?").run(ref);
