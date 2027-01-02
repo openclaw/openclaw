@@ -97,7 +97,7 @@ export async function startParentWait({
   read: Mock<(runIds: readonly string[]) => Promise<PreparedSubagentRunsRead>>;
   codeMode?: boolean;
 }) {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const h = createCodeModeHarness({ agentId: "main" });
   const { sessionId, sessionKey, runId } = h.ctx;
   const admission = prepareSystemAgentRunAdmission({}, runId, "main", "wait-test");
@@ -122,7 +122,6 @@ export async function startParentWait({
     toolName: codeMode ? "exec" : "agents_wait",
     toolCallId: "join",
   });
-  const startedAt = Date.now();
   const entry = collectorRun("long-collector", sessionKey);
   records.set(entry.runId, entry);
   const read = createDeferred();
@@ -170,7 +169,7 @@ export async function startParentWait({
     result,
     read: read.promise,
     advancePastQuietToolDeadline() {
-      vi.setSystemTime(startedAt + 16 * 60_000);
+      return vi.advanceTimersByTimeAsync(16 * 60_000);
     },
   };
 }
