@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
-import { isOwnerAccessMissing, readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
+import { isOwnerAccessMissing } from "../../gateway/operator-refusal.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
@@ -158,14 +159,11 @@ export function applyJobResult(
   if (result.status === "ok" && result.result && result.result.outcome !== "no_change") {
     job.state.lastMeaningfulResult = { ...result.result, atMs: result.endedAt };
   }
-  const waitedForAccess =
-    job.schedule.kind === "at" && readOperatorRefusalCause(job.state.lastError) !== undefined;
-  const awaitsAccess =
-    job.schedule.kind === "at" &&
-    result.status === "error" &&
-    result.executionStarted === false &&
-    (result.failureNotificationDetail?.kind === "sender-not-owner" ||
-      isOwnerAccessMissing(new Error(result.error)));
+  const dueAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  const accessMissing = (error?: string) =>
+    dueAtMs !== null && isOwnerAccessMissing(new Error(error));
+  const waitedForAccess = accessMissing(job.state.lastError) && (dueAtMs ?? 0) <= result.startedAt;
+  const awaitsAccess = result.executionStarted === false && accessMissing(result.error);
   job.state.lastError = result.interruptedByRestart ? STARTUP_INTERRUPTED_ERROR : result.error;
   job.state.lastDiagnostics = normalizeCronRunDiagnostics(result.diagnostics);
   job.state.lastDiagnosticSummary = summarizeCronRunDiagnostics(job.state.lastDiagnostics);

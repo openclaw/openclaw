@@ -45,7 +45,7 @@ import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { operatorRefusalText, readOperatorRefusalCause } from "../gateway/operator-refusal.js";
+import { isOwnerAccessMissing, operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
@@ -541,11 +541,13 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runSessionKey: runtime.context.sessionKey,
         toolsAllow: request.toolsAllow,
       });
+      const { result: minted } = scheduledExecution;
+      if (minted.status === "fail" && isOwnerAccessMissing(new Error(minted.error))) {
+        throw new CronHostRefusalError(minted.error);
+      }
       if (
-        scheduledExecution.result.status === "ready" &&
-        scheduledExecution.result.facts.resources.sandbox.basis.some(
-          (basis) => basis !== "agent-config",
-        )
+        minted.status === "ready" &&
+        minted.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")
       ) {
         scheduledExecution.release();
         throw new TypeError(
@@ -653,11 +655,8 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
-      if (isOperatorAuthorityUnavailable(error)) {
+      if (isOperatorAuthorityUnavailable(error) || error instanceof CronHostRefusalError) {
         throw error;
-      }
-      if (readOperatorRefusalCause(formatErrorMessageWithCode(error)) === "channel-access-ended") {
-        throw new CronHostRefusalError(error);
       }
       const refusal = cronCreatorChannelRefusal(error);
       if (refusal) {

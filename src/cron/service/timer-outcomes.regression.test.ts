@@ -1290,6 +1290,37 @@ it.each([
   expect(job.state.nextRunAtMs).toBeUndefined();
 });
 
+it("keeps a future one-time run after Run now was first refused and then worked", () => {
+  const dueAtMs = startedAt + 7_200_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(dueAtMs).toISOString() },
+    ownerProfileId: "gateway-owner",
+    deleteAfterRun: true,
+  });
+  const early = { startedAt, endedAt: startedAt };
+  const runNow = { scheduleMode: "preserve" } as const;
+  apply({ status: "error", error: withdrawn, executionStarted: false, ...early }, runNow);
+  expect(apply({ status: "ok", delivered: true, ...early }, runNow)).toBe(false);
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAtMs } });
+});
+
+it("ends a one-time automation once an unavailable user list used up its retries", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "gateway-owner",
+  });
+  const unavailable = {
+    status: "error",
+    error: operatorRefusalText("automation-owner-catalog-unavailable", "run this automation"),
+    executionStarted: false,
+    errorClassification: { kind: "transient-preflight" },
+  } as const;
+  for (const enabled of [true, true, true, false]) {
+    apply(unavailable);
+    expect(job.enabled).toBe(enabled);
+  }
+});
+
 it("ends a waiting one-time automation after a successful Run now", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },

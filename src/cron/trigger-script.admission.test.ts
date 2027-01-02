@@ -200,10 +200,15 @@ it.each([undefined, "required"] as const)(
   },
 );
 
-it("scripts and condition checks wait when their sender may no longer write", async () => {
+it.each([
+  "channel-access-ended",
+  "requester-access-ended",
+  "role-denies",
+  "agent-not-in-role",
+] as const)("scripts and condition checks wait for access before they start: %s", async (cause) => {
   const execute = vi.fn(async () => jsonResult("ran"));
   const { runtime, input } = fixture(execute);
-  const error = operatorRefusalText("channel-access-ended", "run this automation");
+  const error = operatorRefusalText(cause, "run this automation");
   const occurrence = {
     ...TEST_SCHEDULED_OCCURRENCE,
     mint: async () => failedScheduledExecution(error),
