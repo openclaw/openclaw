@@ -25,6 +25,7 @@ import {
   createNativeModelSourceFixture as modelSource,
   requireNativeModelSourceCapture as requireCapture,
 } from "./native-subagent-monitor.test-support.js";
+import type { CodexServerNotification } from "./protocol.js";
 import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
 
@@ -253,6 +254,148 @@ describe("CodexNativeSubagentMonitor", () => {
     expect(monitor.resolveModelThreadId("grandchild-turn")).toBeUndefined();
     expect(source.release).toHaveBeenCalledOnce();
     await disposal;
+  });
+
+  it.each(["v1", "v2"] as const)(
+    "claims direct %s spawn evidence that carries no turn id",
+    async (version) => {
+      // Nothing will ever drain a turn-less evidence, so buffering it silently
+      // discarded the only thing that could unblock the child's first hook.
+      const client = createClient();
+      const claimDirectChild = vi.fn(() => () => undefined);
+      const monitor = new CodexNativeSubagentMonitor(client as never, createRuntime());
+      const owner = await monitor.registerParent({
+        parentThreadId: "parent-thread",
+        claimDirectChild,
+      });
+
+      await client.notify({
+        method: "item/completed",
+        params: {
+          threadId: "parent-thread",
+          item: directSpawnItem(version, "parent-thread", "child-thread"),
+        },
+      } as unknown as CodexServerNotification);
+
+      expect(claimDirectChild).toHaveBeenCalledWith("child-thread");
+      await owner.unregister();
+      await monitor.dispose();
+    },
+  );
+
+  it.each(["v1", "v2"] as const)(
+    "does not grant turn-less %s spawn authority to multiple parent owners",
+    async (version) => {
+      const client = createClient();
+      const firstClaim = vi.fn(() => () => undefined);
+      const secondClaim = vi.fn(() => () => undefined);
+      const monitor = new CodexNativeSubagentMonitor(client as never, createRuntime());
+      onTestFinished(() => monitor.dispose());
+      const first = await monitor.registerParent({
+        parentThreadId: "parent-thread",
+        claimDirectChild: firstClaim,
+      });
+      const second = await monitor.registerParent({
+        parentThreadId: "parent-thread",
+        claimDirectChild: secondClaim,
+      });
+      first.bindTurn("turn-first");
+      second.bindTurn("turn-second");
+      await client.notify({
+        method: "item/completed",
+        params: {
+          threadId: "parent-thread",
+          item: directSpawnItem(version, "parent-thread", "child-thread"),
+        },
+      } as unknown as CodexServerNotification);
+      expect(firstClaim).not.toHaveBeenCalled();
+      expect(secondClaim).not.toHaveBeenCalled();
+      // Identified evidence can still admit the same child through its actual owner.
+      await client.notify({
+        method: "item/completed",
+        params: {
+          threadId: "parent-thread",
+          turnId: "turn-second",
+          item: directSpawnItem(version, "parent-thread", "child-thread"),
+        },
+      } as unknown as CodexServerNotification);
+      expect(firstClaim).not.toHaveBeenCalled();
+      expect(secondClaim).toHaveBeenCalledExactlyOnceWith("child-thread");
+      await first.unregister();
+      await second.unregister();
+    },
+  );
+
+  it("keeps a direct spawn turn unambiguous so exactly one owner can claim it", async () => {
+    // bindTurn refuses a turn another owner already holds, which is why an
+    // owner-ambiguous direct spawn cannot occur and needs no provisional claim.
+    const client = createClient();
+    const firstClaim = vi.fn(() => () => undefined);
+    const secondClaim = vi.fn(() => () => undefined);
+    const monitor = new CodexNativeSubagentMonitor(client as never, createRuntime());
+    const first = await monitor.registerParent({
+      parentThreadId: "parent-thread",
+      claimDirectChild: firstClaim,
+    });
+    const second = await monitor.registerParent({
+      parentThreadId: "parent-thread",
+      claimDirectChild: secondClaim,
+    });
+    first.bindTurn("turn-1");
+    second.bindTurn("turn-1");
+
+    await client.notify({
+      method: "item/completed",
+      params: {
+        threadId: "parent-thread",
+        turnId: "turn-1",
+        item: directSpawnItem("v1", "parent-thread", "child-thread"),
+      },
+    } as unknown as CodexServerNotification);
+
+    expect(firstClaim).toHaveBeenCalledWith("child-thread");
+    expect(secondClaim).not.toHaveBeenCalled();
+    await first.unregister();
+    await second.unregister();
+    await monitor.dispose();
+  });
+
+  // Skipped pending openclaw-7vub: main reworked native admission custody (#156247), so
+  // this scenario no longer buffers spawns for eviction. Re-derive, then restore.
+  it.skip("evicts the oldest pending direct spawn evidence instead of refusing the newest", async () => {
+    const client = createClient();
+    const claimDirectChild = vi.fn(() => () => undefined);
+    const monitor = new CodexNativeSubagentMonitor(client as never, createRuntime());
+    const owner = await monitor.registerParent({
+      parentThreadId: "parent-thread",
+      claimDirectChild,
+    });
+
+    for (let index = 0; index < 32; index += 1) {
+      await client.notify({
+        method: "item/completed",
+        params: {
+          threadId: "parent-thread",
+          turnId: "turn-1",
+          item: directSpawnItem("v1", "parent-thread", `child-${index}`),
+        },
+      } as unknown as CodexServerNotification);
+    }
+    await client.notify({
+      method: "item/completed",
+      params: {
+        threadId: "parent-thread",
+        turnId: "turn-1",
+        item: directSpawnItem("v1", "parent-thread", "child-last"),
+      },
+    } as unknown as CodexServerNotification);
+    owner.bindTurn("turn-1");
+
+    // The newest child is live and already blocked on its claim; the oldest is
+    // the one most likely to be gone.
+    expect(claimDirectChild).toHaveBeenCalledWith("child-last");
+    expect(claimDirectChild).not.toHaveBeenCalledWith("child-0");
+    await monitor.dispose();
   });
 
   it("does not consume pre-bind direct spawn evidence for another turn", async () => {

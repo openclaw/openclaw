@@ -212,6 +212,7 @@ export type OwnedNativeHookRelayParams = RegisterNativeHookRelayParams &
 export type RelayLifetime = {
   foregroundOpen: boolean;
   foregroundTurn?: { threadId: string; turnId: string } | null;
+  childAdmissionTimeoutMs: number;
   policyReady: Promise<void>;
   expiresAtMonotonicMs?: number;
   retained?: ReturnType<typeof retainBeforeToolCallForNativeHookRelay>;

@@ -1,7 +1,7 @@
 import { clearActiveEmbeddedRun } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
-import { scheduleCodexNativeHookRelayUnregister } from "./native-hook-relay.js";
+import { scheduleCodexNativeHookRelayUnregister } from "./native-hook-relay-state.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";

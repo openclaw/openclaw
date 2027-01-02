@@ -10,10 +10,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { registerNativeHookRelayForBundledRuntime } from "openclaw/plugin-sdk/native-hook-relay-runtime";
 import type { NativeHookRelayCommandPlan } from "openclaw/plugin-sdk/native-hook-relay-runtime";
-import {
-  addTimerTimeoutGraceMs,
-  finiteSecondsToTimerSafeMilliseconds,
-} from "openclaw/plugin-sdk/number-runtime";
+import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
@@ -22,7 +19,10 @@ import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
-import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
+import {
+  nativeHookRelayUnregisterQueue,
+  normalizeHookTimeoutSec,
+} from "./native-hook-relay-state.js";
 import type {
   CodexNativeModelInputTools,
   CodexNativeToolNames,
@@ -51,10 +51,8 @@ const CODEX_NATIVE_HOOK_RELAY_MIN_TTL_MS = 30 * 60_000;
 export const CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS = 5 * 60_000;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MIN_PARENT_MARGIN_MS = 250;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS = 1_000;
-const CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC = 10;
-const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS = 10_000;
-const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS = 5_000;
 const MAX_PENDING_DIRECT_CHILD_ADMISSIONS = 32;
+const MAX_RETAINED_DIRECT_CHILD_ADMISSION_REQUESTS = 32;
 
 type CodexHookEventName = "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop";
 
@@ -108,21 +106,6 @@ export async function assertCodexNativeHookRelayAllowed(
   if (managedOnly === true) {
     throw new CodexManagedHooksOnlyError();
   }
-}
-
-export function scheduleCodexNativeHookRelayUnregister(params: {
-  relay: CodexNativeHookRelay;
-  hookTimeoutSec?: number;
-}): void {
-  const hookTimeoutMs =
-    finiteSecondsToTimerSafeMilliseconds(normalizeHookTimeoutSec(params.hookTimeoutSec)) ?? 0;
-  nativeHookRelayUnregisterQueue.schedule(
-    params.relay,
-    Math.max(
-      CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS,
-      addTimerTimeoutGraceMs(hookTimeoutMs, CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS) ?? 0,
-    ),
-  );
 }
 
 export function emitCodexNativePreToolUseFailureDiagnostic(params: {
@@ -221,6 +204,15 @@ export function createCodexNativeHookRelay(params: {
     string,
     ReturnType<typeof createDeferred<symbol>> & { waiters: number }
   >();
+  // Retention record, deliberately separate from the live-waiter map above: a
+  // child's wait ends with its own hook invocation, but the child stays alive
+  // and unclaimed after that, so only this set can answer "is a claim still
+  // expected?" across foreground close. One abandoned request is not that
+  // answer, which is why a released waiter does not clear this; the subagent
+  // monitor's terminal-turn reject and the arriving claim are, and registration
+  // teardown clears the rest. The relay TTL bounds a child that reaches none of
+  // them.
+  const directChildAdmissionRequests = new Set<string>();
   let foregroundClosed = false;
   let successfulYieldRetentionAuthorized = false;
   const assertClaim = (threadId: string, claim: symbol) => () =>
@@ -380,7 +372,8 @@ export function createCodexNativeHookRelay(params: {
     retention: {
       readClaim: readCodexNativeChildThreadId,
       shouldRetainAfterForegroundClose: () =>
-        successfulYieldRetentionAuthorized && directChildClaims.size > 0,
+        successfulYieldRetentionAuthorized &&
+        (directChildClaims.size > 0 || directChildAdmissionRequests.size > 0),
       allowPreToolUse: (childThreadId) => directChildClaims.has(childThreadId),
       awaitForegroundAdmission: (childThreadId, signal) => {
         const existingClaim = directChildClaims.get(childThreadId);
@@ -399,6 +392,13 @@ export function createCodexNativeHookRelay(params: {
           }
           pending = { ...createDeferred<symbol>(), waiters: 0 };
           pendingDirectChildAdmissions.set(childThreadId, pending);
+        }
+        // Retention is recorded only while there is room for it. Overflow costs
+        // the child its relay at foreground close, which is the behavior before
+        // retention existed — cheaper than denying an admission that can still
+        // be claimed inside the foreground turn.
+        if (directChildAdmissionRequests.size < MAX_RETAINED_DIRECT_CHILD_ADMISSION_REQUESTS) {
+          directChildAdmissionRequests.add(childThreadId);
         }
         const admission = pending;
         admission.waiters++;
@@ -419,6 +419,7 @@ export function createCodexNativeHookRelay(params: {
       onDispose: () => {
         childRoutes.abort();
         foregroundClosed = true;
+        directChildAdmissionRequests.clear();
         rejectPendingAdmissions("native hook relay registration closed");
         processAdmissionDisposed = true;
         releaseProcessAdmission?.();
@@ -466,17 +467,21 @@ export function createCodexNativeHookRelay(params: {
       void remoteCredential.dispose();
     }
   }
+  const unregister = () => {
+    foregroundClosed = true;
+    // Do not clear admission requests or reject pending admissions here:
+    // shouldRetainAfterForegroundClose is evaluated inside relay.unregister()
+    // and must still see them. onDispose clears and rejects them if the
+    // registration is actually torn down.
+    relay.unregister();
+  };
   return {
     ...relay,
     get expiresAtMs() {
       return relay.expiresAtMs;
     },
     childRouteSignal: childRoutes.signal,
-    unregister: () => {
-      foregroundClosed = true;
-      rejectPendingAdmissions("native hook relay foreground closed");
-      relay.unregister();
-    },
+    unregister,
     prepareInvocation: async () => {
       await relay.prepareInvocation();
       await remoteCredential?.prepare();
@@ -496,6 +501,10 @@ export function createCodexNativeHookRelay(params: {
     hasClaimedDirectChild: () => directChildClaims.size > 0,
     rejectPendingDirectChild: (threadIdInput, reason) => {
       const threadId = threadIdInput.trim();
+      // The monitor calls this once the child's turn is terminal, which is the
+      // release for a request whose wait already expired and left nothing here.
+      // An empty id is never recorded, so deleting it is a no-op.
+      directChildAdmissionRequests.delete(threadId);
       const pending = threadId ? pendingDirectChildAdmissions.get(threadId) : undefined;
       if (!pending) {
         return;
@@ -510,6 +519,8 @@ export function createCodexNativeHookRelay(params: {
       }
       const claim = Symbol(threadId);
       directChildClaims.set(threadId, claim);
+      // The claim this request was waiting for: retention is the claim's now.
+      directChildAdmissionRequests.delete(threadId);
       const pending = pendingDirectChildAdmissions.get(threadId);
       pendingDirectChildAdmissions.delete(threadId);
       pending?.resolve(claim);
@@ -518,6 +529,10 @@ export function createCodexNativeHookRelay(params: {
           return;
         }
         directChildClaims.delete(threadId);
+        // No pending-admission check here on purpose: relay.unregister()
+        // re-evaluates shouldRetainAfterForegroundClose, so a sibling pending
+        // admission already keeps the relay alive, and short-circuiting would
+        // also retain it when retention was never authorized.
         if (foregroundClosed && directChildClaims.size === 0) {
           relay.unregister();
           nativeHookRelayUnregisterQueue.track(relay.drain());
@@ -669,12 +684,6 @@ export function buildCodexNativeHookRelayDisabledConfig(): JsonObject {
     "hooks.PermissionRequest": [],
     "hooks.Stop": [],
   };
-}
-
-function normalizeHookTimeoutSec(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? Math.ceil(value)
-    : CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC;
 }
 
 function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number | undefined): number {

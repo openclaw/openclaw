@@ -1,7 +1,9 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../mcp-codex-tool-approval.js";
 import { drainNativeHookRelayBridge } from "./native-hook-relay-bridge.js";
+import { awaitBoundedNativeHookRelayChildAdmission } from "./native-hook-relay-child-admission.js";
 import { NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR } from "./native-hook-relay-client.js";
 import type {
   ActiveNativeHookRelayRegistration,
@@ -15,6 +17,7 @@ import type { NativeHookRelayEvent } from "./native-hook-relay-types.js";
 import { isJsonObject } from "./native-hook-relay-utils.js";
 
 const { relays } = nativeHookRelayState;
+const log = createSubsystemLogger("agents/harness/native-hook-relay");
 
 export function prepareNativeHookRelayMcpPolicy(
   params: Pick<
@@ -145,11 +148,25 @@ export async function resolveNativeHookRelayInvocationBinding(
     if (!lifetime.foregroundOpen && !retention.allowPreToolUse(claim)) {
       throw new Error("native hook relay retained invocation not allowed");
     }
-    if (retention.awaitForegroundAdmission) {
-      assertAdmission = await racePromiseWithAbortSignal(
-        retention.awaitForegroundAdmission(claim, signal),
-        signal,
-      );
+    const awaitForegroundAdmission = retention.awaitForegroundAdmission;
+    if (awaitForegroundAdmission) {
+      const admissionStartedAtMs = Date.now();
+      try {
+        assertAdmission = await awaitBoundedNativeHookRelayChildAdmission({
+          admit: (admissionSignal) => awaitForegroundAdmission(claim, admissionSignal),
+          timeoutMs: lifetime.childAdmissionTimeoutMs,
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        log.debug("native hook relay child admission failed", {
+          relayId: registration.relayId,
+          childThreadId: claim,
+          admissionWaitMs: Date.now() - admissionStartedAtMs,
+          timeoutMs: lifetime.childAdmissionTimeoutMs,
+          error,
+        });
+        throw error;
+      }
       if (!assertAdmission) {
         throw new Error("native hook relay retained invocation not allowed");
       }
