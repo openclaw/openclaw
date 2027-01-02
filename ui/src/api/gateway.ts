@@ -1391,7 +1391,9 @@ export class GatewayBrowserClient {
         }
         if (
           !options?.background &&
-          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
+          ((!longOperation && !options?.detachedCommand) ||
+            this.#supportsReceipts ||
+            method === "tts.speak")
         ) {
           const page = this.#slow && (history || query);
           const chat = query || page || (method === "chat.send" && !options?.detachedCommand);

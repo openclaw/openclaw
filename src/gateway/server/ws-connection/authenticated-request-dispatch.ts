@@ -642,10 +642,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
-                  if (
-                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
-                    isLongOperationRequest(req.method, req.params)
-                  ) {
+                  const caps = client.connect.caps;
+                  const acceptsReceipt =
+                    caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) === true &&
+                    (req.method !== "tts.speak" ||
+                      caps?.includes(GATEWAY_CLIENT_CAPS.TTS_SPEAK_RECEIPTS) === true);
+                  if (acceptsReceipt && isLongOperationRequest(req.method, req.params)) {
                     respond(true, { status: "accepted" });
                   }
                 },

@@ -345,6 +345,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
     ["plugin.approval.waitDecision", { id: "demo" }, true],
     ["device.scopes.waitUpgrade", { requestId: "demo" }, true],
     ["terminal.upload", { sessionId: "demo", name: "example.txt", contentBase64: "YQ==" }, true],
+    ["tts.speak", { text: "Hello" }, true],
     ["update.report", { action: "submit", attemptId: "demo", previewDigest: "test" }, true],
     ["update.report", { action: "preview" }, false],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
@@ -370,7 +371,10 @@ describe("authenticated WebSocket request trace dispatch", () => {
           clientInfo: CLIENTS.ui,
         });
         if (supports) {
-          client.connect.caps = ["long-operation-receipts-v1"];
+          client.connect.caps = [
+            "long-operation-receipts-v1",
+            ...(method === "tts.speak" ? ["tts-speak-receipts-v1"] : []),
+          ];
         }
         const gate = createRequestGate();
         const handler: Handler = async ({ respond }) => {
@@ -587,6 +591,84 @@ describe("authenticated WebSocket request trace dispatch", () => {
             ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
             { ok: true, payload: { outcome: "succeeded" } },
           ]);
+        } finally {
+          ws.terminate();
+        }
+      }
+    } finally {
+      await server.close();
+      resetTestPluginRegistry();
+    }
+  });
+
+  it("sends a tts.speak receipt only to clients that opt in to speech receipts", async () => {
+    const receiptCases: Array<{ caps: string[]; speechOptIn: boolean }> = [
+      { caps: ["long-operation-receipts-v1"], speechOptIn: false },
+      { caps: ["long-operation-receipts-v1", "tts-speak-receipts-v1"], speechOptIn: true },
+    ];
+    for (const { caps, speechOptIn } of receiptCases) {
+      const client = createOperatorWsClient({
+        socket: new EventEmitter(),
+        clientInfo: CLIENTS.ui,
+      });
+      client.connect.caps = [...caps];
+      const gate = createRequestGate();
+      const { dispatcher, send } = createDispatchTestHarness({
+        extraHandlers: {
+          "tts.speak": async ({ respond }) => {
+            await gate.wait();
+            respond(true, { audioBase64: "YQ==", mimeType: "audio/mpeg" });
+          },
+        },
+      });
+      const running = dispatcher.dispatch(
+        requestFrame("speak", "tts.speak", { text: "Hello" }),
+        client,
+      );
+      await gate.during(running, () => {
+        expect(send).toHaveBeenCalledTimes(speechOptIn ? 1 : 0);
+        if (speechOptIn) {
+          expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+              id: "speak",
+              ok: true,
+              payload: { status: "accepted" },
+            }),
+          );
+        }
+      });
+      expect(send).toHaveBeenCalledTimes(speechOptIn ? 2 : 1);
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "speak",
+          ok: true,
+          payload: { audioBase64: "YQ==", mimeType: "audio/mpeg" },
+        }),
+      );
+    }
+  });
+
+  it("echoes the speech receipt capability only when offered", async () => {
+    const { server, port, token } = await startTraceServer("test.trace", ({ respond }) => {
+      respond(true, {});
+    });
+    try {
+      for (const offered of [false, true]) {
+        const caps = offered
+          ? ["long-operation-receipts-v1", "tts-speak-receipts-v1"]
+          : ["long-operation-receipts-v1"];
+        const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+        trackConnectChallengeNonce(ws);
+        try {
+          await once(ws, "open");
+          const hello = await connectOk(ws, { token, caps });
+          expect(hello).toMatchObject({
+            features: {
+              capabilities: offered
+                ? expect.arrayContaining(["tts-speak-receipts-v1"])
+                : expect.not.arrayContaining(["tts-speak-receipts-v1"]),
+            },
+          });
         } finally {
           ws.terminate();
         }

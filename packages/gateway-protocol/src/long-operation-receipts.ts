@@ -23,6 +23,7 @@ export function isLongOperationRequest(method: string, params: unknown): boolean
     case "sessions.reclaim":
     case "skills.install":
     case "terminal.upload":
+    case "tts.speak":
     case "web.login.wait":
     case "wizard.next":
     case "worktrees.restore":

@@ -1644,10 +1644,33 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await expect(pending).rejects.toMatchObject({ code: "UNAVAILABLE", message: "No answer" });
   });
 
+  it("waits for final tts.speak audio after a negotiated speech receipt", async () => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, [
+      "long-operation-receipts-v1",
+      "tts-speak-receipts-v1",
+    ]);
+    const onAccepted = vi.fn();
+    const pending = client.request("tts.speak", { text: "Hello" }, { onAccepted });
+    const id = JSON.parse(ws.sent.at(-1)!).id;
+    ws.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAccepted).toHaveBeenCalledOnce();
+    for (let seq = 1; seq <= 16; seq++) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      ws.emitMessage({ type: "event", event: "tick", seq });
+    }
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(gatewaySuccessFrame(id, { audioBase64: "YQ==", mimeType: "audio/mpeg" }));
+    await expect(pending).resolves.toEqual({ audioBase64: "YQ==", mimeType: "audio/mpeg" });
+  });
+
   it.each([
     ["worktrees.restore", { id: "work" }, true],
     ["sessions.companion.ask", { sessionKey: "demo", question: "Are we ready?" }, true],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
+    ["tts.speak", { text: "Hello" }, false],
+    ["tts.speak", { text: "Hello" }, true],
     ["projects.add", { gitUrl: "https://example.test/team/demo.git" }, true],
     ["projects.add", { path: "demo" }, false],
     ["update.report", { action: "preview" }, false],
