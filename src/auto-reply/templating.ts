@@ -291,6 +291,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   GatewayClientScopes?: string[];
   TurnGrant?: TurnGrant;
   GatewayClientCaps?: string[];
+  ReplayedUserInput?: boolean;
   GatewayUiCommandTarget?: GatewayUiCommandTarget;
   GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
   ApprovalReviewerDeviceId?: string;

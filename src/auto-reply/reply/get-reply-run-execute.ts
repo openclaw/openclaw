@@ -604,7 +604,13 @@ export async function executePreparedReplyRun(
       runtimePolicySessionKey,
       messageProvider,
       mediaNormalizationOwner: opts?.mediaNormalizationOwner,
-      clientCaps: ctx.GatewayClientCaps,
+      clientCaps:
+        ctx.GatewayClientCaps ??
+        (ctx.ReplayedUserInput &&
+        opts?.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui" &&
+        preparedSessionState.sessionEntry?.clientCapabilities?.includes("inline-widgets")
+          ? ["inline-widgets"]
+          : undefined),
       ...resolveTurnPersonalProfiles(
         sessionKey,
         preparedSessionState.sessionEntry,
