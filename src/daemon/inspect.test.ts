@@ -227,6 +227,54 @@ it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
   },
 );
 
+it.skipIf(originalPlatform === "win32")(
+  "marks a clawdbot launcher legacy when its parent directory contains openclaw",
+  async () => {
+    const { home, write } = nativeFixture("linux");
+    // An "openclaw" npm prefix before the real clawdbot entrypoint must not
+    // hide the legacy identity from Doctor.
+    await write(
+      path.join(home, ".config/systemd/user/clawdbot-gateway.service"),
+      "[Service]\nExecStart=/usr/bin/node /home/test/openclaw/clawdbot/dist/entry.js gateway --port 18789\n",
+    );
+
+    const result = await findExtraGatewayServices({ HOME: home }, { deep: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toMatchObject([
+      {
+        label: "clawdbot-gateway.service",
+        scope: "user",
+        marker: "clawdbot",
+        legacy: true,
+      },
+    ]);
+  },
+);
+
+it.skipIf(originalPlatform === "win32")(
+  "keeps a current openclaw launcher out of legacy cleanup despite a clawdbot unit name",
+  async () => {
+    const { home, write } = nativeFixture("linux");
+    await write(
+      path.join(home, ".config/systemd/user/clawdbot-gateway.service"),
+      "[Service]\nExecStart=/usr/bin/openclaw gateway\n",
+    );
+
+    const result = await findExtraGatewayServices({ HOME: home }, { deep: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toMatchObject([
+      {
+        label: "clawdbot-gateway.service",
+        scope: "user",
+        marker: "openclaw",
+        legacy: false,
+      },
+    ]);
+  },
+);
+
 it("resets inline metadata for an unbranded systemd command", async () => {
   const { home, write } = nativeFixture("linux", "managed-systemd-metadata-");
   for (const unitPath of [
