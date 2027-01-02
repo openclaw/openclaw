@@ -16,6 +16,7 @@ export async function persistAcpDispatchTranscript(params: {
   agentId: string;
   expectedSessionId?: string;
   promptText: string;
+  modelPromptText?: string;
   transcriptPromptText?: string;
   media?: UserTurnInput["media"];
   finalText: string;
@@ -51,7 +52,7 @@ export async function persistAcpDispatchTranscript(params: {
   }
 
   const result = await persistAcpTurnTranscript({
-    body: promptText,
+    body: params.modelPromptText ?? promptText,
     transcriptBody: transcriptPromptText,
     userInput: params.media?.length
       ? { text: transcriptPromptText, media: params.media }
