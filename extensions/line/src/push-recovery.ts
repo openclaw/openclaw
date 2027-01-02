@@ -48,7 +48,7 @@ export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
   textLimit: number;
   preparationError?: unknown;
-  replyToken?: string;
+  claimReplyToken?: () => string | undefined;
   reply?: (replyToken: string, batch: Message[]) => Promise<LineSendResult>;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
@@ -99,7 +99,8 @@ export async function deliverLinePushBatches(params: {
   };
 
   let pending: readonly Message[] = boundLineTextMessages(params.messages, params.textLimit);
-  const { reply, replyToken } = params;
+  const { reply } = params;
+  const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
   if (reply && replyToken) {
     const failed = await sendBatches(pending.slice(0, 5), (batch) => reply(replyToken, batch));
     const action = failed && lineReplyFailureAction(failed.error);

@@ -151,7 +151,7 @@ export async function deliverLineAutoReply(params: {
         messages: pending,
         textLimit,
         preparationError: deliveryError,
-        replyToken: params.claimReplyToken?.(),
+        claimReplyToken: params.claimReplyToken,
         reply: async (token, batch) => ({
           ...(await replyMessageLine(token, batch, options)),
           chatId: to,

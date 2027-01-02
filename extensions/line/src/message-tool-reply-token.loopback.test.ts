@@ -309,6 +309,22 @@ describe("a message-tool answer to a LINE event", () => {
     expect(sent()).toEqual([["reply", "rt-cleared", "the answer"]]);
   });
 
+  it("keeps the token for the answer when an earlier send renders no message", async () => {
+    await runEvent("rt-1", async (turn) => {
+      const prepared = await prepareToolSend(turn, "");
+      const payload = {
+        ...prepared,
+        channelData: { ...prepared.channelData, line: { mediaKind: "image" } },
+      };
+      await expect(
+        lineOutboundAdapter.sendPayload!({ cfg, to: USER, text: "", payload }),
+      ).rejects.toThrow("Message must be non-empty");
+      await messageToolSend(turn, "the answer");
+    });
+
+    expect(sent()).toEqual([["reply", "rt-1", "the answer"]]);
+  });
+
   it("keeps an active turn's token through 600 newer events that go unanswered", async () => {
     const monitor = await startMonitor();
     try {
