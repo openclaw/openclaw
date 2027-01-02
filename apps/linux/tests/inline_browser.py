@@ -348,8 +348,6 @@ class GatewayFixture(ThreadingHTTPServer):
                                 pending_menus.append(item_id)
                     return False
                 except GLib.Error as error:
-                    # A replaced submenu can reject an ID before dispatching its
-                    # event. Re-read once; never repeat an accepted click.
                     if attempt or Gio.DBusError.get_remote_error(error) != (
                         "org.gtk.GDBus.UnmappedGError.Quark._LIBDBUSMENU_2dGLIB.Code0"
                     ):
@@ -373,8 +371,6 @@ class GatewayFixture(ThreadingHTTPServer):
             try:
                 xml = call(service, path, "org.freedesktop.DBus.Introspectable", "Introspect")[0]
             except GLib.Error as error:
-                # Client-only connections, including Secret Service clients, may
-                # not export an object tree. They are not native menu owners.
                 if Gio.DBusError.get_remote_error(error) in (
                     "org.freedesktop.DBus.Error.UnknownMethod",
                     "org.freedesktop.DBus.Error.UnknownObject",
