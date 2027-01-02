@@ -1,3 +1,4 @@
+import { parse as parseJsoncValue } from "jsonc-parser/lib/esm/main.js";
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../jsonc/parse.js";
 import { parseJsonl } from "../jsonl/parse.js";
@@ -257,6 +258,727 @@ describe("setOcPath", () => {
       expectLeaf(resolve(parseMd(result.raw), path.replace("/+", "/")), value);
     }
     expect(md).toEqual(before);
+  });
+
+  const commentedJsonc = [
+    "{",
+    '  "items": [',
+    '    { "id": "a" }, // first',
+    "    // fallback",
+    '    { "id": "b" } // second',
+    "  ],",
+    '  "plugins": {',
+    '    "github": { "enabled": true } // vcs',
+    "  }",
+    "}",
+    "",
+  ];
+  it.each([
+    [
+      "appended array item",
+      "items/+",
+      '{"id":"c"}',
+      [4, 5, ['    { "id": "b" }, // second', "    {", '      "id": "c"', "    }"]],
+    ],
+    [
+      "indexed array item",
+      "items/+1",
+      '{"id":"new"}',
+      [3, 3, ["    {", '      "id": "new"', "    },"]],
+    ],
+    [
+      "object key",
+      "plugins/+slack",
+      '{"enabled":false}',
+      [
+        7,
+        8,
+        [
+          '    "github": { "enabled": true }, // vcs',
+          '    "slack": {',
+          '      "enabled": false',
+          "    }",
+        ],
+      ],
+    ],
+  ] as const)(
+    "keeps neighboring JSONC comments on their own entries when inserting an %s",
+    (_kind, path, value, [from, to, lines]) => {
+      const expected = commentedJsonc.toSpliced(from, to - from, ...lines).join("\n");
+      const raw = commentedJsonc.join("\n");
+      expect(edit(parseJsonc(raw), `oc://config.jsonc/${path}`, value).raw).toBe(expected);
+    },
+  );
+
+  it.each([
+    ["first", "items/+0", ["{", '  "items": [']],
+    ["middle", "items/+1", ["{", '  "items": [', '    { "id": "z" },']],
+  ] as const)(
+    "inserts a %s JSONC array item above a block comment that contains //",
+    (_position, path, head) => {
+      const tail = [
+        "    /* disabled old entries:",
+        "    // legacy fallback */",
+        '    { "id": "a" }',
+      ];
+      const raw = [...head, ...tail, "  ]", "}", ""].join("\n");
+      for (const [value, entry] of [
+        ['{"id":"new"}', ["    {", '      "id": "new"', "    },"]],
+        ['{"glob":"src/**/*.ts"}', ["    {", '      "glob": "src/**/*.ts"', "    },"]],
+      ] as const) {
+        const result = edit(parseJsonc(raw), `oc://c.jsonc/${path}`, value);
+        expect(result.raw).toBe([...head, ...entry, ...tail, "  ]", "}", ""].join("\n"));
+        const items = parseJsoncValue(result.raw).items;
+        expect(items).toHaveLength(head.length);
+        expect(items.at(-2)).toEqual(JSON.parse(value));
+        expect(items.at(-1)).toEqual({ id: "a" });
+      }
+    },
+  );
+
+  it.each([
+    ["no comment follows the previous entry", "    1", ["    /* describes 2 */,"]],
+    [
+      "a line comment follows the previous entry",
+      "    1 // describes 1",
+      ["    /* describes 2 */,"],
+    ],
+    [
+      "several comments sit above the comma",
+      "    1 /* about 1 */ // describes 1",
+      ["    // describes 2", "    /* more about 2 */ ,"],
+    ],
+  ] as const)(
+    "keeps comments above a separator comma with the next entry when %s",
+    (_name, previous, group) => {
+      const raw = ["{", '  "items": [', previous, ...group, "    2", "  ]", "}", ""].join("\n");
+      const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+      expect(result.raw).toBe(
+        [
+          "{",
+          '  "items": [',
+          `${previous.replace(/^( {4}1)/, "$1,")}`,
+          "    3",
+          ...group,
+          "    2",
+          "  ]",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    },
+  );
+
+  it("inserts after a separator comma on its own line, between the neighbouring comments", () => {
+    const raw = '{\n  "items": [\n    1 // describes 1\n    ,\n    // describes 2\n    2\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      '{\n  "items": [\n    1 // describes 1\n    ,\n    3,\n    // describes 2\n    2\n  ]\n}\n',
+    );
+  });
+
+  it.each([
+    ["the separator has a line of its own", "    1\n    ,", " // describes 2"],
+    [
+      "a block comment ends on the separator line",
+      "    1 /* describes 1\n    more */ ,",
+      " // describes 2",
+    ],
+    [
+      "a line comment ends the line above the separator",
+      "    1 // describes 1\n    ,",
+      " // describes 2",
+    ],
+    [
+      "several comments follow the separator",
+      "    1 // describes 1\n    ,",
+      " /* about */ // describes 2",
+    ],
+    [
+      "a block comment after the separator spans lines",
+      "    1 // describes 1\n    ,",
+      " /* describes 2\n       more */",
+    ],
+    [
+      "a spanning block comment and a line comment follow the separator",
+      "    1 // describes 1\n    ,",
+      " /* describes 2\n       more */ // and more",
+    ],
+    [
+      "a second block comment starts where a spanning one ends",
+      "    1 /* about 1\n    continued */ /* still about 1 */,",
+      " // describes 2",
+    ],
+    [
+      "a line comment follows a spanning block comment before the separator",
+      "    1 /* about 1\n    continued */ // still about 1\n    ,",
+      " // describes 2",
+    ],
+  ] as const)(
+    "keeps the comments after a separator on a later line with the next entry when %s",
+    (_name, before, after) => {
+      const raw = `{\n  "items": [\n${before}${after}\n    // more about 2\n    2\n  ]\n}\n`;
+      expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+        `{\n  "items": [\n${before}\n    3,\n    ${after.trimStart()}\n    // more about 2\n    2\n  ]\n}\n`,
+      );
+    },
+  );
+
+  it.each(["\r", "\r\n"])("keeps comments on the right entries with %j line breaks", (eol) => {
+    const lines = (text: string) => text.replaceAll("\n", eol);
+    const leading = lines('{\n  "items": [\n    1, // about 1\n    // about 2\n    2\n  ]\n}\n');
+    expect(edit(parseJsonc(leading), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      lines('{\n  "items": [\n    1, // about 1\n    3,\n    // about 2\n    2\n  ]\n}\n'),
+    );
+    const separator = lines(
+      '{\n  "items": [\n    1 // describes 1\n    , // describes 2\n    2\n  ]\n}\n',
+    );
+    expect(edit(parseJsonc(separator), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      lines(
+        '{\n  "items": [\n    1 // describes 1\n    ,\n    3,\n    // describes 2\n    2\n  ]\n}\n',
+      ),
+    );
+  });
+
+  it("keeps the comment after a bare CR above the entry it describes", () => {
+    const raw = '{\n  "items": [\n    1, // about 1\r    // about 2\n    2\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      '{\n  "items": [\n    1, // about 1\r    3,\n    // about 2\n    2\n  ]\n}\n',
+    );
+  });
+
+  it("still inserts when the next entry follows a spanning block comment on its last line", () => {
+    const raw = '{\n  "items": [\n    1\n    , /* about 2\n       more */ 2\n  ]\n}\n';
+    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    expect(result.raw).toContain("more */ 2");
+  });
+
+  it("still inserts when the next entry shares the separator line", () => {
+    const raw = '{\n  "items": [\n    1\n    , /* about 2 */ 2\n  ]\n}\n';
+    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    expect(result.raw).toContain("/* about 2 */ 2");
+  });
+
+  it("keeps a standalone block comment above the entry it describes", () => {
+    const raw =
+      '{\n  "items": [\n    { "id": "a" },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n';
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+1", '{"id":"new"}').raw).toBe(
+      '{\n  "items": [\n    { "id": "a" },\n    {\n      "id": "new"\n    },\n    /* describes b */\n    { "id": "b" }\n  ]\n}\n',
+    );
+  });
+
+  it.each([
+    [
+      "a block comment that spans lines",
+      ["/* why 1 is the default", "       continued */"],
+      ["/* why 1 is the default", "       continued */"],
+    ],
+    ["a line comment", ["// why 1 is the default"], ["// why 1 is the default"]],
+    ["a one-line block comment", ["/* why 1 */"], ["/* why 1 */"]],
+    [
+      "a block and a line comment",
+      ["/* why 1 */ // and more", "    // still about 1"],
+      ["/* why 1 */ // and more", "    // still about 1"],
+    ],
+  ] as const)(
+    "keeps %s that starts on the opening bracket line with the first item",
+    (_kind, comment, moved) => {
+      const raw = ["{", `  "items": [ ${comment[0]}`, ...comment.slice(1), "    1", "  ]", "}", ""];
+      const expected = [
+        "{",
+        '  "items": [',
+        "    3,",
+        `    ${moved[0]}`,
+        ...moved.slice(1),
+        "    1",
+        "  ]",
+        "}",
+        "",
+      ];
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(raw.join(eol)), "oc://c.jsonc/items/+0", "3");
+        expect(result.raw).toBe(expected.join(eol));
+      }
+    },
+  );
+
+  it.each([
+    [
+      "a line comment",
+      [
+        '  "items": [ // Array entries are ordered by priority',
+        "",
+        "    // Default entry",
+        "    1",
+      ],
+      [
+        '  "items": [ // Array entries are ordered by priority',
+        "",
+        "    3,",
+        "    // Default entry",
+        "    1",
+      ],
+    ],
+    [
+      "a block comment",
+      ['  "items": [ /* ordered by priority */', "", "    1"],
+      ['  "items": [ /* ordered by priority */', "", "    3,", "    1"],
+    ],
+    [
+      "two comment groups",
+      ['  "items": [ // header', "    // more header", "", "    // Default entry", "    1"],
+      [
+        '  "items": [ // header',
+        "    // more header",
+        "",
+        "    3,",
+        "    // Default entry",
+        "    1",
+      ],
+    ],
+  ] as const)(
+    "keeps %s on the opening bracket line when a blank line separates it from the first item",
+    (_kind, body, expected) => {
+      const wrap = (lines: readonly string[], eol: string) =>
+        ["{", ...lines, "  ]", "}", ""].join(eol);
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(wrap(body, eol)), "oc://c.jsonc/items/+0", "3");
+        expect(result.raw).toBe(wrap(expected, eol));
+      }
+    },
+  );
+
+  it.each([
+    [
+      "a comment above the next entry",
+      ["    1", "    , // Remaining entries are optional", "", "    // Default fallback", "    2"],
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "no comment above the next entry",
+      ["    1", "    , /* optional */", "", "    2"],
+      ["    1", "    , /* optional */", "", "    3,", "    2"],
+    ],
+    [
+      "a continuation comment before the blank line",
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "    // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    , // Remaining entries are optional",
+        "    // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "a continuation block before the blank line",
+      ["    1", "    , // Remaining entries", "    /* are optional */", "", "    2"],
+      ["    1", "    , // Remaining entries", "    /* are optional */", "", "    3,", "    2"],
+    ],
+    [
+      "a block that starts before the comma",
+      [
+        "    1",
+        "    /* Remaining entries are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "only a block before the comma",
+      [
+        "    1",
+        "    /* Remaining entries are optional */,",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries are optional */,",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "a multiline block that ends on the separator line",
+      [
+        "    1",
+        "    /* Remaining entries",
+        "    are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries",
+        "    are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "a multiline block with a blank line inside it",
+      [
+        "    1",
+        "    /* Remaining entries",
+        "",
+        "    are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries",
+        "",
+        "    are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "comment lines that lead into the separator line",
+      [
+        "    1",
+        "    // Remaining entries",
+        "    /* are optional */,",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    // Remaining entries",
+        "    /* are optional */,",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+  ] as const)(
+    "keeps a separator-line comment detached by a blank line on the separator with %s",
+    (_kind, body, expected) => {
+      const wrap = (lines: readonly string[], eol: string) =>
+        ["{", '  "items": [', ...lines, "  ]", "}", ""].join(eol);
+      for (const eol of ["\n", "\r\n"]) {
+        const result = edit(parseJsonc(wrap(body, eol)), "oc://c.jsonc/items/+1", "3");
+        expect(result.raw).toBe(wrap(expected, eol));
+      }
+    },
+  );
+
+  it("puts an indexed item below a detached header and above the comment attached to the comma", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = [
+      "    1",
+      "    // Remaining entries are optional",
+      "",
+      "    /* Default fallback */,",
+      "    2",
+    ];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap([
+        "    1,",
+        "    // Remaining entries are optional",
+        "",
+        "    3",
+        "    /* Default fallback */,",
+        "    2",
+      ]),
+    );
+  });
+
+  it("keeps the previous trailing comment when the displaced item has an inline block comment", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1, // describes 1", "    /* describes 2 */ 2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1, // describes 1", "    3,", "    /* describes 2 */ 2"]),
+    );
+  });
+
+  it("treats a blank line right before the separator comma as the end of the header", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = [
+      "    1",
+      "    // Remaining entries are optional",
+      "",
+      "    , /* Default fallback */",
+      "    2",
+    ];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap([
+        "    1",
+        "    // Remaining entries are optional",
+        "",
+        "    ,",
+        "    3,",
+        "    /* Default fallback */",
+        "    2",
+      ]),
+    );
+  });
+
+  it("puts an indexed item above a multiline block that ends on the displaced item's line", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1, // describes 1", "    /* describes 2", "    continued */ 2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1, // describes 1", "    3,", "    /* describes 2", "    continued */ 2"]),
+    );
+  });
+
+  it.each([
+    [
+      "an indexed insert after a separator line that opens the block",
+      "items/+1",
+      ["    1 // describes 1", "    , /* describes 2", "    continued */ 2"],
+      ["    1 // describes 1", "    ,", "    3,", "    /* describes 2", "    continued */ 2"],
+    ],
+    [
+      "an indexed insert after a same-line comma whose next block crosses lines",
+      "items/+1",
+      ["    1 /* describes 1 */, /* describes 2", "    continued */ 2"],
+      ["    1 /* describes 1 */,", "    3,", "    /* describes 2", "    continued */ 2"],
+    ],
+    [
+      "an indexed insert before an item that shares the comma line",
+      "items/+1",
+      ["    1 // describes 1", "    , /* describes 2 */ 2"],
+      ["    1 // describes 1", "    ,", "    3,", "    /* describes 2 */ 2"],
+    ],
+    [
+      "an indexed insert before a pre-comma block on the displaced item's line",
+      "items/+1",
+      ["    1 // describes 1", "    /* describes 2 */, 2"],
+      ["    1, // describes 1", "    3", "    /* describes 2 */, 2"],
+    ],
+    [
+      "an indexed insert after a same-line comma whose next block closes above the item",
+      "items/+1",
+      ["    1 /* describes 1 */, /* describes 2", "    continued */", "    2"],
+      ["    1 /* describes 1 */,", "    3,", "    /* describes 2", "    continued */", "    2"],
+    ],
+    [
+      "an indexed insert after a same-line comma whose comment run ends in a multiline block",
+      "items/+1",
+      [
+        "    1 /* describes 1 */, /* fallback for 2 */ /* more about 2",
+        "    continued */",
+        "    2",
+      ],
+      [
+        "    1 /* describes 1 */,",
+        "    3,",
+        "    /* fallback for 2 */ /* more about 2",
+        "    continued */",
+        "    2",
+      ],
+    ],
+    [
+      "an append after an item whose block starts on the previous item's line",
+      "items/+",
+      ["    1, /* fallback", "    continued */ 2 // describes 2"],
+      ["    1, /* fallback", "    continued */ 2, // describes 2", "    3"],
+    ],
+  ] as const)("keeps trailing comments in place for %s", (_case, path, body, expected) => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(wrap(body)), `oc://c.jsonc/${path}`, "3").raw).toBe(wrap(expected));
+  });
+
+  it("puts a first item above an opening-bracket block that ends beside the old first item", () => {
+    const raw = [
+      "{",
+      '  "items": [ /* why 1 is the default',
+      "    continued */ 1",
+      "  ]",
+      "}",
+      "",
+    ].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      [
+        "{",
+        '  "items": [',
+        "    3,",
+        "    /* why 1 is the default",
+        "    continued */ 1",
+        "  ]",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps an inline array with a leading block on the formatter path", () => {
+    const raw = ["{", '  "items": [ /* first */ 1, 2]', "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3, /* first */", "    1,", "    2", "  ]", "}", ""].join("\n"),
+    );
+  });
+
+  it("puts a first item above an opening-bracket block that ends at the end of the file", () => {
+    const raw = ['{"items": [ /* default entry', "    continued */ 1]}"].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ['{"items": [', "    3,", "    /* default entry", "    continued */ 1]}"].join("\n"),
+    );
+  });
+
+  it("moves an attached separator comment group down with the next entry", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1", "    , // describes 2", "    // more about 2", "    2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1", "    ,", "    3,", "    // describes 2", "    // more about 2", "    2"]),
+    );
+  });
+
+  it("keeps a long line of comments above the first item", () => {
+    const line = `    ${Array.from({ length: 20000 }, () => "/*x*/").join(" ")}`;
+    const raw = ["{", '  "items": [', line, "    1", "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3,", line, "    1", "  ]", "}", ""].join("\n"),
+    );
+  });
+
+  it("keeps a long comment group above the first item", () => {
+    const comments = Array.from({ length: 2000 }, (_, index) => `    // note ${index}`);
+    const raw = ["{", '  "items": [', ...comments, "    1", "  ]", "}", ""].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      ["{", '  "items": [', "    3,", ...comments, "    1", "  ]", "}", ""].join("\n"),
+    );
+  });
+
+  it.each([
+    [
+      "first",
+      "items/+0",
+      ["{", '  "items": ['],
+      ["    /* disabled by default */ // waiting for SSO"],
+    ],
+    [
+      "middle",
+      "items/+1",
+      ["{", '  "items": [', '    { "id": "z" }, /* old */ // keep with z'],
+      ["    /* disabled by default */ // waiting for SSO"],
+    ],
+  ] as const)(
+    "keeps a %s line of several comments above the entry it describes",
+    (_position, path, head, comments) => {
+      const tail = [...comments, '    { "id": "a" }', "  ]", "}", ""];
+      const result = edit(
+        parseJsonc([...head, ...tail].join("\n")),
+        `oc://c.jsonc/${path}`,
+        '{"id":"new"}',
+      );
+      expect(result.raw).toBe(
+        [...head, "    {", '      "id": "new"', "    },", ...tail].join("\n"),
+      );
+    },
+  );
+
+  it.each([
+    [
+      "a block and a line comment",
+      "1 /* old */ // keep with 1",
+      "1, /* old */ // keep with 1",
+      "2",
+    ],
+    ["two block comments", "1 /* a */ /* b */", "1, /* a */ /* b */", "2"],
+    ["a trailing comma and two comments", "1, /* old */ // keep", "1, /* old */ // keep", "2,"],
+    ["a comma after a block comment", "1 /* describes 1 */,", "1 /* describes 1 */,", "2,"],
+    [
+      "a block comment that continues on the next line",
+      "1 /* describes 1\n       and more */",
+      "1, /* describes 1\n       and more */",
+      "2",
+    ],
+    [
+      "a comment on the next line",
+      "1\n    // about the next entry",
+      "1,\n    2\n    // about the next entry",
+      "",
+    ],
+  ])("keeps %s with the last entry when appending", (_case, last, kept, added) => {
+    const raw = `{\n  "items": [\n    0,\n    ${last}\n  ]\n}\n`;
+    const result = edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2");
+    const next = added ? `\n    ${added}` : "";
+    expect(result.raw).toBe(`{\n  "items": [\n    0,\n    ${kept}${next}\n  ]\n}\n`);
+    expect(parseJsoncValue(result.raw).items).toEqual([0, 1, 2]);
+  });
+
+  it.each([
+    [
+      "an array closed after a multi-line comment",
+      '{\n  "items": [\n    0,\n    1 /* describes 1\n       more */]\n}\n',
+      "items/+",
+      '{\n  "items": [\n    0,\n    1, /* describes 1\n       more */\n    2\n  ]\n}\n',
+    ],
+    [
+      "an array closed after a comment on the same line",
+      '{\n  "items": [\n    0,\n    1 /* describes 1 */ ]\n}\n',
+      "items/+",
+      '{\n  "items": [\n    0,\n    1, /* describes 1 */\n    2\n  ]\n}\n',
+    ],
+    [
+      "an object closed after a multi-line comment",
+      '{\n  "plugins": {\n    "a": 1 /* about a\n       more */}\n}\n',
+      "plugins/+b",
+      '{\n  "plugins": {\n    "a": 1, /* about a\n       more */\n    "b": 2\n  }\n}\n',
+    ],
+    [
+      "a file that ends at the closing brace",
+      '{\n  "items": [\n    1 /* describes 1 */]}',
+      "items/+",
+      '{\n  "items": [\n    1, /* describes 1 */\n    2\n  ]}',
+    ],
+  ])("keeps comments with the last entry in %s", (_case, raw, path, expected) => {
+    expect(edit(parseJsonc(raw), `oc://config.jsonc/${path}`, "2").raw).toBe(expected);
+  });
+
+  it("appends a JSONC array item after a CRLF trailing comment", () => {
+    const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
+    expect(edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2").raw).toBe(
+      '{\r\n  "items": [\r\n    1, // one\r\n    2\r\n  ]\r\n}\r\n',
+    );
   });
 
   it.each([
