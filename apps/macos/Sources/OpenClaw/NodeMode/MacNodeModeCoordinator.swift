@@ -567,12 +567,16 @@ final class MacNodeModeCoordinator: NSObject {
         let config = endpoint.config
         let provider = ComputerControlProvider.current()
         let workerConfigurationGeneration = self.nodeHostWorkerConfigurationGeneration
+        let connectionMode = AppStateStore.shared.connectionMode
         let (workerManifest, workerUnavailable) =
             try await self.resolveWorkerManifestForConnection(
-                provider: provider, supportsDesktopStreaming: self.usesOperatorEndpoint)
+                provider: provider,
+                connectionMode: self.usesOperatorEndpoint ? connectionMode : .remote,
+                supportsDesktopStreaming: self.usesOperatorEndpoint)
         let computerControlEnabled = isComputerControlEnabled()
         let (caps, commands) = self.advertisedSurface(
             provider: provider,
+            connectionMode: connectionMode,
             workerManifest: workerManifest,
             codexThreadCatalogEnabled: codexThreadCatalogEnabled,
             supportsHostedCanvas: self.usesOperatorEndpoint)
@@ -923,6 +927,7 @@ extension MacNodeModeCoordinator {
     /// native capabilities only and surfaces the reason to the operator.
     func resolveWorkerManifestForConnection(
         provider: ComputerControlProvider,
+        connectionMode: AppState.ConnectionMode,
         supportsDesktopStreaming: Bool = true) async throws
         -> (manifest: MacNodeHostManifest?, unavailable: (reason: String, diagnostic: String?)?)
     {
@@ -930,6 +935,7 @@ extension MacNodeModeCoordinator {
             let manifest = try await Self.workerManifest(
                 self.startNodeHostWorkerIfConfigured(provider: provider),
                 for: provider,
+                connectionMode: connectionMode,
                 supportsDesktopStreaming: supportsDesktopStreaming)
             return (manifest, nil)
         } catch let backoff as MacNodeHostWorkerRetryPolicy.RetryBackoffPending {
@@ -1272,21 +1278,27 @@ extension MacNodeModeCoordinator {
     nonisolated static func workerManifest(
         _ manifest: MacNodeHostManifest?,
         for provider: ComputerControlProvider,
+        connectionMode: AppState.ConnectionMode = .remote,
         supportsDesktopStreaming: Bool = true) -> MacNodeHostManifest?
     {
         guard let manifest else { return nil }
-        guard provider == .peekaboo || !supportsDesktopStreaming else { return manifest }
-        let providerCommands = Set([
-            OpenClawScreenCommand.snapshot.rawValue,
-            OpenClawComputerCommand.act.rawValue,
-        ])
+        var excludedCaps: Set<String> = []
+        var excludedCommands: Set<String> = []
+        if connectionMode == .local {
+            excludedCaps = [MacNodeCodexThreadCatalogContract.capability, "claude-sessions"]
+            excludedCommands.formUnion(MacNodeCodexThreadCatalogContract.commands)
+            excludedCommands.formUnion(MacNodeClaudeSessionCatalogContract.commands)
+        }
+        if provider == .peekaboo {
+            excludedCaps.insert(OpenClawCapability.computer.rawValue)
+            excludedCommands.insert(OpenClawScreenCommand.snapshot.rawValue)
+            excludedCommands.insert(OpenClawComputerCommand.act.rawValue)
+        }
+        if !supportsDesktopStreaming { excludedCommands.insert("desktop.stream") }
         return MacNodeHostManifest(
             version: manifest.version,
-            caps: manifest.caps.filter { provider != .peekaboo || $0 != OpenClawCapability.computer.rawValue },
-            commands: manifest.commands.filter {
-                (provider != .peekaboo || !providerCommands.contains($0)) &&
-                    (supportsDesktopStreaming || $0 != "desktop.stream")
-            },
+            caps: manifest.caps.filter { !excludedCaps.contains($0) },
+            commands: manifest.commands.filter { !excludedCommands.contains($0) },
             computerUse: provider == .peekaboo ? nil : manifest.computerUse,
             pathEnv: manifest.pathEnv)
     }
@@ -1438,9 +1450,10 @@ extension MacNodeModeCoordinator {
     func openClawIDEnrollmentDescription() async throws -> OpenClawIDNodeEnrollmentDescription {
         let provider = ComputerControlProvider.current()
         let (manifest, _) = try await self.resolveWorkerManifestForConnection(
-            provider: provider, supportsDesktopStreaming: false)
+            provider: provider, connectionMode: .remote, supportsDesktopStreaming: false)
         let surface = self.advertisedSurface(
             provider: provider,
+            connectionMode: AppStateStore.shared.connectionMode,
             workerManifest: manifest,
             codexThreadCatalogEnabled: MacNodeCodexThreadCatalog.shouldAdvertise(),
             supportsHostedCanvas: false)
@@ -1453,6 +1466,7 @@ extension MacNodeModeCoordinator {
 
     private func advertisedSurface(
         provider: ComputerControlProvider,
+        connectionMode: AppState.ConnectionMode,
         workerManifest: MacNodeHostManifest?,
         codexThreadCatalogEnabled: Bool,
         supportsHostedCanvas: Bool) -> (caps: [String], commands: [String])
@@ -1460,7 +1474,7 @@ extension MacNodeModeCoordinator {
         // Canvas loads Gateway-hosted documents in WebKit, which has no OpenClaw ID tunnel route.
         let nativeCaps = Self.resolvedCaps(
             computerControlProvider: provider,
-            connectionMode: AppStateStore.shared.connectionMode,
+            connectionMode: connectionMode,
             codexThreadCatalogEnabled: codexThreadCatalogEnabled,
             supportsHostedCanvas: supportsHostedCanvas)
         return (
