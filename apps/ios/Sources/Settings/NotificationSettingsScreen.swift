@@ -90,14 +90,14 @@ struct NotificationSettingsHubRow: View {
         return .resolve(choiceOn: choiceOn, inputs: .current(self.appModel))
     }
 
-    private var value: LocalizedStringKey? {
+    private var value: OpenClawTextValue? {
         guard let authorization else { return nil }
         switch self.delivery {
         case .off: return authorization == .denied ? "Off in iOS Settings" : "Off"
         case .ready: return nil
         case .unavailable: return "Unavailable"
         case .waitingForApple: return "Waiting for Apple"
-        case .waitingForGateway: return "Gateway offline"
+        case .waitingForGateway: return .verbatim(String(localized: "Gateway offline"))
         case .notReady: return "Not ready"
         }
     }
@@ -112,7 +112,7 @@ struct NotificationSettingsHubRow: View {
                 }
                 if let value = self.value {
                     Spacer(minLength: 8)
-                    SettingsValueText(.localized(value))
+                    SettingsValueText(value)
                 }
             }
         }

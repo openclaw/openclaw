@@ -4406,6 +4406,7 @@
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.a32aae275e7067b3","source":"Off"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.29322fed05aad00e","source":"Open iOS Settings"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.61f337bc3f66990f","source":"Couldn’t open iOS Settings."},
+    {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3d179a5633fd4a50","source":"Gateway offline"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.deebeb1717b97adf","source":"Notifications"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.af58f30dade967be","source":"$count tools"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatConnectorsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.d9476570b02cd243","source":"1 tool"},

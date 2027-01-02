@@ -8813,10 +8813,14 @@ extension NodeAppModel {
         case let .success(token):
             self.updateAPNsDeviceToken(token)
         case let .failure(failure):
+            if failure == .temporary,
+               self.hasAPNsDeviceToken || self.appleRegistrationFailure == .unavailable { return }
             self.appleRegistrationFailure = failure
-            self.apnsDeviceTokenHex = nil
-            self.apnsLastRegisteredTokenHex = nil
-            UserDefaults.standard.removeObject(forKey: Self.apnsDeviceTokenUserDefaultsKey)
+            if failure == .unavailable {
+                self.apnsDeviceTokenHex = nil
+                self.apnsLastRegisteredTokenHex = nil
+                UserDefaults.standard.removeObject(forKey: Self.apnsDeviceTokenUserDefaultsKey)
+            }
         }
     }
 
