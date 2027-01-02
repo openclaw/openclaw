@@ -57,7 +57,7 @@ export function readExecutableHeader(value: string) {
   }
 }
 
-function isExecutableFile(value: string) {
+export function isExecutableFile(value: string) {
   try {
     if (!statSync(value).isFile()) {
       return false;

@@ -37,7 +37,11 @@ import { stripVTControlCharacters, types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
 import { valid as validSemver } from "semver";
 import { z } from "zod";
-import { createPnpmRunnerSpawnSpec, findExecutableOnPath } from "../pnpm-runner.mts";
+import {
+  createPnpmRunnerSpawnSpec,
+  findExecutableOnPath,
+  isExecutableFile,
+} from "../pnpm-runner.mts";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 import { parseStrictIntegerOption } from "./strict-integer-option.ts";
 
@@ -1141,40 +1145,65 @@ function defaultNodeVersion() {
     return "default";
   }
   const home = userHome();
-  const path = process.env.PATH;
-  if (
-    !home ||
-    !isAbsolute(home) ||
-    !path ||
-    process.env.PATHEXT !== undefined ||
-    path.split(delimiter).some((dir) => !isAbsolute(dir))
-  ) {
+  if (!home || !isAbsolute(home)) {
     return undefined;
   }
   const user = home.replace(/\/+$/u, "");
+  const dirs = (process.env.PATH ?? "").split(delimiter);
+  const suffixes = [...(process.env.PATHEXT?.split(delimiter) ?? []), ""];
   const system = ["node", "npm"].every((command) => {
-    const file = findExecutableOnPath(command, path, process.platform, process.env, process.cwd());
-    if (!file || /[/\\]shims[/\\]/u.test(file)) {
-      return false;
+    for (const dir of dirs) {
+      const prefix = dir && !dir.endsWith(sep) ? dir + sep : dir;
+      for (const suffix of suffixes) {
+        const file = prefix + command + suffix;
+        if (!isExecutableFile(file)) {
+          continue;
+        }
+        if (/[/\\]shims[/\\]/u.test(file)) {
+          return false;
+        }
+        if (!user || !isAbsolute(file)) {
+          return true;
+        }
+        const parts = file.split(sep).filter((part) => part && part !== ".");
+        return !(sep + parts.join(sep)).startsWith(user + sep);
+      }
     }
-    const parts = file.split(sep).filter((part) => part && part !== ".");
-    return !user || !(sep + parts.join(sep)).startsWith(user + sep);
+    return false;
   });
   return system ? "system" : "default";
 }
 
+const preCommitEnvironmentPrefixes = new Map([
+  ["conda", "conda-"],
+  ["coursier", "coursier-"],
+  ["dart", "dartenv-"],
+  ["docker", "docker-"],
+  ["dotnet", "dotnetenv-"],
+  ["golang", "golangenv-"],
+  ["haskell", "hs_env-"],
+  ["julia", "juliaenv-"],
+  ["lua", "lua_env-"],
+  ["node", "node_env-"],
+  ["perl", "perl_env-"],
+  ["python", "py_env-"],
+  ["r", "renv-"],
+  ["ruby", "rbenv-"],
+  ["rust", "rustenv-"],
+  ["swift", "swift_env-"],
+]);
+const localPrefixes = [...preCommitEnvironmentPrefixes.values()];
+
 function hookEnvironment(
-  { tool, languageVersion }: HookCache,
-  language = tool === "actionlint" ? "golang" : "python",
+  { tool, languageVersion, repo }: HookCache,
+  prefix = tool === "actionlint" ? "golangenv-" : "py_env-",
 ) {
-  const prefix =
-    language === "golang" ? "golangenv-" : language === "node" ? "node_env-" : "py_env-";
-  const selected = language !== "golang" || languageVersion !== "default";
+  const selected = languageVersion !== "default" || prefix === "node_env-" || prefix === "py_env-";
   const name =
     languageVersion && selected && !/[\\/]/u.test(languageVersion)
       ? prefix + languageVersion
       : undefined;
-  return { prefix, name };
+  return { prefix, name, local: repo === "local" };
 }
 
 function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
@@ -1195,17 +1224,18 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
         const child = join(file, name);
-        if (
-          file === dir &&
-          environment &&
-          environment !== "all" &&
-          name.startsWith(environment.prefix)
-        ) {
-          if (!lstatSync(child).isDirectory()) {
-            return false;
-          }
-          if (environment.name && name !== environment.name) {
-            continue;
+        if (file === dir && environment && environment !== "all") {
+          const sameLanguage = name.startsWith(environment.prefix);
+          const sibling =
+            environment.local &&
+            localPrefixes.some((prefix) => name.startsWith(prefix) && name.length > prefix.length);
+          if (sameLanguage || sibling) {
+            if (!lstatSync(child).isDirectory()) {
+              return false;
+            }
+            if (!sameLanguage || (environment.name && name !== environment.name)) {
+              continue;
+            }
           }
         }
         pending.push(child);
@@ -2190,11 +2220,13 @@ function configuredPreCommitHome(
       if (requirement === "checkout") {
         continue;
       }
+      const prefix = preCommitEnvironmentPrefixes.get(language);
       const environment =
         requirement === "script"
           ? undefined
-          : language === "python" || language === "golang" || language === "node"
-            ? hookEnvironment(hook, language)
+          : prefix &&
+              (local || language === "python" || language === "golang" || language === "node")
+            ? hookEnvironment(hook, prefix)
             : "all";
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {

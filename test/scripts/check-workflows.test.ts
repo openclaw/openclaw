@@ -1940,6 +1940,7 @@ describe("check-workflows", () => {
       ]);
       const selector = path.join(temp, "runner");
       let localHook: Record<string, unknown> | undefined;
+      let secondLocal: Record<string, unknown> | undefined;
       let defaultStages: string[] | undefined;
       let pythonDefault: string | undefined;
       let nodeDefault: string | undefined;
@@ -1970,7 +1971,10 @@ describe("check-workflows", () => {
           stringify({
             ...settings,
             repos: localHook
-              ? [...settings.repos, { repo: "local", hooks: [localHook] }]
+              ? [
+                  ...settings.repos,
+                  { repo: "local", hooks: secondLocal ? [localHook, secondLocal] : [localHook] },
+                ]
               : settings.repos,
             default_stages: defaultStages,
             default_language_version: {
@@ -2185,6 +2189,16 @@ describe("check-workflows", () => {
           runnerHome = path.join(temp, "runner-home");
           mkdirSync(runnerHome, { mode: 0o700 });
           expect(select({ language: "node", language_version: "default" })).toBe(retained);
+          runnerPath = caller + path.delimiter + ".";
+          expect(select({ language: "node" })).toBe(retained);
+          runnerPath = path.delimiter + caller;
+          expect(select({ language: "node" })).toBe(retained);
+          runnerHome = temp;
+          runnerPath = "caller" + path.delimiter + caller;
+          expect(select({ language: "node" })).toBe(retained);
+          runnerPath = caller + path.delimiter + "caller";
+          expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerHome = path.join(temp, "runner-home");
           const shims = path.join(caller, "shims");
           mkdirSync(shims, { mode: 0o700 });
           writeCommand(shims, "npm", ["exit 1"]);
@@ -2195,6 +2209,32 @@ describe("check-workflows", () => {
           expect(select({ language: "node" })).toMatch(/^private /u);
           runnerHome = temp;
           rmSync(fallback.root, { recursive: true });
+          const useNode = { language: "node", language_version: "system" };
+          const obsolete = path.join(env, "bin");
+          mkdirSync(obsolete, { mode: 0o700 });
+          symlinkSync(path.join(caller, "missing"), path.join(obsolete, "python"));
+          expect(select(useNode)).toBe(retained);
+          secondLocal = { ...local, id: "second", ...version };
+          expect(select(useNode)).toMatch(/^private /u);
+          rmSync(path.join(obsolete, "python"));
+          expect(select(useNode)).toBe(retained);
+          secondLocal = undefined;
+          const stale = path.join(prefix, "rustenv-default");
+          mkdirSync(stale, { mode: 0o700 });
+          symlinkSync("missing", path.join(stale, "tool"));
+          expect(select(useNode)).toBe(retained);
+          expect(select({ language: "rust" })).toMatch(/^private /u);
+          rmSync(stale, { recursive: true });
+          symlinkSync(env, stale, "dir");
+          expect(select(useNode)).toMatch(/^private /u);
+          rmSync(stale);
+          for (const name of ["renv", "py_env-", "unrecognized-old"]) {
+            const ordinary = path.join(prefix, name);
+            mkdirSync(ordinary, { mode: 0o700 });
+            symlinkSync("missing", path.join(ordinary, "ordinary"));
+            expect(select(useNode)).toMatch(/^private /u);
+            rmSync(ordinary, { recursive: true });
+          }
           rmSync(node.root, { recursive: true });
           chmodSync(env, 0o770);
           expect(select(version)).toMatch(/^private /u);

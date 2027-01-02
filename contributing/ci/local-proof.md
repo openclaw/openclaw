@@ -472,15 +472,19 @@ installation leaves that hook usable offline. With no version set,
 [pre-commit chooses system Node](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/node.py#L20-L33)
 on POSIX when it finds both Node and npm outside shims and a non-root home.
 It [compares their paths](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/lang_base.py#L59-L77)
-as listed on PATH, keeping `..` components. On Windows it chooses `default`.
+in search order, preserving relative entries and `..` components. A later
+relative entry has no effect on an earlier match. On Windows it chooses `default`.
 
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
 local Python alias restricted to `pre-push` leaves the shared store usable
-for the `pre-commit` stage. Active local hooks share a
-[pre-commit environment](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L194-L197)
-by dependency list and language version. The checker verifies that directory
-before reuse. Pre-commit installs missing environments in the same protected store.
+for the `pre-commit` stage. Local hooks with the same ordered dependencies
+[share a checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L147-L167).
+Each language and version has its own installation inside it. The checker
+verifies the checkout and every installation selected for this run. An unused
+local Python environment with a missing interpreter does not prevent reuse of
+an installed Node hook. Pre-commit can install missing environments in the same
+protected store.
 
 When checking a pre-commit installation, the checker waits up to 250 ms for
 the cache index lock and 5 seconds for the interpreter version. To set both
