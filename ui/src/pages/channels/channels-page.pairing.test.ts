@@ -16,7 +16,7 @@ it.each([
   { dialogState: "open", reader: "sidebar", outcome: "returns" },
   { dialogState: "open", reader: "sidebar", outcome: "fails" },
 ])(
-  "keeps a $dialogState dialog locked until the list read by the $reader $outcome",
+  "keeps the $dialogState dialog locked until the list read by the $reader $outcome",
   async ({ dialogState, reader, outcome }) => {
     const answer = createDeferred<unknown>();
     const list = createDeferred<unknown>();

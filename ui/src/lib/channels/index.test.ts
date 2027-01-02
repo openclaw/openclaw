@@ -600,8 +600,7 @@ describe("channels controller DM pairing", () => {
     });
     const channels = createStaticChannelCapability(request);
 
-    const staleRefresh = channels.refreshPairing();
-    await channels.refreshPairing();
+    const staleRefreshes = [channels.refreshPairing(), channels.refreshPairing()];
     expect(listCount).toBe(1);
     const approval = channels.approvePairing(approvalParams);
     await vi.waitFor(() => expect(listCount).toBe(2));
@@ -609,7 +608,7 @@ describe("channels controller DM pairing", () => {
     await approval;
 
     staleList.resolve(pendingPairing);
-    await staleRefresh;
+    await Promise.all(staleRefreshes);
 
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
   });
