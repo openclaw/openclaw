@@ -1,9 +1,14 @@
 import { setImmediate as waitForNextTask, setTimeout as waitMs } from "node:timers/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhatsAppAccountConfig } from "./account-types.js";
 import { getActiveWebListener } from "./active-listener.js";
+import { whatsappPlugin } from "./channel.js";
 import { recordQrLinkedOwner, startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
 import {
@@ -529,6 +534,58 @@ describe("login-qr", () => {
         );
       } finally {
         vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    { controlUi: true, configured: false, override: undefined, start: 30_000, wait: 180_000 },
+    { controlUi: true, configured: true, override: undefined, start: 5_000, wait: 20_000 },
+    { controlUi: true, configured: true, override: 32_000, start: 32_000, wait: 32_000 },
+    { controlUi: false, configured: false, override: undefined, start: 30_000, wait: 120_000 },
+  ])(
+    "uses the Gateway QR budgets $start/$wait ms",
+    async ({ controlUi, configured, override, start, wait }) => {
+      const cfg = configured
+        ? { timeouts: { "plugin.whatsapp.qr-start": 5_000, "plugin.whatsapp.qr-wait": 20_000 } }
+        : {};
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const gateway = whatsappPlugin.gateway;
+      if (!gateway?.loginWithQrStart || !gateway.loginWithQrWait) {
+        throw new Error("Expected WhatsApp QR methods");
+      }
+      try {
+        const params = { accountId, timeoutMs: override, controlUi };
+        waitForWaConnectionMock.mockImplementation(waitForever);
+        const starting = Promise.withResolvers<void>();
+        createWaSocketMock.mockImplementationOnce(async (...args) => {
+          starting.resolve();
+          return qrSocket()(...args);
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const started = vi.fn();
+        const pending = gateway.loginWithQrStart(params).then(started);
+        await Promise.race([starting.promise, pending]);
+        await vi.advanceTimersByTimeAsync(start - 1);
+        expect(started).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(started).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("Timed out waiting for WhatsApp QR"),
+          }),
+        );
+        const shown = await scanPendingQr(accountId);
+        const settled = vi.fn();
+        void gateway
+          .loginWithQrWait({ ...params, currentQrDataUrl: shown.qrDataUrl })
+          .then(settled);
+        await waitForNextTask();
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: "wait-timeout" }));
+      } finally {
+        clearRuntimeConfigSnapshot();
       }
     },
   );

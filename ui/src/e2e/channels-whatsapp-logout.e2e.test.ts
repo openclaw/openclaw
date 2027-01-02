@@ -327,9 +327,10 @@ suite.define(() => {
         await qr.waitFor();
         await expect(qr.getAttribute("src")).resolves.toBe(QR_DATA_URL);
         await gateway.waitForRequest("web.login.wait");
-        expect((await gateway.getRequests("web.login.wait"))[0]?.params).toMatchObject({
+        const waitParams = (await gateway.getRequests("web.login.wait"))[0]?.params;
+        expect(waitParams).not.toHaveProperty("timeoutMs");
+        expect(waitParams).toMatchObject({
           channel: "whatsapp",
-          timeoutMs: 180_000,
           currentQrDataUrl: QR_DATA_URL,
         });
 

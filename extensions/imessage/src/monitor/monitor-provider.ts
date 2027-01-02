@@ -45,6 +45,7 @@ import {
   danger,
   logVerbose,
   sleepWithAbort,
+  waitForAbortSignal,
   warn,
 } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -60,7 +61,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForTransportReady } from "openclaw/plugin-sdk/transport-ready-runtime";
 import { resolveIMessageAccount } from "../accounts.js";
 import type { IMessageApprovalGatewayRuntime } from "../approval-gateway-types.js";
@@ -1105,51 +1106,51 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   });
 
   const abort = opts.abortSignal;
-  const startupTimeoutMs = resolveTimeoutMs("plugin.imessage.startup", 30_000, cfg);
-  const startupDeadline = performance.now() + startupTimeoutMs;
+  const startupTimeoutMs = resolveTimeoutMs("plugin.imessage.startup", 0, cfg);
+  const startupDeadline = performance.now() + (startupTimeoutMs || Infinity);
   const remainingStartupMs = () => Math.ceil(startupDeadline - performance.now());
   const readiness = new AbortController();
-  const stopReadiness = () => readiness.abort();
+  const signal = abort ? AbortSignal.any([abort, readiness.signal]) : readiness.signal;
+  const timer = startupTimeoutMs
+    ? setTimeout(() => readiness.abort(), startupTimeoutMs)
+    : undefined;
   let lastProbeError = "probe did not finish";
   const startupTimeoutError = () =>
     new Error(`imsg rpc not ready after ${startupTimeoutMs}ms (${lastProbeError})`);
-  await raceWithTimeout(
-    () =>
-      waitForTransportReady({
-        label: "imsg rpc",
-        timeoutMs: startupTimeoutMs,
-        logAfterMs: 10_000,
-        logIntervalMs: 10_000,
-        pollIntervalMs: 500,
-        abortSignal: readiness.signal,
-        runtime,
-        check: async () => {
-          const remainingMs = remainingStartupMs();
-          if (remainingMs <= 0) {
-            throw startupTimeoutError();
-          }
-          const probe = await probeIMessage(Math.min(resolveProbeTimeout(), remainingMs), {
-            cfg,
-            startup: { signal: readiness.signal, deadlineMs: startupDeadline },
-            cliPath,
-            dbPath,
-            remoteHost,
-            runtime,
-          });
-          if (probe.ok) {
-            return { ok: true };
-          }
-          if (probe.fatal) {
-            throw new Error(probe.error ?? "imsg rpc unavailable");
-          }
-          lastProbeError = probe.error ?? "unreachable";
-          return { ok: false, error: lastProbeError };
-        },
-      }),
-    startupTimeoutMs,
-    stopReadiness,
-    { signal: abort, onAbort: stopReadiness },
-  );
+  await waitForAbortSignal(
+    signal,
+    waitForTransportReady({
+      label: "imsg rpc",
+      timeoutMs: startupTimeoutMs || 30_000,
+      logAfterMs: 10_000,
+      logIntervalMs: 10_000,
+      pollIntervalMs: 500,
+      abortSignal: signal,
+      runtime,
+      check: async () => {
+        const remainingMs = remainingStartupMs();
+        if (remainingMs <= 0) {
+          throw startupTimeoutError();
+        }
+        const probe = await probeIMessage(Math.min(resolveProbeTimeout(), remainingMs), {
+          cfg,
+          startup: { signal, deadlineMs: startupDeadline },
+          cliPath,
+          dbPath,
+          remoteHost,
+          runtime,
+        });
+        if (probe.ok) {
+          return { ok: true };
+        }
+        if (probe.fatal) {
+          throw new Error(probe.error ?? "imsg rpc unavailable");
+        }
+        lastProbeError = probe.error ?? "unreachable";
+        return { ok: false, error: lastProbeError };
+      },
+    }),
+  ).finally(() => clearTimeout(timer));
   if (abort?.aborted) {
     return;
   }

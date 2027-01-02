@@ -487,6 +487,7 @@ export async function startWebLoginWithQr(
 export async function waitForWebLogin(
   opts: {
     timeoutMs?: number;
+    controlUi?: boolean;
     runtime?: RuntimeEnv;
     accountId?: string;
     currentQrDataUrl?: string;
@@ -520,7 +521,9 @@ export async function waitForWebLogin(
   }
   const timeoutMs = resolveTimerTimeoutMs(
     opts.timeoutMs,
-    resolveTimeoutMs("plugin.whatsapp.qr-wait", 120_000, cfg),
+    opts.controlUi
+      ? resolveTimeoutMs("plugin.whatsapp.qr-wait", ACTIVE_LOGIN_TTL_MS, cfg)
+      : resolveTimeoutMs("plugin.whatsapp.qr-wait", 120_000, cfg),
     opts.timeoutMs === undefined ? 1 : 1_000,
   );
   const deadline = performance.now() + timeoutMs;

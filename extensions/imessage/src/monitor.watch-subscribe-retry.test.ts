@@ -2,7 +2,10 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
+import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
+import * as setupRuntime from "openclaw/plugin-sdk/setup";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commandResult } from "../../test-support/command-result.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { createIMessageRpcClient, IMessageRpcClient } from "./client.js";
 import type { attachIMessageMonitorAbortHandler } from "./monitor/abort-handler.js";
@@ -167,6 +170,81 @@ it.each(["poll sleep", "stalled probe", "late success", "caller abort"] as const
       abort.abort();
       reply.resolve({ ok: true });
       await monitor;
+    }
+  },
+);
+
+it.each([false, true])(
+  "starts after a slow status unless startup is capped: %s",
+  async (capped) => {
+    const actual = await vi.importActual<typeof import("./probe.js")>("./probe.js");
+    probe.mockImplementation(actual.probeIMessage);
+    const cliPath = `imsg-slow-status-${capped}`;
+    const statusStarted = createDeferred<void>();
+    const finishStatus = createDeferred<void>();
+    const detect = vi.spyOn(setupRuntime, "detectBinary").mockResolvedValue(true);
+    const run = vi
+      .spyOn(processRuntime, "runCommandWithTimeout")
+      .mockImplementation(async (argv) => {
+        if (argv[1] === "status") {
+          statusStarted.resolve();
+          await finishStatus.promise;
+        }
+        return commandResult({ stdout: "{}" });
+      });
+    const rpc = createRpcClient();
+    createClient.mockResolvedValue(rpc);
+    const statusSink = vi.fn();
+    const settled = vi.fn();
+    try {
+      const monitor = runMonitor({
+        accountId: "work",
+        config: {
+          channels: {
+            imessage: {
+              accounts: {
+                work: { cliPath, remoteHost: "mac.example.test", probeTimeoutMs: 45_000 },
+              },
+            },
+          },
+          ...(capped ? { timeouts: { "plugin.imessage.startup": 30_000 } } : {}),
+        },
+        statusSink,
+      }).then(
+        () => settled(null),
+        (error: unknown) => settled(error),
+      );
+      await Promise.race([statusStarted.promise, monitor]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const stoppedAtCeiling = settled.mock.calls.length > 0;
+      await vi.advanceTimersByTimeAsync(5_000);
+      finishStatus.resolve();
+      await monitor;
+
+      expect(stoppedAtCeiling).toBe(capped);
+      expect(run).toHaveBeenCalledWith(
+        [cliPath, "status", "--json"],
+        expect.objectContaining({ timeoutMs: capped ? 30_000 : 45_000 }),
+      );
+      if (capped) {
+        expect(settled).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("imsg rpc not ready"),
+          }),
+        );
+        expect(createClient).not.toHaveBeenCalled();
+      } else {
+        expect(settled).toHaveBeenCalledWith(null);
+        expect(rpc.request).toHaveBeenCalledWith("chats.list", { limit: 1 }, { timeoutMs: 45_000 });
+        expect(rpc.request).toHaveBeenCalledWith("watch.subscribe", expect.anything(), {
+          timeoutMs: 45_000,
+        });
+        expect(statusSink).toHaveBeenCalledWith(expect.objectContaining({ lifecycle: "ready" }));
+      }
+    } finally {
+      finishStatus.resolve();
+      run.mockRestore();
+      detect.mockRestore();
     }
   },
 );
