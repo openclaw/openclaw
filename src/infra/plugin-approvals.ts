@@ -67,6 +67,7 @@ export type PluginApprovalResolved = {
   resolvedBy?: string | null;
   ts: number;
   request?: PluginApprovalRequestPayload;
+  terminalStatus?: "expired" | "cancelled";
 };
 
 export const DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS = 120_000;
@@ -161,11 +162,18 @@ export function buildPluginApprovalRequestMessage(
 }
 
 export function buildPluginApprovalResolvedMessage(resolved: PluginApprovalResolved): string {
+  if (resolved.terminalStatus === "expired") {
+    return formatPluginApprovalExpiredMessage(resolved.id);
+  }
   const base = `✅ Plugin approval ${approvalDecisionLabel(resolved.decision)}.`;
   const by = resolved.resolvedBy ? ` Resolved by ${resolved.resolvedBy}.` : "";
   return `${base}${by} ID: ${resolved.id}`;
 }
 
+export function formatPluginApprovalExpiredMessage(id: string): string {
+  return `⏱️ Plugin approval expired. ID: ${id}`;
+}
+
 export function buildPluginApprovalExpiredMessage(request: PluginApprovalRequest): string {
-  return `⏱️ Plugin approval expired. ID: ${request.id}`;
+  return formatPluginApprovalExpiredMessage(request.id);
 }

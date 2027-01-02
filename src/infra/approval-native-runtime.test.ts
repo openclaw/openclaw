@@ -529,4 +529,104 @@ describe("createChannelNativeApprovalRuntime", () => {
     expect(expiredCall.entries).toEqual([{ chatId: "owner", messageId: "m1" }]);
     vi.useRealTimers();
   });
+
+  it("falls back to finalizeResolved for a Gateway expiry when no expiry hook is supplied", async () => {
+    const finalizeResolved = vi.fn().mockResolvedValue(undefined);
+    const runtime = createChannelNativeApprovalRuntime({
+      label: "test/native-runtime-gateway-expiry-fallback",
+      channel: "telegram",
+      channelLabel: "Telegram",
+      cfg: {} as never,
+      eventKinds: ["plugin"] as const,
+      nativeAdapter: {
+        describeDeliveryCapabilities: () => ({
+          enabled: true,
+          preferredSurface: "approver-dm",
+          supportsOriginSurface: false,
+          supportsApproverDmSurface: true,
+        }),
+        resolveApproverDmTargets: async () => [{ to: "owner" }],
+      },
+      shouldHandle: () => true,
+      buildPendingContent: async () => "pending plugin",
+      prepareTarget: async () => ({
+        dedupeKey: "dm:owner",
+        target: { chatId: "owner" },
+      }),
+      deliverTarget: async () => ({ chatId: "owner", messageId: "m1" }),
+      finalizeResolved,
+    });
+
+    await runtime.handleRequested({
+      id: "plugin-expired",
+      request: {
+        title: "Plugin approval",
+        description: "Allow access",
+      },
+      createdAtMs: 0,
+      expiresAtMs: 60_000,
+    });
+
+    await runtime.handleResolved({
+      id: "plugin-expired",
+      decision: "deny",
+      resolvedBy: null,
+      ts: 60_000,
+      terminalStatus: "expired",
+    });
+
+    const resolvedCall = mockCallArg(finalizeResolved);
+    expect(requireRecord(resolvedCall.request).id).toBe("plugin-expired");
+    expect(requireRecord(resolvedCall.resolved)).toEqual({
+      id: "plugin-expired",
+      decision: "deny",
+      resolvedBy: null,
+      ts: 60_000,
+      terminalStatus: "expired",
+    });
+    expect(resolvedCall.entries).toEqual([{ chatId: "owner", messageId: "m1" }]);
+  });
+
+  it("keeps local timer expiry off the resolution callback when no expiry hook is supplied", async () => {
+    vi.useFakeTimers();
+    const finalizeResolved = vi.fn().mockResolvedValue(undefined);
+    const runtime = createChannelNativeApprovalRuntime({
+      label: "test/native-runtime-timer-expiry-fallback",
+      channel: "telegram",
+      channelLabel: "Telegram",
+      cfg: {} as never,
+      nowMs: Date.now,
+      nativeAdapter: {
+        describeDeliveryCapabilities: () => ({
+          enabled: true,
+          preferredSurface: "approver-dm",
+          supportsOriginSurface: false,
+          supportsApproverDmSurface: true,
+        }),
+        resolveApproverDmTargets: async () => [{ to: "owner" }],
+      },
+      shouldHandle: () => true,
+      buildPendingContent: async () => "pending exec",
+      prepareTarget: async () => ({
+        dedupeKey: "dm:owner",
+        target: { chatId: "owner" },
+      }),
+      deliverTarget: async () => ({ chatId: "owner", messageId: "m1" }),
+      finalizeResolved,
+    });
+
+    await runtime.handleRequested({
+      id: "timer-expired",
+      request: {
+        command: "echo hi",
+      },
+      createdAtMs: 0,
+      expiresAtMs: Date.now() + 60_000,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(finalizeResolved).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
 });

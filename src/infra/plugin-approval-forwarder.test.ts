@@ -8,6 +8,7 @@ import {
   flushPendingDelivery,
   stopForwarderFixtures,
 } from "./exec-approval-forwarder.test-support.js";
+import { buildPluginApprovalResolvedReplyPayload } from "../plugin-sdk/approval-renderers.js";
 import type { PluginApprovalRequest, PluginApprovalResolved } from "./plugin-approvals.js";
 
 afterEach(async () => {
@@ -388,6 +389,75 @@ describe("plugin approval forwarding", () => {
       await flushPendingDelivery();
       expect(deliver).toHaveBeenCalled();
       expect(firstDeliveredPayload(deliver)?.text).toBe("custom resolved payload");
+    });
+
+    it("uses buildPluginResolvedPayload from channel adapter for expired messages", async () => {
+      const mockPayload = { text: "custom expired plugin payload" };
+      const buildResolvedPayload = vi.fn().mockReturnValue(mockPayload);
+      registerSlackAdapterPlugin(
+        createSlackAdapterPlugin({
+          approvalCapability: {
+            render: {
+              plugin: {
+                buildResolvedPayload,
+              },
+            },
+          },
+        }),
+      );
+
+      const { deliver, forwarder } = createForwarder({ cfg: PLUGIN_TARGETS_CFG });
+
+      await registerPendingApproval(forwarder, deliver);
+
+      await forwarder.handlePluginApprovalResolved!({
+        ...makePluginResolved(),
+        decision: "deny",
+        terminalStatus: "expired",
+      });
+      await flushPendingDelivery();
+      expect(buildResolvedPayload).toHaveBeenCalledTimes(1);
+      expect(buildResolvedPayload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resolved: expect.objectContaining({ id: "plugin-req-1", terminalStatus: "expired" }),
+        }),
+      );
+      expect(deliver).toHaveBeenCalled();
+      expect(firstDeliveredPayload(deliver)?.text).toBe("custom expired plugin payload");
+    });
+
+    it("uses shared expiry text when a channel renderer delegates to buildPluginApprovalResolvedReplyPayload", async () => {
+      const buildResolvedPayload = vi.fn((params: { resolved: PluginApprovalResolved }) =>
+        buildPluginApprovalResolvedReplyPayload({ resolved: params.resolved }),
+      );
+      registerSlackAdapterPlugin(
+        createSlackAdapterPlugin({
+          approvalCapability: {
+            render: {
+              plugin: {
+                buildResolvedPayload,
+              },
+            },
+          },
+        }),
+      );
+
+      const { deliver, forwarder } = createForwarder({ cfg: PLUGIN_TARGETS_CFG });
+
+      await registerPendingApproval(forwarder, deliver);
+
+      await forwarder.handlePluginApprovalResolved!({
+        ...makePluginResolved(),
+        decision: "deny",
+        terminalStatus: "expired",
+      });
+      await flushPendingDelivery();
+
+      expect(buildResolvedPayload).toHaveBeenCalledTimes(1);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      const text = firstDeliveredPayload(deliver)?.text ?? "";
+      expect(text).toContain("Plugin approval expired. ID: plugin-req-1");
+      expect(text).not.toMatch(/denied/i);
     });
   });
 

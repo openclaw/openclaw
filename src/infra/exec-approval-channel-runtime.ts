@@ -169,11 +169,12 @@ export function createExecApprovalChannelRuntime<
   };
 
   const handleExpired = async (approvalId: string): Promise<void> => {
-    const entry = pending.remove(approvalId);
-    if (!entry) {
-      return;
+    const settled = pending.settle(approvalId, async (entry) => {
+      await finalizeExpiredEntry(entry);
+    });
+    if (settled.status === "taken") {
+      await settled.terminal(settled.entry);
     }
-    await finalizeExpiredEntry(entry);
   };
 
   const handleRequested = async (
@@ -221,7 +222,8 @@ export function createExecApprovalChannelRuntime<
   };
 
   const handleResolved = async (resolved: TResolved): Promise<void> => {
-    if ("terminalStatus" in resolved && resolved.terminalStatus === "expired") {
+    const expired = "terminalStatus" in resolved && resolved.terminalStatus === "expired";
+    if (expired && adapter.finalizeExpired) {
       await handleExpired(resolved.id);
       return;
     }

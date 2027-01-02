@@ -99,8 +99,12 @@ function buildForwardedExecApprovalResolved(resolved: ExecApprovalResolved) {
   return `${base}${by} ID: ${resolved.id}`;
 }
 
+function formatForwardedExecApprovalExpired(id: string) {
+  return `⏱️ Exec approval expired. ID: ${id}`;
+}
+
 export function buildForwardedExecApprovalExpired(request: ExecApprovalRequest) {
-  return `⏱️ Exec approval expired. ID: ${request.id}`;
+  return formatForwardedExecApprovalExpired(request.id);
 }
 
 function resolveApprovalRenderer(target: ExecApprovalForwardTarget) {
@@ -142,7 +146,10 @@ export function buildForwardedExecResolvedPayload(params: {
     buildApprovalResolvedReplyPayload({
       approvalId: params.resolved.id,
       approvalSlug: params.resolved.id.slice(0, 8),
-      text: buildForwardedExecApprovalResolved(params.resolved),
+      text:
+        params.resolved.terminalStatus === "expired"
+          ? formatForwardedExecApprovalExpired(params.resolved.id)
+          : buildForwardedExecApprovalResolved(params.resolved),
     })
   );
 }

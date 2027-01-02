@@ -213,6 +213,7 @@ export type ExecApprovalResolved = {
   resolvedBy?: string | null;
   ts: number;
   request?: ExecApprovalRequest["request"];
+  terminalStatus?: "expired" | "cancelled";
 };
 
 export type ExecApprovalsDefaults = Partial<Omit<ExecApprovalPolicySnapshot, "allowlistRules">>;
