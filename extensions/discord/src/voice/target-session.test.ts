@@ -521,7 +521,7 @@ defineDiscordVoiceTests((h) => {
     const voice = await joinRealtime("agent-proxy");
     await voice.speak();
     voice.roles.delete(ALICE);
-    await h.emitFinalRealtimeUserTranscript(voice.bridge.bridgeParams, "cancel that");
+    voice.bridge.bridgeParams.onTranscript?.("user", "cancel that", true);
     await h.vi.waitFor(() =>
       expect(h.agentCommandMock.mock.calls.map(([turn]) => turn)).toEqual([
         expect.objectContaining({ sessionKey: own }),
