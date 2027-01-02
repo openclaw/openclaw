@@ -87,25 +87,31 @@ export function findExecutableOnPath(
   if (typeof envPath !== "string" || envPath.length === 0) {
     return null;
   }
-  const extensions =
-    platform === "win32"
-      ? (
-          env[Object.keys(env).find((key) => key.toLowerCase() === "pathext") ?? "PATHEXT"] ??
-          ".COM;.EXE;.BAT;.CMD"
-        )
-          .split(";")
-          .filter(Boolean)
-          .map((extension) => extension.toLowerCase())
-      : [""];
-  const pathDelimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of envPath.split(pathDelimiter)) {
-    if (!directory && platform === "win32") {
+  if (platform !== "win32") {
+    for (const directory of envPath.split(path.delimiter)) {
+      const base = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
+      const candidate = base.endsWith("/") ? base + command : `${base}/${command}`;
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  const extensions = (
+    env[Object.keys(env).find((key) => key.toLowerCase() === "pathext") ?? "PATHEXT"] ??
+    ".COM;.EXE;.BAT;.CMD"
+  )
+    .split(";")
+    .filter(Boolean)
+    .map((extension) => extension.toLowerCase());
+  for (const directory of envPath.split(";")) {
+    if (!directory) {
       continue;
     }
     const resolvedDirectory = path.isAbsolute(directory) ? directory : path.resolve(cwd, directory);
     for (const extension of extensions) {
       const candidate = path.join(resolvedDirectory, `${command}${extension}`);
-      if (platform === "win32" ? isFile(candidate) : isExecutableFile(candidate)) {
+      if (isFile(candidate)) {
         return candidate;
       }
     }

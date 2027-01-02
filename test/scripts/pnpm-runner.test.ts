@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -124,6 +124,26 @@ posixIt("preserves native PATH selection for trailing empty segments", () => {
   });
   expect(wrapped.error).toBeUndefined();
   expect(wrapped).toMatchObject({ status: 7, stdout: expectedOutput, stderr: "" });
+});
+
+posixIt("lets the filesystem resolve a symlink before a parent segment on PATH", () => {
+  const child = path.join(fixturesRoot, "shell", "child");
+  mkdirSync(child);
+  symlinkSync(child, path.join(fixturesRoot, "active"));
+  for (const entry of ["active/..", `${fixturesRoot}/active/..`]) {
+    const env = { PATH: entry };
+    const spec = createPnpmRunnerSpawnSpec({
+      cwd: fixturesRoot,
+      env,
+      npmExecPath: "",
+      pnpmArgs,
+      stdio: "pipe",
+    });
+    const wrapped = spawnSync(spec.command, spec.args, { ...spec.options, encoding: "utf8" });
+    expect(wrapped.status).toBe(0);
+    expect(wrapped.stdout).toContain("vitest");
+    expect(spec.command).toContain("/active/../pnpm");
+  }
 });
 
 posixIt("uses Corepack when pnpm is not directly available on PATH", () => {

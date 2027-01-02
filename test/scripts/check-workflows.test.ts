@@ -2196,6 +2196,7 @@ describe("check-workflows", () => {
     { phase: "stock-build-error", status: 1, calls: [] },
     { phase: "stock-broken-launcher", status: 1, calls: [] },
     { phase: "stock-verify-denied", status: 1, calls: [] },
+    { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
   ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
@@ -2209,7 +2210,15 @@ describe("check-workflows", () => {
         config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
       );
     }
-    if (phase === "stock-build-error") {
+    let search = temp;
+    if (phase === "stock-symlink") {
+      const target = path.join(temp, "tools", "current");
+      mkdirSync(target, { recursive: true });
+      symlinkSync(target, path.join(temp, "active"));
+      mkdirSync(path.join(temp, "bin"));
+      writeCommand(path.join(temp, "bin"), "cargo", ["exit 101"]);
+      search = `${temp}/active/../bin:${temp}`;
+    } else if (phase === "stock-build-error") {
       writeCommand(temp, "cargo", ["exit 101"]);
     } else if (phase === "stock-broken-launcher") {
       writeFileSync(path.join(temp, "cargo"), "#!/missing-interpreter\n", { mode: 0o755 });
@@ -2257,7 +2266,7 @@ describe("check-workflows", () => {
         encoding: "utf8",
         env: {
           HOME: temp,
-          PATH: temp,
+          PATH: search,
           TMPDIR: stage,
           SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
           TOOL: tool,
