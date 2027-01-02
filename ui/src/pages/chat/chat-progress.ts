@@ -133,14 +133,20 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
     !item.localCommandName &&
     (item.sendState === "failed" ||
       item.sendState === "held" ||
-      item.sendState === "waiting-reconnect" ||
+      (item.sendState === "waiting-reconnect" && !item.paused) ||
       (item.sendState === "waiting-idle" && Boolean(item.sendError)))
   );
 }
 
-export function canAnchorQueuedSend(item: ChatQueueItem): boolean {
-  const joinsRun = item.waitingForInjection || (item.queueMode && item.queueMode !== "interrupt");
-  return !isQueuedSendInlineState(item) && !(joinsRun && isNonSteerableTextSlashCommand(item));
+export function canAnchorQueuedSend(item: ChatQueueItem, foregroundRunId?: string | null): boolean {
+  if (isQueuedSendInlineState(item)) {
+    return false;
+  }
+  return (
+    !foregroundRunId ||
+    foregroundRunId === (item.sendRunId ?? item.pendingRunId) ||
+    !isNonSteerableTextSlashCommand(item)
+  );
 }
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
@@ -162,13 +168,13 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
-  wakeRunId?: string,
+  foregroundRunId?: string,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
     (item) =>
       (item.sendState === "submitting" || item.sendState === "sending") &&
-      canAnchorQueuedSend(item),
+      canAnchorQueuedSend(item, runId ?? foregroundRunId),
   );
   const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
   const idleObservedAt = runId
@@ -190,7 +196,7 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId ?? wakeRunId;
+  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId ?? foregroundRunId;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;

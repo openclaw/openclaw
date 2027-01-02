@@ -2,9 +2,13 @@ import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
 } from "../config/sessions/session-history-types.js";
+import { withRawTranscriptPreviewPending } from "../config/sessions/session-transcript-raw-cursor.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../config/sessions/transcript-tree.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
-import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
+import {
+  augmentChatHistoryWithCanvasBlocks,
+  isChatCanvasPreviewPending,
+} from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   createChatHistoryRecoveryProjection,
@@ -275,7 +279,12 @@ export async function readChatHistoryPageKernel(
     readPage.transcriptSource === "active" &&
     readPage.deltaCursor &&
     !incrementalTail.projection.assistantErrorPending
-      ? { deltaCursor: readPage.deltaCursor }
+      ? {
+          deltaCursor: withRawTranscriptPreviewPending(
+            readPage.deltaCursor,
+            isChatCanvasPreviewPending(incrementalTail.projected),
+          ),
+        }
       : {}),
     messages: await attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length

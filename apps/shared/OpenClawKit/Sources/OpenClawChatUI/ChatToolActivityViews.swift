@@ -297,6 +297,14 @@ extension ChatToolActivityItem {
     /// One title for the active group headline, timeline step and step detail. Shell previews remain
     /// separate from the raw command and its purpose in inspection, just as on the web.
     func stepTitle(chatName: String? = nil) -> String {
+        #if os(iOS)
+        // The call has not run while its reviewer is still deciding.
+        if self.isPending, self.reviewStatus == .reviewing {
+            let subject = self.commandPreview ?? ToolDisplayRegistry.operationSummary(
+                name: self.name, args: self.arguments).title
+            return "\(String(localized: ChatToolReview.Status.reviewing.title)) \(subject)"
+        }
+        #endif
         let call = self.operationCall(addressedName: chatName)
         if let launch = self.sessionLaunch, let label = ChatToolOperationCopy.launchLabel(launch, call: call) {
             return label
@@ -318,8 +326,19 @@ extension ChatToolActivityItem {
     }
 
     private static func plain(_ value: AnyCodable?) -> Any? {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+        guard let value else { return nil }
+        return Self.plainValue(value.value)
+    }
+
+    private static func plainValue(_ raw: Any) -> Any {
+        switch raw {
+        case let codable as AnyCodable: Self.plainValue(codable.value)
+        case let dict as [String: AnyCodable]: dict.mapValues { Self.plainValue($0.value) }
+        case let dict as [String: Any]: dict.mapValues(Self.plainValue)
+        case let array as [AnyCodable]: array.map { Self.plainValue($0.value) }
+        case let array as [Any]: array.map(Self.plainValue)
+        default: raw
+        }
     }
 
     private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
@@ -584,10 +603,11 @@ extension OpenClawChatMessage {
         return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
     }
 
-    /// An automatic approval review stays beside its command: the outcome belongs to that call, not to a log.
-    var recordsApprovalReview: Bool {
-        if self.presentationHasLiveReview { return true }
-        let carries = { (details: AnyCodable?) in !ChatToolReview.read(details).isEmpty }
+    /// A call its automatic reviewer refused keeps its own row, so the refusal is never buried in a log.
+    /// Allowed calls, and calls still under review, group like any other.
+    var recordsRefusedReview: Bool {
+        if self.presentationHasLiveRefusedReview { return true }
+        let carries = { (details: AnyCodable?) in ChatToolReview.read(details).contains(where: \.status.isRefusal) }
         if self.isToolResult { return carries(self.details) }
         if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
         // A call split from its result by narration reads the review from the envelope's results.
@@ -600,7 +620,7 @@ extension OpenClawChatMessage {
 
     var standsAlone: Bool {
         #if os(iOS)
-        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsApprovalReview
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsRefusedReview
         #else
         self.recordsSessionLaunch
         #endif

@@ -10,6 +10,7 @@ import {
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { resolveToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
@@ -37,6 +38,7 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { commandPreview, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 import "../../../styles/chat/context-breakdown.css";
 
+registerEnglishCatalog(registerChatComposerContextEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type ContextPageDetails = Pick<
@@ -251,7 +253,9 @@ function ContextList(props: {
 }
 
 function ContextInspector(props: {
-  usage: Usage;
+  usage: Usage | null;
+  reportStatus?: string;
+  retryReport: boolean;
   categories: ContextCategory<EntryKey>[];
   deferred: ContextGroup<EntryKey>[];
   loading: boolean;
@@ -339,9 +343,11 @@ function ContextInspector(props: {
         <div class="chat-context-page__title">
           <h2>
             {t(
-              props.usage.fromLastPrompt
-                ? "chat.composer.contextUsage.promptBudget"
-                : "chat.composer.contextUsage.contextWindow",
+              !props.usage
+                ? "chat.sessionDetails.context"
+                : props.usage.fromLastPrompt
+                  ? "chat.composer.contextUsage.promptBudget"
+                  : "chat.composer.contextUsage.contextWindow",
             )}
           </h2>
           <button
@@ -362,94 +368,127 @@ function ContextInspector(props: {
             runActive={props.compaction.runActive}
             connected={props.connected}
             busy={props.loading}
-            warning={props.usage.warning}
+            warning={props.usage?.warning ?? false}
           />
         </div>
-        <div class="chat-context-page__numbers">
-          <strong
-            title={t("chat.sessionDetails.contextExactCount", {
-              used: props.usage.used.toLocaleString(),
-              limit: props.usage.limit.toLocaleString(),
-            })}
-          >
-            {props.usage.approximate ? "~" : ""}
-            {compact(props.usage.used)}
-          </strong>
-          <span>/ {compact(props.usage.limit)}</span>
-          <span
-            class={[
-              "chat-context-page__percent",
-              {
-                "chat-context-page__percent--high": props.usage.warning,
-              },
-            ]}
-          >
-            {props.usage.approximate ? "~" : ""}
-            {Math.min(100, Math.round((props.usage.used / props.usage.limit) * 1000) / 10)}%
-          </span>
-        </div>
-        <div
-          class="chat-context__bar"
-          role="meter"
-          aria-label={t("chat.sessionDetails.context")}
-          aria-valuemin="0"
-          aria-valuemax={props.usage.limit}
-          aria-valuenow={Math.min(props.usage.used, props.usage.limit)}
-          aria-valuetext={props.usage.detail}
+        <Show
+          when={props.usage}
+          fallback={
+            <p class="chat-context-page__legend">
+              {t("chat.sessionDetails.contextUsageUnavailable")}
+            </p>
+          }
         >
-          <For each={props.categories} keyed={(category) => category.id}>
-            {(category) => (
-              <span
-                class={[
-                  "chat-context__segment",
-                  `chat-context__${category().id}`,
-                  { "chat-context__highlighted": highlight() === category().id },
-                ]}
-                style={{
-                  width: Math.min(100, ((category().tokens ?? 0) / props.usage.limit) * 100) + "%",
-                }}
-                onPointerEnter={() => point(category().id)}
-                onPointerLeave={() => point(null)}
-              />
-            )}
-          </For>
-        </div>
-        <div class="chat-context-page__legend">
-          <span>
-            {t("chat.sessionDetails.contextFreeShort", {
-              tokens:
-                (props.usage.approximate ? "~" : "") +
-                compact(Math.max(0, props.usage.limit - props.usage.used)),
-            })}
-          </span>
-          <Show when={props.reserve !== undefined && !props.usage.approximate}>
-            <span
-              title={t("chat.sessionDetails.contextReserve", { tokens: compact(props.reserve!) })}
-            >
-              {t("chat.sessionDetails.contextReserveShort", { tokens: compact(props.reserve!) })}
-            </span>
-          </Show>
-        </div>
-        <Show when={props.usage.input !== null || props.usage.output !== null}>
-          <div class="chat-context-page__latest">
-            <span>{t("chat.composer.contextUsage.latestRun")}</span>
-            <Show when={props.usage.input !== null}>
-              <span>
-                <b>{compact(props.usage.input!)}</b> {t("chat.sessionDetails.contextInputShort")}
-              </span>
-            </Show>
-            <Show when={props.usage.input !== null && props.usage.output !== null}>
-              <span>·</span>
-            </Show>
-            <Show when={props.usage.output !== null}>
-              <span>
-                <b>{compact(props.usage.output!)}</b> {t("chat.sessionDetails.contextOutputShort")}
-              </span>
-            </Show>
-          </div>
+          {(usage) => (
+            <>
+              <div class="chat-context-page__numbers">
+                <strong
+                  title={t("chat.sessionDetails.contextExactCount", {
+                    used: usage().used.toLocaleString(),
+                    limit: usage().limit.toLocaleString(),
+                  })}
+                >
+                  {usage().approximate ? "~" : ""}
+                  {compact(usage().used)}
+                </strong>
+                <span>/ {compact(usage().limit)}</span>
+                <span
+                  class={[
+                    "chat-context-page__percent",
+                    {
+                      "chat-context-page__percent--high": usage().warning,
+                    },
+                  ]}
+                >
+                  {usage().approximate ? "~" : ""}
+                  {Math.min(100, Math.round((usage().used / usage().limit) * 1000) / 10)}%
+                </span>
+              </div>
+              <div
+                class="chat-context__bar"
+                role="meter"
+                aria-label={t("chat.sessionDetails.context")}
+                aria-valuemin="0"
+                aria-valuemax={usage().limit}
+                aria-valuenow={Math.min(usage().used, usage().limit)}
+                aria-valuetext={usage().detail}
+              >
+                <Show when={props.reportStatus}>
+                  <span
+                    class="chat-context__segment"
+                    style={{ width: `${usage().pct}%`, background: "var(--muted)" }}
+                  />
+                </Show>
+                <For each={props.categories} keyed={(category) => category.id}>
+                  {(category) => (
+                    <span
+                      class={[
+                        "chat-context__segment",
+                        `chat-context__${category().id}`,
+                        { "chat-context__highlighted": highlight() === category().id },
+                      ]}
+                      style={{
+                        width:
+                          Math.min(100, ((category().tokens ?? 0) / usage().limit) * 100) + "%",
+                      }}
+                      onPointerEnter={() => point(category().id)}
+                      onPointerLeave={() => point(null)}
+                    />
+                  )}
+                </For>
+              </div>
+              <div class="chat-context-page__legend">
+                <span>
+                  {t("chat.sessionDetails.contextFreeShort", {
+                    tokens:
+                      (usage().approximate ? "~" : "") +
+                      compact(Math.max(0, usage().limit - usage().used)),
+                  })}
+                </span>
+                <Show when={props.reserve !== undefined && !usage().approximate}>
+                  <span
+                    title={t("chat.sessionDetails.contextReserve", {
+                      tokens: compact(props.reserve!),
+                    })}
+                  >
+                    {t("chat.sessionDetails.contextReserveShort", {
+                      tokens: compact(props.reserve!),
+                    })}
+                  </span>
+                </Show>
+              </div>
+              <Show when={usage().input !== null || usage().output !== null}>
+                <div class="chat-context-page__latest">
+                  <span>{t("chat.composer.contextUsage.latestRun")}</span>
+                  <Show when={usage().input !== null}>
+                    <span>
+                      <b>{compact(usage().input!)}</b> {t("chat.sessionDetails.contextInputShort")}
+                    </span>
+                  </Show>
+                  <Show when={usage().input !== null && usage().output !== null}>
+                    <span>·</span>
+                  </Show>
+                  <Show when={usage().output !== null}>
+                    <span>
+                      <b>{compact(usage().output!)}</b>{" "}
+                      {t("chat.sessionDetails.contextOutputShort")}
+                    </span>
+                  </Show>
+                </div>
+              </Show>
+            </>
+          )}
         </Show>
       </header>
       <div class="chat-context-page__list">
+        <Show when={props.reportStatus}>
+          {(status) => (
+            <ContextEmpty
+              message={status()}
+              onRetry={props.retryReport ? props.onRefresh : undefined}
+            />
+          )}
+        </Show>
         <For each={rows()} keyed={(row) => row.id}>
           {(row) => (
             <>
@@ -523,9 +562,11 @@ function ChatContextPage(props: {
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 }) {
   const usage = createMemo(() => getContextNoticeViewModel(props.details.selectedSession));
+  const hasRun = () =>
+    usage() || props.details.selectedSession?.totalTokens != null || props.details.messages?.length;
   return (
     <Show
-      when={usage() && props.details.selectedSession && props.details.pullRequestsGateway}
+      when={hasRun() && props.details.selectedSession && props.details.pullRequestsGateway}
       fallback={
         <ContextEmpty
           message={t(
@@ -538,7 +579,7 @@ function ChatContextPage(props: {
         gateway={props.details.pullRequestsGateway!}
         session={props.details.selectedSession!}
         agentId={props.details.currentAgentId ?? undefined}
-        used={usage()!.used}
+        used={usage()?.used}
         presented={props.presented}
       >
         {(result, refresh) => {
@@ -547,7 +588,7 @@ function ChatContextPage(props: {
           );
           const categories = createMemo<ContextCategory<EntryKey>[]>(() =>
             result().report
-              ? buildContextBudgetCategories(result().report!, usage()!.used).map((category) =>
+              ? buildContextBudgetCategories(result().report!, usage()?.used).map((category) =>
                   category.id === "messages"
                     ? Object.assign(category, {
                         entries: steps().flatMap((group) => group.entries),
@@ -555,36 +596,40 @@ function ChatContextPage(props: {
                       })
                     : category,
                 )
-              : (["messages", "files", "tools", "skills", "system"] as const).map((id) => ({
-                  id,
-                  tokens: null,
-                  entries: [],
-                })),
+              : result().loading
+                ? (["messages", "files", "tools", "skills", "system"] as const).map((id) => ({
+                    id,
+                    tokens: null,
+                    entries: [],
+                  }))
+                : [],
           );
           const deferred = createMemo(() =>
             result().report ? buildDeferredContextGroups(result().report!) : [],
           );
+          const reportStatus = () =>
+            result().blockedReason ??
+            t(
+              result().offline
+                ? "chat.sessionDetails.contextOffline"
+                : result().failed
+                  ? "chat.sessionDetails.contextError"
+                  : "chat.sessionDetails.contextUnavailable",
+            );
           return (
             <Show
-              when={result().report || result().loading}
+              when={usage() || result().report || result().loading}
               fallback={
                 <ContextEmpty
-                  message={
-                    result().blockedReason ??
-                    t(
-                      result().offline
-                        ? "chat.sessionDetails.contextOffline"
-                        : result().failed
-                          ? "chat.sessionDetails.contextError"
-                          : "chat.sessionDetails.contextUnavailable",
-                    )
-                  }
+                  message={reportStatus()}
                   onRetry={result().failed ? () => void refresh() : undefined}
                 />
               }
             >
               <ContextInspector
-                usage={usage()!}
+                usage={usage()}
+                reportStatus={!result().report && !result().loading ? reportStatus() : undefined}
+                retryReport={result().failed}
                 categories={categories()}
                 deferred={deferred()}
                 loading={result().loading && !result().report}

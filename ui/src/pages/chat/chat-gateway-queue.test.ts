@@ -1,13 +1,15 @@
 /* @vitest-environment jsdom */
 
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
 import { makeChatPageHost, sessionId, sessionKey } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { clearChatQueue, moveQueuedChatMessage, resumeChatQueue } from "./chat-send-actions.ts";
+import { clearChatQueue, resumeChatQueue } from "./chat-queue-controls.ts";
+import { moveQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -61,44 +63,123 @@ function queueHost(
   return { host, sent, edit };
 }
 
-it("sends an edit only after the original was withdrawn, and keeps its place", async () => {
-  const withdrawn = createDeferred<unknown>();
-  const { host, sent, edit } = queueHost(() => withdrawn.promise);
-  edit("b", "Message b, edited");
-  host.submitQueuedChatMessageEdit();
-  expect(sent("chat.abort")).toEqual([
-    expect.objectContaining({ runId: "run-b", discardPendingInput: true }),
-  ]);
-  expect(sent("chat.send")).toEqual([]);
-  withdrawn.resolve({ ok: true, aborted: true });
-  await vi.waitFor(() => expect(sent("sessions.patch")).toHaveLength(1));
-  expect(sent("chat.send")).toEqual([
-    expect.objectContaining({ message: "Message b, edited", queueMode: "followup" }),
-  ]);
-  const [message] = sent("chat.send") as [{ idempotencyKey: string }];
-  expect(sent("sessions.patch")).toEqual([
-    expect.objectContaining({ queueOrder: ["run-a", message.idempotencyKey, "run-c"] }),
-  ]);
-  expect(activeQueuedMessageEdit(host)).toBeNull();
-  expect(host.chatQueue.filter((item) => item.sendState === "failed")).toEqual([]);
-});
-
-const unsent = expect.objectContaining({
-  text: "Message b, edited",
-  sendState: "failed",
-  sendError: expect.stringContaining("wasn’t sent"),
-});
+const edited = { text: "Message b, edited" };
+const replacesB = { message: edited.text, queueMode: "followup", replacesQueued: "run-b" };
 
 it.each([
-  ["the original already started", () => ({ ok: true, aborted: false })],
-  ["the connection dropped", () => Promise.reject(new Error("connection closed"))],
-])("keeps the new text and sends nothing when %s", async (_case, withdraw) => {
-  const { host, sent, edit } = queueHost(withdraw);
-  edit("b", "Message b, edited");
-  expect(host.chatQueue).toEqual([unsent]);
-  await vi.waitFor(() => expect(getChatPendingInputs(host)?.cancelling?.size).toBe(0));
-  expect(sent("chat.send")).toEqual([]);
-  expect(host.chatQueue).toEqual([unsent]);
+  ["a reply is running", "run-in-progress", {}],
+  ["the queue is paused and nothing runs", null, { paused: true as const }],
+])("swaps an edit for the original in one request when %s", async (_case, runId, extra) => {
+  const answer = createDeferred<unknown>();
+  const { host, sent, edit } = queueHost(() => ({}), {
+    items: ["a", "b", "c"].map((name, index) => waiting(name, index, extra)),
+  });
+  host.request.mockImplementation(async (method: string) =>
+    method === "chat.send" ? answer.promise : {},
+  );
+  host.chatRunId = runId;
+  edit("b", edited.text);
+  host.submitQueuedChatMessageEdit();
+  await vi.waitFor(() => expect(sent("chat.send")).toHaveLength(1));
+  expect(host.chatQueue).toEqual([
+    expect.objectContaining({ ...edited, replacesQueued: "run-b", sendState: "sending" }),
+  ]);
+  expect(activeQueuedMessageEdit(host)).toBeNull();
+  const [message] = sent("chat.send") as [{ idempotencyKey: string }];
+  expect(message).toMatchObject(replacesB);
+  answer.resolve({ runId: message.idempotencyKey, status: "started" });
+  await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
+  const waitingNow = getChatPendingInputs(host)!.queuedInputs;
+  expect(waitingNow.map((input) => input.runId)).toEqual([
+    "run-a",
+    message.idempotencyKey,
+    "run-c",
+  ]);
+  expect(buildPendingInputQueueItems(waitingNow).map((item) => item.text)).toEqual([
+    "Message a",
+    edited.text,
+    "Message c",
+  ]);
+  expect(host.chatRunId).toBe(runId);
+  expect(sent("chat.abort")).toEqual([]);
+  expect(sent("sessions.patch")).toEqual([]);
+});
+
+it("keeps the new text as an unsent message when the original already started", async () => {
+  const { host, sent, edit } = queueHost(() => ({}));
+  host.request.mockImplementationOnce(async () => {
+    throw new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "The original message already started, so this edit wasn’t sent.",
+      details: { reason: "queued-message-gone" },
+    });
+  });
+  edit("b", edited.text);
+  await vi.waitFor(() =>
+    expect(host.chatQueue).toEqual([
+      expect.objectContaining({
+        ...edited,
+        sendState: "failed",
+        sendError: expect.stringContaining("original message already started"),
+      }),
+    ]),
+  );
+  expect(sent("chat.send")).toHaveLength(1);
+  await host.retryQueuedChatMessage(host.chatQueue[0]!.id);
+  await vi.waitFor(() => expect(sent("chat.send")).toHaveLength(2));
+  expect(sent("chat.send")[1]).toMatchObject({ message: edited.text });
+  expect(sent("chat.send")[1]).not.toHaveProperty("replacesQueued");
+});
+
+it("never saves a refused edit as a message that sends by itself", async () => {
+  const { host, edit } = queueHost(() => ({}));
+  const saved: string[] = [];
+  const write = sessionStorage.setItem.bind(sessionStorage);
+  const spy = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+    if (value.includes("original message already started")) {
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    }
+    if (value.includes(edited.text)) {
+      saved.push(value);
+    }
+    write(key, value);
+  });
+  onTestFinished(() => spy.mockRestore());
+  host.request.mockImplementationOnce(async () => {
+    throw new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "The original message already started, so this edit wasn’t sent.",
+      details: { reason: "queued-message-gone" },
+    });
+  });
+  edit("b", edited.text);
+  await vi.waitFor(() => expect(host.lastError).toBeTruthy());
+  expect(saved).not.toEqual([]);
+  expect(saved.filter((value) => !value.includes('"replacesQueued":"run-b"'))).toEqual([]);
+});
+
+it("sends the same edit again after the connection dropped", async () => {
+  const { host, sent, edit } = queueHost(() => ({}));
+  host.request.mockImplementationOnce(async () => {
+    throw new Error("gateway closed (1006)");
+  });
+  edit("b", edited.text);
+  await vi.waitFor(() =>
+    expect(host.chatQueue).toEqual([
+      expect.objectContaining({
+        ...edited,
+        replacesQueued: "run-b",
+        sendState: "waiting-reconnect",
+      }),
+    ]),
+  );
+  const [first] = sent("chat.send") as [{ idempotencyKey: string }];
+  await resumeStoredChatOutboxes(host);
+  await vi.waitFor(() => expect(sent("chat.send")).toHaveLength(2));
+  expect(sent("chat.send")[1]).toMatchObject({
+    ...replacesB,
+    idempotencyKey: first.idempotencyKey,
+  });
 });
 
 it("keeps the reply target and context of the original, not what is open now", async () => {
@@ -124,7 +205,6 @@ it("keeps the reply target and context of the original, not what is open now", a
   host.getWorkContext = () => ({ page: "sessions", title: "Page open now" });
   edit("b", "Message b, edited");
   const original = { replyToId: "answer-1", workContext, appContext };
-  expect(host.chatQueue).toEqual([expect.objectContaining(original)]);
   await vi.waitFor(() => expect(sent("chat.send")).toHaveLength(1));
   expect(sent("chat.send")).toEqual([
     expect.objectContaining({ message: "Message b, edited", ...original }),
@@ -146,35 +226,37 @@ it("ties a message queued offline to the conversation it was written in", async 
   host.chatMessage = "Written offline";
   await handleSendChat(host);
   expect(host.chatQueue).toEqual([
-    expect.objectContaining({ text: "Written offline", sessionId, offlineTarget: "captured" }),
+    expect.objectContaining({
+      text: "Written offline",
+      sessionId,
+      offlineTarget: "captured",
+      queueMode: "followup",
+    }),
   ]);
-  expect(host.chatQueue[0]).not.toHaveProperty("queueMode");
 });
 
 it.each(["/reset", "/stop"])("refuses an edit to the command %s", (command) => {
   const { host, sent, edit } = queueHost(() => ({ ok: true, aborted: true }));
   edit("b", command);
   expect(host.chatError).toContain("cannot run commands");
-  expect(sent("chat.abort")).toEqual([]);
   expect(sent("chat.send")).toEqual([]);
   expect(activeQueuedMessageEdit(host)?.draftText).toBe(command);
 });
 
 it("keeps the original when the edit is empty", () => {
-  const { host, sent, edit } = queueHost(() => ({ ok: true, aborted: true }));
+  const { host, sent, edit } = queueHost(() => ({}));
   edit("b", "  ");
-  expect(sent("chat.abort")).toEqual([]);
+  expect(sent("chat.send")).toEqual([]);
   expect(activeQueuedMessageEdit(host)).not.toBeNull();
 });
 
 it("sends the submitted text and leaves another edit open", async () => {
-  const withdrawn = createDeferred<unknown>();
-  const { host, sent, edit } = queueHost(() => withdrawn.promise);
+  const { host, sent, edit } = queueHost(() => ({}));
   edit("b", "Message b, edited");
-  host.updateQueuedChatMessageEdit("Typed after submitting");
+  await vi.waitFor(() => expect(activeQueuedMessageEdit(host)).toBeNull());
   host.editQueuedChatMessage("pending-input:c");
-  withdrawn.resolve({ ok: true, aborted: true });
-  await vi.waitFor(() => expect(sent("sessions.patch")).toHaveLength(1));
+  await vi.waitFor(() => expect(sent("chat.send")).toHaveLength(1));
+  await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
   expect(sent("chat.send")).toEqual([expect.objectContaining({ message: "Message b, edited" })]);
   expect(activeQueuedMessageEdit(host)?.id).toBe("pending-input:c");
 });
@@ -305,6 +387,11 @@ it("offers no edit for a message that is shortened or has media", () => {
   expect(editable({})).toBe(true);
   expect(editable({ __openclaw: { truncated: true, reason: "text" } })).toBe(false);
   expect(editable({ __openclaw: { media: [{ url: "media://inbound/a.png" }] } })).toBe(false);
+});
+
+it("offers no edit when the Gateway can't swap a waiting message", () => {
+  const rows = buildPendingInputQueueItems([waiting("a", 0)], undefined, false);
+  expect(rows[0]?.editable).toBe(false);
 });
 
 it("offers Resume but not Clear when only a forwarded message is paused", () => {

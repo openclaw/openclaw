@@ -32,7 +32,10 @@ import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
 import { createAttemptCarryover } from "./run/attempt-result.js";
-import { resolveCurrentAttemptAssistant } from "./run/attempt-terminal-evidence.js";
+import {
+  didModelStaySilent,
+  resolveCurrentAttemptAssistant,
+} from "./run/attempt-terminal-evidence.js";
 import { hasCodexAppServerRecoveryRetryBudget } from "./run/codex-app-server-recovery.js";
 import { createEmbeddedRunCompactionRuntime } from "./run/compaction-runtime.js";
 import { admitEmbeddedContextEngine } from "./run/context-engine-admission.js";
@@ -190,7 +193,6 @@ export async function runPreparedEmbeddedLoop(
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
   }
-  const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
     params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
@@ -364,6 +366,7 @@ export async function runPreparedEmbeddedLoop(
             {
               permissionChange: permissionChanges.forAttempt(),
               summaryFallback: contextRecoveryState.takeSummaryFallback(),
+              rejectedPrompt: contextRecoveryState.rejectedPrompt,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -509,7 +512,6 @@ export async function runPreparedEmbeddedLoop(
           bootstrapPromptWarningSignaturesSeen,
           usageAccumulator,
           lastRunPromptUsage,
-          idleTimeoutBreakerState,
           contextRecoveryState,
           replayState: accumulatedReplayState,
           lastRetryFailoverReason,
@@ -522,9 +524,6 @@ export async function runPreparedEmbeddedLoop(
         );
         if (continuation) {
           return providerReview.finish(continuation);
-        }
-        if (normalizedAttempt.action === "complete") {
-          return providerReview.finish(normalizedAttempt.result);
         }
         bootstrapPromptWarningSignaturesSeen =
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
@@ -628,6 +627,9 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
+          if (didModelStaySilent(attempt)) {
+            recordRunRetry(runRetryBudget, "progress_continuation");
+          }
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;

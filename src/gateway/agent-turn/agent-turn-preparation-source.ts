@@ -73,6 +73,7 @@ export function createAgentTurnPreparationSource(params: {
           },
         });
         bindGatewayContextResolver(input, params.context.resolveGatewayContext);
+        input.paused = queued?.isInputPaused?.() ?? false;
       }
       if (!retained) {
         retained = true;

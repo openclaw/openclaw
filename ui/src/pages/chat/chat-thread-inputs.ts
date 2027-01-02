@@ -110,7 +110,7 @@ export function placeChatInputs(
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
     hideSearchMiss(message, key);
-    if (!activeInputKey && canAnchorQueuedSend(queued)) {
+    if (!activeInputKey && canAnchorQueuedSend(queued, currentRunId)) {
       activeInputKey = key;
     }
     const nextAccepted = orderedQueue

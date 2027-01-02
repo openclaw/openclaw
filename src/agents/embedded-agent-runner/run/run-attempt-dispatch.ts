@@ -210,7 +210,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const assertTrajectoryCurrent = requireActiveAssertion(params.abortSignal);
   const trajectoryRecorder = await prepareEmbeddedHarnessTrajectory({
     attempt: params,
-    harnessId: runtime.agentHarness.id,
+    harness: runtime.agentHarness,
     model: effectiveModel,
     modelId,
     provider,
@@ -605,6 +605,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     input.preparedRuntime.genericCompactionRecoveryAllowed
       ? { summaryFallback: input.summaryFallback }
       : {}),
+    ...(input.rejectedPrompt && { rejectedPrompt: input.rejectedPrompt }),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey

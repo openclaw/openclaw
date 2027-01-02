@@ -247,6 +247,20 @@ it.each([
     merged: { deliveryMode: "announce", deliveryTo: "mine", payloadKind: "agentTurn" },
   },
   {
+    title: "a start time when both turned on active hours",
+    saved: { activeHours: undefined },
+    mine: { activeHoursEnabled: true, activeHoursStart: "08:00" },
+    theirs: { activeHours: { start: "09:00", end: "18:00" } },
+    merged: { activeHoursEnabled: true, activeHoursStart: "08:00", activeHoursEnd: "18:00" },
+  },
+  {
+    title: "a time when both switched to a cron schedule",
+    saved: { schedule: { kind: "every", everyMs: 3_600_000 } },
+    mine: { scheduleKind: "cron", cronExpr: "0 8 * * *" },
+    theirs: { schedule: { kind: "cron", expr: "0 6 * * *", tz: "Asia/Tokyo" } },
+    merged: { scheduleKind: "cron", cronExpr: "0 8 * * *" },
+  },
+  {
     title: "a name next to a new schedule",
     mine: { name: "My name" },
     theirs: { schedule: { kind: "every", everyMs: 7_200_000 } },

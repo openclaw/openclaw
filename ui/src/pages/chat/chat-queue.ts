@@ -50,7 +50,9 @@ export function steerableQueuedMessage(
 ): ChatQueueItem | undefined {
   return queue
     .toSorted(compareChatQueueOrder)
-    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
+    .find(
+      (item) => !item.paused && !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item),
+    );
 }
 
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(

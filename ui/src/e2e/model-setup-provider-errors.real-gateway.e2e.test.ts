@@ -59,41 +59,57 @@ suite.define(() => {
         const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
-        await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
+        const warning = form.getByText(/API key saved, but/i);
+        const retry = form.getByRole("button", { name: "Test & use for this agent", exact: true });
+        await warning.waitFor({ timeout: 30_000 });
         expect(inferenceRequests).toBe(1);
+        expect(await form.getByRole("textbox", { name: "API key" }).count()).toBe(0);
+        await retry.click();
+        await expect.poll(() => inferenceRequests, { timeout: 30_000 }).toBe(2);
+        await warning.waitFor({ timeout: 30_000 });
+        expect(await retry.isEnabled()).toBe(true);
+        await form
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+        const catalog = page.getByRole("dialog", { name: "Add a provider", exact: true });
+        await catalog.waitFor({ timeout: 30_000 });
+        expect(await form.isVisible()).toBe(false);
+        expect(await catalog.getByRole("searchbox").inputValue()).toBe("tencent-tokenhub");
+        expect(inferenceRequests).toBe(2);
         inferenceRequests = 0;
-        const dialog = page.getByRole("dialog", { name: "Set up a model" });
-        const startCheck = async () => {
-          await page.goto(await open("settings/model-setup"));
-          await openModelSetup(page);
-          const test = page.getByRole("button", {
-            name: "Test & use for this agent",
+        const activation = page.getByRole("dialog", { name: "Set up a model", exact: true });
+        await page.goto(await open("settings/model-setup"));
+        await openModelSetup(page);
+        const testModel = catalog
+          .getByRole("article")
+          .filter({ hasText: "Saved Tencent TokenHub sign-in" })
+          .getByRole("button", {
+            name: "Test & use for this agent: tencent-tokenhub/hy4-preview",
             exact: true,
           });
-          await page
-            .locator("li, article, section, div")
-            .filter({ hasText: "Saved Tencent TokenHub sign-in", has: test })
-            .last()
-            .locator(test)
-            .click({ timeout: 60_000 });
-        };
+        const back = activation.getByRole("button", { name: "Add a provider", exact: true });
 
-        await startCheck();
-        await dialog
+        await testModel.click({ timeout: 60_000 });
+        await activation
           .getByText(/provider is busy or limiting requests/i)
           .waitFor({ timeout: 20_000 });
         expect(inferenceRequests).toBe(1);
 
         upstreamMode = "hang";
-        await startCheck();
-        await dialog.getByText(/Testing your AI connection… \d+s\. You can cancel/).waitFor();
-        await dialog.getByText(/timed out/i).waitFor({ timeout: 45_000 });
+        await back.click();
+        await testModel.click();
+        await activation.getByText(/Testing your AI connection… \d+s\. You can cancel/).waitFor();
+        await activation.getByText(/timed out/i).waitFor({ timeout: 45_000 });
 
         upstreamMode = "reason";
-        await startCheck();
+        await back.click();
+        await testModel.click();
         const success = page.getByRole("dialog", { name: "Model verified", exact: true });
         await success.waitFor({ timeout: 30_000 });
-        await success.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
+        const summary = success.getByRole("status");
+        await summary.getByText("Active model", { exact: true }).waitFor();
+        await summary.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
         expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
       },

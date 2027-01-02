@@ -3,6 +3,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { invitedSessionAccess } from "../../app/operator-access.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   scopedAgentParamsForSession,
   type SessionScopeHost,
@@ -15,11 +16,13 @@ import {
 export type ChatAbortTargetState = SessionScopeHost & {
   sessionKey: string;
   chatRunId?: string | null;
+  chatQueue?: readonly ChatQueueItem[];
   sessionsResult?: SessionsListResult | null;
   sessionsResultAgentId?: string | null;
 };
 
 type ChatAbortIntentBase = {
+  activeRunIds?: readonly string[];
   sourceClient: GatewayBrowserClient;
   recoveryScope: string;
   sessionKey: string;
@@ -105,9 +108,24 @@ export function chatAbortTargetSession(
   );
 }
 
+export function chatAbortRunIds(
+  state: ChatAbortTargetState,
+  activeRunIds?: readonly string[],
+): readonly string[] {
+  if (state.chatRunId && !activeRunIds?.includes(state.chatRunId)) {
+    return [state.chatRunId, ...(activeRunIds ?? [])];
+  }
+  if (activeRunIds?.length) {
+    return activeRunIds;
+  }
+  const sending = state.chatQueue?.find((item) => item.sendState === "sending" && item.sendRunId);
+  return sending?.sendRunId ? [sending.sendRunId] : [];
+}
+
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
+  scope?: "session",
 ): ChatAbortIntent {
   const runId = state.chatRunId;
   const target = {
@@ -119,7 +137,13 @@ export function currentChatAbortIntent(
   };
   const session = chatAbortTargetSession(state, target);
   const sessionId = session?.sessionId;
-  const base = { ...target, ...(sessionId ? { sessionId } : {}) };
+  const base = {
+    ...target,
+    ...(sessionId ? { sessionId } : {}),
+    ...(scope || !runId
+      ? { activeRunIds: chatAbortRunIds(state, session?.activeRunIds).slice() }
+      : {}),
+  };
   return runId
     ? {
         ...base,

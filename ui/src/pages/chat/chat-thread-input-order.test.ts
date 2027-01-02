@@ -571,8 +571,20 @@ describe("transcript input order", () => {
     expect(messageReads).toBe(0);
   });
 
-  it.each(["steer", "followup"] as const)(
-    "keeps session-row progress ahead of a %s command without a local run ID",
+  it("anchors a retried Steer command to its own input after the previous reply ended", () => {
+    const items = buildChatItems(
+      createInput({
+        runId: null,
+        runActive: false,
+        runWorking: false,
+        queue: [{ ...queuedInput("/restart", 20, "sending"), queueMode: "steer", sendAttempts: 2 }],
+      }),
+    );
+    expect(items.map((item) => item.kind)).toEqual(["group", "group", "reading-indicator"]);
+  });
+
+  it.each(["steer", "followup", undefined] as const)(
+    "keeps session-row progress ahead of the command without a local run ID (queueMode=%s)",
     (queueMode) => {
       const live = createInput({
         runId: null,
