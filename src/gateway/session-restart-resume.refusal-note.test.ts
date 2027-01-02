@@ -6,12 +6,20 @@ import { applySessionEntryOperation } from "../config/sessions/session-accessor.
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { bindPluginGatewayAccessPolicy } from "../plugins/gateway-access-policy-registration.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   authorizeCanonicalUserChannelIdentity,
   changeCanonicalUserChannelIdentity,
   publishCanonicalUserChannelPolicy,
 } from "../state/user-channel-identity-operations.js";
-import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
@@ -35,13 +43,41 @@ const slackOwner: Source = {
   sender: { channelId: "slack", accountId: "default", senderId: "U1" },
 };
 
+const grant = { pluginId: "person-access", grantId: "780a6c68-5d66-4df6-b4e8-dba6d24264a2" };
 const roles: NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]> = {
   default: "member",
   definitions: {
     member: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
-    blocked: { scopes: [], agents: "*", sessions: { others: "none" } },
   },
 };
+
+async function withEndedAccessGrant(run: () => Promise<void>) {
+  const instance = createOwnedTestInstance(grant.pluginId);
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(createPluginRecord({ id: grant.pluginId }));
+  registry.gatewayAccessPolicies.push({
+    pluginId: grant.pluginId,
+    source: "fixture",
+    policy: bindPluginGatewayAccessPolicy(
+      {
+        authorize: () => ({
+          grantId: grant.grantId,
+          signal: AbortSignal.abort(),
+          assertCurrent() {},
+        }),
+      },
+      instance,
+    ),
+  });
+  const previous = captureActivePluginRegistrySnapshot();
+  stageActivePluginRegistry(registry, null, "default");
+  try {
+    await run();
+  } finally {
+    await instance.dispose();
+    rollbackStagedPluginRegistry(previous);
+  }
+}
 
 async function saveLinkedRequester(link: "linked" | "unlinked" | "revoked"): Promise<Source> {
   const { id: profileId } = ensureProfileForEmail("person@example.test");
@@ -53,7 +89,7 @@ async function saveLinkedRequester(link: "linked" | "unlinked" | "revoked"): Pro
       identity: person,
       profileId,
       policy: { roles, identityScopes: null },
-      grant: null,
+      grant: link === "revoked" ? grant : null,
     },
     { assertCurrent() {} },
   );
@@ -62,9 +98,6 @@ async function saveLinkedRequester(link: "linked" | "unlinked" | "revoked"): Pro
   }
   if (link === "unlinked") {
     await changeCanonicalUserChannelIdentity("unlink", profileId, person);
-  }
-  if (link === "revoked") {
-    setUserProfileRole(profileId, "blocked");
   }
   return { kind: "channel", snapshot: { reference, profileId, scopes: ["operator.write"] } };
 }
@@ -168,7 +201,8 @@ async function withRefusedResume(
     const transcript = async () =>
       JSON.stringify(await loadSessionTranscriptEvents({ ...target, sessionId: "refusal-note" }));
     try {
-      await run({ restart, interrupt, notices, transcript });
+      const check = () => run({ restart, interrupt, notices, transcript });
+      await (params.source === "revoked" ? withEndedAccessGrant(check) : check());
     } finally {
       release();
       enqueue.mockRestore();
@@ -212,7 +246,7 @@ it.for([
     notices: [],
   },
   {
-    name: "a linked requester whose role no longer allows anything",
+    name: "a linked requester whose access has ended",
     sessionKey: MAIN,
     source: "revoked" as const,
     notices: [],
