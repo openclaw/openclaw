@@ -25,7 +25,7 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatCommandTargetAccess, refusedResets } from "./chat-commands.ts";
+import { readChatCommandTargetAccess } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
@@ -66,7 +66,6 @@ import {
   prepareChatSendSettings,
   requestChatSend,
   requestStoredChatSend,
-  resolveDisplayedLeafEntryId,
 } from "./chat-send-request.ts";
 import { beginChatSending } from "./chat-send-state.ts";
 import {
@@ -136,8 +135,6 @@ export async function sendPreparedChatQueueItem(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
-  const reconnecting = queued.sendAttempts && queued.sendState === "waiting-reconnect";
-  const resetRetry = approvedCommand === "reset" && reconnecting;
   let settingsPrepared = false;
   return settleDeliverySettings(
     host,
@@ -149,10 +146,9 @@ export async function sendPreparedChatQueueItem(
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       const refreshTarget = options?.refreshTarget;
       if (
-        ((refreshTarget || resetRetry) && pendingChatBranchChange(host)) ||
+        (refreshTarget && pendingChatBranchChange(host)) ||
         (host.chatLoading &&
           (checkRetry ||
-            resetRetry ||
             (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)))
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
@@ -193,18 +189,7 @@ export async function sendPreparedChatQueueItem(
       if (typeof prepared === "string") {
         return prepared;
       }
-      const commandTarget = options?.target;
-      const refused = resetRetry ? refusedResets.get(host) : undefined;
-      const staleReset =
-        resetRetry &&
-        (!refused ||
-          refused.target !== commandTarget ||
-          (host.currentSessionId ?? null) !== (refused.item.sessionId ?? null) ||
-          (resolveDisplayedLeafEntryId(host) ?? null) !==
-            (refused.item.expectedLeafEntryId ?? null));
-      const access = commandTarget && readChatCommandTargetAccess(host, commandTarget);
-      const canRepair = !staleReset && (!access || access.allowed);
-      if (!settingsPrepared && canRepair && (refreshTarget || resetRetry)) {
+      if (refreshTarget && !settingsPrepared) {
         const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
         settingsPrepared = true;
         if (repair) {
@@ -284,12 +269,8 @@ export async function sendPreparedChatQueueItem(
           routingSessionKey,
           presentationSessionKey,
         });
-      if (access) {
-        if (staleReset) {
-          void (refused?.item.id === id && refusedResets.delete(host));
-          const held = setState("held", t("chat.sendErrors.activeLeafChanged"));
-          return held ? "pending" : storageFailed();
-        }
+      if (options?.target) {
+        const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
           if (!setState(queuedChatRejectionState(queued), access.reason)) {
             return storageFailed();
@@ -379,7 +360,6 @@ export async function sendPreparedChatQueueItem(
       if (!sendingItem) {
         return storageFailed();
       }
-      void (resetRetry && refusedResets.delete(host));
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()
           ? captureChatNativeRuntimeRecovery(host, route)
@@ -434,7 +414,6 @@ export async function sendPreparedChatQueueItem(
         );
         return retained ? "failed" : storageFailed();
       };
-      let confirmedReset: ChatQueueItem | undefined;
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState(queuedChatRejectionState(queued), INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -458,7 +437,7 @@ export async function sendPreparedChatQueueItem(
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
-        const params: Parameters<typeof request>[1] = {
+        const ack = await request(host, {
           message,
           workContext: prepared.workContext,
           appContext: prepared.appContext,
@@ -489,11 +468,7 @@ export async function sendPreparedChatQueueItem(
               ? { expectedLeafEntryId: deliveryLeafEntryId }
               : {}),
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
-        };
-        if (params.confirmedReset) {
-          confirmedReset = { ...sendingItem, expectedLeafEntryId: params.expectedLeafEntryId };
-        }
-        const ack = await request(host, params);
+        });
         if (!requestConnectionIsCurrent() || (ownsRetry && !ownsRetry())) {
           return "pending";
         }
@@ -756,7 +731,7 @@ export async function sendPreparedChatQueueItem(
               chatOutboxDrainDependencies,
               options?.retryGuard,
             ),
-          { finishSending, isVisible, presentationSessionKey, confirmedReset },
+          { finishSending, isVisible, presentationSessionKey },
         );
         if (failureResult === "failed") {
           if (isVisible()) {

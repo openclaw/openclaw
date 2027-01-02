@@ -133,7 +133,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
     const narration = waiter.mode === "narration";
-    const cleanup = (waiter.initialHistory || narration) && releaseOnTimeout;
     const includeApprovals = waiter.includeApprovals === true;
     const includeLiveToolOutput = waiter.includeLiveToolOutput === true;
 
@@ -241,9 +240,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      if (cleanup && error instanceof Expiry && error.requestSent) {
+      if (releaseOnTimeout && error instanceof Expiry && error.requestSent) {
         entry.admission = "uncertain";
-        void cleanup(() => this.#release(entry)).catch(() => {});
+        void releaseOnTimeout(() => this.#release(entry)).catch(() => {});
       }
       throw error;
     } finally {

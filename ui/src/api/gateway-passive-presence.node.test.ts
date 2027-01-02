@@ -66,15 +66,10 @@ it.each(["chat.send", "chat.abort", "sessions.messages.subscribe", "session.visi
     void client.request(method, {}).catch(settled);
     await advance(59_999);
     expect(settled).not.toHaveBeenCalled();
+    expect(ws.lastClose).toBeNull();
     await advance(1);
-    expect(settled).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        code: "CLIENT_TIMEOUT",
-        requestSent: true,
-        method,
-        timeoutMs: 60_000,
-      }),
-    );
+    const error = { code: "CLIENT_TIMEOUT", requestSent: true, method, timeoutMs: 60_000 };
+    expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(error));
     expect(ws.lastClose).toBeNull();
   },
 );

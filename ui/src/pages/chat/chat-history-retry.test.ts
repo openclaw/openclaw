@@ -134,19 +134,15 @@ async function connectHistoryClient({ holdOwn = false } = {}) {
   return { client, socket, timing, reads, reply };
 }
 
-async function expectRetainedDisconnect(socket: MockWebSocket) {
+async function missReplyProbe(socket: MockWebSocket) {
   const sent = socket.sent.length;
   vi.spyOn(socket, "send").mockImplementation(MockWebSocket.prototype.send.bind(socket));
   await vi.advanceTimersByTimeAsync(1_500);
-  expect(
-    socket.sent.slice(sent).filter((frame) => JSON.parse(frame).method === "health.ping"),
-  ).toHaveLength(1);
+  const methods = socket.sent.slice(sent).map((frame) => JSON.parse(frame).method);
+  expect(methods.filter((method) => method === "health.ping")).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(14_999);
   expect(socket.lastClose).toBeNull();
   await vi.advanceTimersByTimeAsync(1);
-  expect(socket.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
-  await vi.advanceTimersByTimeAsync(1);
-  expect(getLatestWebSocket()).not.toBe(socket);
 }
 
 const timeout = (method = "chat.history") =>
@@ -4369,7 +4365,8 @@ describe("shared chat history transient recovery", () => {
       const id = history().at(-1)!.id;
       if (kind === "disconnect") {
         await vi.advanceTimersByTimeAsync(29_000);
-        await expectRetainedDisconnect(socket);
+        await missReplyProbe(socket);
+        expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
       } else {
         socket.emitMessage(
           recovered || live
@@ -4603,7 +4600,8 @@ describe("shared chat history transient recovery", () => {
       await vi.advanceTimersByTimeAsync(29_000);
       expect(ownReads()).toHaveLength(0);
       if (kind === "retained disconnect") {
-        await expectRetainedDisconnect(socket);
+        await missReplyProbe(socket);
+        expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
         expect(client.connected).toBe(false);
         expect(getChatPendingInputs(state)?.page.items).toEqual([]);
         expect(getChatHistoryLoadState(state).phase).toBe("failed");

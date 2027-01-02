@@ -9,7 +9,6 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
-import { isChatCommandTargetCurrent, refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -152,9 +151,7 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
-  const refusal = options?.target && refusedResets.get(host);
-  const retry = refusal && refusal.target === options?.target;
-  const branchChange = retry || options?.refreshTarget ? pendingChatBranchChange(host) : undefined;
+  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
@@ -198,7 +195,6 @@ export function waitForQueuedChatHistory(
     }
     if (!loaded) {
       if (branchChange) {
-        void (retry && refusedResets.get(host) === refusal && refusedResets.delete(host));
         const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
         if (!write(queuedChatRejectionState(item), t("chat.sendErrors.activeLeafChanged"))) {
           return "storage-failed" as const;
@@ -403,15 +399,13 @@ export async function settleDeliverySettings(
     repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
   const unconfirmedRetry = queuedChatRejectionState(item) === "held";
-  const ownsRefusal = () => options?.target && refusedResets.get(host)?.target === options.target;
-  const saveWait = !repair && !unconfirmedRetry && !ownsRefusal();
   let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
     if (current?.sendState === "held") {
       return "pending";
     }
-    if (saveWait && current?.sendState !== "waiting-model") {
+    if (!repair && !unconfirmedRetry && current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
         // Keep the exact picker operation alive until its result can be reconciled.
@@ -421,15 +415,13 @@ export async function settleDeliverySettings(
       }
     }
     const ready = await pendingSettings;
-    void (!ready && ownsRefusal() && refusedResets.delete(host));
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
     if (
       repair &&
-      ((options?.refreshTarget
-        ? !matchesChatSendTarget(host, options.refreshTarget.history)
-        : !options?.target || !isChatCommandTargetCurrent(host, options.target)) ||
+      (!options?.refreshTarget ||
         !host.connected ||
+        !matchesChatSendTarget(host, options.refreshTarget.history) ||
         !current ||
         !sameQueuedDeliveryVersion(current, item) ||
         isQueuedMessageBeingEdited(host, item.id))
@@ -484,7 +476,7 @@ export async function settleDeliverySettings(
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
-  if (consumed.size && saveWait) {
+  if (consumed.size && !repair && !unconfirmedRetry) {
     current =
       checkRetry && host.gatewayWorkPaused
         ? setState("failed", item.sendError)

@@ -15,10 +15,10 @@ const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
   it.each([
-    ["retries a lost acknowledgment after the socket falls silent", "silent"],
-    ["retries a lost acknowledgment on the same socket through a delayed heartbeat", "live"],
-    ["keeps one send on the original socket while its reply streams before ACK", "streaming"],
-  ] as const)("%s", async (_name, mode) => {
+    ["retries a lost acknowledgment after the socket falls silent", false, true],
+    ["keeps a responsive socket until a lost chat acknowledgment needs one retry", false],
+    ["keeps one send on the original socket while its reply streams before ACK", true],
+  ] as const)("%s", async (_name, streaming, silent?: boolean) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
       const sessionId = "schedule-conversation";
@@ -60,7 +60,7 @@ suite.define(() => {
         const now = await page.evaluate(() => Date.now());
         await page.clock.runFor(sentAt + elapsedMs - now);
       };
-      if (mode === "streaming") {
+      if (streaming) {
         await advanceTo(20_000);
         await gateway.emitGatewayEvent(
           "chat",
@@ -86,7 +86,6 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         return;
       }
-      const silent = mode === "silent";
       await gateway.suspendLatest();
       if (silent) {
         await gateway.deferNext("progressCard.get");

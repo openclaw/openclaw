@@ -37,7 +37,7 @@ export type GatewayRequestTrace = {
 };
 
 export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
-  onDispatch?: (id: string, expire: (timeoutMs: number) => void) => void;
+  bindTimeout?: (expire: (timeoutMs: number) => void) => void;
   onHistoryWindow?: (
     expire: (timeoutMs: number) => void,
     setLimit: (timeoutMs: number) => void,
@@ -270,23 +270,13 @@ export class GatewayPendingRequests {
       pending.cleanup = cleanup;
       let deadline: number | undefined;
       const onHistoryWindow = options?.onHistoryWindow;
+      const bindTimeout = onHistoryWindow ?? options?.bindTimeout;
       const mode =
         requestMs === undefined
           ? options?.initialHistoryResponseWindow
           : (onHistoryWindow ?? options?.initialHistoryResponseWindow);
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
       const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
-      const expire = (budget: number) => {
-        if (!retire("CLIENT_TIMEOUT")) {
-          return false;
-        }
-        const requestSent = inFlight;
-        reject(
-          this.opts.createRequestTimeoutError?.(method, budget, requestSent) ??
-            new GatewayProtocolRequestTimeoutError({ method, timeoutMs: budget, requestSent }),
-        );
-        return true;
-      };
       const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;
@@ -295,6 +285,17 @@ export class GatewayPendingRequests {
           return;
         }
         deadline = timeoutMs === undefined ? undefined : start + timeoutMs;
+        const expire = (budget: number) => {
+          if (!retire("CLIENT_TIMEOUT")) {
+            return false;
+          }
+          const requestSent = inFlight;
+          reject(
+            this.opts.createRequestTimeoutError?.(method, budget, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({ method, timeoutMs: budget, requestSent }),
+          );
+          return true;
+        };
         if (timeoutMs !== undefined) {
           pending.expireIfDue = split
             ? (at) => at >= (deadline ?? Infinity) && expire(timeoutMs)
@@ -305,9 +306,9 @@ export class GatewayPendingRequests {
           );
           timeout.unref?.();
         }
-        if (notify && onHistoryWindow) {
+        if (notify && bindTimeout) {
           this.#invoke("deadline", () =>
-            onHistoryWindow(
+            bindTimeout(
               expire,
               (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
             ),
@@ -400,10 +401,7 @@ export class GatewayPendingRequests {
             if (!isPending()) {
               return;
             }
-            this.#invoke("sent", () => {
-              options?.onDispatch?.(id, expire);
-              options?.onSent?.(id);
-            });
+            this.#invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             failSend(error);
           }

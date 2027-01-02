@@ -56,11 +56,9 @@ the check goes unanswered, the browser reconnects after 15 seconds by default.
 On a completely silent connection, a send that Chat can retry normally triggers
 a reconnect in about 33 seconds. A confirmed queued `/reset` gets up to 60 seconds
 on a silent connection. While heartbeats keep arriving, Chat waits for the
-original acknowledgment even if a ping goes unanswered. If the Gateway refused
-the reset before accepting it, Chat can retry on the same connection without
-asking again if the conversation and access still match. If the outcome is
-unknown, Chat does not repeat the reset automatically. Check the conversation
-before choosing **Retry**.
+original acknowledgment even if a ping goes unanswered. If the reset times
+out, Chat holds it instead of sending it again. Check the conversation before
+choosing **Retry** and confirming the reset again.
 
 When assistant text arrives for a send with a finite timeout, Chat keeps waiting
 for the acknowledgment within that original timeout. Without a client timeout,

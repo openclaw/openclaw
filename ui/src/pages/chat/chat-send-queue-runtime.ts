@@ -18,7 +18,6 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -65,12 +64,10 @@ export function settleQueuedChatSendFailure(
     finishSending,
     isVisible,
     presentationSessionKey,
-    confirmedReset,
   }: {
     finishSending: () => void;
     isVisible: () => boolean;
     presentationSessionKey: string;
-    confirmedReset?: ChatQueueItem;
   },
 ): QueuedChatSendResult {
   const id = prepared.id;
@@ -170,6 +167,9 @@ export function settleQueuedChatSendFailure(
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
+    if (queued.localCommandName === "reset") {
+      return setState("held", error) ? "pending" : storageFailed();
+    }
     const retained =
       err instanceof PendingChatAdmission
         ? updateQueuedSendItem(host, storageMode, id, (item) => ({
@@ -184,13 +184,6 @@ export function settleQueuedChatSendFailure(
             sendError: undefined,
           }))
         : setState("waiting-reconnect");
-    const target = options?.target;
-    const notSent = err instanceof GatewayProtocolRequestTimeoutError && !err.requestSent;
-    const canResume = !retained || retained.sendState === "waiting-reconnect";
-    if (target && confirmedReset && notSent && err.method === "chat.send" && canResume) {
-      const item: ChatQueueItem = { ...confirmedReset, sendState: "waiting-reconnect" };
-      refusedResets.set(host, { item, target });
-    }
     if (!retained) {
       return storageFailed();
     }

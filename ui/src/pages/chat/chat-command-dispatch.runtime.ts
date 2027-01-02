@@ -4,7 +4,6 @@ import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-co
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -23,7 +22,6 @@ import {
   captureChatCommandTarget,
   dispatchChatSlashCommand,
   readChatCommandTargetAccess,
-  refusedResets,
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
@@ -54,7 +52,6 @@ import {
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
-import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -318,8 +315,6 @@ export async function executeQueuedChatCommand(
     }
     return updated;
   };
-  const retry = item.sendAttempts && item.sendState === "waiting-reconnect";
-  const refused = commandName === "reset" && retry ? refusedResets.get(host) : undefined;
   const sendAsChatMessage = async (
     commandTarget: ChatCommandTarget,
   ): Promise<"continue" | "stop" | "blocked"> => {
@@ -331,13 +326,8 @@ export async function executeQueuedChatCommand(
       setChatError(host, currentAccess.reason);
       return "blocked";
     }
-    const scope = routingSessionKey === undefined ? "stored" : "live";
-    const watch = refused && observeChatPickerPatches(host, route, outbox.agentId, scope);
-    const prior = state.pendingOptions.get(item.id);
     state.pendingOptions.set(item.id, {
-      ...prior,
-      ...(refused && { expectedLeafEntryId: refused.item.expectedLeafEntryId }),
-      ...(watch && { canDispatch: () => !watch.rejected() && (prior?.canDispatch?.() ?? true) }),
+      ...state.pendingOptions.get(item.id),
       target: commandTarget,
     });
     const result = await sendQueuedChatMessage(
@@ -345,10 +335,7 @@ export async function executeQueuedChatCommand(
       item.id,
       state.pendingOptions.get(item.id),
       outbox.sessionKey,
-    ).finally(() => {
-      watch?.dispose();
-      void (watch?.rejected() && refusedResets.get(host) === refused && refusedResets.delete(host));
-    });
+    );
     if (!ownerIsCurrent()) {
       return "stop";
     }
@@ -374,14 +361,11 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
-    const sameAttempt = refused && sameQueuedDeliveryVersion(item, refused.item);
-    const matches = sameAttempt && item.localCommandArgs === refused.item.localCommandArgs;
-    if (retry && (!matches || !isChatCommandTargetCurrent(host, refused.target))) {
-      void (refused?.item.id === item.id && refusedResets.delete(host));
+    if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined) {
       const reason = "The reset may have completed. Check the conversation before retrying.";
       return setCommandState("held", reason) ? "blocked" : "stop";
     }
-    const resetTarget = refused?.target ?? captureChatCommandTarget(host);
+    const resetTarget = captureChatCommandTarget(host);
     if (!resetTarget) {
       setCommandState("failed", "The Gateway connection changed. Retry the command.");
       return "stop";
@@ -394,10 +378,10 @@ export async function executeQueuedChatCommand(
       setChatError(host, initialAccess.reason);
       return "blocked";
     }
-    const scope = { sessionKey: route, agentId: outbox.agentId };
-    const confirmation = refused
-      ? "confirmed"
-      : await confirmConversationResetForCurrentSession(host, scope);
+    const confirmation = await confirmConversationResetForCurrentSession(host, {
+      sessionKey: route,
+      ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
+    });
     // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
     if (!ownerIsCurrent()) {
       return "stop";
