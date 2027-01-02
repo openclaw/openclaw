@@ -309,6 +309,21 @@ describe("loadGatewayRuntimeConfigSchema", () => {
     },
   );
 
+  it("reuses cached schema and redaction hints across unrelated config edits when registry and channel selection are unchanged", () => {
+    const snapshot = createPluginMetadataSnapshotFixture(makeManifestRegistry());
+    setGatewayPluginMetadataSnapshot(snapshot);
+    const firstConfig: OpenClawConfig = { ...explicitMainRoster(), logging: { level: "info" } };
+    const secondConfig: OpenClawConfig = { ...explicitMainRoster(), logging: { level: "debug" } };
+
+    const firstHints = loadGatewayConfigRedactionHints(firstConfig);
+    const firstSchema = loadGatewayRuntimeConfigSchema(firstConfig);
+    const secondHints = loadGatewayConfigRedactionHints(secondConfig);
+    const secondSchema = loadGatewayRuntimeConfigSchema(secondConfig);
+
+    expect(secondHints).toBe(firstHints);
+    expect(secondSchema).toBe(firstSchema);
+  });
+
   it("does not execute plugin setup probes while selecting channel schemas", async () => {
     const setupRegistry = await import("../plugins/setup-registry.js");
     const probes = vi

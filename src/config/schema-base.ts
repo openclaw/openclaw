@@ -84,9 +84,21 @@ function preparePublicSchema(schema: ConfigSchema): ConfigSchema {
 let baseConfigSchemaStablePayload: BaseConfigSchemaStablePayload | null = null;
 let baseConfigUiHints: ConfigUiHints | undefined;
 
-export function computeBaseConfigUiHints(): ConfigUiHints {
+function readBaseConfigUiHintsInternal(): ConfigUiHints {
   baseConfigUiHints ??= mapSensitivePaths(OpenClawSchema, "", buildBaseHints());
-  return structuredClone(baseConfigUiHints);
+  return baseConfigUiHints;
+}
+
+export function computeBaseConfigUiHints(): ConfigUiHints {
+  return structuredClone(readBaseConfigUiHintsInternal());
+}
+
+export function readBaseConfigUiHints(): Readonly<ConfigUiHints> {
+  return readBaseConfigUiHintsInternal();
+}
+
+export function readBaseConfigSchemaStablePayload(): Readonly<BaseConfigSchemaStablePayload> {
+  return computeBaseConfigSchemaStablePayload();
 }
 
 function computeBaseConfigSchemaStablePayload(): BaseConfigSchemaStablePayload {
@@ -103,7 +115,7 @@ function computeBaseConfigSchemaStablePayload(): BaseConfigSchemaStablePayload {
   if (schemaRoot) {
     applyFieldDocumentation(schemaRoot);
   }
-  const baseHints = computeBaseConfigUiHints();
+  const baseHints = readBaseConfigUiHintsInternal();
   const publicSchema = preparePublicSchema(schema);
   const stablePayload = {
     schema: publicSchema,

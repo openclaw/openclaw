@@ -15,26 +15,30 @@ import {
   type ConfigSchemaResponse,
 } from "./schema.js";
 
+function collectRuntimeSchemaMetadata(
+  registry: PluginManifestRegistry,
+  channelSelection: ReadonlySet<string>,
+) {
+  return {
+    plugins: collectPluginSchemaMetadataCore(registry),
+    channels: collectChannelSchemaMetadataCore(registry, channelSelection),
+  };
+}
+
 export function buildRuntimeConfigSchemaFromRegistry(
   registry: PluginManifestRegistry,
   config: OpenClawConfig,
 ): ConfigSchemaResponse {
-  return buildConfigSchemaCore(collectRuntimeSchemaMetadata(registry, config));
-}
-
-function collectRuntimeSchemaMetadata(registry: PluginManifestRegistry, config: OpenClawConfig) {
-  return {
-    plugins: collectPluginSchemaMetadataCore(registry),
-    channels: collectChannelSchemaMetadataCore(
-      registry,
-      resolveChannelSchemaSelection(registry, config),
-    ),
-  };
+  return buildConfigSchemaCore(
+    collectRuntimeSchemaMetadata(registry, resolveChannelSchemaSelection(registry, config)),
+  );
 }
 
 let gatewaySchemaCache: {
   config: OpenClawConfig;
   pluginRegistryVersion: number;
+  manifestRegistry: PluginManifestRegistry;
+  channelSelectionKey: string;
   metadata: ReturnType<typeof collectRuntimeSchemaMetadata>;
   response?: ConfigSchemaResponse;
   redactionHints?: ConfigSchemaResponse["uiHints"];
@@ -42,6 +46,18 @@ let gatewaySchemaCache: {
 
 export function invalidateGatewayRuntimeConfigSchema(): void {
   gatewaySchemaCache = null;
+}
+
+const SCHEMA_INVALIDATING_ROOTS = new Set(["plugins", "channels", "agents", "env", "web"]);
+
+export function shouldInvalidateGatewayRuntimeConfigSchemaForPaths(
+  changedPaths: readonly string[],
+): boolean {
+  return changedPaths.some((path) => {
+    const dot = path.indexOf(".");
+    const root = dot === -1 ? path : path.slice(0, dot);
+    return SCHEMA_INVALIDATING_ROOTS.has(root);
+  });
 }
 
 function loadGatewaySchemaMetadata(config: OpenClawConfig) {
@@ -53,10 +69,23 @@ function loadGatewaySchemaMetadata(config: OpenClawConfig) {
     return gatewaySchemaCache;
   }
   const registry = resolveConfigWidePluginManifestRegistry({ config, env: process.env });
+  const channelSelection = resolveChannelSchemaSelection(registry, config);
+  const channelSelectionKey = [...channelSelection].toSorted().join("\0");
+  if (
+    gatewaySchemaCache &&
+    gatewaySchemaCache.pluginRegistryVersion === pluginRegistryVersion &&
+    gatewaySchemaCache.manifestRegistry === registry &&
+    gatewaySchemaCache.channelSelectionKey === channelSelectionKey
+  ) {
+    gatewaySchemaCache.config = config;
+    return gatewaySchemaCache;
+  }
   gatewaySchemaCache = {
     config,
     pluginRegistryVersion,
-    metadata: collectRuntimeSchemaMetadata(registry, config),
+    manifestRegistry: registry,
+    channelSelectionKey,
+    metadata: collectRuntimeSchemaMetadata(registry, channelSelection),
   };
   return gatewaySchemaCache;
 }

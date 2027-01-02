@@ -30,6 +30,7 @@ import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
   loadGatewayConfigRedactionHints,
+  shouldInvalidateGatewayRuntimeConfigSchemaForPaths,
 } from "../../config/runtime-schema.js";
 import {
   hasManagedRuntimeConfigWriteOwner,
@@ -373,7 +374,7 @@ async function commitConfigRestartWrite(params: {
       candidateConfig: params.nextConfig,
     }),
   );
-  if (!noopReload) {
+  if (!noopReload && shouldInvalidateGatewayRuntimeConfigSchemaForPaths(changedPaths)) {
     invalidateGatewayRuntimeConfigSchema();
   }
   if (params.summary && noopReload) {
@@ -822,6 +823,11 @@ export const configHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
+    const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
+      snapshot.config,
+      parsed.config,
+      listConfigReloadRefinementPrefixes(),
+    );
     const writeResult = await commitGatewayConfigWriteOrRespond({
       snapshot,
       writeOptions,
@@ -833,6 +839,7 @@ export const configHandlers: GatewayRequestHandlers = {
       client,
       respond,
       awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
+        changedPaths: reloadPaths,
         previousConfig: snapshot.config,
         nextConfig: parsed.config,
       }),
@@ -846,6 +853,7 @@ export const configHandlers: GatewayRequestHandlers = {
       client,
       uiHints: parsed.uiHints,
       successDetails: writeResult.degradation,
+      invalidateSchema: shouldInvalidateGatewayRuntimeConfigSchemaForPaths(changedPaths),
     });
   },
   "config.patch": async (options) => {

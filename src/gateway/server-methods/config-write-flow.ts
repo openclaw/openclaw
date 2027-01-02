@@ -321,9 +321,12 @@ export async function finishGatewayConfigWrite(params: {
   client: Parameters<typeof resolveControlPlaneActor>[0];
   uiHints: Parameters<typeof redactConfigObject>[1];
   successDetails: Record<string, unknown>;
+  invalidateSchema?: boolean;
 }): Promise<void> {
   const { write } = params;
-  invalidateGatewayRuntimeConfigSchema();
+  if (params.invalidateSchema !== false) {
+    invalidateGatewayRuntimeConfigSchema();
+  }
   const persistedConfig = {
     ...(write.hash
       ? { hash: params.context.configRevisionProjector.projectRawHash(write.hash) }

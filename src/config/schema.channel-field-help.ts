@@ -68,9 +68,9 @@ const SHARED_CHANNEL_FIELD_HELP: Record<string, string> = {
 const SHARED_CHANNEL_FIELD_PATH = /^channels\.[^.]+(?:\.accounts\.[^.]+)?\.([^.]+)$/;
 
 export function applySharedChannelFieldHelp(hints: ConfigUiHints): ConfigUiHints {
-  const next: ConfigUiHints = { ...hints };
+  let next: ConfigUiHints | undefined;
   for (const [path, hint] of Object.entries(hints)) {
-    if (hint?.help !== undefined) {
+    if (!path.startsWith("channels.") || hint?.help !== undefined) {
       continue;
     }
     const field = SHARED_CHANNEL_FIELD_PATH.exec(path)?.[1];
@@ -78,7 +78,8 @@ export function applySharedChannelFieldHelp(hints: ConfigUiHints): ConfigUiHints
     if (!help) {
       continue;
     }
+    next ??= { ...hints };
     next[path] = { ...hint, help };
   }
-  return next;
+  return next ?? hints;
 }
