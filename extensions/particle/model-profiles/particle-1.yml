@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: particle-1
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/b990f207fba5a00772555f883e7068687bc462e5/extensions/particle/openclaw.plugin.json
-      revision: b990f207fba5a00772555f883e7068687bc462e5
 extends: openclaw/base
 appliesTo:
   providers: [particle]

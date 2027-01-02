@@ -1,3 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { AbortController as TelegramAbortController } from "abort-controller";
+import { HttpError } from "grammy";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
@@ -16,8 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { telegramPlugin } from "./channel.js";
+import { isSafeToRetrySendError } from "./network-errors.js";
 import { telegramOutbound } from "./outbound-adapter.js";
-import { sendLogger } from "./send-context.js";
+import { sendLogger, withTelegramApiContext } from "./send-context.js";
 import {
   createForumTopicTelegram,
   deleteMessageTelegram,
@@ -968,6 +973,286 @@ describe("Telegram physical send acceptance over HTTP", () => {
       expect(requests.at(-1)!.fields.text).toBe(text);
     });
   });
+
+  const ABORT_SETTLE_TIMEOUT_MS = 5_000;
+
+  async function awaitWithin<T>(promise: Promise<T>, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`${label} did not settle within ${ABORT_SETTLE_TIMEOUT_MS}ms`)),
+            ABORT_SETTLE_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  function unwrapTelegramTransportError(error: unknown): unknown {
+    let current = error;
+    const seen = new Set<unknown>();
+    while (current && typeof current === "object" && !seen.has(current)) {
+      seen.add(current);
+      if (current instanceof HttpError) {
+        current = current.error;
+        continue;
+      }
+      if (current instanceof Error && current.cause !== undefined) {
+        current = current.cause;
+        continue;
+      }
+      break;
+    }
+    return current;
+  }
+
+  function findTelegramHttpError(error: unknown): HttpError | undefined {
+    let current = error;
+    const seen = new Set<unknown>();
+    while (current && typeof current === "object" && !seen.has(current)) {
+      seen.add(current);
+      if (current instanceof HttpError) {
+        return current;
+      }
+      if (current instanceof Error && current.cause !== undefined) {
+        current = current.cause;
+        continue;
+      }
+      break;
+    }
+    return undefined;
+  }
+
+  function expectAbortedNotTimedOut(error: unknown) {
+    const httpError = findTelegramHttpError(error);
+    expect(httpError).toBeInstanceOf(HttpError);
+    const rootCause = unwrapTelegramTransportError(httpError);
+    expect(rootCause).toBeInstanceOf(Error);
+    if (rootCause instanceof Error) {
+      expect(rootCause.name).toBe("AbortError");
+      expect((rootCause as NodeJS.ErrnoException).code).not.toBe("ETIMEDOUT");
+      expect(rootCause.message).not.toMatch(/timed out/i);
+    }
+  }
+
+  it("aborts an in-flight upload on caller cancellation without retrying and unblocks the next message", async () => {
+    const uploadCfg = configForToken("123456:telegram-upload-abort");
+    const held = {
+      arrived: createDeferred<void>(),
+      release: createDeferred<void>(),
+      closed: createDeferred<void>(),
+    };
+    fixture.requestHold = held;
+    const controller = new AbortController();
+    const upload = sendMessageTelegram("123", "", {
+      cfg: uploadCfg,
+      mediaUrl: photoPath,
+      mediaLocalRoots: [mediaDir],
+      signal: controller.signal,
+    }).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    let followUp: Promise<unknown> | undefined;
+    try {
+      await held.arrived.promise;
+      followUp = sendMessageTelegram("123", "Agent was aborted.", { cfg: uploadCfg });
+      controller.abort(new Error("stopped"));
+
+      await awaitWithin(held.closed.promise, "upload socket close");
+      const uploadOutcome = await awaitWithin(upload, "upload settlement");
+      expect("error" in uploadOutcome).toBe(true);
+      if ("error" in uploadOutcome) {
+        expect(uploadOutcome.error).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+        expect(isSafeToRetrySendError(uploadOutcome.error)).toBe(false);
+        expectAbortedNotTimedOut(uploadOutcome.error);
+      }
+
+      await expect(awaitWithin(followUp, "abort follow-up")).resolves.toMatchObject({
+        chatId: "123",
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["sendPhoto", "sendMessage"]);
+      expect(requests[1]?.fields.text).toBe("Agent was aborted.");
+    } finally {
+      held.release.resolve();
+      await Promise.allSettled([upload, ...(followUp ? [followUp] : [])]);
+    }
+  });
+
+  it("aborts an in-flight upload through the Telegram message action when ctx.abortSignal fires", async () => {
+    await withOpenClawTestState({ prefix: "telegram-action-upload-abort-" }, async () => {
+      resetTelegramClientOptionsCacheForTests();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const actionCfg = configForToken("123456:telegram-action-upload-abort");
+      const held = {
+        arrived: createDeferred<void>(),
+        release: createDeferred<void>(),
+        closed: createDeferred<void>(),
+      };
+      fixture.requestHold = held;
+      const controller = new AbortController();
+      const upload = Promise.resolve(
+        telegramPlugin.actions!.handleAction!({
+          channel: "telegram",
+          action: "send",
+          cfg: actionCfg,
+          skipQueue: true,
+          abortSignal: controller.signal,
+          mediaLocalRoots: [mediaDir],
+          params: {
+            to: "123",
+            media: photoPath,
+          },
+        }),
+      ).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      let followUp: Promise<unknown> | undefined;
+      try {
+        await Promise.race([
+          held.arrived.promise,
+          upload.then((settled) => {
+            throw new Error(
+              `action upload settled before HTTP arrival: ${"error" in settled ? String(settled.error) : JSON.stringify(settled.result)}`,
+            );
+          }),
+        ]);
+        followUp = sendMessageTelegram("123", "Agent was aborted.", { cfg: actionCfg });
+        controller.abort(new Error("stopped"));
+
+        await awaitWithin(held.closed.promise, "action upload socket close");
+        const uploadOutcome = await awaitWithin(upload, "action upload settlement");
+        expect("error" in uploadOutcome).toBe(true);
+        if ("error" in uploadOutcome) {
+          expect(uploadOutcome.error).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+          expect(isSafeToRetrySendError(uploadOutcome.error)).toBe(false);
+          expectAbortedNotTimedOut(uploadOutcome.error);
+        }
+
+        await expect(awaitWithin(followUp, "action abort follow-up")).resolves.toMatchObject({
+          chatId: "123",
+        });
+        expect(requests.map(({ method }) => method)).toEqual(["sendPhoto", "sendMessage"]);
+        expect(requests[1]?.fields.text).toBe("Agent was aborted.");
+      } finally {
+        held.release.resolve();
+        await Promise.allSettled([upload, ...(followUp ? [followUp] : [])]);
+        resetPluginRuntimeStateForTest();
+      }
+    });
+  });
+
+  it("aborts a stalled later attachment on timeout without losing earlier partial receipts", async () => {
+    const uploadCfg = configForToken("123456:telegram-multi-upload-abort");
+    const docPath = path.join(mediaDir, "report.txt");
+    await fs.writeFile(docPath, "hello");
+    const held = {
+      arrived: createDeferred<void>(),
+      release: createDeferred<void>(),
+      closed: createDeferred<void>(),
+    };
+    const originalHandleRequest = fixture.handleRequest;
+    fixture.handleRequest = (method, fields, response) => {
+      if (method === "sendPhoto") {
+        fixture.requestHold = held;
+      }
+      return originalHandleRequest?.(method, fields, response) ?? false;
+    };
+    const controller = new AbortController();
+    const upload = sendMessageTelegram("123", "", {
+      cfg: uploadCfg,
+      mediaUrls: [photoPath, docPath],
+      mediaLocalRoots: [mediaDir],
+      signal: controller.signal,
+    }).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
+    );
+    let notice: Promise<unknown> | undefined;
+    try {
+      await held.arrived.promise;
+      expect(requests.map(({ method }) => method)).toEqual(["sendPhoto", "sendDocument"]);
+      notice = sendMessageTelegram("123", "Run timed out.", { cfg: uploadCfg });
+      controller.abort(new Error("timed out"));
+
+      await awaitWithin(held.closed.promise, "stalled document socket close");
+      const uploadOutcome = await awaitWithin(upload, "multi-upload settlement");
+      expect("error" in uploadOutcome).toBe(true);
+      if ("error" in uploadOutcome) {
+        expect(isChannelPartialDeliveryError(uploadOutcome.error)).toBe(true);
+        if (isChannelPartialDeliveryError(uploadOutcome.error)) {
+          expect(uploadOutcome.error.deliveryResult.messageIds).toEqual(["1"]);
+          expect(uploadOutcome.error.deliveryResult.receipt?.parts).toHaveLength(1);
+          const cause =
+            uploadOutcome.error instanceof Error ? uploadOutcome.error.cause : undefined;
+          expect(cause).toBeDefined();
+          expect(cause).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+          expect(isSafeToRetrySendError(cause)).toBe(false);
+          expectAbortedNotTimedOut(cause);
+        }
+      }
+
+      await expect(awaitWithin(notice, "timeout notice")).resolves.toMatchObject({ chatId: "123" });
+      expect(requests.map(({ method }) => method)).toEqual([
+        "sendPhoto",
+        "sendDocument",
+        "sendMessage",
+      ]);
+      expect(requests[2]?.fields.text).toBe("Run timed out.");
+    } finally {
+      fixture.handleRequest = originalHandleRequest;
+      held.release.resolve();
+      await Promise.allSettled([upload, ...(notice ? [notice] : [])]);
+    }
+  });
+
+  it.each(["caller", "call"] as const)(
+    "preserves both caller and per-call abort signals in withTelegramApiContext (%s aborts)",
+    async (which) => {
+      const signalCfg = configForToken(`123456:telegram-combined-signal-${which}`);
+      const held = {
+        arrived: createDeferred<void>(),
+        release: createDeferred<void>(),
+        closed: createDeferred<void>(),
+      };
+      fixture.requestHold = held;
+      const caller = new AbortController();
+      const perCall = new TelegramAbortController();
+      const outcome = withTelegramApiContext({ cfg: signalCfg, signal: caller.signal }, ({ api }) =>
+        api.sendMessage("123", "combined", undefined, perCall.signal),
+      ).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      try {
+        await held.arrived.promise;
+        if (which === "caller") {
+          caller.abort(new Error("caller stopped"));
+        } else {
+          perCall.abort();
+        }
+        await awaitWithin(held.closed.promise, `combined signal (${which}) socket close`);
+        const settled = await awaitWithin(outcome, `combined signal (${which}) settlement`);
+        expect("error" in settled).toBe(true);
+        if ("error" in settled) {
+          expectAbortedNotTimedOut(settled.error);
+        }
+      } finally {
+        held.release.resolve();
+        await Promise.allSettled([outcome]);
+      }
+    },
+  );
 
   it("preserves indented code through the shared payload path in newline mode", async () => {
     const first = "A".repeat(128);

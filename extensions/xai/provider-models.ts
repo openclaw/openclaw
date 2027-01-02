@@ -7,18 +7,16 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveXaiForwardCompatDefinition, XAI_BASE_URL } from "./model-definitions.js";
-import { normalizeXaiModelId } from "./model-id.js";
+import {
+  buildXaiCatalogModels,
+  resolveXaiForwardCompatDefinition,
+  XAI_BASE_URL,
+} from "./model-definitions.js";
+import { normalizeXaiModelId, XAI_GROK_5_BETA } from "./model-id.js";
+import { resolveXaiBundledModelForRoute } from "./provider-routing.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 
-const XAI_MODERN_MODEL_PREFIXES = [
-  "grok-4.7",
-  "grok-4.6",
-  "grok-4.5",
-  "grok-build-0.1",
-  "grok-4.3",
-  "grok-4.20",
-] as const;
+const XAI_MODERN_MODEL_PREFIXES = buildXaiCatalogModels().map(({ id }) => id);
 
 export function isModernXaiModel(modelId: string): boolean {
   const normalized = normalizeXaiModelId(modelId.trim());
@@ -26,25 +24,30 @@ export function isModernXaiModel(modelId: string): boolean {
   if (!lower || lower.includes("multi-agent")) {
     return false;
   }
-  return XAI_MODERN_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  return (
+    lower === XAI_GROK_5_BETA ||
+    lower.startsWith("grok-4.20") ||
+    XAI_MODERN_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
 }
 
 export function resolveXaiForwardCompatModel(params: {
   providerId: string;
   ctx: ProviderResolveDynamicModelContext;
 }) {
-  const definition = resolveXaiForwardCompatDefinition(params.ctx.modelId);
-  if (!definition) {
+  const bundled = resolveXaiForwardCompatDefinition(params.ctx.modelId);
+  if (!bundled) {
     return undefined;
   }
-
+  const baseUrl = normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? XAI_BASE_URL;
+  const definition = resolveXaiBundledModelForRoute(bundled, baseUrl);
   return applyXaiRuntimeModelCompat(
     normalizeModelCompat({
       id: definition.id,
       name: definition.name,
       api: params.ctx.providerConfig?.api ?? "openai-responses",
       provider: params.providerId,
-      baseUrl: normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? XAI_BASE_URL,
+      baseUrl,
       reasoning: definition.reasoning,
       input: definition.input,
       cost: definition.cost,

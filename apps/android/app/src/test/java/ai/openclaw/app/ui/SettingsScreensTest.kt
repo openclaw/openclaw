@@ -4,8 +4,6 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
-import ai.openclaw.app.GatewayUsageProviderSummary
-import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
@@ -195,27 +193,14 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun usageAndCronSummariesLocalizeOnlyControlledWords() {
-    val provider =
-      GatewayUsageProviderSummary(
-        displayName = "Provider",
-        plan = "Team Plan",
-        error = null,
-        windows =
-          listOf(
-            GatewayUsageWindowSummary(
-              label = "Custom Window",
-              usedPercent = 25.0,
-              resetAtMs = null,
-            ),
-          ),
-      )
-
-    assertEquals("Team Plan · 75% left Custom Window", usageProviderSubtitle(provider))
-    assertEquals("provider error", usageProviderSubtitle(provider.copy(error = "provider error")))
-    assertEquals("Never", formatUsageUpdated(updatedAtMs = null, nowMs = 60_000))
-    assertEquals("Now", formatUsageUpdated(updatedAtMs = 59_999, nowMs = 60_000))
-    assertEquals("None", formatCronTimestamp(null))
+  fun planLimitsSeparateReachedLimitsFromMissingData() {
+    assertEquals(null, usagePercentLeft(null))
+    assertEquals(0, usagePercentLeft(100.0))
+    assertEquals(1, usagePercentLeft(99.6))
+    assertEquals("5 hours", usageWindowLabel("5h"))
+    assertEquals("Weekly", usageWindowLabel("Week"))
+    assertEquals("Custom Window", usageWindowLabel("Custom Window"))
+    assertEquals("$18.40", usageAmount(18.4, "USD"))
   }
 
   @Test

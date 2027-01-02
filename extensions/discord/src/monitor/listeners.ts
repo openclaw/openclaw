@@ -499,11 +499,13 @@ export class DiscordPresenceListener {
               groupChannel: member.channel.threadParentSlug
                 ? `#${member.channel.threadParentSlug}`
                 : undefined,
+              groupPolicyChannel: member.channel.threadParentName ?? "",
             }
           : {
               groupChannel: member.channel?.channelSlug
                 ? `#${member.channel.channelSlug}`
                 : undefined,
+              groupPolicyChannel: member.channel?.channelName,
             }),
       });
       const accepted = await receipt.accepted;

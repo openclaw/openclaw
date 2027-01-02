@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -127,6 +128,80 @@ class SkillsSettingsScreenTest {
       composeRule.onNodeWithText("Verify and install").assertDoesNotExist()
       composeRule.onNodeWithText("View skill").assertExists()
       assertEquals(1, gateway.requests.count { it.method == "skills.install" })
+    } finally {
+      try {
+        composeRule.runOnIdle { mounted.value = false }
+        viewModels.clear()
+      } finally {
+        try {
+          runBlocking { gateway.close() }
+        } finally {
+          bindNodeRuntimeTestFixture(app, originalRuntime)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun tryInChatPutsTheSuggestionInANewChatWithoutSendingIt() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val originalRuntime = app.peekRuntime()
+    val prefs = SecurePrefs(app, app.getSharedPreferences("skill-try-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val viewModels = ViewModelStore()
+    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.Live)
+    val gateway = NodeRuntimeGatewayTestFixture(runtime)
+    val mounted = mutableStateOf(true)
+    val rejectCreate = AtomicBoolean(true)
+    try {
+      bindNodeRuntimeTestFixture(app, runtime)
+      gateway.respond = { wire ->
+        when (wire.method) {
+          "skills.status" -> {
+            """{"skills":[{"skillKey":"review","name":"Review","source":"openclaw-workspace","eligible":true}]}"""
+          }
+
+          "sessions.create" -> {
+            if (rejectCreate.getAndSet(false)) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "busy"))
+            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      runBlocking { gateway.connect() }
+      val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
+      viewModel.refreshSkills()
+      composeRule.setContent {
+        if (mounted.value) {
+          ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
+        }
+      }
+
+      fun await(done: () -> Boolean) =
+        composeRule.waitUntil(5_000) {
+          shadowOf(Looper.getMainLooper()).idle()
+          done()
+        }
+
+      fun shows(text: String) = composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+      await { shows("Review") }
+      composeRule.onNodeWithText("Review").performClick()
+      composeRule.onNodeWithText("Try in chat").performClick()
+      composeRule.onNodeWithText("Use the Review skill.").assertIsDisplayed()
+
+      composeRule.onNodeWithText("Open chat").performClick()
+      await { shows("Couldn’t open a new chat. Try again.") }
+      assertEquals(null, viewModel.chatDraft.value)
+
+      composeRule.onNodeWithText("Open chat").performClick()
+      await { viewModel.chatDraft.value != null }
+      val draft = viewModel.chatDraft.value!!
+      assertEquals("Use the Review skill.", draft.text)
+      assertEquals("agent:main:dashboard:fresh", draft.owner?.sessionKey)
+      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
+      assertEquals(0, gateway.requests.count { it.method == "chat.send" })
     } finally {
       try {
         composeRule.runOnIdle { mounted.value = false }

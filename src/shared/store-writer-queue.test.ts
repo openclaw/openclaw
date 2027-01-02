@@ -152,9 +152,16 @@ it.each(["destination", "store", "pending"])("orders deferred moves (%s)", async
   const { write, record, order } = createQueue();
   const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0);
   clock.mockReturnValue(key === "pending" ? 0 : 10);
-  const resolveKeys = async () => (key === "store" ? undefined : ["destination"]);
-  const move = write("move", async () => order.push("move"), { keys: ["source"], resolveKeys });
+  const onKeysResolved = vi.fn();
+  const move = write("move", async () => order.push("move"), {
+    keys: ["source"],
+    resolveKeys: async () => (key === "store" ? undefined : ["destination"]),
+    onKeysResolved,
+  });
   await Promise.all([move, record("read", ["destination"])]);
+  expect(onKeysResolved).toHaveBeenCalledExactlyOnceWith(
+    key === "store" ? undefined : ["source", "destination"],
+  );
   expect(order).toEqual(["move", "read"]);
 });
 

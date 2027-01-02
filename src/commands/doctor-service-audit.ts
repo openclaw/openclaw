@@ -1,6 +1,7 @@
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import {
   describeGatewayNodeVersionRepair,
   isNodeVersionChangeIssue,
@@ -29,6 +30,13 @@ import type { HealthFinding } from "../flows/health-checks.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { GatewayInstallPlan } from "./daemon-install-plan.shared.js";
 
+function formatServiceCommand(command: string): string {
+  return formatRecoveryCommand(command, {
+    ...process.env,
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
+}
+
 export function formatServiceConfigIssues(issues: ServiceConfigIssue[]): string[] {
   return issues.map(({ message, detail }) => `- ${message}${detail ? ` (${detail})` : ""}`);
 }
@@ -41,7 +49,7 @@ export function reportGatewayServiceConfigAudit(
   const sourceCheckoutWarning = layout?.entrypointSourceCheckout
     ? [
         `Gateway service entrypoint resolves to a source checkout: ${layout.packageRootReal ?? layout.packageRoot ?? layout.entrypointReal ?? layout.entrypoint}.`,
-        `Run \`${formatCliCommand("openclaw gateway install --force")}\` from the intended package install to replace the gateway service definition.`,
+        `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` from the intended package install to replace the gateway service definition.`,
       ].join("\n")
     : null;
   const sourceCheckoutWarningToShow = audit.issues.some(
@@ -119,7 +127,7 @@ export function formatGatewayServiceRepairPreview(params: {
       severity: "warning",
       category: "recommended",
       message: "This repair retains a source-checkout entrypoint.",
-      fixHint: `Run \`${formatCliCommand("openclaw gateway install --force")}\` from the intended package install to replace it.`,
+      fixHint: `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` from the intended package install to replace it.`,
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   }
@@ -291,8 +299,7 @@ export function reportGatewayServiceFailure(
       severity: "error",
       category: "fix-now",
       message,
-      fixHint:
-        "Run openclaw gateway status --deep from the intended install/profile. Resolve the reported permission or configuration error, then rerun openclaw doctor --fix in an interactive terminal.",
+      fixHint: `Run ${formatServiceCommand("openclaw gateway status --deep")} from the intended install/profile. Resolve the reported permission or configuration error, then rerun ${formatServiceCommand("openclaw doctor --fix")} in an interactive terminal.`,
       docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
     });
   } else {
@@ -322,13 +329,13 @@ export function noteDeclinedGatewayServiceRepair(
 ): void {
   if (needsConfigWrite) {
     note(
-      "Skipped Gateway token preservation and service repair. Rerun `openclaw doctor --fix` in an interactive terminal to approve saving a store SecretRef in gateway.auth.token.",
+      `Skipped Gateway token preservation and service repair. Rerun \`${formatServiceCommand("openclaw doctor --fix")}\` in an interactive terminal to approve saving a store SecretRef in gateway.auth.token.`,
       "Gateway service config",
     );
   }
   if (sourceCheckoutWarningToShow === null) {
     note(
-      `Run \`${formatCliCommand("openclaw gateway install --force")}\` when you want to replace the gateway service definition.`,
+      `Run \`${formatCliCommand(formatServiceCommand("openclaw gateway install --force"))}\` when you want to replace the gateway service definition.`,
       "Gateway service config",
     );
   }

@@ -16,7 +16,7 @@ import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-type Reply = "answer" | "fail" | "hold" | "yield";
+type Reply = "answer" | "fail" | "hold" | "refuse" | "yield";
 
 const beforeTurnStart = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
 vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
@@ -91,6 +91,8 @@ async function withBackgroundCommands(
     /** Lets a command finish. Its output names it, so each result can be counted. */
     finish: (...commands: number[]) => void;
     provider: (reply: Reply) => void;
+    letGo: () => void;
+    started: () => number;
     /** Model requests of this chat that carry at least one finished result. */
     wakes: () => string[];
     /** How often each result appears in one model request. */
@@ -104,6 +106,7 @@ async function withBackgroundCommands(
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
     waiting: () => Promise<number>;
+    waitingResults: () => Promise<number>;
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
     startOver: () => Promise<unknown>;
@@ -111,10 +114,16 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
-    shown: () => Promise<unknown[]>;
+    shown: () => Promise<
+      Array<{ role: string; content: unknown; provider?: string; model?: string }>
+    >;
+    selectedModel: () => string | undefined;
+    completedReply: string;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
+  fallback?: "manual" | "default",
+  commandsPerTurn = commandCount,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
     const nonce = randomUUID().slice(0, 8);
@@ -122,9 +131,16 @@ async function withBackgroundCommands(
     const marker = (command: number) => `C${command}_DONE_${nonce}`;
     const release = (command: number) => path.join(state.workspaceDir, `${nonce}-${command}`);
     const commands = Array.from({ length: commandCount }, (_, index) => index + 1);
+    const seen = (body: string | undefined) =>
+      commands.map((command) => (body?.split(marker(command)).length ?? 1) - 1);
     const requests: string[] = [];
+    const wakes: string[] = [];
     let reply: Reply = "answer";
     let started = false;
+    let begun = 0;
+    let begunInTurn = 0;
+    let begunByFinishedTurns = 0;
+    let letGo = () => {};
     let workspace = "";
     let blocked = false;
     const blockTurns = (next: boolean) => {
@@ -140,12 +156,48 @@ async function withBackgroundCommands(
       }
     };
     const fixture = createChatFixture(name, {
-      configure: (config) => {
+      configure: (config, model) => {
         workspace = config.agents?.defaults?.workspace ?? "";
         return {
           ...config,
           ...(session ? { session } : {}),
-          agents: { defaults: { ...config.agents?.defaults, utilityModel: "" } },
+          agents: {
+            defaults: {
+              ...config.agents?.defaults,
+              utilityModel: "",
+              ...(fallback
+                ? {
+                    model: {
+                      primary: fallback === "default" ? "limited/rate-limited" : model.modelRef,
+                      fallbacks: ["backup/ready"],
+                    },
+                    models: {
+                      ...config.agents?.defaults?.models,
+                      "limited/rate-limited": { params: { transport: "sse" } },
+                      "backup/ready": { params: { transport: "sse" } },
+                    },
+                  }
+                : {}),
+            },
+          },
+          ...(fallback
+            ? {
+                models: {
+                  ...config.models,
+                  providers: {
+                    ...config.models?.providers,
+                    limited: {
+                      ...model.config,
+                      models: [{ ...model.config.models[0], id: "rate-limited" }],
+                    },
+                    backup: {
+                      ...model.config,
+                      models: [{ ...model.config.models[0], id: "ready" }],
+                    },
+                  },
+                },
+              }
+            : {}),
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
         };
@@ -158,34 +210,65 @@ async function withBackgroundCommands(
           return "NO_REPLY";
         }
         requests.push(body);
+        if (seen(body).some((count) => count > 0)) {
+          wakes.push(body);
+        }
+        const request: unknown = JSON.parse(body);
+        if (
+          fallback &&
+          request &&
+          typeof request === "object" &&
+          "model" in request &&
+          request.model === "rate-limited"
+        ) {
+          response.writeHead(429, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Daily rate limit exceeded" } }));
+          return undefined;
+        }
         if (reply === "fail") {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(JSON.stringify({ error: { message: "provider is down" } }));
           return undefined;
         }
-        if (reply === "hold") {
+        if (reply === "refuse") {
+          reply = "answer";
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              error: { type: "invalid_request_error", message: "Model refused this once." },
+            }),
+          );
           return undefined;
+        }
+        if (reply === "hold") {
+          return await new Promise<string>((resolve) => {
+            letGo = () => resolve("Noted.");
+          });
         }
         if (reply === "yield") {
           reply = "answer";
           writeToolCall(response, "sessions_yield", {});
           return undefined;
         }
-        const next = (body.match(/"function_call_output"/g) ?? []).length + 1;
-        if (!started && next <= commandCount) {
+        if (begun < commandCount && begunInTurn < commandsPerTurn) {
+          const next = ++begun;
+          begunInTurn++;
           writeToolCall(response, "exec", {
             command: `until [ -e ${JSON.stringify(release(next))} ]; do sleep 0.05; done; echo C${next}_'DONE'_${nonce}`,
-            background: true,
+            ...(commandsPerTurn < commandCount ? { yieldMs: 10 } : { background: true }),
             timeoutSeconds: 280,
           });
           return undefined;
         }
         started = true;
+        begunInTurn = 0;
+        begunByFinishedTurns = begun;
+        if (fallback && body.includes(marker(1))) {
+          return `Command finished: ${marker(1)}`;
+        }
         return "Noted.";
       },
     });
-    const seen = (body: string | undefined) =>
-      commands.map((command) => (body?.split(marker(command)).length ?? 1) - 1);
     await runQaGatewayFixture(
       async () => {
         await fixture.start();
@@ -193,6 +276,12 @@ async function withBackgroundCommands(
           key: string;
           sessionId: string;
         }>("sessions.create", { agentId: "main", label: name });
+        if (fallback === "manual") {
+          await fixture.client.request("sessions.patch", {
+            key: sessionKey,
+            model: "limited/rate-limited",
+          });
+        }
         const ask = async (message: string) => {
           const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
             sessionKey,
@@ -220,11 +309,15 @@ async function withBackgroundCommands(
         await ask(prompt);
         expect(started).toBe(true);
         await run({
+          selectedModel: () => loadSessionEntry(scope)?.modelOverride,
+          completedReply: `Command finished: ${marker(1)}`,
           finish: (...done) => done.forEach((command) => writeFileSync(release(command), "")),
           provider: (next) => {
             reply = next;
           },
-          wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
+          letGo: () => letGo(),
+          started: () => begunByFinishedTurns,
+          wakes: () => [...wakes],
           seen,
           ask,
           queue: (message) =>
@@ -251,6 +344,16 @@ async function withBackgroundCommands(
           restart: () => fixture.restart(),
           results,
           waiting: async () => (await results()).filter((row) => row.state === "queued").length,
+          waitingResults: async () => {
+            let saved = "";
+            let before: number | undefined;
+            do {
+              const page = await listSessionPendingInputs({ ...scope, sessionId }, { before });
+              saved += JSON.stringify(page.items.filter((item) => item.state === "queued"));
+              before = page.nextBefore;
+            } while (before !== undefined);
+            return seen(saved).filter((count) => count > 0).length;
+          },
           blockTurns,
           startOver: () =>
             fixture.client.request("sessions.reset", { key: sessionKey, reason: "new" }),
@@ -285,11 +388,20 @@ async function withBackgroundCommands(
           },
           shown: async () =>
             (
-              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
-                "chat.history",
-                { sessionKey },
-              )
-            ).messages.map(({ role, content }) => ({ role, content })),
+              await fixture.client.request<{
+                messages: Array<{
+                  role: string;
+                  content: unknown;
+                  provider?: string;
+                  model?: string;
+                }>;
+              }>("chat.history", { sessionKey })
+            ).messages.map(({ role, content, provider, model }) => ({
+              role,
+              content,
+              provider,
+              model,
+            })),
           pause: async () => {
             const target = {
               ...scope,
@@ -331,6 +443,36 @@ async function withBackgroundCommands(
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
 
+it.skipIf(process.platform === "win32").each(["manual", "default"] as const)(
+  "delivers a background result through a configured backup after a rate limit (%s)",
+  { timeout: 180_000 },
+  (selection) =>
+    withBackgroundCommands(
+      `exec-wake-fallback-${selection}`,
+      1,
+      async (chat) => {
+        const selected = chat.selectedModel();
+        if (selection === "manual") {
+          expect(selected).toBe("rate-limited");
+        }
+        chat.finish(1);
+        await eventually(async () => {
+          const replies = (await chat.shown()).filter(
+            (message) =>
+              message.role === "assistant" &&
+              JSON.stringify(message.content).includes(chat.completedReply),
+          );
+          expect(replies).toHaveLength(1);
+          expect(replies[0]).toMatchObject({ provider: "backup", model: "ready" });
+        }, 45_000);
+        expect(await chat.waiting()).toBe(0);
+        expect(chat.selectedModel()).toBe(selected);
+      },
+      undefined,
+      selection,
+    ),
+);
+
 it.skipIf(process.platform === "win32")(
   "keeps a command result through a provider outage and shows it once",
   { timeout: 300_000 },
@@ -346,6 +488,81 @@ it.skipIf(process.platform === "win32")(
       expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
     }),
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["answer", "restart", "stop", "failed turn", "failed turn and restart"] as const)(
+  "hands over the results that ten runs left waiting behind a busy turn, %s",
+  { timeout: 300_000 },
+  (ending) =>
+    withBackgroundCommands(
+      `exec-wake-line-${ending.replaceAll(" ", "-")}`,
+      39,
+      async (chat) => {
+        for (let first = 1; first < 37; first += 4) {
+          chat.finish(first);
+          const begun = Math.min(first + 7, 39);
+          await eventually(() => expect(chat.started()).toBe(begun));
+          await eventually(async () => expect(await chat.waitingResults()).toBe(0));
+        }
+        await chat.keepBusy("Work on something long.");
+        const before = chat.wakes().length;
+        const line = Array.from({ length: 39 }, (_, index) => index + 1).filter(
+          (command) => command % 4 !== 1 || command === 37,
+        );
+        for (const command of line) {
+          chat.finish(command);
+        }
+        await eventually(async () => expect(await chat.waitingResults()).toBe(30));
+        const fails = ending === "failed turn" || ending === "failed turn and restart";
+        chat.provider(fails ? "refuse" : "answer");
+        if (ending === "answer" || fails) {
+          chat.letGo();
+          if (ending === "failed turn and restart") {
+            await vi.waitFor(() => expect(chat.wakes()).toHaveLength(before + 1), {
+              timeout: 60_000,
+              interval: 10,
+            });
+            chat.blockTurns(true);
+            await eventually(async () => expect(await chat.waitingResults()).toBe(30));
+            await chat.restart();
+            chat.blockTurns(false);
+          }
+        } else {
+          await chat[ending]();
+        }
+        if (ending === "answer" || fails) {
+          const expected = before + (fails ? 2 : 1);
+          await eventually(() => expect(chat.wakes()).toHaveLength(expected));
+          await quiet(3_000);
+          expect(chat.wakes()).toHaveLength(expected);
+        }
+        await eventually(async () => expect(await chat.waitingResults()).toBe(0));
+        const turnsUntilAllRead = () =>
+          chat
+            .wakes()
+            .slice(before)
+            .findIndex((body) => {
+              const counts = chat.seen(body);
+              return line.every((command) => counts[command - 1] === 1);
+            }) + 1;
+        if (ending !== "stop") {
+          await eventually(() => expect(turnsUntilAllRead()).toBeGreaterThan(0));
+        }
+        const turns = turnsUntilAllRead();
+        const told = chat.seen(await chat.ask("What finished?"));
+        expect(line.map((command) => told[command - 1])).toEqual(
+          line.map(() => (ending === "stop" ? 0 : fails ? 2 : 1)),
+        );
+        if (ending === "answer" || fails) {
+          expect(turns).toBe(1);
+        }
+      },
+      undefined,
+      undefined,
+      4,
+    ),
 );
 
 it.skipIf(process.platform === "win32")(

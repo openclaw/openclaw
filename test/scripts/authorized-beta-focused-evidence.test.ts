@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -49,21 +49,16 @@ type ParsedWorkflow = {
 };
 
 const REPO_ROOT = resolve(".");
-const VALIDATOR_CLOSURE = [
-  "scripts/authorized-beta-focused-policy.json",
-  "scripts/lib/record-shared.mjs",
-  "scripts/validate-authorized-beta-focused-evidence.mts",
-  "scripts/verify-authorized-beta-focused-candidate.mjs",
-] as const;
+const CANDIDATE_HELPER = join(REPO_ROOT, "scripts/verify-authorized-beta-focused-candidate.mjs");
 
-function stageValidatorClosure(root: string): string {
-  for (const sourcePath of VALIDATOR_CLOSURE) {
-    const relativePath = sourcePath.replace(/^scripts\//u, "");
-    const targetPath = join(root, relativePath);
-    mkdirSync(dirname(targetPath), { recursive: true });
-    copyFileSync(join(REPO_ROOT, sourcePath), targetPath);
+function stageValidatorClosure(root: string, policy: AuthorizedBetaFocusedPolicy) {
+  mkdirSync(join(root, "lib"), { recursive: true });
+  for (const file of ["lib/record-shared.mjs", "validate-authorized-beta-focused-evidence.mts"]) {
+    copyFileSync(join(REPO_ROOT, "scripts", file), join(root, file));
   }
-  return join(root, "validate-authorized-beta-focused-evidence.mts");
+  const policyPath = join(root, "authorized-beta-focused-policy.json");
+  writeFileSync(policyPath, JSON.stringify(policy));
+  return { policyPath, validatorPath: join(root, "validate-authorized-beta-focused-evidence.mts") };
 }
 
 function namedStep(workflow: ParsedWorkflow, jobName: string, stepName: string) {
@@ -144,6 +139,20 @@ function buildFixturePolicy(root: string): { policy: AuthorizedBetaFocusedPolicy
   };
 }
 
+function fixtureProducer(): AuthorizedBetaFocusedProducerIdentity {
+  const producerSha = "a".repeat(40);
+  const producerRef = "release-publish/aaaaaaaaaaaa-1";
+  return {
+    repository: "openclaw/openclaw",
+    runId: "123",
+    runAttempt: 1,
+    workflowPath: ".github/workflows/authorized-beta-focused-validation.yml",
+    workflowFullRef: `refs/tags/${producerRef}`,
+    workflowRef: producerRef,
+    workflowSha: producerSha,
+  };
+}
+
 function focusedEvidence(
   policy: AuthorizedBetaFocusedPolicy,
   producer: AuthorizedBetaFocusedProducerIdentity,
@@ -184,22 +193,13 @@ function runFocusedValidatorLogProbe(
 ) {
   const { policy, root } = fixturePolicy();
   const trustedRoot = join(tempDirs.make("authorized-beta-focused-job-log-"), "scripts");
-  const validatorPath = stageValidatorClosure(trustedRoot);
+  const { validatorPath } = stageValidatorClosure(trustedRoot, policy);
   const artifactPath = join(trustedRoot, "evidence.json");
   const callsPath = join(trustedRoot, "gh-log-calls.jsonl");
   const historical = policy.historicalFrv;
   const focused = policy.focusedProof;
-  const producerSha = "a".repeat(40);
-  const producerRef = "release-publish/aaaaaaaaaaaa-1";
-  const producer: AuthorizedBetaFocusedProducerIdentity = {
-    repository: "openclaw/openclaw",
-    runId: "123",
-    runAttempt: 1,
-    workflowPath: ".github/workflows/authorized-beta-focused-validation.yml",
-    workflowFullRef: `refs/tags/${producerRef}`,
-    workflowRef: producerRef,
-    workflowSha: producerSha,
-  };
+  const producer = fixtureProducer();
+  const { workflowSha: producerSha, workflowRef: producerRef } = producer;
   const createRun = (
     id: string,
     name: string,
@@ -337,7 +337,6 @@ function runFocusedValidatorLogProbe(
     ],
   };
   const evidence = focusedEvidence(policy, producer);
-  writeFileSync(join(trustedRoot, "authorized-beta-focused-policy.json"), JSON.stringify(policy));
   writeFileSync(artifactPath, JSON.stringify(evidence));
   const apiResponses = [
     ...runs.map((run) => [`repos/openclaw/openclaw/actions/runs/${run.id}`, run] as const),
@@ -421,10 +420,8 @@ function runFocusedValidatorLogProbe(
 
 function stageCandidateVerifier(policy: AuthorizedBetaFocusedPolicy, shouldFail = false) {
   const trustedRoot = tempDirs.make("authorized-beta-focused-trusted-");
-  const validatorPath = stageValidatorClosure(trustedRoot);
-  const policyPath = join(trustedRoot, "authorized-beta-focused-policy.json");
+  const { validatorPath, policyPath } = stageValidatorClosure(trustedRoot, policy);
   const markerPath = join(trustedRoot, "candidate-verifier.json");
-  writeFileSync(policyPath, JSON.stringify(policy));
   const fixtureValidatorPath = join(trustedRoot, "candidate-verifier.mjs");
   writeFileSync(
     fixtureValidatorPath,
@@ -442,32 +439,58 @@ function stageCandidateVerifier(policy: AuthorizedBetaFocusedPolicy, shouldFail 
     fixtureValidatorPath,
     helperPath: join(trustedRoot, "verify-authorized-beta-focused-candidate.mjs"),
     markerPath,
-    policyPath,
     validatorPath,
+    run(root: string, verifierArgs?: string[], helperPath?: string) {
+      const worktrees = () => git(root, ["worktree", "list", "--porcelain"]);
+      const before = worktrees();
+      const result = runCandidateVerifier(
+        root,
+        fixtureValidatorPath,
+        policyPath,
+        verifierArgs,
+        helperPath,
+      );
+      return { result, expectWorktreesUnchanged: () => expect(worktrees()).toBe(before) };
+    },
+    readInvocation() {
+      return JSON.parse(readFileSync(markerPath, "utf8")) as {
+        args: string[];
+        candidateRoot: string;
+        entries: string[];
+      };
+    },
   };
 }
 
-function runCandidateVerifier(params: {
-  helperPath?: string;
-  policyPath: string;
-  repositoryRoot: string;
-  validatorPath: string;
-  verifierArgs?: string[];
-}) {
+function runCandidateVerifier(
+  repositoryRoot: string,
+  validatorPath: string,
+  policyPath: string,
+  verifierArgs: string[] = [],
+  helperPath = CANDIDATE_HELPER,
+) {
   return spawnSync(
     process.execPath,
     [
-      params.helperPath ?? join(REPO_ROOT, "scripts/verify-authorized-beta-focused-candidate.mjs"),
+      helperPath,
       "--repository-root",
-      params.repositoryRoot,
+      repositoryRoot,
       "--validator",
-      params.validatorPath,
+      validatorPath,
       "--policy",
-      params.policyPath,
-      ...(params.verifierArgs ?? []),
+      policyPath,
+      ...verifierArgs,
     ],
     { encoding: "utf8" },
   );
+}
+
+function divergentRelease() {
+  const { policy, root } = fixturePolicy();
+  git(root, ["checkout", "--quiet", "--detach", policy.baseCandidateSha]);
+  writeFileSync(join(root, "published.txt"), "divergent release\n");
+  const releaseSha = commit(root, "divergent release");
+  return { policy, root, releaseSha };
 }
 
 function resolveFocusedProducer(
@@ -594,17 +617,15 @@ function resolveFocusedProducer(
 }
 
 describe("authorized beta focused evidence", () => {
-  it.each(["diverged"] as const)(
-    "accepts an exact protected focused producer from %s trusted tooling",
-    (consumer) => {
-      const { outputPath, producerRef, producerSha, result } = resolveFocusedProducer({ consumer });
-
-      expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(outputPath, "utf8")).toBe(
-        `attempt=2\nworkflow_full_ref=refs/tags/${producerRef}\nworkflow_sha=${producerSha}\n`,
-      );
-    },
-  );
+  it("accepts an exact protected focused producer from diverged trusted tooling", () => {
+    const { outputPath, producerRef, producerSha, result } = resolveFocusedProducer({
+      consumer: "diverged",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(outputPath, "utf8")).toBe(
+      `attempt=2\nworkflow_full_ref=refs/tags/${producerRef}\nworkflow_sha=${producerSha}\n`,
+    );
+  });
 
   it.each([
     { name: "unanchored producer", options: { producer: "unanchored" as const } },
@@ -712,19 +733,13 @@ describe("authorized beta focused evidence", () => {
     }
 
     expect(result.stderr).toBe(
-      outcome === "legacy"
-        ? "unknown flag: --allow-escape-sequences\r\n\r\nUsage: gh api <endpoint> [flags]\r\n"
-        : "",
+      "unknown flag: --allow-escape-sequences\r\n\r\nUsage: gh api <endpoint> [flags]\r\n",
     );
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(
       `authorized beta focused evidence verified for ${policy.releaseTag} at ${policy.candidateSha}\n`,
     );
-    expect(calls).toEqual(
-      outcome === "legacy"
-        ? [flaggedCiLogArgs, ciLogArgs, flaggedPluginLogArgs]
-        : [flaggedCiLogArgs, flaggedPluginLogArgs],
-    );
+    expect(calls).toEqual([flaggedCiLogArgs, ciLogArgs, flaggedPluginLogArgs]);
   });
 
   it("binds the raw parent, reviewed tree, diff, and published projection in a shallow partial checkout", () => {
@@ -779,10 +794,7 @@ describe("authorized beta focused evidence", () => {
   });
 
   it("verifies the policy candidate when the release checkout has diverged", () => {
-    const { policy, root } = fixturePolicy();
-    git(root, ["checkout", "--quiet", "--detach", policy.baseCandidateSha]);
-    writeFileSync(join(root, "published.txt"), "divergent release\n");
-    const releaseSha = commit(root, "divergent release");
+    const { policy, root, releaseSha } = divergentRelease();
     const ancestry = spawnSync(
       "git",
       ["merge-base", "--is-ancestor", policy.candidateSha, releaseSha],
@@ -791,6 +803,7 @@ describe("authorized beta focused evidence", () => {
     expect(ancestry.status).toBe(1);
 
     const staged = stageCandidateVerifier(policy);
+    copyFileSync(CANDIDATE_HELPER, staged.helperPath);
     const checkoutHookMarker = join(root, "checkout-hook-ran");
     writeFileSync(
       join(root, ".git", "hooks", "post-checkout"),
@@ -820,20 +833,9 @@ describe("authorized beta focused evidence", () => {
       `candidate checkout must be ${policy.candidateSha}, got ${releaseSha}`,
     );
 
-    const originalWorktrees = git(root, ["worktree", "list", "--porcelain"]);
-    const stagedResult = runCandidateVerifier({
-      helperPath: staged.helperPath,
-      policyPath: staged.policyPath,
-      repositoryRoot: root,
-      validatorPath: staged.fixtureValidatorPath,
-      verifierArgs,
-    });
-    expect(stagedResult.status).toBe(0);
-    const invocation = JSON.parse(readFileSync(staged.markerPath, "utf8")) as {
-      args: string[];
-      candidateRoot: string;
-      entries: string[];
-    };
+    const { result, expectWorktreesUnchanged } = staged.run(root, verifierArgs, staged.helperPath);
+    expect(result.status).toBe(0);
+    const invocation = staged.readInvocation();
     expect(invocation.args).toEqual([
       "verify",
       "--candidate-root",
@@ -843,28 +845,24 @@ describe("authorized beta focused evidence", () => {
     expect(invocation.entries).toEqual([".git"]);
     expect(existsSync(checkoutHookMarker)).toBe(false);
     expect(existsSync(invocation.candidateRoot)).toBe(false);
-    expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
+    expectWorktreesUnchanged();
     expect(git(root, ["rev-parse", "HEAD"])).toBe(releaseSha);
   });
 
-  it.each([
-    {
-      name: "short candidate",
-      policy: {
-        schema: "openclaw.authorized-beta-focused-policy.v1",
-        mode: "authorized-beta-focused-v1",
-        candidateSha: "abc",
-      },
-    },
-  ])("rejects $name before touching the repository or verifier", ({ policy }) => {
+  it("rejects short candidate before touching the repository or verifier", () => {
+    const policy = {
+      schema: "openclaw.authorized-beta-focused-policy.v1",
+      mode: "authorized-beta-focused-v1",
+      candidateSha: "abc",
+    };
     const trustedRoot = tempDirs.make("authorized-beta-focused-invalid-");
     const policyPath = join(trustedRoot, "authorized-beta-focused-policy.json");
     writeFileSync(policyPath, JSON.stringify(policy));
-    const result = runCandidateVerifier({
+    const result = runCandidateVerifier(
+      join(trustedRoot, "missing-repository"),
+      join(trustedRoot, "missing-verifier.mjs"),
       policyPath,
-      repositoryRoot: join(trustedRoot, "missing-repository"),
-      validatorPath: join(trustedRoot, "missing-verifier.mjs"),
-    });
+    );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("invalid trusted focused evidence policy");
     expect(result.stderr).not.toContain("missing-repository");
@@ -876,11 +874,7 @@ describe("authorized beta focused evidence", () => {
     const otherRoot = tempDirs.make("authorized-beta-focused-other-policy-");
     const policyPath = join(otherRoot, "authorized-beta-focused-policy.json");
     writeFileSync(policyPath, JSON.stringify(policy));
-    const result = runCandidateVerifier({
-      policyPath,
-      repositoryRoot: root,
-      validatorPath: staged.fixtureValidatorPath,
-    });
+    const result = runCandidateVerifier(root, staged.fixtureValidatorPath, policyPath);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("trusted validator's adjacent policy");
     expect(existsSync(staged.markerPath)).toBe(false);
@@ -890,22 +884,14 @@ describe("authorized beta focused evidence", () => {
     const { policy, root } = fixturePolicy();
     git(root, ["remote", "add", "origin", root]);
     const staged = stageCandidateVerifier({ ...policy, candidateSha: "f".repeat(40) });
-    const originalWorktrees = git(root, ["worktree", "list", "--porcelain"]);
-    const result = runCandidateVerifier({
-      policyPath: staged.policyPath,
-      repositoryRoot: root,
-      validatorPath: staged.fixtureValidatorPath,
-    });
+    const { result, expectWorktreesUnchanged } = staged.run(root);
     expect(result.status).toBe(1);
     expect(existsSync(staged.markerPath)).toBe(false);
-    expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
+    expectWorktreesUnchanged();
   });
 
   it.each([true, false])("fetches the pinned candidate with shallow=%s", (shallow) => {
-    const { policy, root } = fixturePolicy();
-    git(root, ["checkout", "--quiet", "--detach", policy.baseCandidateSha]);
-    writeFileSync(join(root, "published.txt"), "divergent release\n");
-    const releaseSha = commit(root, "divergent release");
+    const { policy, root, releaseSha } = divergentRelease();
     git(root, ["branch", "release-candidate", releaseSha]);
     const releaseRoot = tempDirs.make("authorized-beta-focused-release-clone-");
     execFileSync("git", [
@@ -926,12 +912,7 @@ describe("authorized beta focused evidence", () => {
     ).not.toBe(0);
 
     const staged = stageCandidateVerifier(policy);
-    const originalWorktrees = git(releaseRoot, ["worktree", "list", "--porcelain"]);
-    const result = runCandidateVerifier({
-      policyPath: staged.policyPath,
-      repositoryRoot: releaseRoot,
-      validatorPath: staged.fixtureValidatorPath,
-    });
+    const { result, expectWorktreesUnchanged } = staged.run(releaseRoot);
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(staged.markerPath)).toBe(true);
     expect(git(releaseRoot, ["rev-parse", "HEAD"])).toBe(releaseSha);
@@ -939,41 +920,28 @@ describe("authorized beta focused evidence", () => {
     expect(git(releaseRoot, ["rev-list", "--count", policy.candidateSha])).toBe(
       shallow ? "1" : git(root, ["rev-list", "--count", policy.candidateSha]),
     );
-    expect(git(releaseRoot, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
+    expectWorktreesUnchanged();
   });
 
   it("rejects candidate-root overrides before staging a trusted candidate", () => {
     const { policy, root } = fixturePolicy();
     const staged = stageCandidateVerifier(policy);
-    const originalWorktrees = git(root, ["worktree", "list", "--porcelain"]);
-    const result = runCandidateVerifier({
-      policyPath: staged.policyPath,
-      repositoryRoot: root,
-      validatorPath: staged.fixtureValidatorPath,
-      verifierArgs: ["--candidate-root", root],
-    });
+    const { result, expectWorktreesUnchanged } = staged.run(root, ["--candidate-root", root]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("invalid focused evidence verifier option: --candidate-root");
     expect(existsSync(staged.markerPath)).toBe(false);
-    expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
+    expectWorktreesUnchanged();
   });
 
   it("removes and prunes the candidate worktree when trusted verification fails", () => {
     const { policy, root } = fixturePolicy();
     const staged = stageCandidateVerifier(policy, true);
-    const originalWorktrees = git(root, ["worktree", "list", "--porcelain"]);
-    const result = runCandidateVerifier({
-      policyPath: staged.policyPath,
-      repositoryRoot: root,
-      validatorPath: staged.fixtureValidatorPath,
-    });
+    const { result, expectWorktreesUnchanged } = staged.run(root);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("trusted fixture verifier rejected evidence");
-    const invocation = JSON.parse(readFileSync(staged.markerPath, "utf8")) as {
-      candidateRoot: string;
-    };
+    const invocation = staged.readInvocation();
     expect(existsSync(invocation.candidateRoot)).toBe(false);
-    expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
+    expectWorktreesUnchanged();
   });
 
   it("hashes sorted unique package inventories and rejects duplicates", () => {
@@ -1002,15 +970,7 @@ describe("authorized beta focused evidence", () => {
 
   it("accepts the exact artifact shape and rejects inventory drift", () => {
     const policy = readAuthorizedBetaFocusedPolicy();
-    const producer: AuthorizedBetaFocusedProducerIdentity = {
-      repository: "openclaw/openclaw",
-      runId: "123",
-      runAttempt: 1,
-      workflowPath: ".github/workflows/authorized-beta-focused-validation.yml",
-      workflowFullRef: "refs/tags/release-publish/aaaaaaaaaaaa-1",
-      workflowRef: "release-publish/aaaaaaaaaaaa-1",
-      workflowSha: "a".repeat(40),
-    };
+    const producer = fixtureProducer();
     const expectedInventory = {
       eligibilityPlanDigest: policy.eligibilityPlanDigest,
       ...policy.inventory,
@@ -1033,9 +993,11 @@ describe("authorized beta focused evidence", () => {
   });
 
   it("wires a no-input attested producer and explicit parent/child evidence mode", () => {
-    const producer = parse(
-      readFileSync(".github/workflows/authorized-beta-focused-validation.yml", "utf8"),
-    ) as ParsedWorkflow;
+    const producerSource = readFileSync(
+      ".github/workflows/authorized-beta-focused-validation.yml",
+      "utf8",
+    );
+    const producer = parse(producerSource) as ParsedWorkflow;
     expect(producer.on.workflow_dispatch).toBeNull();
     expect(producer.permissions).toMatchObject({
       actions: "read",
@@ -1043,10 +1005,6 @@ describe("authorized beta focused evidence", () => {
       contents: "read",
       "id-token": "write",
     });
-    const producerSource = readFileSync(
-      ".github/workflows/authorized-beta-focused-validation.yml",
-      "utf8",
-    );
     expect(producerSource).toContain("3fbe94065c2b94f4c08acb6742a69938bf408d94");
     expect(producerSource).toContain("actions/attest@");
 
@@ -1055,7 +1013,8 @@ describe("authorized beta focused evidence", () => {
       ".github/workflows/openclaw-release-publish.yml",
       ".github/workflows/openclaw-npm-release.yml",
     ]) {
-      const workflow = parse(readFileSync(path, "utf8")) as ParsedWorkflow;
+      const source = readFileSync(path, "utf8");
+      const workflow = parse(source) as ParsedWorkflow;
       workflows.set(path, workflow);
       const inputs = workflow.on.workflow_dispatch?.inputs;
       expect(inputs).toBeDefined();
@@ -1072,7 +1031,6 @@ describe("authorized beta focused evidence", () => {
       ]);
       expect(inputs.focused_release_evidence_run_id).toBeDefined();
       expect(inputs.focused_release_evidence_run_attempt).toBeDefined();
-      const source = readFileSync(path, "utf8");
       expect(source).toContain("Verify focused release evidence");
       expect(source).toContain("gh attestation verify");
       const signerSha = path.endsWith("openclaw-release-publish.yml")

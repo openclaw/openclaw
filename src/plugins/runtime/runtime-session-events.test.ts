@@ -70,6 +70,7 @@ describe("plugin session-event boundary", () => {
       groupSpace: "guild-1",
       groupParentId: "parent-1",
       groupChannel: "#general",
+      groupPolicyChannel: "général",
       abortSignal: new AbortController().signal,
       createIfMissing: true as const,
     };

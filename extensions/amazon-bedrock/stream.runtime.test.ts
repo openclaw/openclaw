@@ -256,6 +256,75 @@ it.each([
     expect(send.mock.calls[0]?.[0]).not.toHaveProperty("input.inferenceConfig.temperature");
   }
 });
+
+describe("Bedrock sampling request composition", () => {
+  it.each([
+    "amazon.nova-micro-v1:0",
+    "deepseek.r1-v1:0",
+    "us.meta.llama3-3-70b-instruct-v1:0",
+    "arn:aws:bedrock:us-east-1::foundation-model/mistral.mistral-large-2402-v1:0",
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-oss-120b-1:0",
+    "  QWEN.QWEN3-32B-V1:0  ",
+  ])("sends topP for %s", async (id) => {
+    const input = await capturePayload(bedrockModel({ id }), userContext(), {
+      temperature: 0.2,
+      topP: 0.4,
+    });
+    expect(input.inferenceConfig).toEqual({ temperature: 0.2, topP: 0.4 });
+  });
+
+  it.each([
+    [0, { topP: 0 }],
+    [1, { topP: 1 }],
+    [1.2, {}],
+    [-0.1, {}],
+    [Number.NaN, {}],
+    [undefined, {}],
+  ])("validates topP %s", async (topP, expected) => {
+    const input = await capturePayload(bedrockModel(), userContext(), { topP });
+    expect(input.inferenceConfig).toEqual(expected);
+  });
+
+  it.each([
+    ["anthropic.claude-3-5-sonnet-20241022-v2:0", { temperature: 0.2 }],
+    ["us.openai.gpt-5.6-sol", { temperature: 0.2 }],
+    ["us.openai.gpt-5.6-luna", { temperature: 0.2 }],
+    ["us.xai.grok-4.6", {}],
+    ["global.xai.grok-4.6", {}],
+    ["xai.grok-4.6", { temperature: 0.2 }],
+    [
+      "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.xai.grok-4.6",
+      { temperature: 0.2 },
+    ],
+    ["us.amazon.ergo-1.0", { temperature: 0.2 }],
+    ["other.model", { temperature: 0.2 }],
+    ["profile-abc", { temperature: 0.2 }],
+    [
+      "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/amazon.nova-pro-v1:0",
+      { temperature: 0.2 },
+    ],
+    [
+      "arn:aws:sagemaker:us-east-1:123456789012:endpoint/amazon.nova-pro-v1:0",
+      { temperature: 0.2 },
+    ],
+  ])("omits topP for %s and preserves temperature policy", async (id, expected) => {
+    const input = await capturePayload(bedrockModel({ id }), userContext(), {
+      temperature: 0.2,
+      topP: 0.4,
+    });
+    expect(input.inferenceConfig).toEqual(expected);
+  });
+
+  it.each([
+    [{ name: "Nova replacement for Claude" }, { topP: 0.4 }],
+    [{ params: { canonicalModelId: "claude-sonnet-4-6" } }, {}],
+    [{ params: { canonicalModelId: "  " } }, { topP: 0.4 }],
+  ])("uses the Nova model identity with %j", async (overrides, expected) => {
+    const input = await capturePayload(bedrockModel(overrides), userContext(), { topP: 0.4 });
+    expect(input.inferenceConfig).toEqual(expected);
+  });
+});
+
 it.each([
   [BedrockStopReason.STOP_SEQUENCE, "stop", undefined],
   [BedrockStopReason.MAX_TOKENS, "length", undefined],
