@@ -280,7 +280,7 @@ it("keeps a closing request on its account while the model is silent", async () 
     runtime: { advanceAttemptAuthProfile },
   });
   for (let count = 0; count < 6; count += 1) {
-    await checkRetry({ ...idleRetry, closingRequest: true });
+    await checkRetry({ ...idleRetry, closing: true });
   }
   expect(advanceAttemptAuthProfile).not.toHaveBeenCalled();
 });
@@ -990,7 +990,7 @@ it("waits for the network in a closing request although a backup is configured",
     runtime: remoteRuntime,
     runParams: { isFinalFallbackAttempt: false },
   });
-  await checkRetry({ ...idleRetry, closingRequest: true, onWait });
+  await checkRetry({ ...idleRetry, closing: true, onWait });
   expect(onWait).toHaveBeenCalledExactlyOnceWith("offline");
 });
 

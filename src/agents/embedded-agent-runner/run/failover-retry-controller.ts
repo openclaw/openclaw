@@ -485,7 +485,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       idleTimedOut?: boolean;
       providerAnswered?: boolean;
       failoverEligible?: boolean;
-      closingRequest?: boolean;
+      closing?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -540,8 +540,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
-      const noFallbackAvailable =
-        !hasFallback || retry.failoverEligible === false || retry.closingRequest === true;
+      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false || retry.closing;
       const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
         (noFallbackAvailable || modelWorkState.waitsForNetwork) &&
@@ -632,7 +631,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         if (
           retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
           !pluginHarnessOwnsTransport &&
-          !retry.closingRequest &&
+          !retry.closing &&
           (await advanceAttemptAuthProfile())
         ) {
           await maybeMarkAuthProfileFailure({
@@ -715,7 +714,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const idleRetryLimit =
         !retry.idleTimedOut || transientRetryBudget !== undefined
           ? undefined
-          : hasFallback && !retry.closingRequest
+          : hasFallback
             ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
             : MAX_SILENT_MODEL_RETRIES;
       if (

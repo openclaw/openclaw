@@ -188,7 +188,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
-    waitForModel: (retry: { reason: "timeout"; closingRequest: true }) => Promise<boolean>;
+    waitForModel: (retry: { reason: "timeout"; closing: true }) => Promise<boolean>;
   };
 }) {
   const initial = input.initial;
@@ -258,7 +258,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           abortSignal: input.finalization.abortSignal,
         }).catch(async (error: unknown) => {
           const silent = error instanceof SilentSettledTurnFinalizationError;
-          const retry = { reason: "timeout", idleTimedOut: true, closingRequest: true } as const;
+          const retry = { reason: "timeout", idleTimedOut: true, closing: true } as const;
           if (!silent || !(await input.finalization.waitForModel(retry))) {
             throw error;
           }
