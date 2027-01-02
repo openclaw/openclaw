@@ -23,6 +23,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import type { RespondFn } from "../server-methods/response-types.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { prepareAgentRequestRouting } from "./agent-request-routing.js";
 import { createAgentTurnIo } from "./io.js";
@@ -30,9 +31,9 @@ import { createAgentTurnIo } from "./io.js";
 async function route(
   cfg: OpenClawConfig,
   request: Parameters<typeof prepareAgentRequestRouting>[0]["request"],
-  refused?: ReturnType<typeof vi.fn>,
+  refused?: RespondFn,
 ) {
-  const respond = refused ?? vi.fn();
+  const respond = refused ?? vi.fn<RespondFn>();
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   const preflight = expectDefined(
     await prepareAgentRequestPreflight({
@@ -83,7 +84,7 @@ it.each([
             { sessionId, updatedAt: 1 },
           );
         }
-        const respond = vi.fn();
+        const respond = vi.fn<RespondFn>();
         const routing = await route(
           cfg,
           {

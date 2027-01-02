@@ -1654,7 +1654,7 @@ it.each([false, true])(
       gatewayStarted.resolve();
       if (accepted && callGateway.mock.calls.length === 1) {
         request.onAccepted?.({ status: "accepted", runId: "gateway-before-retry" });
-        throw createGatewayNormalCloseError();
+        throw Object.assign(createGatewayNormalCloseError(), { requestDispatched: true });
       }
       throw error;
     });
@@ -1662,10 +1662,14 @@ it.each([false, true])(
     const command = runText({ sessionKey: "agent:main:retry-provenance" });
     const rejection = expect(command).rejects.toBe(error);
     await gatewayStarted.promise;
-    await vi.advanceTimersByTimeAsync(33_000);
+    await vi.advanceTimersByTimeAsync(accepted ? 600_000 : 33_000);
     await rejection;
 
-    expect(callGateway).toHaveBeenCalledTimes(6);
+    if (accepted) {
+      expect(callGateway.mock.calls.length).toBeGreaterThan(6);
+    } else {
+      expect(callGateway).toHaveBeenCalledTimes(6);
+    }
     const idempotencyKeys = callGateway.mock.calls.map(
       ([call]) => (call as { params?: { idempotencyKey?: unknown } }).params?.idempotencyKey,
     );
@@ -1676,7 +1680,7 @@ it.each([false, true])(
       mockMessages(runtime.error).filter((message) =>
         message.includes("Gateway agent connection closed during handshake"),
       ),
-    ).toHaveLength(5);
+    ).toHaveLength(accepted ? 0 : 5);
     expect(
       mockMessages(runtime.error).some(
         (message) =>
