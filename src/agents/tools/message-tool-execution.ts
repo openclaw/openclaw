@@ -5,6 +5,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
+import { isChannelAccountExplicitlyDisabled } from "../../channels/account-config-enabled.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
@@ -19,6 +20,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
+import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
@@ -510,6 +512,34 @@ function* createMessageToolSteps(
         scope.accountId = explicitAccountId;
         params.accountId = explicitAccountId;
       }
+      let accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      if (
+        action === "send" &&
+        requestedChannel === "signal" &&
+        effectiveCurrentChannel.currentChannelProvider &&
+        normalizeMessageChannel(effectiveCurrentChannel.currentChannelProvider) !== "signal" &&
+        !explicitAccountId &&
+        scope.accountId
+      ) {
+        const selection = await resolveMessageChannelSelection({
+          cfg: rawConfig,
+          channel: requestedChannel,
+          fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
+          agentId: resolvedAgentId,
+        });
+        if (
+          selection.channel === "signal" &&
+          (!selection.plugin.config.listAccountIds(rawConfig).includes(scope.accountId) ||
+            isChannelAccountExplicitlyDisabled({
+              cfg: rawConfig,
+              channel: "signal",
+              accountId: scope.accountId,
+            }))
+        ) {
+          accountId = undefined;
+          scope.accountId = undefined;
+        }
+      }
       const scopedTargets = getScopedChannelsCommandSecretTargets({
         config: rawConfig,
         channel: broadcastAccountPlan ? undefined : scope.channel,
@@ -527,7 +557,6 @@ function* createMessageToolSteps(
       ).resolvedConfig;
       assertActionCurrent();
 
-      const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
       const sendRun = runRequested
         ? await decisions.runBoundaryAsync(async () =>
             prepareMessageSendRun({

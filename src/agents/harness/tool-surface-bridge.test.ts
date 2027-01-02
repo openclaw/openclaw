@@ -7,6 +7,12 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as logger from "../../logger.js";
+import {
+  getGlobalHookRunner,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { buildPluginToolMetadataKey, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import {
@@ -15,9 +21,14 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { createSandboxedEditTool, createSandboxedWriteTool } from "../agent-tools.read.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
+import { createApplyPatchTool } from "../apply-patch.js";
+import { createMemoryPatchSandbox } from "../apply-patch.test-support.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
+import { resolvePromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
+import { createPromptBuildToolPolicy } from "../embedded-agent-runner/run/attempt-prompt-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
@@ -331,7 +342,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
-  function directoryProfileFixture() {
+  function directoryProfileFixture(editor?: "apply_patch" | "edit_write") {
     return prepareOpenClawModelProfiles(
       {
         schemaVersion: 2,
@@ -348,6 +359,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
                 embedded: {
                   chat: {
                     defaults: {
+                      ...(editor ? { editor } : {}),
                       tools: {
                         toolSearch: { mode: "directory", searchDefaultLimit: 1, maxSearchLimit: 2 },
                       },
@@ -363,6 +375,252 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
     );
   }
+
+  function patchRuntime(config: OpenClawConfig = {}) {
+    const modelProfile = directoryProfileFixture("apply_patch")({
+      providerId: "test",
+      canonicalModelId: "fixture",
+      runtime: "embedded",
+      task: "chat",
+    });
+    return rawRuntime({
+      config: { tools: { codeMode: false, toolSearch: false, ...config.tools } },
+      runtimePlan: { modelProfile },
+    });
+  }
+
+  it("keeps the editor allowed by an embedded prompt hook callable", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["edit"] }) },
+      ]),
+    );
+    try {
+      const surface = patchRuntime().compactTools(tools(["edit", "write", "apply_patch"]));
+      const result = await resolvePromptBuildHookResult({
+        config: {},
+        prompt: "revise",
+        messages: [],
+        hookCtx: { runId: "edit-only" },
+        hookRunner: getGlobalHookRunner(),
+      });
+      expect(result.toolsAllow).toEqual(["edit"]);
+      const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
+      expect(allowed.callableToolNames).toEqual(["edit"]);
+      expect(toolNames(surface.tools)).toEqual(["edit", "write", "apply_patch"]);
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("applies the profile when a context-only hook adds no tool restrictions", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_prompt_build",
+          handler: () => ({ prependContext: "A standing intent" }),
+        },
+      ]),
+    );
+    try {
+      const surface = patchRuntime().compactTools(tools(["edit", "write", "apply_patch"]));
+      const result = await resolvePromptBuildHookResult({
+        config: {},
+        prompt: "revise",
+        messages: [],
+        hookCtx: { runId: "context-only" },
+        hookRunner: getGlobalHookRunner(),
+      });
+      expect(result.toolsAllow).toBeUndefined();
+      const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
+      expect(allowed.callableToolNames).toEqual(["write", "apply_patch"]);
+      expect(toolNames(allowed.tools)).toEqual(["write", "apply_patch"]);
+      const setActiveToolsByName = vi.fn();
+      const policy = createPromptBuildToolPolicy({
+        session: {
+          getActiveToolNames: () => toolNames(surface.tools),
+          getToolDefinition: (name) => getTool(surface.tools, name),
+          setActiveToolsByName,
+        },
+        tools: surface.tools,
+        uncompactedEffectiveTools: surface.tools,
+        effectiveTools: surface.tools,
+        codeModeControlsEnabled: false,
+        getDeferredEditors: () => surface.deferredEditors,
+      });
+      policy.apply(result.toolsAllow);
+      expect(policy.apply(["*"]).callableToolNames).toEqual(["write", "apply_patch"]);
+      expect(setActiveToolsByName).toHaveBeenLastCalledWith(
+        ["edit", "write", "apply_patch"],
+        ["write", "apply_patch"],
+      );
+      expect(policy.apply(["edit"]).callableToolNames).toEqual(["edit"]);
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it.each([false, true])(
+    "preserves wider editing scope when fs.workspaceOnly=%s",
+    (workspaceOnly) => {
+      const runtime = patchRuntime({
+        tools: { fs: { workspaceOnly }, exec: { applyPatch: { workspaceOnly: true } } },
+      });
+      const names = ["edit", "write", "apply_patch"];
+      const surface = runtime.compactTools(tools(names));
+      expect(surface.promptToolPolicy.apply().callableToolNames).toEqual(
+        workspaceOnly ? ["write", "apply_patch"] : names,
+      );
+    },
+  );
+
+  it.each(["absent", "gated"])(
+    "keeps exact edits callable without a shell when write is %s",
+    async (writer) => {
+      const memory = createMemoryPatchSandbox({ "marker.txt": "READY\n" });
+      const editors = [
+        createSandboxedEditTool(memory.options.sandbox),
+        createApplyPatchTool(memory.options),
+      ];
+      if (writer === "gated") {
+        const write = createSandboxedWriteTool(memory.options.sandbox);
+        markAgentToolExecutionUnavailable(write);
+        editors.push(write);
+      }
+      const surface = patchRuntime().compactTools(editors).promptToolPolicy.apply();
+      expect(surface.callableToolNames).toEqual(["edit", "apply_patch"]);
+      await getTool(surface.tools, "edit").execute("exact", {
+        path: "marker.txt",
+        edits: [{ oldText: "READY\n", newText: "READY" }],
+      });
+      expect(memory.files.get("/sandbox/marker.txt")?.toString()).toBe("READY");
+    },
+  );
+
+  it("keeps exact-content writes with a patch preference and denied shell", async () => {
+    const memory = createMemoryPatchSandbox();
+    const surface = patchRuntime({ tools: { exec: { mode: "deny" } } })
+      .compactTools([
+        ...tools(["edit", "exec"]),
+        createSandboxedWriteTool(memory.options.sandbox),
+        createApplyPatchTool(memory.options),
+      ])
+      .promptToolPolicy.apply();
+    expect(surface.callableToolNames).toEqual(["exec", "write", "apply_patch"]);
+    await getTool(surface.tools, "write").execute("exact", {
+      path: "marker.txt",
+      content: "READY",
+    });
+    expect(memory.files.get("/sandbox/marker.txt")?.toString()).toBe("READY");
+  });
+
+  it.each(["absent", "gated", "deny", "allowlist", "ask", "auto", "always", "node"] as const)(
+    "keeps move and delete callable with edit_write when exec is %s",
+    async (state) => {
+      const modelProfile = directoryProfileFixture("edit_write")({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const runtime = rawRuntime({
+        runtimePlan: { modelProfile },
+        config: {
+          tools: {
+            codeMode: false,
+            toolSearch: false,
+            ...(state === "absent" || state === "gated"
+              ? { deny: ["exec", "process"] }
+              : state === "always"
+                ? { exec: { security: "full" as const, ask: "always" as const } }
+                : state === "node"
+                  ? { exec: { mode: "full" as const, host: "node" as const } }
+                  : { exec: { mode: state } }),
+          },
+        },
+      });
+      const memory = createMemoryPatchSandbox({ "obsolete.txt": "old\n", "draft.txt": "draft\n" });
+      const shell = createStubTool("exec");
+      if (state === "gated") {
+        markAgentToolExecutionUnavailable(shell);
+      }
+      const surface = runtime
+        .compactTools([
+          ...tools(["edit", "write"]),
+          createApplyPatchTool(memory.options),
+          ...(state === "absent" ? [] : [shell]),
+        ])
+        .promptToolPolicy.apply();
+      expect(surface.callableToolNames).toEqual(
+        expect.arrayContaining(["edit", "write", "apply_patch"]),
+      );
+      const patch = getTool(surface.tools, "apply_patch");
+      await patch.execute("move-delete", {
+        input:
+          "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
+      });
+      expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
+      expect(memory.files.get("/sandbox/final.txt")?.toString()).toBe("final\n");
+    },
+  );
+
+  it.each([
+    { editor: undefined, expected: ["read", "edit", "write", "apply_patch", "exec"] },
+    { editor: "apply_patch", expected: ["read", "apply_patch", "exec"] },
+    { editor: "edit_write", expected: ["read", "edit", "write", "exec"] },
+  ] as const)(
+    "selects the available profile editor ($editor) before discovery",
+    ({ editor, expected }) => {
+      const modelProfile = directoryProfileFixture(editor)({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const runtimePlan = { modelProfile };
+      const config = { tools: { codeMode: false, toolSearch: false } } as const;
+      const all = ["read", "edit", "write", "apply_patch", "exec"];
+      const runtime = rawRuntime({ config, runtimePlan });
+      expect(toolNames(runtime.compactTools(tools(all)).tools)).toEqual(expected);
+      const search = rawRuntime({
+        runtimePlan,
+        config: {
+          tools: { codeMode: false, toolSearch: { enabled: true, include: [{ name: "*" }] } },
+        },
+      });
+      search.compactTools(tools(all));
+      const compareNames = (left: string, right: string) => left.localeCompare(right);
+      expect(catalogNames(search)?.toSorted(compareNames)).toEqual(expected.toSorted(compareNames));
+      const overridden = rawRuntime({
+        runtimePlan,
+        config: { tools: { ...config.tools, exec: { applyPatch: { enabled: true } } } },
+      });
+      expect(toolNames(overridden.compactTools(tools(all)).tools)).toEqual(all);
+      const agentOverride = rawRuntime({
+        runtimePlan,
+        agentId: "main",
+        config: {
+          tools: { ...config.tools, exec: { applyPatch: { enabled: true } } },
+          agents: {
+            entries: { main: { tools: { exec: { applyPatch: { workspaceOnly: false } } } } },
+          },
+        },
+      });
+      expect(toolNames(agentOverride.compactTools(tools(all)).tools)).toEqual(expected);
+      const allowed = rawRuntime({
+        runtimePlan,
+        config: { tools: { ...config.tools, alsoAllow: ["write", "apply_patch"] } },
+      });
+      expect(toolNames(allowed.compactTools(tools(all)).tools)).toEqual(all);
+      const gated = tools(all);
+      markAgentToolExecutionUnavailable(getTool(gated, "apply_patch"));
+      expect(toolNames(runtime.compactTools(gated).tools)).toContain("edit");
+      expect(toolNames(runtime.compactTools(tools(["read", "apply_patch"])).tools)).toEqual([
+        "read",
+        "apply_patch",
+      ]);
+    },
+  );
 
   it.each([
     {

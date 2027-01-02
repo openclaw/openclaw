@@ -615,32 +615,41 @@ export class SubagentLifecycleController {
     }
   };
 
+  recoverAbandonedRequesterYield = (entry: SubagentRunRecord): boolean => {
+    const abandoned = readAbandonedRequesterYield(this.options.runs, entry);
+    if (!abandoned) {
+      return false;
+    }
+    void this.runRequesterSettleWake(
+      entry,
+      async () => {
+        const { requesterSessionKey, requesterAgentId } = abandoned;
+        const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
+        const state = await import("../announce/subagent-announce.requester-settle-state.js");
+        if (
+          !state.isRequesterStopped(requester) &&
+          !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
+        ) {
+          await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
+        }
+      },
+      () => true,
+    ).catch((error: unknown) => {
+      if (!isGatewayRestartDrainError(error)) {
+        this.options.warn("failed to settle an abandoned requester yield", {
+          runId: entry.runId,
+          error,
+        });
+      }
+    });
+    return true;
+  };
+
   resumeRequesterSettleWake = (runId: string, entry: SubagentRunRecord) => {
     this.trackRun(entry);
-    const abandoned = readAbandonedRequesterYield(this.options.runs, entry);
-    if (abandoned) {
-      void this.runRequesterSettleWake(
-        entry,
-        async () => {
-          const { requesterSessionKey, requesterAgentId } = abandoned;
-          const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
-          const state = await import("../announce/subagent-announce.requester-settle-state.js");
-          if (
-            !state.isRequesterStopped(requester) &&
-            !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
-          ) {
-            await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
-          }
-        },
-        () => true,
-      ).catch((error: unknown) => {
-        if (!isGatewayRestartDrainError(error)) {
-          this.options.warn("failed to settle an abandoned requester yield", { runId, error });
-        }
-      });
-      return;
+    if (!this.recoverAbandonedRequesterYield(entry)) {
+      scheduleRequesterSettleWake(this, runId, entry, undefined, true);
     }
-    scheduleRequesterSettleWake(this, runId, entry, undefined, true);
   };
 
   resumePendingRequesterSettlements = (): boolean => {
