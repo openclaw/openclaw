@@ -5,7 +5,9 @@ import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { NodeRegistry } from "./node-registry.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { captureIosCompletion, captureNotificationRunFacts } from "./notification-run-facts.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { resolveGlobalAwareNodeChatDeliveryKeys } from "./server-methods/chat-broadcast.js";
+import { pushHandlers } from "./server-methods/push.js";
 import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
@@ -13,7 +15,7 @@ import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 const state = vi.hoisted(() => ({
   sessionId: "8cb333dc-b9ce-47b7-a643-07ccbd8e1026",
   currentSessionId: vi.fn<() => string>(),
-  allowed: vi.fn(() => true),
+  allowed: vi.fn<({ client }: { client: GatewayClient }) => boolean>(() => true),
   registration: vi.fn(),
   register: vi.fn(),
   paired: vi.fn(),
@@ -111,6 +113,61 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+async function explicitPush(params: Record<string, unknown> = {}) {
+  const respond = vi.fn();
+  await pushHandlers["push.test"]({
+    req: { type: "req", id: "alert", method: "push.test" },
+    context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
+    client,
+    params: { nodeId: deviceId, sessionKey: key, title: "Report", body: "Ready", ...params },
+    isWebchatConnect: () => false,
+    respond,
+  });
+  return respond.mock.calls[0];
+}
+
+it("links an explicit push to the authorized conversation without disclosing its key", async () => {
+  const { send } = setup();
+  const response = await explicitPush({ expectedSessionId: state.sessionId });
+  expect(response).toMatchObject([true, expect.objectContaining({ ok: true }), undefined]);
+  expect(send).toHaveBeenCalledOnce();
+  const raw = send.mock.calls[0]?.[1]?.body;
+  if (typeof raw !== "string") {
+    throw new Error("Missing JSON relay request");
+  }
+  expect(raw).not.toContain(key);
+  expect(JSON.parse(raw).payload).toMatchObject({
+    aps: { alert: { title: "Report", body: "Ready" } },
+    openclaw: {
+      kind: "push.test",
+      sessionId: state.sessionId,
+      gatewayDeviceId: expect.any(String),
+    },
+  });
+});
+
+it("refuses an explicit push when the session was reset or the phone cannot read it", async () => {
+  const { send } = setup();
+  const replacement = "ad49c0ea-5a81-4c98-9e1d-cce62b7b9e44";
+  expect((await explicitPush({ expectedSessionId: replacement }))?.[0]).toBe(false);
+  await state.allowed.withImplementation(
+    () => false,
+    async () => {
+      expect(await explicitPush()).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
+    },
+  );
+  await state.allowed.withImplementation(
+    ({ client: actor }: { client: GatewayClient }) => actor === client,
+    async () => {
+      expect(await explicitPush()).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
+    },
+  );
+  expect((await explicitPush({ sessionKey: " ", expectedSessionId: state.sessionId }))?.[0]).toBe(
+    false,
+  );
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("sends only one generic relay alert for the originating iPhone", async () => {

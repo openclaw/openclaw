@@ -917,7 +917,7 @@ final class NodeAppModel {
     private var apnsLastRegisteredTokenHex: String?
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
     private(set) var completionConfirmationPending = false
-    private var pendingCompletion: AgentFinishedNotification?
+    private var pendingCompletion: ChatPushNotification?
     enum CompletionLaunch: Equatable {
         case resolving
         case offline
@@ -8700,8 +8700,8 @@ extension NodeAppModel {
             lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
     }
 
-    func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
-        guard AgentFinishedNotification.enabled else { return }
+    func handleChatPushTap(_ completion: ChatPushNotification) {
+        guard completion.canOpen else { return }
         if self.completionLaunch != .deferred, !self.hasActivatedScene || self.completionLaunch != nil {
             self.completionLaunch = .resolving
         }
@@ -8774,17 +8774,17 @@ extension NodeAppModel {
                 paramsJSON: completion.lookupJSON,
                 timeoutSeconds: 8,
                 ifCurrentRoute: route)
-            guard let key = AgentFinishedNotification.resolvedKey(data),
+            guard let key = ChatPushNotification.resolvedKey(data),
                   await self.operatorGateway.currentRoute() == route,
                   self.operatorAuthorityGeneration == generation,
                   self.openChatRequestID == requestID,
-                  self.pendingCompletion == completion, AgentFinishedNotification.enabled
+                  self.pendingCompletion == completion, completion.canOpen
             else { return }
             let launchedFromAlert = self.completionLaunch != nil
             self.openChat(sessionKey: key)
             if launchedFromAlert { self.completionLaunch = .opening(self.chatSessionKey) }
         } catch {
-            self.pushWakeLogger.debug("Agent finished: conversation unavailable")
+            self.pushWakeLogger.debug("Push: conversation unavailable")
         }
     }
 

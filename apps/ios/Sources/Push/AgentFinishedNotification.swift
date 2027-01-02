@@ -1,6 +1,6 @@
 import Foundation
 
-struct AgentFinishedNotification: Equatable {
+enum AgentFinishedNotification {
     static let storageKey = "notifications.agentFinished.enabled"
 
     static var preference: Bool? {
@@ -11,16 +11,33 @@ struct AgentFinishedNotification: Equatable {
     static var enabled: Bool {
         self.preference == true
     }
+}
 
+struct ChatPushNotification: Equatable {
+    private enum Kind: String {
+        case agentFinished = "agent.finished"
+        case explicit = "push.test"
+    }
+
+    private let kind: Kind
     let gatewayDeviceID: String
     let sessionID: String
 
-    init?(userInfo: [AnyHashable: Any]) {
+    var canOpen: Bool {
+        switch self.kind {
+        case .agentFinished: AgentFinishedNotification.enabled
+        case .explicit: NotificationServingPreference.isEnabled()
+        }
+    }
+
+    init?(userInfo: [AnyHashable: Any], forTap: Bool = false) {
         guard let payload = userInfo["openclaw"] as? [String: Any],
-              payload["kind"] as? String == "agent.finished",
+              let raw = payload["kind"] as? String, let kind = Kind(rawValue: raw),
+              forTap || kind == .agentFinished,
               let gateway = payload["gatewayDeviceId"] as? String, !gateway.isEmpty,
               let session = payload["sessionId"] as? String, UUID(uuidString: session) != nil
         else { return nil }
+        self.kind = kind
         self.gatewayDeviceID = gateway
         self.sessionID = session
     }

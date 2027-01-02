@@ -455,13 +455,15 @@ type ApnsPluginApprovalAlertParams = ApnsApprovalParams & {
   description: string;
 };
 
-export async function sendApnsAlert(params: ApnsAlertParams): Promise<ApnsPushResult> {
+export async function sendApnsAlert(
+  params: ApnsAlertParams & { destination?: { gatewayDeviceId: string; sessionId: string } },
+): Promise<ApnsPushResult> {
   const payload = {
     aps: {
       alert: { title: params.title, body: params.body },
       sound: "default",
     },
-    openclaw: { kind: "push.test", nodeId: params.nodeId, ts: Date.now() },
+    openclaw: { kind: "push.test", nodeId: params.nodeId, ts: Date.now(), ...params.destination },
   };
 
   return await sendApnsPush({ transport: params, payload, pushType: "alert" }, params);

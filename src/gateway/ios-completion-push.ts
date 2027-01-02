@@ -9,23 +9,108 @@ import {
   shouldClearStoredApnsRegistration,
 } from "../infra/push-apns.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { SESSION_ID_RE } from "../sessions/session-id.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   canNotificationRecipientReceive,
+  notificationSessionAccess,
   withNotificationSessionFacts,
 } from "./notification-authority.js";
 import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import { prepareOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
+import { READ_SCOPE } from "./operator-scopes.js";
 import { resolveGlobalAwareNodeChatDeliveryKeys } from "./server-methods/chat-broadcast.js";
 import { resolveNodePushTransport } from "./server-methods/node-push-transport.js";
+import type { GatewayClient } from "./server-methods/types.js";
+import { canReceiveSessionEvent } from "./session-sharing.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { currentPushDevice, pushDeviceClient } from "./web-push-authority.js";
 
 const log = createSubsystemLogger("gateway/ios-push");
 
 type Requester = NonNullable<NotificationIntent["iosCompletion"]>;
+
+export async function resolveIosPushDestination(params: {
+  getRuntimeConfig: () => OpenClawConfig;
+  client: GatewayClient;
+  nodeId: string;
+  sessionKey: string;
+  expectedSessionId?: string;
+}) {
+  const { getRuntimeConfig, nodeId, client, expectedSessionId } = params;
+  const { agentId, canonicalKey } = resolveSessionStoreIdentity({
+    cfg: getRuntimeConfig(),
+    sessionKey: params.sessionKey,
+  });
+  if (isIncognitoSessionKey(canonicalKey)) {
+    return undefined;
+  }
+  const sessionKeys = [canonicalKey];
+  const [gateway, devicePeer, principal] = await Promise.all([
+    loadOrCreateProcessDeviceIdentityAsync(),
+    prepareDeviceTokenBindingLookup(),
+    prepareOpenClawIdTunnelPrincipalLookup(),
+  ]);
+  const profile = await prepareUserProfileCatalog();
+  try {
+    return await withNotificationSessionFacts({ getRuntimeConfig, sessionKeys, agentId }, (facts) =>
+      withCurrentDevicePairingSnapshot(
+        undefined,
+        (paired) => ({
+          start: () => {
+            const cfg = getRuntimeConfig();
+            const sessions = facts.read(cfg);
+            const target = sessions.get(canonicalKey)?.target;
+            const sessionId = target?.entry.sessionId;
+            if (
+              !sessionId ||
+              !SESSION_ID_RE.test(sessionId) ||
+              target.agentId !== agentId ||
+              target.canonicalKey !== canonicalKey ||
+              target.entry.incognito ||
+              (expectedSessionId !== undefined && expectedSessionId !== sessionId)
+            ) {
+              return undefined;
+            }
+            const device = paired.find((candidate) => candidate.deviceId === nodeId);
+            const recipient = currentPushDevice(
+              { cfg, profile, principal, devicePeer, requiredScopes: [READ_SCOPE] },
+              { deviceId: nodeId, userProfileId: device?.tokens?.operator?.person?.profileId },
+              device,
+            );
+            if (
+              !recipient ||
+              (recipient.principal?.kind === "member" && !recipient.userProfileId)
+            ) {
+              return undefined;
+            }
+            for (const actor of [client, pushDeviceClient(recipient, nodeId, "ios")]) {
+              if (
+                !canReceiveSessionEvent({
+                  cfg,
+                  client: actor,
+                  sessionKeys,
+                  agentId,
+                  event: "chat",
+                  prepared: notificationSessionAccess({ cfg, sessions }, actor),
+                })
+              ) {
+                return undefined;
+              }
+            }
+            return { gatewayDeviceId: gateway.deviceId, sessionId };
+          },
+        }),
+        facts.publication(),
+      ),
+    );
+  } finally {
+    profile.release();
+  }
+}
 
 export function createIosCompletionDestination(
   getRuntimeConfig: () => OpenClawConfig,
@@ -146,7 +231,7 @@ export function createIosCompletionDestination(
         intent.category !== "agent-finished" ||
         !iosCompletion ||
         !sessionKeys.length ||
-        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(iosCompletion.sessionId) ||
+        !SESSION_ID_RE.test(iosCompletion.sessionId) ||
         !iosCompletion.claim() ||
         !iosCompletion.currentVersion() ||
         isViewedOnPhone(iosCompletion.deviceId, sessionKeys)
