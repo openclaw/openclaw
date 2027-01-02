@@ -359,13 +359,14 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
   if (!input || !shell || !pane) {
     return () => {};
   }
-  const floatingContext = shell.closest("openclaw-home-session");
   const schedule = () =>
     scheduleLayout(state, () => {
       const kept = state.getContext() ?? shell;
-      const overflow = floatingContext ? 0 : kept.scrollHeight - kept.clientHeight;
       const scroll = shell.closest(".new-session-page__scroll");
       const style = getComputedStyle(shell);
+      const overflow = style.getPropertyValue("--chat-float-space")
+        ? 0
+        : kept.scrollHeight - kept.clientHeight;
       const space = shell.closest(".chat-footer")
         ? Number.parseFloat(style.maxHeight)
         : scroll

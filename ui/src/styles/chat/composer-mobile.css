@@ -20,7 +20,8 @@
 }
 
 .agent-chat__composer-shell[data-mobile-composer="true"],
-openclaw-home-session .agent-chat__composer-shell {
+openclaw-home-session
+  .agent-chat__composer-shell:has(.chat-queue, .chat-activity-pills:not([hidden])) {
   > .agent-chat__composer-float {
     position: absolute;
     inset-inline: 0;
@@ -42,7 +43,8 @@ openclaw-home-session .agent-chat__composer-shell {
   }
 }
 
-openclaw-home-session .chat-footer .agent-chat__composer-shell {
+openclaw-home-session
+  .agent-chat__composer-shell:has(.chat-queue, .chat-activity-pills:not([hidden])) {
   --chat-float-space: calc(
     var(--chat-footer-max-height) - var(--chat-mobile-pane-header-height, 0px) -
       var(--chat-composer-bottom-gap) - 6px
