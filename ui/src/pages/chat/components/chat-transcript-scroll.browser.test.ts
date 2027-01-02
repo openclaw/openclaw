@@ -806,6 +806,35 @@ it("shows the messages wherever the scrollbar is dragged", async () => {
   expect([...host.rows.values()].filter((row) => row.isConnected).length).toBeLessThan(150);
 });
 
+it.each([60, 300])(
+  "reaches the first of %i messages when rows grow during a jump to the top",
+  async (count) => {
+    const { host, thread, top } = await mount(undefined, count);
+    thread.scrollTop = 0;
+    for (let index = count - 12; index < count; index++) {
+      height(host, `row-${index}`, 200);
+    }
+    await frames(30);
+    expect(thread.scrollTop).toBe(0);
+    expect(Math.abs(top("row-0"))).toBeLessThanOrEqual(1);
+  },
+);
+
+it("reaches the first message left when the old one is gone after a jump to the top", async () => {
+  const { host, thread, top } = await mount();
+  thread.scrollTop = 0;
+  for (const key of keys(10)) {
+    host.rows.delete(key);
+  }
+  for (let index = 48; index < 60; index++) {
+    height(host, `row-${index}`, 200);
+  }
+  host.requestRender();
+  await frames(30);
+  expect(thread.scrollTop).toBe(0);
+  expect(Math.abs(top("row-10"))).toBeLessThanOrEqual(1);
+});
+
 it("stops at the old first message when older messages arrive during a wheel step", async () => {
   const { host, thread, visible, wheel } = await mount();
   await wheel(-4800);
