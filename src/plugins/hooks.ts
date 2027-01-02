@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
@@ -6,7 +6,6 @@ import {
   attachToolAllowlistIntersection,
   expandToolGroups,
   normalizeToolList,
-  normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../agents/tool-policy.js";
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
@@ -15,7 +14,6 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
-import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
@@ -57,7 +55,6 @@ import type {
   PluginHookBeforeDispatchContext,
   PluginHookBeforeDispatchEvent,
   PluginHookBeforeDispatchResult,
-  PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
   PluginHookInboundClaimContext,
   PluginHookInboundClaimEvent,
@@ -72,12 +69,12 @@ import type {
   PluginHookToolResultPersistContext,
   PluginHookToolResultPersistEvent,
   PluginHookToolResultPersistResult,
-  PluginHookToolAuthority,
   PluginHookBeforeMessageWriteEvent,
   PluginHookBeforeMessageWriteResult,
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
+import { createPromptBuildHookDispatch } from "./hooks-prompt-build.js";
 import {
   getPluginValueInstance,
   pluginInstanceState,
@@ -87,14 +84,12 @@ import {
   formatKnowledgeHookTiming,
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
-  ProjectMemoryBudget,
 } from "./project-memory-budget.js";
 import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
-import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
 export { getToolHookMatcherScope } from "./hook-registration-select.js";
 
@@ -752,104 +747,11 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
-  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
-    !registration.requiresToolAuthority;
-
-  async function runBeforePromptBuild(
-    event: PluginHookBeforePromptBuildEvent,
-    ctx: PluginHookAgentContext,
-    projectMemoryBudget = new ProjectMemoryBudget(),
-  ): Promise<PluginHookBeforePromptBuildResult | undefined> {
-    return runModifyingHook("before_prompt_build", event, ctx, {
-      mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: isInitialPromptBuildHook,
-      projectMemoryBudget,
+  const { runBeforePromptBuild, runAuthorizedPromptBuild, isInitialPromptBuildHook } =
+    createPromptBuildHookDispatch({
+      mergeBeforePromptBuild,
+      dispatch: (event, ctx, policy) => runModifyingHook("before_prompt_build", event, ctx, policy),
     });
-  }
-
-  async function runAuthorizedPromptBuild(
-    event: PluginHookBeforePromptBuildEvent,
-    ctx: PluginHookAgentContext,
-    params: {
-      toolAuthorityFingerprint: string;
-      activeToolNames: readonly string[];
-      pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
-      assertHostActive: () => void;
-      projectMemoryBudget?: ProjectMemoryBudget;
-    },
-  ): Promise<PluginHookBeforePromptBuildResult | undefined> {
-    const sourceFingerprint = params.toolAuthorityFingerprint.trim();
-    if (!sourceFingerprint) {
-      return undefined;
-    }
-    const activeToolNameSet = new Set(
-      params.activeToolNames.map(normalizeToolPolicyName).filter(Boolean),
-    );
-    const activeToolNames = Object.freeze([...activeToolNameSet].toSorted());
-    const token = { active: true };
-    const assertActive = () => {
-      if (!token.active) {
-        throw new Error("Prompt build ended. Start a new turn to retry.");
-      }
-      params.assertHostActive();
-    };
-    const authority: PluginHookToolAuthority = Object.freeze({
-      fingerprint: createHash("sha256")
-        .update(sourceFingerprint)
-        .update("\0")
-        .update(activeToolNames.join("\0"))
-        .update(
-          params.pluginToolRoutes?.size
-            ? "\0" +
-                JSON.stringify(
-                  [...params.pluginToolRoutes].toSorted(([left], [right]) =>
-                    left.localeCompare(right, "en"),
-                  ),
-                )
-            : "",
-        )
-        .digest("hex"),
-      allows(toolName: string): boolean {
-        assertActive();
-        return activeToolNameSet.has(normalizeToolPolicyName(toolName));
-      },
-      routeForPluginTool(pluginId: string, toolName: string) {
-        assertActive();
-        const name = normalizeToolPolicyName(toolName);
-        const route = activeToolNameSet.has(name)
-          ? params.pluginToolRoutes?.get(buildPluginToolMetadataKey(pluginId, name))
-          : undefined;
-        return typeof route === "object" ? Object.freeze(route) : route;
-      },
-      list(): readonly string[] {
-        assertActive();
-        return activeToolNames;
-      },
-      assertActive,
-    });
-    try {
-      const result = await runModifyingHook(
-        "before_prompt_build",
-        event,
-        { ...ctx, toolAuthority: authority },
-        {
-          mergeResults: mergeAgentTurnPrepare,
-          includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
-          assertHandlerBoundaryActive: assertActive,
-          projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
-        },
-      );
-      if (!result) {
-        return undefined;
-      }
-      return {
-        ...(result.prependContext ? { prependContext: result.prependContext } : {}),
-        ...(result.appendContext ? { appendContext: result.appendContext } : {}),
-      };
-    } finally {
-      token.active = false;
-    }
-  }
 
   async function runInboundClaimForPlugin(
     pluginId: string,

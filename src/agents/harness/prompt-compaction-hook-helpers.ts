@@ -4,6 +4,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import { buildPromptBuildDropResult } from "../../plugins/prompt-build-drop.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
@@ -22,6 +23,11 @@ const log = createSubsystemLogger("agents/harness");
 const warnHookFailure = (hook: string) => (error: unknown) => {
   log.warn(`${hook} hook failed: ${String(error)}`);
   return undefined;
+};
+
+const markPromptBuildFailure = (hook: string) => (error: unknown) => {
+  warnHookFailure(hook)(error);
+  return buildPromptBuildDropResult([{ reason: "dispatch-failed" }]);
 };
 
 type AgentHarnessPromptBuildResult = {
@@ -105,7 +111,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     hookRunner && hasPromptBuildHooks
       ? await hookRunner
           .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
-          .catch(warnHookFailure("before_prompt_build"))
+          .catch(markPromptBuildFailure("before_prompt_build"))
       : undefined;
   settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
   const developerInstructions = resolveDeveloperInstructions(
@@ -127,7 +133,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
               projectMemoryBudget,
             },
           )
-          .catch(warnHookFailure("authorized before_prompt_build"))
+          .catch(markPromptBuildFailure("authorized before_prompt_build"))
       : undefined;
   const exec = params.execContext;
   const pendingUpdateHint =

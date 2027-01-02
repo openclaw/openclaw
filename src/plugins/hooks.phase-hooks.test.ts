@@ -483,8 +483,12 @@ describe("prompt hook invocation", () => {
         ],
         logger,
       );
+      // A failed handler contributes nothing but the bounded drop marker, which
+      // names the plugin so its absence cannot read as "nothing to report".
       expect(await dispatch(runner, phase, context)).toEqual(
-        outcome === "returned" ? { prependContext: "timely context" } : undefined,
+        outcome === "returned"
+          ? { prependContext: "timely context" }
+          : { appendContext: expect.stringContaining("settling-handler (handler-failed)") },
       );
       expect(activeOnEntry).toBe(true);
       expect(handlerContext).not.toBe(context);
@@ -569,7 +573,12 @@ describe("prompt hook invocation", () => {
         expect(isActive(contexts[0]?.hookInvocation)).toBe(false);
         expect(isActive(contexts[1]?.hookInvocation)).toBe(true);
         secondGate.resolve();
-        await expect(run).resolves.toEqual({ prependContext: "live context" });
+        // The live sibling's contribution survives; the timed-out one is reported
+        // as dropped rather than merged late or silently lost.
+        await expect(run).resolves.toEqual({
+          prependContext: "live context",
+          appendContext: expect.stringContaining("timed-out-handler (handler-failed)"),
+        });
         expect(isActive(contexts[1]?.hookInvocation)).toBe(false);
         if (phase === "authorized") {
           expect(() => contexts[0]?.toolAuthority?.list?.()).toThrow("Prompt build ended.");
@@ -677,7 +686,9 @@ describe("before_prompt_build dispatch", () => {
       try {
         const build = runner.runBeforePromptBuild(phaseEvent, {});
         await vi.advanceTimersByTimeAsync(25);
-        await expect(build).resolves.toBeUndefined();
+        await expect(build).resolves.toEqual({
+          appendContext: expect.stringContaining(`${pluginId} (handler-failed)`),
+        });
         expect(error).toHaveBeenCalledExactlyOnceWith(
           `[hooks] before_prompt_build handler from ${pluginId} failed: timed out after 25ms${detail}`,
         );
@@ -748,7 +759,9 @@ describe("before_prompt_build dispatch", () => {
         },
       );
       await vi.advanceTimersByTimeAsync(300);
-      await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
+      const result = await authorized;
+      expect(result?.appendContext).toContain("Other context");
+      expect(result?.appendContext).toContain("knowledge (handler-failed)");
       expect(error).toHaveBeenCalledExactlyOnceWith(
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );

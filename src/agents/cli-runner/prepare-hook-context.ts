@@ -6,6 +6,7 @@ import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.ty
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { ProjectMemoryBudget } from "../../plugins/project-memory-budget.js";
+import { buildPromptBuildDropResult } from "../../plugins/prompt-build-drop.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
@@ -99,7 +100,7 @@ export async function runCliAuthorizedPromptBuild(params: {
   }
   const { invalidatedReason } = params;
   const messages = await params.messages().catch((error: unknown) => {
-    cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
+    cliBackendLog.warn(`authorized cli prompt-build hook preparation failed: ${String(error)}`);
     return undefined;
   });
   if (!messages) {
@@ -137,6 +138,9 @@ export async function runCliAuthorizedPromptBuild(params: {
     );
   } catch (error) {
     cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
-    return undefined;
+    // This prepared run continues, so the lost contribution has to be visible in the prompt it
+    // continues with. A rejection here is dispatch-level and never reaches
+    // runAuthorizedPromptBuild's per-handler drop collector.
+    return buildPromptBuildDropResult([{ reason: "dispatch-failed" }]);
   }
 }
