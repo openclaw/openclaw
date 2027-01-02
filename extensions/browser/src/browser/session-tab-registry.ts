@@ -104,16 +104,22 @@ function selectStaleTrackedTabs(params: {
       tab.cleanupKind === "sweep" &&
       observedAt !== undefined &&
       observedAt >= (tab.cleanupRequestedAt ?? 0);
-    if (tab.kind === "durable" && tab.cleanupAttemptToken && !activitySupersedesSweep) {
+    const idleEligible = !params.sessionFilter || params.sessionFilter(tab.sessionKey);
+    const capEligible = params.capSessionFilter
+      ? params.capSessionFilter(tab.sessionKey)
+      : idleEligible;
+    const recountDeferred = tab.cleanupKind !== "lifecycle" && !idleEligible && capEligible;
+    if (
+      tab.kind === "durable" &&
+      tab.cleanupAttemptToken &&
+      !activitySupersedesSweep &&
+      !recountDeferred
+    ) {
       if (tab.cleanupKind === "lifecycle" || isActiveDurable || isUnambiguousNative) {
         selected.set(trackedTabIdentity(tab), tab);
       }
       continue;
     }
-    const idleEligible = !params.sessionFilter || params.sessionFilter(tab.sessionKey);
-    const capEligible = params.capSessionFilter
-      ? params.capSessionFilter(tab.sessionKey)
-      : idleEligible;
     if (!idleEligible && !capEligible) {
       continue;
     }

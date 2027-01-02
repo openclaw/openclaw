@@ -66,6 +66,7 @@ export type RegistryModule = {
       maxTabsPerSession?: number;
       ordinaryCleanup?: boolean;
       sessionFilter?: (sessionKey: string) => boolean;
+      capSessionFilter?: (sessionKey: string) => boolean;
     },
   ): Promise<number>;
 };
