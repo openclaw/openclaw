@@ -193,6 +193,22 @@ export function createFollowupRunner(
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
     let refusalNotice: string | undefined;
+    const settleUnrecoverableQueuedInput = async (notice: string, error: unknown) => {
+      const recorder = queued.userTurnTranscriptRecorder;
+      refusalNotice = notice;
+      withheld = true;
+      withheldError = error;
+      completion = { kind: "failed", error: notice, notice };
+      try {
+        recorder?.markBlocked();
+        recorder?.finishPendingInput?.("cancelled", "failed");
+        await recorder?.waitForPendingInputSettlement?.();
+      } catch (settlementError) {
+        defaultRuntime.error?.(
+          `followup queue: pending input settlement failed: ${formatErrorMessage(settlementError)}`,
+        );
+      }
+    };
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       return Boolean(
@@ -267,6 +283,17 @@ export function createFollowupRunner(
       });
       if (admission.kind === "skipped") {
         operation = admission.operation;
+        const recorder = queued.userTurnTranscriptRecorder;
+        if (
+          recorder?.getPendingInputMessage?.() &&
+          !recorder.hasPersisted() &&
+          admission.reason === "lifecycle-invalidated"
+        ) {
+          await settleUnrecoverableQueuedInput(
+            "OpenClaw did not run your queued message. This chat changed before it could start. Send it again.",
+            admission.reason,
+          );
+        }
         disposition =
           admission.reason === "aborted" && hasSurvivingSources()
             ? { kind: "retry", error: queued.abortSignal?.reason }
@@ -443,8 +470,34 @@ export function createFollowupRunner(
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
         causes.some((cause) => cause instanceof CronDeliveryAuthorityError);
+      const recorder = queued.userTurnTranscriptRecorder;
+      const unrecoverableQueuedInputCause = !authorityLost
+        ? causes.find((cause) => {
+            if (!(cause instanceof Error)) {
+              return false;
+            }
+            return (
+              cause.message === "Session reader validation is no longer current" ||
+              cause.message === "session changed before durable user-turn admission" ||
+              cause.message ===
+                "User turn transcript identity changed before its admitted storage write"
+            );
+          })
+        : undefined;
+      const unrecoverableQueuedInput =
+        Boolean(recorder?.getPendingInputMessage?.()) &&
+        !recorder?.hasPersisted() &&
+        unrecoverableQueuedInputCause instanceof Error;
+      if (unrecoverableQueuedInput) {
+        refusalNotice =
+          unrecoverableQueuedInputCause.message ===
+          "session changed before durable user-turn admission"
+            ? "OpenClaw did not run your queued message. This chat changed before it could start. Send it again."
+            : "OpenClaw did not run your queued message. OpenClaw couldn't save it. Send it again.";
+      }
       if (
         !authorityLost &&
+        !unrecoverableQueuedInput &&
         ((queued.run.internalEventExecution &&
           (executionEntered ||
             (queued.controllerClaim ?? queued.controllerInput?.claim)?.retryBeforeExecution !==
@@ -459,21 +512,25 @@ export function createFollowupRunner(
         completion = queued.run.internalEventExecution
           ? { kind: "failed", error: formatErrorMessage(error) }
           : resolveFollowupCompletion({ kind: "aborted", reason: "user" });
-      } else if (authorityLost || disposition.kind === "consumed") {
+      } else if (authorityLost || unrecoverableQueuedInput || disposition.kind === "consumed") {
         disposition = { kind: "consumed" };
-        withheld = authorityLost;
+        withheld = authorityLost || unrecoverableQueuedInput;
         withheldError = error;
-        completion = {
-          kind: "failed",
-          error: formatErrorMessage(error),
-          ...(authorityLost
-            ? {
-                notice:
-                  refusalNotice ??
-                  `withheld: ${truncateSessionRunError(sanitizeSessionRunError(error), 512)}`,
-              }
-            : {}),
-        };
+        if (unrecoverableQueuedInput && refusalNotice) {
+          await settleUnrecoverableQueuedInput(refusalNotice, error);
+        } else {
+          completion = {
+            kind: "failed",
+            error: formatErrorMessage(error),
+            ...(authorityLost
+              ? {
+                  notice:
+                    refusalNotice ??
+                    "withheld: " + truncateSessionRunError(sanitizeSessionRunError(error), 512),
+                }
+              : {}),
+          };
+        }
         if (!withheld) {
           defaultRuntime.error?.(
             `followup queue: input withheld; refusing replay: ${formatRawErrorMessage(error)}`,

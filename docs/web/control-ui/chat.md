@@ -553,7 +553,8 @@ The Android app shows the same card. If the video cannot load, **Retry** tries a
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+send** invitation, your messages always wait their turn. If a queued message cannot start, the
+chat shows why.
 
 <a id="send-and-history-semantics" />
 

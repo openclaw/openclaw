@@ -219,10 +219,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       }
       return {
         kind: "skipped",
-        reason:
-          kind === "queued_followup" && admission.reason === "active-run"
-            ? "lifecycle-invalidated"
-            : admission.reason,
+        reason: admission.reason,
       } as const;
     }
     const operation = admission.operation;

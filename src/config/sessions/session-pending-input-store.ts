@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
@@ -281,158 +282,188 @@ export async function preparePendingInputStore(
         assertSourceCurrent: () => void,
       ) => void,
     ) {
-      return track(
-        (async () => {
-          const renewal =
-            input.kind === "stage"
-              ? undefined
-              : readTarget.preparePendingSettlement(
-                  input.kind === "complete" ||
-                    (input.kind === "finish" && input.disposition === "cancelled")
-                    ? prepareExistingWorker
-                    : undefined,
-                );
-          const renewed = renewal && (await renewal);
-          const assertMutationOpen = renewed
-            ? () => {
-                assertLifetimeCurrent();
-                renewed();
-              }
-            : assertOpen;
-          assertMutationOpen();
-          if (inputActor && input.kind === "stage") {
-            let committedFacts: PendingInputCustodyGrant | undefined;
-            let authorityFailure: unknown;
-            const authority = {
-              assertCurrent: assertOpen,
-              authorize(stage: "transaction" | "commit", _hot: unknown, publication?: unknown) {
-                try {
-                  if (
-                    isRecord(publication) &&
-                    publication.kind === "pending-input-settlement-custody"
-                  ) {
-                    // SAFETY: The actor delegates the same pending-input kernel and grant.
-                    committedFacts = publication as PendingInputCustodyGrant;
-                    guard(stage, committedFacts, assertOpen);
-                  }
-                  assertOpen();
-                } catch (error) {
-                  authorityFailure = error;
+      let admitted: SessionWorkerReceiptAdmission | undefined;
+      const trackSettlement = <T>(attempt: () => Promise<T>) => {
+        if (
+          input.kind !== "finish" ||
+          input.disposition !== "cancelled" ||
+          input.endCause !== "failed"
+        ) {
+          return track(attempt());
+        }
+        // Keep the original owner registered while a revoked reader is renewed. Never replay a turn.
+        return track(
+          (async () => {
+            let wait = 25;
+            for (;;) {
+              try {
+                return await attempt();
+              } catch (error) {
+                if (
+                  admitted ||
+                  hasSqliteWorkerOutcomeUnknown(error) ||
+                  !(error instanceof Error) ||
+                  error.message !== "Session reader validation is no longer current"
+                ) {
                   throw error;
                 }
-              },
-            };
-            let expectedState:
-              | ReturnType<typeof buildSessionTranscriptTurnExpectedState>
-              | undefined;
-            let receipt: PendingInputMutationReceipt | undefined;
-            const outcome = await runSessionActorCommand(
-              inputActor.actor,
-              authority,
-              async (snapshot) => {
-                let hot = snapshot;
-                let entry = hot?.entry ?? inputActor.actor.snapshotEntry(authority)?.entry;
-                if (!entry) {
-                  hot ??= await inputActor.actor.read(authority);
-                  entry = hot.entry;
-                }
-                if (!entry) {
-                  throw new Error("Input actor lost its staged session");
-                }
-                const resume = input.expected.existing ? undefined : lifecycleAdmission;
-                expectedState ??=
-                  resume?.expectedState ?? buildSessionTranscriptTurnExpectedState(entry);
-                return inputActor.actor.acceptInput(
-                  {
-                    commandId: randomUUID(),
-                    phaseId: `accept:${input.runId}`,
-                    expected: hot?.version,
-                    pending: input,
-                    lifecycle: resume?.lifecycle ?? {},
-                    expectedState,
-                  },
-                  authority,
-                  {
-                    committed(commit) {
-                      receipt = commit.value.pendingInputReceipt;
-                      if (!receipt) {
-                        throw new Error("Input actor omitted its committed custody receipt");
-                      }
-                      publish?.(committedFacts, assertOpen);
-                    },
-                  },
-                );
-              },
-            );
-            if (outcome.kind !== "committed") {
-              throwSessionInputActorFailure(outcome, authorityFailure);
+                assertLifetimeCurrent();
+                assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
+                await delay(wait);
+                wait = Math.min(wait * 2, 1000);
+                assertLifetimeCurrent();
+              }
             }
-            if (outcome.failure && outcome.failure.origin !== "response") {
-              throw Object.assign(new Error(outcome.failure.message), {
-                name: outcome.failure.name,
-              });
+          })(),
+        );
+      };
+      return trackSettlement(async () => {
+        const renewal =
+          input.kind === "stage"
+            ? undefined
+            : readTarget.preparePendingSettlement(
+                input.kind === "complete" ||
+                  (input.kind === "finish" && input.disposition === "cancelled")
+                  ? prepareExistingWorker
+                  : undefined,
+              );
+        const renewed = renewal && (await renewal);
+        const assertMutationOpen = renewed
+          ? () => {
+              assertLifetimeCurrent();
+              renewed();
             }
-            if (!receipt) {
-              throw new Error("Input actor omitted its native completion receipt");
-            }
-            return receipt;
-          }
-          let admitted: SessionWorkerReceiptAdmission | undefined;
+          : assertOpen;
+        assertMutationOpen();
+        if (inputActor && input.kind === "stage") {
           let committedFacts: PendingInputCustodyGrant | undefined;
-          const checkGrant = (stage: "transaction" | "commit", facts: unknown) => {
+          let authorityFailure: unknown;
+          const authority = {
+            assertCurrent: assertOpen,
+            authorize(stage: "transaction" | "commit", _hot: unknown, publication?: unknown) {
+              try {
+                if (
+                  isRecord(publication) &&
+                  publication.kind === "pending-input-settlement-custody"
+                ) {
+                  // SAFETY: The actor delegates the same pending-input kernel and grant.
+                  committedFacts = publication as PendingInputCustodyGrant;
+                  guard(stage, committedFacts, assertOpen);
+                }
+                assertOpen();
+              } catch (error) {
+                authorityFailure = error;
+                throw error;
+              }
+            },
+          };
+          let expectedState: ReturnType<typeof buildSessionTranscriptTurnExpectedState> | undefined;
+          let receipt: PendingInputMutationReceipt | undefined;
+          const outcome = await runSessionActorCommand(
+            inputActor.actor,
+            authority,
+            async (snapshot) => {
+              let hot = snapshot;
+              let entry = hot?.entry ?? inputActor.actor.snapshotEntry(authority)?.entry;
+              if (!entry) {
+                hot ??= await inputActor.actor.read(authority);
+                entry = hot.entry;
+              }
+              if (!entry) {
+                throw new Error("Input actor lost its staged session");
+              }
+              const resume = input.expected.existing ? undefined : lifecycleAdmission;
+              expectedState ??=
+                resume?.expectedState ?? buildSessionTranscriptTurnExpectedState(entry);
+              return inputActor.actor.acceptInput(
+                {
+                  commandId: randomUUID(),
+                  phaseId: `accept:${input.runId}`,
+                  expected: hot?.version,
+                  pending: input,
+                  lifecycle: resume?.lifecycle ?? {},
+                  expectedState,
+                },
+                authority,
+                {
+                  committed(commit) {
+                    receipt = commit.value.pendingInputReceipt;
+                    if (!receipt) {
+                      throw new Error("Input actor omitted its committed custody receipt");
+                    }
+                    publish?.(committedFacts, assertOpen);
+                  },
+                },
+              );
+            },
+          );
+          if (outcome.kind !== "committed") {
+            throwSessionInputActorFailure(outcome, authorityFailure);
+          }
+          if (outcome.failure && outcome.failure.origin !== "response") {
+            throw Object.assign(new Error(outcome.failure.message), {
+              name: outcome.failure.name,
+            });
+          }
+          if (!receipt) {
+            throw new Error("Input actor omitted its native completion receipt");
+          }
+          return receipt;
+        }
+        let committedFacts: PendingInputCustodyGrant | undefined;
+        const checkGrant = (stage: "transaction" | "commit", facts: unknown) => {
+          if (
+            !isRecord(facts) ||
+            !isRecord(facts.publication) ||
+            facts.publication.kind !== "pending-input-settlement-custody"
+          ) {
+            return;
+          }
+          // SAFETY: The paired kernel sends bounded row facts, never host authority.
+          committedFacts = facts.publication as PendingInputCustodyGrant;
+          guard(stage, committedFacts, assertMutationOpen);
+        };
+        return withSessionEntryWorker(
+          options,
+          identity?.key.slice(5),
+          assertMutationOpen,
+          async (execution, source) => {
+            const result = await execution.runExisting(source, async (worker) => {
+              const receipt = await settleSessionWorkerReceipt(
+                () => worker.execute({ type: "session.pendingInputs.mutate", input }),
+                () => admitted,
+                readPendingInputMutationReceipt,
+                "Pending input has no confirmed native completion and commit receipt",
+                "Pending input native commitment is unknown; do not replay",
+              );
+              if (publish) {
+                assertMutationOpen();
+                publish(committedFacts, assertMutationOpen);
+              }
+              return receipt;
+            });
+            if (!result) {
+              throw new Error("Pending input lost its existing database");
+            }
+            return result;
+          },
+          (admission, retained, facts) => {
+            checkGrant("commit", facts);
             if (
               !isRecord(facts) ||
               !isRecord(facts.publication) ||
-              facts.publication.kind !== "pending-input-settlement-custody"
+              !readPendingInputMutationReceipt(facts.publication.receipt)
             ) {
-              return;
+              throw new Error("Pending input commit omitted its exact receipt");
             }
-            // SAFETY: The paired kernel sends bounded row facts, never host authority.
-            committedFacts = facts.publication as PendingInputCustodyGrant;
-            guard(stage, committedFacts, assertMutationOpen);
-          };
-          return withSessionEntryWorker(
-            options,
-            identity?.key.slice(5),
-            assertMutationOpen,
-            async (execution, source) => {
-              const result = await execution.runExisting(source, async (worker) => {
-                const receipt = await settleSessionWorkerReceipt(
-                  () => worker.execute({ type: "session.pendingInputs.mutate", input }),
-                  () => admitted,
-                  readPendingInputMutationReceipt,
-                  "Pending input has no confirmed native completion and commit receipt",
-                  "Pending input native commitment is unknown; do not replay",
-                );
-                if (publish) {
-                  assertMutationOpen();
-                  publish(committedFacts, assertMutationOpen);
-                }
-                return receipt;
-              });
-              if (!result) {
-                throw new Error("Pending input lost its existing database");
-              }
-              return result;
-            },
-            (admission, retained, facts) => {
-              checkGrant("commit", facts);
-              if (
-                !isRecord(facts) ||
-                !isRecord(facts.publication) ||
-                !readPendingInputMutationReceipt(facts.publication.receipt)
-              ) {
-                throw new Error("Pending input commit omitted its exact receipt");
-              }
-              admitted = { admission, retained };
-            },
-            undefined,
-            undefined,
-            undefined,
-            (facts) => checkGrant("transaction", facts),
-          );
-        })(),
-      );
+            admitted = { admission, retained };
+          },
+          undefined,
+          undefined,
+          undefined,
+          (facts) => checkGrant("transaction", facts),
+        );
+      });
     },
   };
 }
