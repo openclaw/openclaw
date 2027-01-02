@@ -12,10 +12,10 @@ The macOS app uses the **Web** experience by default: the Gateway's
 sessions sidebar, open **Dashboard → Settings → This Mac → App** and enable
 **Native experience (Experimental)**. Turn it off to return to Web.
 
-The choice applies to **Open Dashboard**, **New Gateway Window…**, Gateway menus,
-full chat opens, and dashboard launch links. Switching hides the other
-experience's windows and keeps their drafts. **Settings…** (Cmd-,) always opens
-web Dashboard settings. **Connection…** and **About OpenClaw** open the native
+The choice applies to **Open Dashboard**, **New Window**, **New Gateway Window…**,
+Gateway menus, full chat opens, and dashboard launch links. Switching hides the
+other experience's windows and keeps their drafts. **Settings…** (Cmd-,) always
+opens web Dashboard settings. **Connection…** and **About OpenClaw** open the native
 Connection window, so you can repair connectivity without a working Dashboard.
 
 Saved web drafts stay with the same Gateway address and account. They are not
@@ -192,13 +192,16 @@ to HTTPS. For Cloudflare Access, **Connect** opens your browser; see
   normal browser tab does not help.
 - Removing a profile closes its windows and deletes its saved credentials.
 
-Choose **File → New Gateway Window…** to open a new independent window for a
-Gateway. The **Gateways** menu lists the primary Gateway, **This Mac**, and saved
-Gateways with Command-1 through Command-9. Hold Option (or press Option-Command
-with the digit) to open another window. Cards show health, version, endpoint,
-latency, and window count. The Dock menu lists **Open OpenClaw**, **Settings…**,
-and every Gateway. In the Web experience, clicking the Dock icon or choosing
-**Open OpenClaw** returns to the last focused Dashboard window when both it and
+Choose **File → New Window** (Shift-Cmd-N) to open another independent window
+for the frontmost Gateway without a Gateway picker, or **File → New Gateway
+Window…** to choose a Gateway. **File → Close Window** (Shift-Cmd-W) closes the
+focused window directly instead of closing a focused panel first. The **Gateways**
+menu lists the primary Gateway, **This Mac**, and saved Gateways with Command-1
+through Command-9. Hold Option (or press Option-Command with the digit) to open
+another window. Cards show health, version, endpoint, latency, and window count.
+The Dock menu lists **Open OpenClaw**, **Settings…**, and every Gateway. In the
+Web experience, clicking the Dock icon or choosing **Open OpenClaw** returns to
+the last focused Dashboard window when both it and
 the main Dashboard window remain open. To open or focus a specific Gateway,
 choose it from the Dock menu's Gateway list.
 

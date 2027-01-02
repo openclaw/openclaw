@@ -12,7 +12,8 @@ and Gateways.
 **Open Dashboard** and the Gateway windows use the **Web** experience by default. To use
 native chat windows, enable **Native experience (Experimental)** under **Dashboard →
 Settings → This Mac → App**. See [WebChat](/platforms/mac/webchat). Cmd-N opens a new
-session.
+session. Shift-Cmd-N opens another window for the frontmost Gateway, and
+Shift-Cmd-W closes the focused window.
 
 ## What is shown
 

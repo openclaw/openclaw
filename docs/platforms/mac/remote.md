@@ -23,7 +23,8 @@ capabilities and Talk Mode.
    sign-in in your default browser, and check which account it shows. If the
    browser does not appear, choose **Open browser**.
 4. Return to OpenClaw. The Gateway's dashboard opens with your account name in
-   the sidebar footer. Open more windows from **File → New Gateway Window…**.
+   the sidebar footer. Open more windows from **File → New Window** (Shift-Cmd-N)
+   or **File → New Gateway Window…**.
 
 Browser sign-in supports Cloudflare Access only. For a shared token or password,
 expand **Token or password**. A new device may still need approval on the
