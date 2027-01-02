@@ -17,7 +17,7 @@ import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
-import { startChatMcpSignIn } from "./mcp-sign-in-wake.js";
+import { startChatMcpSignIn, wakeChatAfterMcpSignIn } from "./mcp-sign-in-wake.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 export type OperatorMcpConnectContext = {
@@ -104,7 +104,9 @@ async function createOperatorMcpConnect(
                   details: { status: "error", mcpServer: serverName },
                 };
               }
-              return formatOperatorMcpOAuthLinkResult({ status, serverName });
+              const state = new URL(callbackUrl).searchParams.get("state") ?? "";
+              const continues = wakeChatAfterMcpSignIn(state);
+              return formatOperatorMcpOAuthLinkResult({ status, serverName }, continues);
             }
             return await startChatMcpSignIn(
               { cfg: context.cfg, metadata: context.metadata, serverName },

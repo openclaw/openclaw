@@ -101,15 +101,16 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
   }
 }
 
-export async function wakeChatAfterMcpSignIn(state: string): Promise<void> {
+/** Returns whether a chat was waiting for this sign-in and now continues. */
+export function wakeChatAfterMcpSignIn(state: string): boolean {
   const waiting = waitingChats.get(state);
   waitingChats.delete(state);
   clearTimeout(waiting?.expiry);
-  try {
-    await waiting?.wake();
-  } catch (error) {
-    logWarn(`mcp: chat did not continue after sign-in (${formatErrorMessage(error)}).`);
-  } finally {
-    waiting?.release();
-  }
+  void waiting
+    ?.wake()
+    .catch((error: unknown) =>
+      logWarn(`mcp: chat did not continue after sign-in (${formatErrorMessage(error)}).`),
+    )
+    .finally(waiting.release);
+  return waiting !== undefined;
 }

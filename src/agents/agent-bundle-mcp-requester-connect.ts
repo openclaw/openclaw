@@ -136,7 +136,7 @@ export function formatOperatorMcpOAuthLinkResult(
 ): AgentToolResult<unknown> {
   const text =
     result.status === "authorized"
-      ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
+      ? `MCP server "${result.serverName}" is connected. ${continues ? "End your turn now: the chat that asked for it continues by itself with the new tools." : `Send any message and I'll use ${result.serverName}.`}`
       : "Tell the user that anyone allowed to use this Gateway connection can use the account they connect. " +
         connectButtonText(result.serverName, continues) +
         (result.usesPublicOrigin

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Type, type Static } from "typebox";
+import { getAtPath, parseConfigSetPath, parseConfigSetValue } from "../../cli/config-cli-path.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   createRuntimeConfigReader,
@@ -15,6 +16,8 @@ import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/ge
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
+import { parseSystemAgentConfigCommand } from "../../system-agent/operations-parse.js";
+import { SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES } from "../../system-agent/operator-approval.js";
 import { resolveAgentConfig } from "../agent-scope.js";
 import type { ResolvedExecDefaults } from "../exec-defaults.js";
 import { resolveExecDefaultsLegacy } from "../exec-defaults.legacy.js";
@@ -244,12 +247,13 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Set up or repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Use other tools for routine work. " +
-      "Free text uses a model. Recover without one using 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
+      "Set up/repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Not for routine work. " +
+      "Free text uses a model. Without one: 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
       "Run 'configure model provider <id>'. Only with the exact path it returns, send 'config set-ref <path> <source> <ref-id> provider <alias>'. Use saved references from this setup or masked entry only. Never request or echo keys, invent resolvers or send CLI flags. " +
       "Custom/local provider IDs are user-defined. api selects protocol. " +
       "connectMcpServer requires a direct owner chat and human consent. " +
-      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting chat (buttons or /approve), else Control UI/OpenClaw apps.",
+      "To add one with OAuth, send it with \"config set mcp.servers['<name>'] {url:'<url>',transport:'streamable-http',auth:'oauth'}\" (or sse). " +
+      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless Full Access or standing delegation. Approve in this chat (buttons, /approve), Control UI or apps.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
@@ -257,6 +261,14 @@ export function createOpenClawDelegateToolsForRun(
       const message = readToolStringParam(params, "message", { required: true });
       const sessionId = readToolStringParam(params, "sessionId") ?? defaultSessionId;
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
+      const change = connectMcpServer ? parseSystemAgentConfigCommand(message) : undefined;
+      const set = change?.kind === "config-set" ? change : undefined;
+      const path = set ? parseConfigSetPath(set.path) : [];
+      const servers = { mcp: { servers: readConfig()?.mcp?.servers } };
+      const adds = path.length === 3 && path[2] === connectMcpServer;
+      const saved = adds ? getAtPath(servers, path) : undefined;
+      const savedUrl = getAtPath(saved?.value, ["url"]).value;
+      const newUrl = getAtPath(set && parseConfigSetValue(set.value, false), ["url"]).value;
       let fullPermission = false;
       try {
         await assertAutoApproveChanges(() => execPolicy);
@@ -272,33 +284,39 @@ export function createOpenClawDelegateToolsForRun(
             approvalSignals: signal ? [signal] : [],
           }
         : undefined;
-      const result = await withGatewayToolCallerIdentity(caller, () =>
-        runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-          runOutsidePluginRuntimeGenerationScope(() =>
-            callInProcessGatewayTool<OpenClawDelegateResult>(
-              "openclaw.chat",
-              {
-                sessionId,
-                message,
-                delegation: {
-                  agentId: options.sessionAgentId,
-                  ...(sessionKey ? { sessionKey } : {}),
-                  ...(options.agentChannel ? { turnSourceChannel: options.agentChannel } : {}),
-                  ...(turnSourceTo ? { turnSourceTo } : {}),
-                  ...(options.agentAccountId
-                    ? { turnSourceAccountId: options.agentAccountId }
-                    : {}),
-                  ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
-                },
-              },
-              { signal },
+      const result = saved?.found
+        ? {
+            reply: `MCP server "${connectMcpServer}" already exists; kept its settings. Replace them only if the user asks, without connectMcpServer.`,
+            action: undefined,
+          }
+        : await withGatewayToolCallerIdentity(caller, () =>
+            runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+              runOutsidePluginRuntimeGenerationScope(() =>
+                callInProcessGatewayTool<OpenClawDelegateResult>(
+                  "openclaw.chat",
+                  {
+                    sessionId,
+                    message,
+                    delegation: {
+                      agentId: options.sessionAgentId,
+                      ...(sessionKey ? { sessionKey } : {}),
+                      ...(options.agentChannel ? { turnSourceChannel: options.agentChannel } : {}),
+                      ...(turnSourceTo ? { turnSourceTo } : {}),
+                      ...(options.agentAccountId
+                        ? { turnSourceAccountId: options.agentAccountId }
+                        : {}),
+                      ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
+                    },
+                  },
+                  { signal },
+                ),
+              ),
             ),
-          ),
-        ),
-      );
+          );
       let reply = result.reply;
       let mcpConnect: McpConnectAction | undefined;
-      if (connectMcpServer) {
+      const refused = Object.values(SYSTEM_AGENT_APPROVAL_TERMINAL_MESSAGES).includes(reply);
+      if (connectMcpServer && !refused && (!saved?.found || savedUrl === newUrl)) {
         let connectReply: string;
         if (options.senderIsOwner !== true || options.currentChatType !== "direct") {
           connectReply =

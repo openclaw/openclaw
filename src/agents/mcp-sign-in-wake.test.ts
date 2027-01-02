@@ -64,9 +64,8 @@ it("continues only the chat that started a shared link, once, with that server's
   expect(await signIn("agent:main:second", "shared", ["exec"])).toContain(NEXT_MESSAGE);
   expect(mocks.release.mock.calls).toEqual([["agent:main:second"]]);
 
-  await wakeChatAfterMcpSignIn("unknown");
-  await wakeChatAfterMcpSignIn("shared");
-  await wakeChatAfterMcpSignIn("shared");
+  expect(["unknown", "shared", "shared"].map(wakeChatAfterMcpSignIn)).toEqual([false, true, false]);
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledTimes(2));
 
   expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining('"my:docs" is connected'),
@@ -81,7 +80,8 @@ it("continues only the chat that started a shared link, once, with that server's
 it("uses the server name this chat sees when it has switched another server off", async () => {
   mocks.settings.mockReturnValue({ toolOverrides: { mcpServers: { "my-docs": false } } });
   await signIn("agent:main:overrides", "overrides", ["read"]);
-  await wakeChatAfterMcpSignIn("overrides");
+  wakeChatAfterMcpSignIn("overrides");
+  await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
   expect(mocks.enqueue.mock.calls[0]?.[1].expectedTarget.toolsAllow).toEqual([
     "read",
     "my-docs__*",
@@ -93,7 +93,7 @@ it.each([
   { chat: "an automation run", sessionKey: "agent:main:cron:nightly:run:r1", tools: ["read"] },
 ])("does not continue $chat", async ({ sessionKey, tools }) => {
   expect(await signIn(sessionKey, "refused", tools)).toContain(NEXT_MESSAGE);
-  await wakeChatAfterMcpSignIn("refused");
+  expect(wakeChatAfterMcpSignIn("refused")).toBe(false);
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
@@ -102,13 +102,13 @@ it("stops waiting when the sign-in link expires", async () => {
   await signIn("agent:main:expired", "expired", ["read"]);
   vi.advanceTimersByTime(10 * 60 * 1000);
   expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:expired");
-  await wakeChatAfterMcpSignIn("expired");
+  expect(wakeChatAfterMcpSignIn("expired")).toBe(false);
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
 it("settles when the chat can no longer be continued", async () => {
   mocks.enqueue.mockRejectedValueOnce(new Error("chat was reset"));
   await signIn("agent:main:reset", "reset", ["read"]);
-  await expect(wakeChatAfterMcpSignIn("reset")).resolves.toBeUndefined();
-  expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:reset");
+  expect(wakeChatAfterMcpSignIn("reset")).toBe(true);
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:reset"));
 });
