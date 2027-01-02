@@ -553,7 +553,7 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
 }
 
 const USAGE_REFRESH_MS = 5_000;
-const USAGE_REFRESH_MAX_POLLS = 12;
+const USAGE_REFRESH_MAX_POLLS = 60;
 const USAGE_REFRESH_MAX_STALLED = 2;
 
 /** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */
@@ -603,9 +603,12 @@ export function PersonUsageBlock(props: {
       globalThis.clearTimeout(timer);
     });
     const schedule = (current: Report | undefined, fallback?: Report) => {
-      if (state.polls >= USAGE_REFRESH_MAX_POLLS || state.stalled >= USAGE_REFRESH_MAX_STALLED) {
+      if (state.stalled >= USAGE_REFRESH_MAX_STALLED) {
         const settled = current ?? fallback;
         return settled ? { ...settled, incomplete: false } : null;
+      }
+      if (state.polls >= USAGE_REFRESH_MAX_POLLS) {
+        return current ? { ...current, incomplete: false } : null;
       }
       state.polls += 1;
       timer = globalThis.setTimeout(() => {
