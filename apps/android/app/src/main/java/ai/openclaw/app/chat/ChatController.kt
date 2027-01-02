@@ -8639,7 +8639,8 @@ class ChatController internal constructor(
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
     val runId = payload.nonBlankString("runId")
     val projection = runId?.let(pendingRunProjectionsByRunId::get)
-    if (projection != null && projection.owner != currentChatComposerRoutingOwner()) return
+    val routingOwner = currentChatComposerRoutingOwner()
+    if (projection != null && projection.owner != routingOwner) return
 
     val stream = payload["stream"].asStringOrNull()
     val data = payload["data"].asObjectOrNull()
@@ -8694,7 +8695,7 @@ class ChatController internal constructor(
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
         if (text != null) {
-          updateStreamingAssistantText(runId, text)
+          updateStreamingAssistantText(runId, text) { routingOwner }
         }
       }
 
@@ -8704,7 +8705,7 @@ class ChatController internal constructor(
         val toolCallId = activity.toolCallId ?: activity.itemId
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val existing = turnToolCallsById[owner to toolCallId]
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
@@ -8720,7 +8721,7 @@ class ChatController internal constructor(
 
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]
           val updated =
@@ -8901,19 +8902,23 @@ class ChatController internal constructor(
     }
   }
 
-  private fun liveRunOwner(runId: String?): ChatRunOwner? {
+  private fun liveRunOwner(
+    runId: String?,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
+  ): ChatRunOwner? {
     // Older events may omit a run id. A sole pending run is attributable; a
     // multi-run event remains unowned until the existing whole-scope/idle reset.
     val id = runId ?: synchronized(pendingRuns) { pendingRuns.singleOrNull() } ?: return null
-    return currentChatComposerRoutingOwner()?.let { ChatRunOwner(it, id) }
+    return resolveRoutingOwner()?.let { ChatRunOwner(it, id) }
   }
 
   private fun updateStreamingAssistantText(
     runId: String?,
     text: String,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
   ) {
     synchronized(gatewayScopeApplyLock) {
-      val owner = liveRunOwner(runId)
+      val owner = liveRunOwner(runId, resolveRoutingOwner)
       val previous = streamingAssistantState.value
       val key = if (previous != null && previous.owner == owner) previous.readerKey else owner?.let { localRunKey(it.runId) }
       streamingAssistantState.value = StreamingAssistant(owner, text, key)

@@ -1166,6 +1166,84 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun originalRunTerminalRetiresItsFirstToolAcrossDefaultChange() =
+    runTest {
+      var agent = "main"
+      var switching = false
+      val controller =
+        createChatController(
+          currentDefaultAgentId = {
+            agent.also { if (switching) agent = "ops" }
+          },
+        ) { method, _ ->
+          if (method == "chat.send") """{"runId":"run-1"}""" else emptyChatGatewayResponse(method)
+        }
+
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+
+      switching = true
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"run-1","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"old-exec"}}""",
+      )
+
+      assertEquals("ops", agent)
+      assertEquals(
+        "old-exec",
+        controller.pendingToolCalls.value
+          .single()
+          .toolCallId,
+      )
+
+      controller.handleGatewayEvent(
+        "chat",
+        """{"sessionKey":"main","runId":"run-1","state":"aborted"}""",
+      )
+
+      assertEquals(0, controller.pendingRunCount.value)
+      assertEquals(emptyList<String>(), controller.pendingToolCalls.value.map { it.toolCallId })
+    }
+
+  @Test
+  fun assistantFrameRetainsOriginalOwnerAcrossDefaultChange() =
+    runTest {
+      var agent = "main"
+      var switching = false
+      val controller =
+        createChatController(
+          currentDefaultAgentId = {
+            agent.also { if (switching) agent = "ops" }
+          },
+        ) { method, _ ->
+          if (method == "chat.send") """{"runId":"run-1"}""" else emptyChatGatewayResponse(method)
+        }
+
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+
+      switching = true
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"run-1","stream":"assistant","data":{"text":"hello"}}""",
+      )
+
+      assertEquals("ops", agent)
+      assertEquals("hello", controller.streamingAssistant.value?.text)
+      assertEquals(
+        "main",
+        controller.streamingAssistant.value
+          ?.owner
+          ?.owner
+          ?.agentId,
+      )
+    }
+
+  @Test
   fun startNewWorktreeStillWaitsWhileRunPending() =
     runTest {
       val (controller, requests) =
