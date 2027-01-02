@@ -13,6 +13,7 @@ import {
 } from "../api/gateway-socket.test-support.ts";
 import { readInitialChatDraft } from "../lib/chat/composer-draft-store.ts";
 import * as composerDatabase from "../lib/chat/control-ui-database.runtime.ts";
+import { peekModelCatalog } from "../lib/model-catalog-store.ts";
 import type { startControlUi } from "../main.runtime.ts";
 import {
   discardPrewarmedChatSnapshot,
@@ -28,6 +29,7 @@ import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
 import { startEarlyApplicationGateway, type EarlyApplicationGateway } from "./early-gateway.ts";
 import * as gatewayCredentials from "./gateway-store.credentials.ts";
+import { createApplicationGateway } from "./gateway-store.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 
 const mainRuntime = vi.hoisted(() => ({
@@ -197,6 +199,67 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
     window.history.replaceState({}, "", pathname);
     expect(startEarlyApplicationGateway(prepareApplicationStartup())).toBeUndefined();
     expect(wsInstances).toHaveLength(0);
+  },
+);
+
+it.each([0, 2_500, 6_500])(
+  "charges %i ms buffered before catalog adoption to the original connect",
+  async (delay) => {
+    window.history.replaceState({}, "", "/chat/main/warm");
+    const initial = prepareApplicationStartup();
+    early = startEarlyApplicationGateway(initial);
+    if (!early?.credentials) {
+      throw new Error("Expected an early chat connection");
+    }
+    const { transport } = early;
+    const scope = { agentId: "main", sessionKey: "agent:main:warm" };
+    const socket = getLatestWebSocket();
+    socket.emitOpen();
+    socket.emitConnectChallenge({
+      nonce: "warm-catalog",
+      ts: 1_800_000_000_000,
+      capabilities: ["model-catalog-snapshot"],
+    });
+    await transport.client.connectSent;
+    const frame = JSON.parse(socket.sent[0]!);
+    expect(frame.params.modelCatalog).toEqual(scope);
+    socket.emitMessage(
+      gatewaySuccessFrame(frame.id, {
+        type: "hello-ok",
+        protocol: PROTOCOL_VERSION,
+        auth: { role: "operator", scopes: [] },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const stable = { id: "grok-4.7", provider: "xai", name: "Stable" };
+    const beta = { id: "grok-5-beta", provider: "xai", name: "Beta", listingValidForMs: 6_000 };
+    socket.emitMessage({
+      type: "event",
+      event: "models.snapshot",
+      payload: { target: scope, scope, catalog: { models: [stable, beta] } },
+    });
+    await vi.advanceTimersByTimeAsync(delay);
+    vi.setSystemTime(Date.now() - 30_000);
+    const gateway = createApplicationGateway(initial.settings, "", "", { earlyGateway: early });
+    onTestFinished(() => gateway.stop());
+    gateway.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gateway.snapshot.client).toBe(transport.client);
+    transport.reconcileLayout(
+      () => false,
+      (run) => run(),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const rows = () =>
+      peekModelCatalog(transport.client, scope, { allowStale: true })?.models.map(
+        (model) => model.id,
+      );
+    if (delay < 6_000) {
+      await vi.advanceTimersByTimeAsync(5_999 - delay);
+      expect(rows()).toEqual([stable.id, beta.id]);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(rows()).toEqual([stable.id]);
   },
 );
 
