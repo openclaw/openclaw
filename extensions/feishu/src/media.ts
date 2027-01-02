@@ -10,6 +10,7 @@ import {
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import type { SavedMedia } from "openclaw/plugin-sdk/media-store";
+import { readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import type { ReplyPayloadTtsSupplement } from "openclaw/plugin-sdk/reply-payload";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -622,9 +623,12 @@ export async function sendMediaFeishu(
   );
 
   const durationMs =
-    routing.msgType === "audio" || routing.msgType === "media"
-      ? await probeMediaDurationMs({ buffer, fileName: name, contentType })
-      : undefined;
+    routing.msgType === "audio"
+      ? (await readMediaDurationMs(buffer, { contentType, fileName: name })) ||
+        (await probeMediaDurationMs({ buffer, fileName: name, contentType }))
+      : routing.msgType === "media"
+        ? await probeMediaDurationMs({ buffer, fileName: name, contentType })
+        : undefined;
   const upload = (uploadBuffer: Buffer, isImage: boolean, httpTimeoutMs?: number) =>
     runBeforeFeishuMessageDispatch(async () => {
       const client = createConfiguredFeishuMediaClient({ cfg, accountId }, httpTimeoutMs);
@@ -638,7 +642,7 @@ export async function sendMediaFeishu(
                   file_type: routing.fileType ?? "stream",
                   file_name: sanitizeFileNameForUpload(name),
                   file: uploadBuffer,
-                  ...(durationMs !== undefined ? { duration: durationMs } : {}),
+                  ...(durationMs ? { duration: durationMs } : {}),
                 },
               }),
         errorPrefix,
