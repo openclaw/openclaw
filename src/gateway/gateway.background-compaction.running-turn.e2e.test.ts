@@ -506,7 +506,7 @@ describe("shared memory gateway", () => {
     "saves the notes of a long turn that is %s after it compacted",
     async (end) => {
       await start("memory");
-      const key = `agent:main:long-turn-notes-${end}`;
+      const key = `agent:main:long-turn-${end}-after-compacting`;
       fx.summaries = "write";
       const stop = async () => {
         await chat.client.request("sessions.abort", { key });
