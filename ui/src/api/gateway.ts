@@ -304,9 +304,17 @@ export class GatewayBrowserClient {
           this.#reachabilityProbe?.abort();
           this.#reachabilityProbe = null;
         }
+        const socketHandlers = {
+          ...handlers,
+          open: () => {
+            this.#reachabilityProbe?.abort();
+            this.#reachabilityProbe = null;
+            handlers.open();
+          },
+        };
         const webchat = (this.#opts.mode ?? "webchat") === "webchat";
         if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
-          return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
+          return createBrowserGatewaySocket(this.#opts.url, socketHandlers, timeoutMs);
         }
         const parts = new SessionReplyParts(() => {
           this.#lastInboundActivityAt = watchTime();
@@ -334,7 +342,11 @@ export class GatewayBrowserClient {
             handlers.message(frame);
           }
         };
-        return createBrowserGatewaySocket(this.#opts.url, { ...handlers, message }, timeoutMs);
+        return createBrowserGatewaySocket(
+          this.#opts.url,
+          { ...socketHandlers, message },
+          timeoutMs,
+        );
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),

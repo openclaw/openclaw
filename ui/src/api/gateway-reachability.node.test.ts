@@ -105,35 +105,44 @@ it("reports an opening timeout before retrying even when the HTTP probe cannot f
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it("carries a reachability probe across fast restart retries until it settles", async () => {
-  const pending = createDeferred<Response>();
-  fetchProbe.mockReturnValue(pending.promise);
-  const client = createClient({ url: gatewayUrl, token: "test-token", onClose });
-  const { ws, connectFrame } = await startConnect(client);
-  ws.emitMessage({
-    type: "res",
-    id: connectFrame.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: 3 },
-  });
-  await vi.advanceTimersByTimeAsync(0);
-  ws.emitMessage({
-    type: "event",
-    event: "shutdown",
-    payload: { reason: "restart", restartExpectedMs: 1_500 },
-  });
-  ws.emitClose(1012, "service restart");
-  onClose.mockClear();
+it.each([false, true])(
+  "carries a reachability probe across failed fast restart retries and retires it when replacement opens (opened=%s)",
+  async (replacementOpened) => {
+    const pending = createDeferred<Response>();
+    fetchProbe.mockReturnValue(pending.promise);
+    const client = createClient({ url: gatewayUrl, token: "test-token", onClose });
+    const { ws, connectFrame } = await startConnect(client);
+    ws.emitMessage({
+      type: "res",
+      id: connectFrame.id,
+      ok: true,
+      payload: { type: "hello-ok", protocol: 3 },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    ws.emitMessage({
+      type: "event",
+      event: "shutdown",
+      payload: { reason: "restart", restartExpectedMs: 1_500 },
+    });
+    ws.emitClose(1012, "service restart");
+    onClose.mockClear();
 
-  await vi.advanceTimersByTimeAsync(50);
-  expect(wsInstances).toHaveLength(2);
-  wsInstances.at(-1)!.emitClose(1006);
-  await vi.advanceTimersByTimeAsync(200);
-  expect(wsInstances).toHaveLength(3);
-  expect(fetchProbe).toHaveBeenCalledOnce();
-  pending.resolve(Response.json({ ok: true, status: "live" }));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(onClose).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ code: 1006, willRetry: true, busy: true }),
-  );
-});
+    await vi.advanceTimersByTimeAsync(50);
+    wsInstances.at(-1)!.emitClose(1006);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(wsInstances).toHaveLength(3);
+    expect(fetchProbe).toHaveBeenCalledOnce();
+    if (replacementOpened) {
+      wsInstances.at(-1)!.emitOpen();
+    }
+    pending.resolve(Response.json({ ok: true, status: "live" }));
+    await vi.advanceTimersByTimeAsync(0);
+    if (replacementOpened) {
+      expect(onClose).not.toHaveBeenCalled();
+    } else {
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 1006, willRetry: true, busy: true }),
+      );
+    }
+  },
+);

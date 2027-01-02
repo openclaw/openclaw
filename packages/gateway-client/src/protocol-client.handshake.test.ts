@@ -72,14 +72,21 @@ async function expectCountAfter(ms: number, items: readonly unknown[], count: nu
   await vi.advanceTimersByTimeAsync(ms);
   expect(items).toHaveLength(count);
 }
-it("keeps fast bounded polling during a planned restart window and preserves ordinary backoff for stops and local closes", async () => {
+it("graduates planned-restart polling across 90s and preserves stop, handoff, and settling-hello notices", async () => {
   const onReconnectScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
+  let holdHello: (() => void) | undefined;
   const {
     client,
     connections,
     connection: first,
   } = startProtocolHarness({
     reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
+    onConnectHello: () =>
+      holdHello
+        ? new Promise<void>((resolve) => {
+            holdHello = resolve;
+          })
+        : undefined,
     onReconnectScheduled,
   });
   receiveConnectChallenge(first);
@@ -93,26 +100,31 @@ it("keeps fast bounded polling during a planned restart window and preserves ord
   first.close(1006, "ECONNRESET");
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
 
-  for (let i = 0; i < 40; i += 1) {
-    await vi.advanceTimersByTimeAsync(200);
+  for (const [advanceMs, expectedDelayMs] of [
+    [9_800, 200],
+    [200, 500],
+    [24_500, 500],
+    [500, 1_500],
+    [53_500, 1_500],
+    [1_500, 1_000],
+    [1_000, 2_000],
+  ] as const) {
+    await vi.advanceTimersByTimeAsync(advanceMs);
     connections.at(-1)!.close(1006, "ECONNREFUSED");
-    if (onReconnectScheduled.mock.calls.at(-1)?.[0] === 1_000) {
-      break;
-    }
-    expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
+    expect(onReconnectScheduled).toHaveBeenLastCalledWith(expectedDelayMs, expect.any(AbortSignal));
   }
-  expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
-  await vi.advanceTimersByTimeAsync(1_000);
-  connections.at(-1)!.close(1006, "ECONNREFUSED");
-  expect(onReconnectScheduled).toHaveBeenLastCalledWith(2_000, expect.any(AbortSignal));
 
   await vi.advanceTimersByTimeAsync(2_000);
-  const recovered = connections.at(-1)!;
-  receiveConnectChallenge(recovered);
-  receiveHello(recovered);
+  holdHello = () => {};
+  const settling = connections.at(-1)!;
+  receiveConnectChallenge(settling);
+  receiveHello(settling);
   await vi.advanceTimersByTimeAsync(0);
-  receive(recovered, { type: "event", event: "shutdown", payload: { reason: "stop" } });
-  recovered.close(1012, "service stop");
+  receive(settling, { type: "event", event: "shutdown", payload: { reason: "stop" } });
+  holdHello();
+  holdHello = undefined;
+  await vi.advanceTimersByTimeAsync(0);
+  settling.close(1012, "service stop");
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
 
   await vi.advanceTimersByTimeAsync(1_000);
