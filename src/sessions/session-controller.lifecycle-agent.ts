@@ -13,6 +13,7 @@ import {
   allEffects,
   collectSessionControllerTargets,
 } from "./session-controller.lifecycle-projections.js";
+import { interruptSessionEffect } from "./session-controller.lifecycle-work.js";
 import { ownerContext } from "./session-controller.owner-context.js";
 import { sessionControllers } from "./session-controller.storage.js";
 
@@ -114,15 +115,7 @@ export function startAgentWorkAdmissionInterruption(
     }
     settlements.push(effect.ref.released);
     try {
-      if (effect.interrupted) {
-        continue;
-      }
-      effect.interrupted = params.reason;
-      try {
-        effect.interrupt?.(effect.interrupted);
-      } finally {
-        effect.cancel.abort(effect.interrupted);
-      }
+      interruptSessionEffect(effect, params.reason);
     } catch (error) {
       failures.push(error);
     }

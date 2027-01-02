@@ -62,7 +62,11 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { CHAT_HISTORY_RETRY_WINDOW_MS } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  setChatHistoryLoad,
+} from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory,
@@ -89,6 +93,7 @@ import {
   idleChatHistory,
   row,
 } from "./chat-outbox-recovery.test-support.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
   keepVolatileQueuedMessage,
@@ -662,6 +667,8 @@ describe("refreshChat", () => {
 
   it("keeps a timed-out startup settled through an outbox wake until explicit history retry", async () => {
     vi.useFakeTimers();
+    const notices = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => notices.remove());
     const sessionKey = "agent:main:dashboard";
     const startup = createDeferred<ChatHistoryResult>();
     const recovered = {
@@ -686,6 +693,7 @@ describe("refreshChat", () => {
       const send = handleSendChat(host);
       await vi.advanceTimersByTimeAsync(0);
       expectItems(host.chatQueue, { text: "Send after recovery", sendState: "waiting-idle" });
+      expect(notices.toasts).toHaveLength(0);
       host.chatMessage = "Keep my next draft";
       await vi.advanceTimersByTimeAsync(60_001);
       await initialLoad;
@@ -713,7 +721,7 @@ describe("refreshChat", () => {
     }
   });
 
-  it("drains a message submitted during startup after stale active history becomes idle", async () => {
+  it("sends a message submitted during startup once the history has arrived", async () => {
     const sessionKey = "agent:main:dashboard";
     const message = "Continue after history loads";
     const startup = createDeferred<ChatHistoryResult>();
@@ -758,29 +766,28 @@ describe("refreshChat", () => {
     });
 
     expect(host.chatQueue).toEqual([]);
-    await handleSendChat(host);
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectItems(host.chatQueue, { text: message }));
     expect(host.chatMessage).toBe("");
-    expectItems(host.chatQueue, { text: message, sendState: "waiting-idle" });
     expectNoRpc(host.request, "chat.send");
 
     startup.resolve(idleHistory);
     await refresh;
-    await waitForFast(() => {
-      expectRpc(
-        host.request,
-        "chat.send",
-        expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
-      );
-      expect(host.chatQueue).toEqual([]);
-    });
+    await sending;
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    expectRpc(
+      host.request,
+      "chat.send",
+      expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
+    );
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   });
 
   it.each([
-    { mode: "queue", sends: 0 },
-    { mode: "followup", sends: 0 },
-    { mode: "steer", sends: 1 },
-  ] as const)("$mode mode while the agent waits for a command: $sends sent", async (follow) => {
+    { mode: "queue", queueMode: "followup" },
+    { mode: "followup", queueMode: "followup" },
+    { mode: "steer", queueMode: "steer" },
+  ] as const)("sends in $mode mode while the agent waits for a command", async (follow) => {
     const sessionKey = "agent:main:dashboard";
     const waitedForRun: unknown[] = [];
     const recordQueue = () =>
@@ -821,15 +828,11 @@ describe("refreshChat", () => {
     recordQueue();
     await sending;
     expect(waitedForRun).not.toContain(true);
-    if (follow.sends > 0) {
-      expect(waitedForRun.length).toBeGreaterThan(0);
-    }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(follow.sends);
-    expect(host.chatQueue).toHaveLength(1 - follow.sends);
-    for (const held of host.chatQueue) {
-      await steerQueuedChatMessage(host, held.id);
-    }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(waitedForRun.length).toBeGreaterThan(0);
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "Next task", queueMode: follow.queueMode },
+    ]);
+    expect(host.chatQueue).toEqual([]);
   });
 
   it.each(["Steer", "Goal"] as const)(
@@ -899,9 +902,9 @@ describe("refreshChat", () => {
     host.chatMessage = "Read this now";
     await handleSendChat(host, undefined, { followUpMode: "steer" });
     expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toEqual([
+      expect.objectContaining({ message: "Held for the end", queueMode: "followup" }),
       expect.objectContaining({ message: "Read this now", queueMode: "steer" }),
     ]);
-    expect(host.chatQueue.map((item) => item.text)).toEqual(["Held for the end"]);
   });
 
   it("keeps a restored queue when newer session state is active", async () => {
@@ -920,13 +923,39 @@ describe("refreshChat", () => {
       sessionsResult: createSessionsResult([row(sessionKey, { ...expectedSession, startedAt: 9 })]),
     });
     admitHostQueueItems(host);
+    chatOutboxOwner(host).syncHost(host);
 
     await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
-    await nextMacrotask();
+    await flushChatQueueForEvent(host);
 
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expectItems(host.chatQueue, restoredQueue[0]);
     expect(host.sessionsResult?.sessions[0]).toMatchObject(expectedSession);
+  });
+
+  it("hands a restored follow-up to the Gateway after a refresh while the agent works", async () => {
+    const sessionKey = "agent:main:dashboard";
+    const working = row(sessionKey, { hasActiveRun: true, status: "running", updatedAt: 10 });
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.history": { messages: [], sessionInfo: working },
+        "chat.send": (params: unknown) => sendAck(params, "send payload", "started", 1),
+      },
+      sessionKey,
+      chatQueue: [queuedMessage("queued-1", "after active run", { queueMode: "followup" })],
+      sessionsResult: createSessionsResult([working]),
+    });
+    onTestFinished(() => host.sessions.dispose());
+    admitHostQueueItems(host);
+    chatOutboxOwner(host).syncHost(host);
+
+    await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
+
+    await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+      message: "after active run",
+      queueMode: "followup",
+    });
   });
 });
 
@@ -3761,7 +3790,6 @@ describe("handleSendChat", () => {
         read.mockRestore();
         if (action === "retry") {
           await retryQueuedChatMessage(host, original.id, { source: "user" });
-          expectItems(host.chatQueue, { id: successor.id, sendAttempts: 0 });
           const resent = requireRecord(
             requestCalls(request, "chat.send")[1]?.[1],
             "same-id recovered attachment payload",
@@ -5795,6 +5823,52 @@ describe("handleSendChat", () => {
     expect(host.chatRunId).toBe("run-1");
   });
 
+  it("keeps paused and failed messages intact and explains why they cannot be sent", async () => {
+    const host = makeChatHost({
+      requestHandlers: {},
+      chatRunId: "active-run",
+      chatQueue: [
+        queuedMessage("queued", "Keep queued", {
+          sendState: "waiting-idle",
+          sendRunId: "queued-run",
+        }),
+        queuedMessage("failed", "Try again", { sendState: "failed", sendRunId: "failed-run" }),
+      ],
+    });
+    admitHostQueueItems(host);
+    setChatQueuePaused(host, true);
+    setChatHistoryLoad(host, {
+      phase: "pending-presentation",
+      startup: true,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+    });
+    host.lastError = "Unrelated notice";
+    await retryQueuedChatMessage(host, "failed", { source: "user" });
+    const notice = chatHistoryRequests(host).queueNotice;
+    expect(notice?.signal.aborted).toBe(false);
+    expect(host.lastError).toBe("Unrelated notice");
+    setChatHistoryLoad(host, { phase: "idle" });
+    expect(notice?.signal.aborted).toBe(true);
+    setChatHistoryLoad(host, {
+      phase: "failed",
+      startup: true,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+      message: "Chat history is rebuilding",
+      retryable: true,
+      outcome: "error",
+    });
+    await steerQueuedChatMessage(host, "queued");
+    expect(host.lastError).toBe("Chat history is rebuilding");
+    expect(parkedChatQueueRows(host)?.has("queued")).toBe(true);
+    host.lastError = null;
+    await retryQueuedChatMessage(host, "failed", { source: "user" });
+    expect(host.lastError).toBe("Chat history is rebuilding");
+    expect(host.chatQueue.find((item) => item.id === "failed")?.sendState).toBe("failed");
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  });
+
   it("sends a queued row through the generic outbox with only its durable steer mode", async () => {
     const ack = createDeferred<unknown>();
     const original = queuedMessage("queued-steer", "tighten the plan", {
@@ -5812,6 +5886,15 @@ describe("handleSendChat", () => {
     });
     admitItem(host, original, host.sessionKey, original.agentId);
 
+    setChatHistoryLoad(host, {
+      phase: "failed",
+      startup: false,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+      message: "Background refresh failed",
+      retryable: true,
+      outcome: "error",
+    });
     const sending = steerQueuedChatMessage(host, original.id);
     await waitForFast(() => expectRpc(host.request, "chat.send"));
 

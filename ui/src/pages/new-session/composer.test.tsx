@@ -282,6 +282,7 @@ describe("new-session composer keyboard submission", () => {
         agentId: "writer",
         ...(commandProjectId ? { projectId: commandProjectId } : {}),
         includeArgs: true,
+        provider: "webchat",
         scope: "text",
       });
       if (owner === "agent") {

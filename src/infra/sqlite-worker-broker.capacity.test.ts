@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs, { linkSync, symlinkSync } from "node:fs";
+import os from "node:os";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
@@ -224,6 +225,48 @@ it.each(["shared-state", "agent", "external"] as const)(
 
 await initializeSqliteRuntimeCapabilities();
 const { databasePath } = useSqliteWorkerStoreFixture("sqlite-capacity-drain-");
+it("charges PostgreSQL clients and dedicated slots by store", async ({ onTestFinished }) => {
+  const live = new Set<object>();
+  const take = (postgresStore: object) => reserveSqliteWorkerClient(live, [], 1, { postgresStore });
+  const store = {};
+  expect([take(store), take(store)]).toEqual([true, true]);
+  live.delete([...live][0]!);
+  expect(() => take({})).toThrow("capacity reached");
+  live.clear();
+  expect(take({})).toBe(true);
+  const create = workerLifecycle.createSqliteWorkerLifecycle;
+  using spy = vi.spyOn(workerLifecycle, "createSqliteWorkerLifecycle");
+  spy.mockImplementation((options) => {
+    const lifecycle = create({ ...options, explicitSqliteCloseReleasesNativeResources: false });
+    const acquire = lifecycle.acquireSlot;
+    lifecycle.acquireSlot = (o, limits, owner) => acquire(o, { ...limits, maxStores: 1 }, owner);
+    return lifecycle;
+  });
+  const broker = new SqliteWorkerBroker();
+  const moduleUrl = new URL("./sqlite-worker-store.test-support.ts", import.meta.url);
+  const open = (postgresStore: object, postgresWriter: number) => {
+    const input = { moduleUrl, databasePath: databasePath(), input: undefined };
+    return broker.open<FixtureOperations>(input, undefined, undefined, {
+      postgresStore,
+      postgresWriter,
+    });
+  };
+  onTestFinished(() => broker.close());
+  using _ = vi.spyOn(os, "availableParallelism").mockReturnValue(2);
+  const priority =
+    process.platform === "linux" && !process.versions.bun ? os.getPriority(0) : undefined;
+  for (const index of [0, 1, 2]) {
+    const writer = await open(store, index);
+    assert(writer);
+    if (priority !== undefined) {
+      expect(await writer.execute({ type: "priority", input: undefined })).toBe(
+        Math.min(19, priority + 2),
+      );
+      expect(os.getPriority(0)).toBe(priority);
+    }
+  }
+  await expect(open({}, 0)).rejects.toMatchObject({ code: "overloaded" });
+});
 it("settles cold admission filesystem failures before draining the broker", async () => {
   const pathname = databasePath();
   const failure = Object.assign(new Error("cold database permission denied"), { code: "EACCES" });

@@ -46,6 +46,7 @@ export type SkillsPresentation = {
 
 export type SkillsProps = {
   state: SkillsState & SkillsPresentation;
+  offlineStable: boolean;
   mutationSkills: SkillStatusEntry[];
   saving: boolean;
   toggleSavingSkillKey?: string;
@@ -74,6 +75,7 @@ export type SkillsProps = {
   onFilterChange: (next: string) => void;
   onStatusFilterChange: (next: SkillsStatusFilter) => void;
   onRefresh: () => void;
+  onRetryInventory: () => void;
   onToggle: (skillKey: string, enabled: boolean) => void;
   onEdit: (skillKey: string, value: string) => void;
   onSaveKey: (

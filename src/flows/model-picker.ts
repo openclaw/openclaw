@@ -7,6 +7,7 @@ import {
 } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
+import { createPickerListingPolicy } from "../agents/model-catalog-account-outcomes.js";
 import { loadPreparedModelCatalogView } from "../agents/model-catalog-view.js";
 import {
   resolveLogicalModelCatalogEntryState,
@@ -17,6 +18,7 @@ import {
   createProviderAuthChecker,
   type ProviderModelAuthChecker,
 } from "../agents/model-provider-auth.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { formatLiteralProviderPrefixedModelRef } from "../agents/model-ref-shared.js";
 import { createModelPickerVisibleProviderPredicate } from "../agents/model-runtime-aliases.js";
 import {
@@ -37,6 +39,7 @@ import {
   toAgentModelListLike,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { resolveOwningPluginIdsForProviderRef } from "../plugins/providers.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "../wizard/i18n/index.js";
@@ -145,6 +148,8 @@ function resolveModelPickerConfig(cfg: OpenClawConfig, agentId?: string): OpenCl
 
 async function resolvePickerLogicalCatalog(params: {
   cfg: OpenClawConfig;
+  snapshot: ModelCatalogSnapshot;
+  canOffer: ReturnType<typeof createPickerListingPolicy>;
   catalog: ModelCatalogEntry[];
   routeVariants: readonly ModelCatalogEntry[];
   defaultModel: ReturnType<typeof resolveConfiguredModelRef>;
@@ -159,6 +164,7 @@ async function resolvePickerLogicalCatalog(params: {
       sourceOrder.set(key, sourceOrder.size);
     }
   }
+  const excluded = new Set<string>();
   const catalog = await resolveLogicalVisibleModelCatalog({
     cfg: params.cfg,
     catalog: params.catalog.filter((entry) => entry.inference?.chatEvidence !== "unlikely"),
@@ -176,21 +182,26 @@ async function resolvePickerLogicalCatalog(params: {
           baseUrl: variant.baseUrl,
         })),
       });
+      if (!params.canOffer(entry, params.snapshot, evaluation)) {
+        excluded.add(modelCatalogEntryKey(entry));
+      }
       return resolveLogicalModelCatalogEntryState({
         evaluation,
       });
     },
   });
-  return catalog.toSorted((left, right) => {
-    const leftKey =
-      openAIModelCatalogRoutePolicy.resolveIdentity(left)?.key ?? modelCatalogEntryKey(left);
-    const rightKey =
-      openAIModelCatalogRoutePolicy.resolveIdentity(right)?.key ?? modelCatalogEntryKey(right);
-    return (
-      (sourceOrder.get(leftKey) ?? Number.MAX_SAFE_INTEGER) -
-      (sourceOrder.get(rightKey) ?? Number.MAX_SAFE_INTEGER)
-    );
-  });
+  return catalog
+    .filter((entry) => !excluded.has(modelCatalogEntryKey(entry)))
+    .toSorted((left, right) => {
+      const leftKey =
+        openAIModelCatalogRoutePolicy.resolveIdentity(left)?.key ?? modelCatalogEntryKey(left);
+      const rightKey =
+        openAIModelCatalogRoutePolicy.resolveIdentity(right)?.key ?? modelCatalogEntryKey(right);
+      return (
+        (sourceOrder.get(leftKey) ?? Number.MAX_SAFE_INTEGER) -
+        (sourceOrder.get(rightKey) ?? Number.MAX_SAFE_INTEGER)
+      );
+    });
 }
 
 function resolveFallbackModelKeys(params: {
@@ -424,15 +435,19 @@ export async function promptDefaultModel(
     defaultProvider: DEFAULT_PROVIDER,
     allowPluginNormalization: useStaticModelNormalization ? false : undefined,
   });
-  const allowKeep = (params.allowKeep ?? true) && resolved !== undefined;
+  const canOffer = createPickerListingPolicy(
+    loadManifestMetadataSnapshot({ config: cfg, workspaceDir: params.workspaceDir }),
+  );
   const resolvedKey = resolved ? modelKey(resolved.provider, resolved.model) : "";
-  const configuredKey = configuredRaw ? resolvedKey : "";
+  const canSeed = resolved && canOffer({ provider: resolved.provider, id: resolved.model });
+  const allowKeep = (params.allowKeep ?? true) && Boolean(resolved && (configuredRaw || canSeed));
+  const configuredKey = configuredRaw && canSeed ? resolvedKey : "";
   const promptManual = async (allowBlank = allowKeep): Promise<PromptDefaultModelResult> => {
     const modelInput = await params.prompter.text({
       message: allowBlank
         ? t("wizard.model.defaultModelBlankToKeep")
         : t("wizard.model.defaultModel"),
-      initialValue: configuredRaw || resolvedKey || undefined,
+      initialValue: canSeed ? configuredRaw || resolvedKey || undefined : undefined,
       placeholder: "provider/model",
       validate: allowBlank
         ? undefined
@@ -557,6 +572,8 @@ export async function promptDefaultModel(
   });
   const models = await resolvePickerLogicalCatalog({
     cfg: pickerConfig,
+    canOffer,
+    snapshot: catalogSnapshot,
     catalog,
     routeVariants: catalogSnapshot.routeVariants,
     defaultModel: resolved,
@@ -665,7 +682,8 @@ export async function promptDefaultModel(
   const firstPreferredModelKey = firstPreferredModel
     ? modelCatalogEntryKey(firstPreferredModel)
     : undefined;
-  let initialValue: string | undefined = allowKeep ? KEEP_VALUE : configuredKey || undefined;
+  const currentChoice = configuredRaw && seen.has(resolvedKey) ? resolvedKey : configuredKey;
+  let initialValue: string | undefined = allowKeep ? KEEP_VALUE : currentChoice || undefined;
   if (!allowKeep && firstPreferredModelKey) {
     initialValue = firstPreferredModelKey;
   } else if (
@@ -719,6 +737,17 @@ export async function promptModelAllowlist(params: {
 }): Promise<PromptModelAllowlistResult> {
   const cfg = resolveModelPickerConfig(params.config, params.agentId);
   const pickerAgentDir = params.agentDir ?? resolveDefaultAgentDir(cfg, params.env ?? process.env);
+  const canOffer = createPickerListingPolicy(
+    loadManifestMetadataSnapshot({
+      config: cfg,
+      workspaceDir: params.workspaceDir,
+      env: params.env,
+    }),
+  );
+  const canSeed = (key: string) => {
+    const entry = splitModelKey(splitTrailingAuthProfile(key).model);
+    return !entry || Boolean(canOffer(entry));
+  };
   const existingKeys = resolveConfiguredModelKeys(cfg);
   const configuredRaw = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
   const allowedKeys = normalizeModelKeys(params.allowedKeys ?? []);
@@ -751,6 +780,7 @@ export async function promptModelAllowlist(params: {
   ]);
   const seeds = createPickerSeeds({
     ...params,
+    canSeed,
     initialSeeds,
     primary: resolvedKey,
     fallbacks: fallbackKeys,
@@ -814,7 +844,14 @@ export async function promptModelAllowlist(params: {
         return {};
       }
     }
-    return { models: selected, ...(scopeKeys ? { scopeKeys } : {}) };
+    return scopeKeys
+      ? { models: selected, scopeKeys }
+      : {
+          models: seeds.retainHidden(
+            selected,
+            options.map(({ value }) => value),
+          ),
+        };
   };
 
   const scopedFastKeys =
@@ -832,7 +869,10 @@ export async function promptModelAllowlist(params: {
       env: params.env,
       includeSetupRegistry: true,
     });
-    const scopeKeys = allowedKeys.length > 0 ? allowedKeys : scopedFastKeys;
+    const scopeKeys = scopedFastKeys.filter(canSeed);
+    if (!scopeKeys.length) {
+      return {};
+    }
     const initialKeys = seeds.scoped(scopeKeys);
     const options: WizardSelectOption[] = [];
     const seen = new Set<string>();
@@ -883,6 +923,8 @@ export async function promptModelAllowlist(params: {
   let catalog = catalogSnapshot.entries;
   catalog = await resolvePickerLogicalCatalog({
     cfg,
+    canOffer,
+    snapshot: catalogSnapshot,
     catalog,
     routeVariants: catalogSnapshot.routeVariants,
     defaultModel: resolved,
@@ -897,7 +939,7 @@ export async function promptModelAllowlist(params: {
       placeholder: "provider/model, other-provider/model",
     });
     const models = normalizeModelKeys((raw ?? "").split(","));
-    return models.length > 0 ? { models } : {};
+    return models.length > 0 ? { models: seeds.retainHidden(models, []) } : {};
   }
 
   const literalPrefixProviders = await resolveLiteralPrefixProviderIds({
@@ -911,6 +953,9 @@ export async function promptModelAllowlist(params: {
     includeSetupRegistry: true,
   });
   const isVisibleModelRef = (ref: string): boolean => {
+    if (!canSeed(ref) && !catalog.some((entry) => modelCatalogEntryKey(entry) === ref)) {
+      return false;
+    }
     const separatorIndex = ref.indexOf("/");
     return separatorIndex <= 0 || isVisibleProvider(ref.slice(0, separatorIndex));
   };

@@ -174,16 +174,29 @@ function statusSnapshot(statuses) {
   );
   return statuses
     .filter((status) => contexts.has(status.context))
-    .map(({ id, context, state, description, target_url, creator, created_at, updated_at }) => ({
-      id,
-      context,
-      state,
-      description,
-      target_url,
-      creator: { id: creator?.id, login: creator?.login, type: creator?.type },
-      created_at,
-      updated_at,
-    }))
+    .map(
+      ({
+        id,
+        node_id,
+        context,
+        state,
+        description,
+        target_url,
+        creator,
+        created_at,
+        updated_at,
+      }) => ({
+        id,
+        node_id,
+        context,
+        state,
+        description,
+        target_url,
+        creator: { id: creator?.id, login: creator?.login, type: creator?.type },
+        created_at,
+        updated_at,
+      }),
+    )
     .toSorted((left, right) => left.context.localeCompare(right.context));
 }
 
@@ -243,6 +256,19 @@ export function verifyPriorCiSecurityMainSources(proof, main) {
   return { main, sources };
 }
 
+const actionsAppId = 15368;
+const actionsBotId = 41898282;
+const requiredStatusQuery = `query RequiredStatus($id: ID!, $pr: Int!) {
+  node(id: $id) {
+    __typename
+    ... on StatusContext {
+      id context state isRequired(pullRequestNumber: $pr)
+      creator { __typename login ... on Bot { databaseId } }
+      commit { oid repository { databaseId nameWithOwner pullRequest(number: $pr) { headRefOid } } }
+    }
+  }
+}`;
+
 export async function verifyPriorCiSecurity({
   repository,
   repositoryId,
@@ -252,6 +278,7 @@ export async function verifyPriorCiSecurity({
   ciRunAttempt,
   main,
   statusId,
+  requiredStatuses = [],
 }) {
   const [owner, repo] = repository.split("/");
   const prefix = `/repos/${repository}`;
@@ -396,7 +423,7 @@ export async function verifyPriorCiSecurity({
     const response = parseGithubResponse(raw);
     requireEvidence(
       response.status === "200" && response.body?.data && !response.body.errors,
-      "complete commit author metadata is required",
+      "complete GraphQL security evidence is required",
     );
     return response.body.data;
   };
@@ -418,6 +445,34 @@ export async function verifyPriorCiSecurity({
       completedAt: steps[0].completed_at,
     },
   );
+  for (const { appId, context, statusId: id, nodeId } of requiredStatuses) {
+    const status = statuses.find((entry) => entry.id === id);
+    requireEvidence(
+      appId === actionsAppId &&
+        proof.guardStatusIds.includes(id) &&
+        status?.context === context &&
+        status.node_id === nodeId &&
+        status.creator?.id === actionsBotId,
+      "required status lacks a verified Actions guard publisher",
+    );
+    const { node } = await api.graphql(requiredStatusQuery, { id: nodeId, pr });
+    const source = node?.commit?.repository;
+    requireEvidence(
+      node?.__typename === "StatusContext" &&
+        node.id === nodeId &&
+        node.context === context &&
+        node.state === "SUCCESS" &&
+        node.isRequired === true &&
+        node.creator?.__typename === "Bot" &&
+        node.creator.login === "github-actions" &&
+        node.creator.databaseId === actionsBotId &&
+        node.commit?.oid === head &&
+        source?.databaseId === repositoryId &&
+        source.nameWithOwner === repository &&
+        source.pullRequest?.headRefOid === head,
+      "required status does not match the current PR and protected publisher",
+    );
+  }
   const [current, currentStatuses] = await readTogether([
     read(runPath),
     latestStatuses(statusPath),
@@ -429,6 +484,7 @@ export async function verifyPriorCiSecurity({
   );
   return {
     ...proof,
+    ...(requiredStatuses.length ? { requiredStatuses } : {}),
     runId,
     runAttempt: run.run_attempt,
     jobId: matches[0].id,

@@ -69,7 +69,7 @@ import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
   notifyChatAbortControllerRemoved,
-  waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "./chat-abort-lifecycle-internal.js";
 import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
@@ -241,7 +241,7 @@ export function registerChatAbortController(params: {
     trackSessionControllerSourceWork(input, params.sourceWork);
   }
   const entry: RpcSourceRef = { input, adapter };
-  adapter.cancellationAcknowledgment = () => waitForChatAbortTerminalPersistence(entry);
+  adapter.cancellationAcknowledgment = () => waitForUserStopPersistence(entry);
   adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
