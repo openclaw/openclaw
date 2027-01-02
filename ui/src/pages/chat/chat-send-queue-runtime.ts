@@ -32,11 +32,7 @@ import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import {
-  deliveryStateWriter,
-  queuedChatRejectionState,
-  updateQueuedSendItem,
-} from "./chat-send-queue-state.ts";
+import { deliveryStateWriter, queuedChatRejectionState } from "./chat-send-queue-state.ts";
 import { PendingChatAdmission } from "./chat-send-request.ts";
 import {
   surfaceChatDeliveryFailure,
@@ -75,8 +71,8 @@ export function settleQueuedChatSendFailure(
   const routingSessionKey = prepared.routingSessionKey;
   const restoreComposer = () =>
     !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
-  const storageMode = options?.storageMode ?? "durable";
-  const setState = deliveryStateWriter(host, storageMode, id);
+  const unsaved = chatOutboxOwner(host).hasVolatile(host, id);
+  const setState = deliveryStateWriter(host, id);
   const reason =
     err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
   const refusedFirstMessage = err instanceof GatewayRequestError && !queued.expectedLeafEntryId;
@@ -89,7 +85,7 @@ export function settleQueuedChatSendFailure(
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
-    return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
+    return updateQueuedMessage(host, id, (entry) => saveRecording(entry, "local"))
       ? "failed"
       : "storage-failed";
   }
@@ -117,7 +113,7 @@ export function settleQueuedChatSendFailure(
   }
   if (originalGone) {
     finishSending();
-    const failed = updateQueuedSendItem(host, storageMode, id, (item) => ({
+    const failed = updateQueuedMessage(host, id, (item) => ({
       ...item,
       replacesQueued: undefined,
       sendRunId: generateUUID(),
@@ -137,7 +133,7 @@ export function settleQueuedChatSendFailure(
     resolveGatewayErrorDetailCode(err) === "session_actor_reconciliation"
   ) {
     finishSending();
-    const held = updateQueuedSendItem(host, storageMode, id, (item) => ({
+    const held = updateQueuedMessage(host, id, (item) => ({
       ...item,
       sendState: "held",
       sendError: error,
@@ -145,7 +141,7 @@ export function settleQueuedChatSendFailure(
     if (!held) {
       return storageFailed();
     }
-    reportFailure(error, { inline: storageMode === "durable" });
+    reportFailure(error, { inline: !unsaved });
     return "failed";
   }
   if (err instanceof GatewayPayloadLimitError) {
@@ -165,7 +161,7 @@ export function settleQueuedChatSendFailure(
     }
     const retained =
       err instanceof PendingChatAdmission
-        ? updateQueuedSendItem(host, storageMode, id, (item) => ({
+        ? updateQueuedMessage(host, id, (item) => ({
             ...item,
             admissionPending: true,
             expectedLeafEntryId: err.expectedLeafEntryId,
@@ -202,10 +198,10 @@ export function settleQueuedChatSendFailure(
       : {};
     const expectedWait =
       isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
-    if (storageMode === "memory") {
+    if (unsaved) {
       const restore = failedBeforeTransport && restoreComposer();
       if (!restore) {
-        const waiting = updateQueuedSendItem(host, storageMode, id, (item) => ({
+        const waiting = updateQueuedMessage(host, id, (item) => ({
           ...item,
           ...rollbackAttempt,
           sendError: expectedWait ? undefined : error,
@@ -263,7 +259,7 @@ export function settleQueuedChatSendFailure(
       refreshChatBranches(host),
     ]);
   }
-  reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
+  reportFailure(error, { inline: !unsaved && !restoreCommand });
   return "failed";
 }
 

@@ -325,7 +325,6 @@ export async function retryChatDelivery(
         }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
-          storageMode: "memory",
           userInitiated,
           canDispatch,
           reviewIsCurrent,

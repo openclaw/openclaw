@@ -311,7 +311,6 @@ it.each(
     });
     let canDispatch = true;
     const sending = sendQueuedChatMessage(host, item.id, {
-      storageMode,
       canDispatch: () => canDispatch,
     });
     const expectQueued = (fields: Partial<ChatQueueItem>) =>

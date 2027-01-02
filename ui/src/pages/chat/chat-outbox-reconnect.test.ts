@@ -3242,9 +3242,7 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
   Object.defineProperty(event, "storageArea", { value: sessionStorage });
   window.dispatchEvent(event);
   try {
-    expect(await sendQueuedChatMessage(host, "memory-consumed", { storageMode: "memory" })).toBe(
-      "sent",
-    );
+    expect(await sendQueuedChatMessage(host, "memory-consumed")).toBe("sent");
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     expect(owner.hasVolatile(host, "memory-consumed")).toBe(false);
     expect(owner.locate(host, "memory-consumed")).toBeUndefined();

@@ -52,7 +52,6 @@ export async function sendQueuedChatMessage(
   queuedSessionKey = host.sessionKey,
   allowNativeRecovery = true,
 ): Promise<QueuedChatSendResult> {
-  const storageMode = options?.storageMode ?? "durable";
   const connectionIsCurrent = captureChatConnectionOwner(host, false);
   let queued = readQueuedMessageById(host, id);
   if (!queued || queued.pendingRunId || (queued.localCommandName && !options?.target)) {
@@ -69,7 +68,7 @@ export async function sendQueuedChatMessage(
   let preparationFailure: "storage-failed" | "pending" | undefined;
   const rejectionState = queuedChatRejectionState(queued);
   const failPreparation = (error: string) => {
-    const saved = deliveryStateWriter(host, storageMode, id)(rejectionState, error);
+    const saved = deliveryStateWriter(host, id)(rejectionState, error);
     if (!saved) {
       preparationFailure = "storage-failed";
     }
@@ -223,7 +222,6 @@ export async function deliverChatQueueItem(
   options: QueuedChatSendOptions = {},
 ): Promise<QueuedChatSendResult> {
   const sessionKey = item.sessionKey ?? host.sessionKey;
-  const storageMode = options.storageMode ?? "durable";
   const routingSessionKey = item.routingSessionKey ?? sessionKey;
   const routeVisible = (agentId: string | undefined) =>
     visibleDeliverySessionMatches(
@@ -235,9 +233,9 @@ export async function deliverChatQueueItem(
   const deliveryConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const deliveryAgentId =
     item.agentId ?? scopedAgentIdForSession(host, routingSessionKey) ?? undefined;
-  const sendOptions = { ...options, storageMode };
+  const sendOptions = { ...options };
   let result: QueuedChatSendResult;
-  if (storageMode === "memory") {
+  if (chatOutboxOwner(host).hasVolatile(host, item.id)) {
     result =
       (await scheduleOutboxDrain(
         host,
@@ -281,7 +279,7 @@ export async function deliverChatQueueItem(
         !sendOptions.allowActiveRunSend &&
         (isChatBusy(host) || hasOpenSessionTurn(host))
       ) {
-        const parked = finishChatDeliveryAdmission(host, admittedItem, storageMode, sendOptions);
+        const parked = finishChatDeliveryAdmission(host, admittedItem, sendOptions);
         if (typeof parked === "string") {
           if (parked === "pending") {
             void scheduleOutboxDrain(
@@ -319,7 +317,6 @@ export async function deliverChatQueueItem(
       ? await settleDeliverySettings(
           host,
           item,
-          storageMode,
           sessionKey,
           { ...sendOptions, pendingSettings: initialSettings },
           drain,

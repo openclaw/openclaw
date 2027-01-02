@@ -60,7 +60,6 @@ import {
   queuedChatRejectionState,
   resolveQueuedChatLeaf,
   settleDeliverySettings,
-  updateQueuedSendItem,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
 import {
@@ -110,10 +109,10 @@ export async function sendPreparedChatQueueItem(
   // A Retry hint owns presentation only; automatic delivery follows its wire route.
   const presentationSessionKey =
     options?.routingSessionKey ?? queued.routingSessionKey ?? queued.sessionKey ?? queuedSessionKey;
-  const storageMode = options?.storageMode ?? "durable";
+  const unsaved = chatOutboxOwner(host).hasVolatile(host, id);
   const approvedCommand = options?.target ? queued.localCommandName : undefined;
   if (
-    storageMode === "durable" &&
+    !unsaved &&
     (queued.attachments?.length || queued.attachmentPayload || queued.attachmentStorageError)
   ) {
     const prepared = await prepareQueuedChatPayload(
@@ -135,7 +134,6 @@ export async function sendPreparedChatQueueItem(
   return settleDeliverySettings(
     host,
     queued,
-    storageMode,
     queued.sessionKey ?? queuedSessionKey,
     options,
     async function deliver(settledItem): Promise<QueuedChatSendResult> {
@@ -157,14 +155,7 @@ export async function sendPreparedChatQueueItem(
         if (!ready) {
           return "pending";
         }
-        return settleDeliverySettings(
-          host,
-          ready.item,
-          storageMode,
-          queueSessionKey,
-          options,
-          deliver,
-        );
+        return settleDeliverySettings(host, ready.item, queueSessionKey, options, deliver);
       }
       if (!retryOwnerIsCurrent()) {
         return "failed";
@@ -174,7 +165,7 @@ export async function sendPreparedChatQueueItem(
         : initialLeafEntryId;
       const routingSessionKey = queued.routingSessionKey;
       const route = routingSessionKey ?? queueSessionKey;
-      let prepared = finishChatDeliveryAdmission(host, settledItem, storageMode, options);
+      let prepared = finishChatDeliveryAdmission(host, settledItem, options);
       if (typeof prepared !== "string" && queued.attachmentPayload) {
         prepared = { ...prepared, attachments: queued.attachments };
       }
@@ -188,7 +179,6 @@ export async function sendPreparedChatQueueItem(
           return settleDeliverySettings(
             host,
             settledItem,
-            storageMode,
             queueSessionKey,
             options,
             deliver,
@@ -199,7 +189,7 @@ export async function sendPreparedChatQueueItem(
       if (!prepared.sendRunId || !prepared.sendState) {
         const sessionKey = prepared.sessionKey ?? queuedSessionKey;
         prepared =
-          updateQueuedSendItem(host, storageMode, prepared.id, (item) => ({
+          updateQueuedMessage(host, prepared.id, (item) => ({
             ...item,
             sendAttempts: item.sendAttempts ?? 0,
             sendRunId: item.sendRunId ?? generateUUID(),
@@ -254,7 +244,7 @@ export async function sendPreparedChatQueueItem(
           routingSessionKey,
           presentationSessionKey,
         });
-      const setState = deliveryStateWriter(host, storageMode, id);
+      const setState = deliveryStateWriter(host, id);
       const storageFailed = (error = chatOfflineQueueStorageError()) =>
         reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, {
           routingSessionKey,
@@ -309,7 +299,7 @@ export async function sendPreparedChatQueueItem(
         (prepared.savedRecording ||
           (isVisible() && !host.chatLoading && !currentRecordingTarget(host, recording)))
       ) {
-        return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
+        return updateQueuedMessage(host, id, (entry) => saveRecording(entry, "local"))
           ? "failed"
           : storageFailed();
       }
@@ -328,7 +318,7 @@ export async function sendPreparedChatQueueItem(
                 prepared.queueMode !== "interrupt" &&
                 Boolean(prepared.queueMode || options?.allowActiveRunSend),
             );
-      const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
+      const sendingItem = updateQueuedMessage(host, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
         waitingForInjection,
@@ -385,7 +375,7 @@ export async function sendPreparedChatQueueItem(
         ) {
           return "pending";
         }
-        const retained = updateQueuedSendItem(host, storageMode, id, (entry) =>
+        const retained = updateQueuedMessage(host, id, (entry) =>
           next && renewed
             ? {
                 ...saveRecording(entry, "send"),
@@ -456,7 +446,7 @@ export async function sendPreparedChatQueueItem(
           return "pending";
         }
         if (isTerminalFailureChatSendAck(ack)) {
-          if (ack.stopReason === "restart" && storageMode === "durable") {
+          if (ack.stopReason === "restart" && !unsaved) {
             return setState("waiting-reconnect") ? "pending" : storageFailed();
           }
           if (recording && ack.status === "timeout") {
@@ -493,7 +483,7 @@ export async function sendPreparedChatQueueItem(
             return storageFailed();
           }
           reportFailure(error, {
-            inline: storageMode === "durable" && !restoreCommand,
+            inline: !unsaved && !restoreCommand,
           });
           if (isVisible()) {
             sendTiming?.finish(ack.status === "timeout" ? "timeout" : "error");
@@ -527,21 +517,20 @@ export async function sendPreparedChatQueueItem(
           adoptQueuedEdit(host, { ...prepared, sendRunId: ack.runId });
         }
         const inputConsumed = completed && ack.messageSeq !== undefined;
-        const projectedMessage =
-          storageMode === "memory" && !inputConsumed ? buildSubmittedUserMessage() : null;
+        const projectedMessage = unsaved && !inputConsumed ? buildSubmittedUserMessage() : null;
         let retirement: Awaited<ReturnType<typeof retireDeliveredQueuedUserTurn>> = "retired";
-        if (storageMode === "durable" || inputConsumed) {
+        if (!unsaved || inputConsumed) {
           retirement = await retireDeliveredQueuedUserTurn(host, runId, scope, {
             inputConsumed,
             routingSessionKey,
-            storageMode,
+            unsaved,
           });
           if (retirement === "stale" || !requestConnectionIsCurrent()) {
             return "pending";
           }
           chatOutboxOwner(host).syncHost(host);
         }
-        if (storageMode === "memory") {
+        if (unsaved) {
           chatOutboxOwner(host).remove(host, id);
         }
         const retirementFailed = retirement === "storage-failed";
@@ -663,7 +652,7 @@ export async function sendPreparedChatQueueItem(
               return "failed";
             }
             const retryRunId = generateUUID();
-            const retry = updateQueuedSendItem(host, storageMode, id, (item) => ({
+            const retry = updateQueuedMessage(host, id, (item) => ({
               ...item,
               sendRunId: retryRunId,
               sendError: undefined,
@@ -685,7 +674,7 @@ export async function sendPreparedChatQueueItem(
           }
           const restored = restoreComposer();
           reportFailure((isVisible() && host.chatError) || error, {
-            inline: storageMode === "durable" && !restored,
+            inline: !unsaved && !restored,
           });
           if (isVisible()) {
             const outcome = classifyControlUiErrorOutcome(err);

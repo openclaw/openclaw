@@ -22,11 +22,7 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import type {
-  QueuedChatSendOptions,
-  QueuedChatSendResult,
-  QueuedChatStorageMode,
-} from "./chat-outbox-drain.ts";
+import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   chatProviderReviewRow,
@@ -183,7 +179,7 @@ export function waitForQueuedChatHistory(
     }
     if (!loaded) {
       if (branchChange) {
-        const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
+        const write = deliveryStateWriter(host, item.id);
         if (!write(queuedChatRejectionState(item), t("chat.sendErrors.activeLeafChanged"))) {
           return "storage-failed" as const;
         }
@@ -200,7 +196,7 @@ export function waitForQueuedChatHistory(
       !current.sendAttempts &&
       session?.hasActiveRun === false &&
       !canJoinSessionTurn(host, current.queueMode)
-        ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
+        ? updateQueuedMessage(host, current.id, (entry) => ({
             ...entry,
             queueMode: undefined,
           }))
@@ -217,24 +213,9 @@ export function waitForQueuedChatHistory(
   });
 }
 
-export function updateQueuedSendItem(
-  host: ChatHost,
-  storageMode: QueuedChatStorageMode,
-  id: string,
-  update: (item: ChatQueueItem) => ChatQueueItem,
-): ChatQueueItem | null {
-  return storageMode === "memory"
-    ? chatOutboxOwner(host).change(host, id, update, true)
-    : updateQueuedMessage(host, id, update);
-}
-
-export function deliveryStateWriter(
-  host: ChatHost,
-  storageMode: QueuedChatStorageMode,
-  id: string,
-) {
+export function deliveryStateWriter(host: ChatHost, id: string) {
   return (sendState: ChatQueueItem["sendState"], sendError?: string) =>
-    updateQueuedSendItem(host, storageMode, id, (item) =>
+    updateQueuedMessage(host, id, (item) =>
       item.sendState === "held" ? item : { ...item, sendError, sendState },
     );
 }
@@ -242,7 +223,6 @@ export function deliveryStateWriter(
 export function finishChatDeliveryAdmission(
   host: ChatHost,
   item: ChatQueueItem,
-  storageMode: QueuedChatStorageMode,
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
   const offline = options?.offlineAdmission;
@@ -253,7 +233,7 @@ export function finishChatDeliveryAdmission(
   if (offline && !offline.isCurrent()) {
     return "pending";
   }
-  const setState = deliveryStateWriter(host, storageMode, item.id);
+  const setState = deliveryStateWriter(host, item.id);
   const storageFailed = () =>
     reportChatQueueStorageFailure(
       host,
@@ -344,7 +324,6 @@ export function finishChatDeliveryAdmission(
 export async function settleDeliverySettings(
   host: ChatHost,
   item: ChatQueueItem,
-  storageMode: QueuedChatStorageMode,
   queueSessionKey: string,
   options: QueuedChatSendOptions | undefined,
   deliver: (item: ChatQueueItem) => QueuedChatSendResult | Promise<QueuedChatSendResult>,
@@ -352,7 +331,7 @@ export async function settleDeliverySettings(
 ): Promise<QueuedChatSendResult> {
   const routingSessionKey = item.routingSessionKey;
   const route = routingSessionKey ?? queueSessionKey;
-  const setState = deliveryStateWriter(host, storageMode, item.id);
+  const setState = deliveryStateWriter(host, item.id);
   const routeVisible = (agentId = item.agentId) =>
     visibleDeliverySessionMatches(
       host,
@@ -420,7 +399,7 @@ export async function settleDeliverySettings(
           return reportStorageFailure();
         }
         surfaceChatDeliveryFailure(host, queueSessionKey, item.agentId, error, {
-          inline: storageMode === "durable",
+          inline: !chatOutboxOwner(host).hasVolatile(host, item.id),
           routingSessionKey,
           presentationSessionKey: options?.routingSessionKey,
         });
