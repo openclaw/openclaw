@@ -21,7 +21,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
-import { createSandboxedWriteTool } from "../agent-tools.read.js";
+import { createSandboxedEditTool, createSandboxedWriteTool } from "../agent-tools.read.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { createApplyPatchTool } from "../apply-patch.js";
 import { createMemoryPatchSandbox } from "../apply-patch.test-support.js";
@@ -471,6 +471,29 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       expect(surface.promptToolPolicy.apply().callableToolNames).toEqual(
         workspaceOnly ? ["write", "apply_patch"] : names,
       );
+    },
+  );
+
+  it.each(["absent", "gated"])(
+    "keeps exact edits callable without a shell when write is %s",
+    async (writer) => {
+      const memory = createMemoryPatchSandbox({ "marker.txt": "READY\n" });
+      const editors = [
+        createSandboxedEditTool(memory.options.sandbox),
+        createApplyPatchTool(memory.options),
+      ];
+      if (writer === "gated") {
+        const write = createSandboxedWriteTool(memory.options.sandbox);
+        markAgentToolExecutionUnavailable(write);
+        editors.push(write);
+      }
+      const surface = patchRuntime().compactTools(editors).promptToolPolicy.apply();
+      expect(surface.callableToolNames).toEqual(["edit", "apply_patch"]);
+      await getTool(surface.tools, "edit").execute("exact", {
+        path: "marker.txt",
+        edits: [{ oldText: "READY\n", newText: "READY" }],
+      });
+      expect(memory.files.get("/sandbox/marker.txt")?.toString()).toBe("READY");
     },
   );
 

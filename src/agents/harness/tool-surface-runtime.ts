@@ -298,8 +298,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         exec.host === "sandbox" ||
         exec.participationDenyMisses
       ) {
-        hiddenEditors.delete("apply_patch");
-        hiddenEditors.delete("write");
+        hiddenEditors =
+          hiddenEditors.has("edit") && hasCallableCoreTool(effectiveTools, "write")
+            ? new Set(["edit"])
+            : undefined;
       }
     }
     const deferredEditors = deferSelection ? hiddenEditors : undefined;
