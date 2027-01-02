@@ -20,6 +20,7 @@ const TEAM = "T00000001";
 const ROOT_TS = "1700000000.000001";
 const SECRET = "loopback-signing-secret";
 const INSTRUCTION = "CHANNEL_RULE_ONE: finish every answer with the word heron.";
+const EDITED = "CHANNEL_RULE_TWO: finish every answer with the word osprey.";
 const cleanups: Array<() => Promise<unknown>> = [];
 
 afterEach(async () => {
@@ -46,7 +47,7 @@ async function startSlackApi() {
         reply = { ok: true, messages: [], has_more: false };
       } else if (method === "users.info") {
         reply = { ok: true, user: { id: form.get("user"), name: "fixture-user", team_id: TEAM } };
-      } else if (method === "chat.postMessage") {
+      } else if (method === "chat.postMessage" || method === "chat.startStream") {
         posts.push(form);
         reply = {
           ok: true,
@@ -134,12 +135,20 @@ async function sendThreadMessage(gatewayUrl: string, text: string) {
 }
 
 it.skipIf(process.platform === "win32").each([
-  { name: "while the Gateway keeps running", restart: false },
-  { name: "across a Gateway restart", restart: true },
+  { name: "while the Gateway keeps running", restart: false, key: CHANNEL, update: "none" },
+  { name: "across a Gateway restart", restart: true, key: CHANNEL, update: "none" },
+  {
+    name: "with a rule by channel name across a restart",
+    restart: true,
+    key: "#ops",
+    update: "none",
+  },
+  { name: "after the rule was edited", restart: false, key: CHANNEL, update: "edited" },
+  { name: "after the rule was removed", restart: false, key: CHANNEL, update: "removed" },
 ])(
-  "keeps a Slack channel's configured instruction when its background command ends $name",
+  "sends a Slack channel's current instruction when its background command ends $name",
   { timeout: 240_000 },
-  async ({ restart }) => {
+  async ({ restart, key, update }) => {
     const slack = await startSlackApi();
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
@@ -173,7 +182,7 @@ it.skipIf(process.platform === "win32").each([
             botToken: "xoxb-loopback",
             signingSecret: SECRET,
             groupPolicy: "allowlist",
-            channels: { [CHANNEL]: { enabled: true, systemPrompt: INSTRUCTION } },
+            channels: { [key]: { enabled: true, systemPrompt: INSTRUCTION } },
           },
         },
       },
@@ -205,18 +214,38 @@ it.skipIf(process.platform === "win32").each([
       await instance.stopGateway();
       await instance.startGateway();
     }
-    const before = model.requests.length;
+    if (update !== "none") {
+      const savedConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
+      savedConfig.channels.slack.channels[key] = {
+        enabled: true,
+        ...(update === "edited" ? { systemPrompt: EDITED } : {}),
+      };
+      await fs.writeFile(instance.configPath, JSON.stringify(savedConfig, null, 2));
+      await vi.waitFor(
+        () => expect(instance.logs()).toMatch(/config source revision \d+ accepted/u),
+        {
+          timeout: 30_000,
+        },
+      );
+    }
     await fs.writeFile(gate, "");
-    await vi.waitFor(() => expect(model.requests.length, evidence()).toBeGreaterThan(before), {
+    const wakes = () =>
+      model.requests.filter((body) =>
+        body.includes(restart ? "This background command" : "CHECK_FINISHED"),
+      );
+    await vi.waitFor(() => expect(wakes().length, evidence()).toBeGreaterThan(0), {
       timeout: 90_000,
     });
 
-    for (const wake of model.requests.slice(before)) {
-      const at = wake.indexOf("(removed)");
-      const removal = at < 0 ? "none" : wake.slice(Math.max(0, at - 300), at + 40);
-      expect({ copies: wake.split(INSTRUCTION).length - 1, removal }).toEqual({
-        copies: 1,
-        removal: "none",
+    for (const wake of wakes()) {
+      expect({
+        original: wake.split(INSTRUCTION).length - 1,
+        edited: wake.split(EDITED).length - 1,
+        removed: wake.match(/## Conversation Context\\+n\(removed\)/gu)?.length ?? 0,
+      }).toEqual({
+        original: 1,
+        edited: update === "edited" ? 1 : 0,
+        removed: update === "removed" ? 1 : 0,
       });
     }
   },
