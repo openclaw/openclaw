@@ -221,15 +221,17 @@ it.each([
     stateDir,
     configPath,
   });
-  if (!hint) {
-    expectUnreachableGatewayTransportFailure(result, "text");
-    return;
-  }
   expect(result).toMatchObject({ code: 1, signal: null });
+  const status =
+    override === "none"
+      ? "openclaw gateway status"
+      : `openclaw gateway status --port ${port} --require-rpc`;
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +
-      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
-      "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
+      (hint
+        ? "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n"
+        : "") +
+      `Check the Control UI or run \`${status}\` in your terminal.\n`,
   );
 });
 

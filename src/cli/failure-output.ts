@@ -25,6 +25,7 @@ import {
   UpdateSchemaRefusalError,
   type UpdateSchemaRefusalDatabase,
 } from "../state/openclaw-update-schema-refusal.js";
+import { getPositiveIntFlagValue } from "./argv.js";
 import { formatCliCommand } from "./command-format.js";
 import { readCommandSecretFailure } from "./command-secret-failure.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
@@ -283,11 +284,12 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
   if (isGatewayTransportError(options.error) && !showUpdateDiagnostics && !isUpdateCommand) {
     const error = options.error;
+    const isGatewayHealth = commandPath[0] === "gateway" && commandPath[1] === "health";
     const showStartHint =
       error.requestDispatched === false &&
       error.socketCode === "ECONNREFUSED" &&
       error.matchesLocalGatewayConfig === true &&
-      (commandPath[0] === "agent" || (commandPath[0] === "gateway" && commandPath[1] === "health"));
+      (commandPath[0] === "agent" || isGatewayHealth);
     const startHint = showStartHint
       ? [
           `Start it with \`${formatCliCommand("openclaw gateway run", env)}\`, or \`${formatCliCommand("openclaw gateway start", env)}\` for an installed background service.`,
@@ -296,6 +298,10 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (showDebugDetails) {
       return [...resolveExpectedCliOutput(error).humanOutput.trimEnd().split("\n"), ...startHint];
     }
+    const port = isGatewayHealth ? getPositiveIntFlagValue(argv, "--port") : undefined;
+    const statusCommand = port
+      ? `openclaw gateway status --port ${port} --require-rpc`
+      : "openclaw gateway status";
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."
@@ -306,7 +312,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
         ? ["Your request may have completed. Check its result before trying again."]
         : []),
       ...startHint,
-      `Check the Control UI or run \`${formatCliCommand("openclaw gateway status", options.env)}\` in your terminal.`,
+      `Check the Control UI or run \`${formatCliCommand(statusCommand, env)}\` in your terminal.`,
     ];
   }
   if (isExpectedCliError(options.error)) {
