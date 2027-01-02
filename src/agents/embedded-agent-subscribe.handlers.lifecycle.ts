@@ -369,6 +369,7 @@ export function handleAgentEnd(
     const failoverReason = failure?.reason;
     const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
+      classification: failure?.classification,
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
       agentId: ctx.params.agentId,

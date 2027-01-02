@@ -35,7 +35,6 @@ import {
 } from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
-  REQUEST_USAGE_ALLOWANCE_TEXT,
   appendProviderErrorDetail,
   formatDataPolicyErrorCopy,
   renderAssistantFormatFailureCopy,
@@ -55,6 +54,7 @@ import {
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import type { FailoverClassification } from "../failover/signal.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
@@ -110,6 +110,7 @@ const TOOL_CALL_INPUT_MISSING_RE =
 const TOOL_CALL_INPUT_PATH_RE =
   /messages\.\d+\.content\.\d+\.tool_(?:use|call)\.(?:input|arguments)/i;
 type AssistantErrorTextOptions = {
+  classification?: FailoverClassification | null;
   cfg?: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
@@ -131,8 +132,12 @@ function classifyAssistantErrorFacts(
     nowMs,
   });
   const providerPlugin = opts?.providerOwner ?? null;
-  const classification = classifyFailoverSignal(signal, { providerPlugin });
+  const classification =
+    opts?.classification === undefined
+      ? classifyFailoverSignal(signal, { providerPlugin })
+      : opts.classification;
   return {
+    classification,
     signal,
     provider: opts?.provider ?? msg.provider ?? opts?.providerOwner?.id,
     model: opts?.model ?? msg.model,
@@ -446,9 +451,12 @@ export function formatUserFacingAssistantError(
       return { text: redactSensitiveText(text, { mode: "tools" }), providerAuthored: true };
     }
   }
-  if (facts.status === 402 && facts.reason === "format" && !facts.storageFailure) {
+  const requestScopedPaymentCopy = renderAssistantRequestFailureCopy({
+    classification: facts.classification,
+  });
+  if (requestScopedPaymentCopy && !facts.storageFailure) {
     return {
-      text: REQUEST_USAGE_ALLOWANCE_TEXT,
+      text: requestScopedPaymentCopy,
       preserveUserMessage: true,
     };
   }

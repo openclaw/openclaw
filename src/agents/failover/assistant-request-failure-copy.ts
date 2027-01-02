@@ -61,19 +61,18 @@ import {
 } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
-import type { FailoverReason } from "./signal.js";
+import type { FailoverClassification, FailoverReason } from "./signal.js";
 
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
 export { API_KEY_EXPIRED_ERROR_CODE, ERROR_DETAILS_HINT, PROVIDER_SCHEMA_REJECTION_USER_TEXT };
-export const REQUEST_USAGE_ALLOWANCE_TEXT =
-  "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.";
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
   /^['"]?(max_(?:tokens|output_tokens|completion_tokens|new_tokens))['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
   /^A maximum of (\d{1,6}) blocks with cache_control may be provided\. Found (\d{1,6})\.$/i;
 
 type AssistantRequestFailureCopyFacts = {
+  classification?: FailoverClassification | null;
   provider?: string;
   model?: string;
   reason?: FailoverReason | null;
@@ -264,6 +263,9 @@ export function renderAssistantRequestFailureCopy(
 ): string | undefined {
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
+  }
+  if (facts.classification?.kind === "reason" && facts.classification.requestScopedPayment) {
+    return "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.";
   }
   const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
   if (credentialCopy) {
@@ -699,20 +701,15 @@ export function renderAssistantFormatFailureCopy(
     return undefined;
   }
   const captured = options?.failure ?? captureApiRejection(raw, message);
-  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
-  if (reason === "format" && status === 402) {
-    return REQUEST_USAGE_ALLOWANCE_TEXT;
-  }
   const failure = selectProviderRejection(captured, body);
   if (failure.kind === "item-conflict") {
     return ITEM_CONFLICT_USER_TEXT;
   }
   if (failure.kind === "upstream") {
+    const { status } = failure;
     return renderAssistantRequestFailureCopy({
-      status: failure.status,
-      reason: failoverReasonFromClassification(
-        classifyFailoverSignalCore({ status: failure.status }),
-      ),
+      status,
+      reason: failoverReasonFromClassification(classifyFailoverSignalCore({ status })),
     });
   }
   if (failure.kind === "incomplete") {
@@ -734,6 +731,7 @@ export function renderAssistantFormatFailureCopy(
   if (thinking) {
     return thinking;
   }
+  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
   if (
     reason !== "format" &&
     !(

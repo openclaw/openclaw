@@ -80,15 +80,15 @@ export function resolveAssistantFailoverFacts(
     provider: providerOwner?.id ?? opts?.provider,
     nowMs,
   });
-  const classifiedReason = failoverReasonFromClassification(
-    classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
-  );
+  const classification = classifyFailoverSignal(signal, { providerPlugin: providerOwner });
+  const classifiedReason = failoverReasonFromClassification(classification);
   const reason =
     classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
       ? "server_error"
       : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;
   return {
+    classification,
     reason,
     retryAfterMs,
     status: signal.status,

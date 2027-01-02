@@ -17,6 +17,7 @@ import { collectErrorGraphCandidates, readErrorName } from "../infra/errors.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { SkillResourceDeliveryLimitError } from "../skills/runtime/resource-delivery-error.js";
 import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
+import { renderAssistantRequestFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import { failoverReasonFromClassification } from "./failover/classification-rules.js";
 import {
   classifyFailoverSignal,
@@ -241,7 +242,7 @@ export function getFailoverHttpStatus(err: unknown): number | undefined {
 
 function readStableProviderErrorType(raw: string): string | undefined {
   const value = raw.trim();
-  return /^[A-Z][A-Z0-9_:-]*$/.test(value) &&
+  return /^[A-Z][A-Z0-9_:-]*$/i.test(value) &&
     !/^(?:api|authentication|invalid_request|not_found|overloaded|permission|rate_limit|server)_error$/i.test(
       value,
     )
@@ -727,7 +728,8 @@ export function coerceToFailoverError(
     }
     return err;
   }
-  const reason = resolveFailoverReasonFromError(err, context?.provider);
+  const classification = resolveFailoverClassificationFromError(err, context?.provider);
+  const reason = failoverReasonFromClassification(classification);
   if (!reason) {
     return null;
   }
@@ -771,6 +773,7 @@ export function coerceToFailoverError(
         status,
         code,
         rawError: message,
+        userMessage: renderAssistantRequestFailureCopy({ classification }),
         cause: err instanceof Error ? err : undefined,
         timeout: context?.timeout,
         suspend: shouldSuspend,

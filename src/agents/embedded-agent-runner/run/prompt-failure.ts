@@ -372,7 +372,10 @@ export async function handleEmbeddedPromptFailure(input: {
     );
   }
   throw withAgentTerminalSnapshot(
-    retryExhaustionFailure ?? toErrorObject(terminal.promptError, "Prompt failed"),
+    retryExhaustionFailure ??
+      (normalizedPromptFailover?.userMessage
+        ? normalizedPromptFailover
+        : toErrorObject(terminal.promptError, "Prompt failed")),
     terminalOutcome.status === "error" && terminal.promptErrorSource === "prompt"
       ? normalizedAttempt.attempt.agentTerminal
       : undefined,

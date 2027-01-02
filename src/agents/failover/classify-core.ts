@@ -272,7 +272,7 @@ export function classifyFailoverSignalCore(
     (signal.errorType || (signal.code && signal.code !== "402")) &&
     matchesRequestScopedPaymentError?.(signal.provider, signal)
   ) {
-    return { kind: "reason", reason: "format", sameModelRetry: false };
+    return { kind: "reason", reason: "format", requestScopedPayment: true, sameModelRetry: false };
   }
   if (signal.errorType === "usage_limit_reached") {
     return { kind: "reason", reason: "rate_limit", sameModelRetry: false };

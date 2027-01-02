@@ -55,7 +55,11 @@ describe("failover classification", () => {
         errorType,
       };
       const classification = classifyFailoverSignal(signal, { providerPlugin });
-      expect(classification).toMatchObject({ kind: "reason", reason: "format" });
+      expect(classification).toMatchObject({
+        kind: "reason",
+        reason: "format",
+        requestScopedPayment: true,
+      });
       expect(shouldRetryFailoverSignal({ classification, signal })).toBe(false);
       expect(
         classifyFailoverSignal(
