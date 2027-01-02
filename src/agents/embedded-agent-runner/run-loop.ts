@@ -694,7 +694,9 @@ export async function runPreparedEmbeddedLoop(
               onEmptyAnswer: () =>
                 failoverRetryController.observeAttempt({
                   ...attempt,
-                  hasSuccessfulModelResponse: true,
+                  hasSuccessfulModelResponse:
+                    (attempt.providerRetryMaxRetries ?? attempt.providerRetryMaxWindowMs) !==
+                    undefined,
                 }),
             },
           }),

@@ -1192,7 +1192,7 @@ it(
       limitsRetries: true,
       silences: 9,
     });
-    expect(outcome.status).not.toBe("ok");
+    expect(outcome.status).toBe("error");
     expect(outcome.models).toHaveLength(4);
     expect(outcome.effects).toEqual(["ran"]);
   },

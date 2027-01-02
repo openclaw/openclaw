@@ -22,12 +22,13 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 it.each([
-  { after: "a finished tool", emptyAnswer: false },
-  { after: "an empty answer", emptyAnswer: true },
+  { after: "a finished tool", emptyAt: [], total: 4 },
+  { after: "an empty answer", emptyAt: [2], total: 5 },
+  { after: "two empty answers", emptyAt: [2, 4], total: 6 },
 ])(
-  "ends a run without a saved chat after three silent requests following $after",
+  "ends a run without a saved chat after $total requests following $after",
   { timeout: 120_000 },
-  async ({ emptyAnswer }) => {
+  async ({ emptyAt, total }) => {
     const root = tempDirs.make("openclaw-agent-exec-silent-http-");
     const configPath = path.join(root, "openclaw.json");
     const model = "silent-fixture/test-model";
@@ -37,7 +38,7 @@ it.each([
         request.resume();
         requests += 1;
         response.writeHead(200, { "content-type": "text/event-stream" });
-        if (emptyAnswer && requests === 2) {
+        if (emptyAt.some((request) => request === requests)) {
           response.end(
             `data: ${JSON.stringify({
               id: "chatcmpl_empty_fixture",
@@ -123,8 +124,9 @@ it.each([
           );
           const shown = JSON.stringify(result.envelope);
           expect(await fs.readFile(path.join(root, "note.txt"), "utf8")).toBe("ran\n");
-          expect(requests).toBe(emptyAnswer ? 5 : 4);
-          if (!emptyAnswer) {
+          expect(requests).toBe(total);
+          expect(result.exitCode).not.toBe(0);
+          if (emptyAt.length === 0) {
             expect(shown).toContain(
               "Steps it had already finished are not undone and may run again if you repeat the request.",
             );
