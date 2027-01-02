@@ -7,9 +7,9 @@ read_when:
   - You are tuning automation cadence and cache-ttl pruning together
 ---
 
-Prompt caching lets a model provider reuse an unchanged prompt prefix (system instructions, tool definitions, earlier history) across turns instead of processing it again. It cuts token cost and latency on long sessions.
+Prompt caching lets a model provider reuse an unchanged prompt prefix across turns instead of processing it again. It cuts token cost and latency on long sessions.
 
-OpenClaw reports cached tokens as `cacheRead` and `cacheWrite` when the provider reports them. When a provider does not, its hit rate is unknown, not zero.
+OpenClaw reports cached tokens as `cacheRead` and `cacheWrite` when the provider reports them; otherwise its hit rate is unknown, not zero.
 
 ## Keep model settings stable
 
@@ -40,9 +40,9 @@ OpenClaw keeps the system prompt and tools of a session unchanged, and adds late
 - You switch the model, provider, API, base URL, runtime, tool mode, or personal profile.
 - The session moves from the default workspace into a project.
 
-Edits to skills, workspace files, or permissions reach the model as an added update. To give the model a fully new prompt, use `/compact` or `/new`.
+Edits to skills, workspace files, or permissions reach the model as an added update; for a fully new prompt, use `/compact` or `/new`.
 
-New sessions on the same agent, OpenAI route, and credential can reuse the system prompt and tools that an earlier session cached.
+New sessions on the same agent, OpenAI route, and credential can reuse the cached system prompt and tools.
 
 ## Warm compaction requests
 
@@ -89,7 +89,7 @@ At your next message:
 
 If no summary is ready after the cache expired, the [utility model](/gateway/config-agents/models#utility-model) writes one before the reply, so the first reply takes longer. This needs a utility model, or one of its fallbacks, on the session's own provider and account, other than the session's model and with room for the history. The history never goes to another provider for this.
 
-If that is not possible or fails, a session of that size returns with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. How the last reply ended does not matter: a stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
+If that is not possible or fails, a session of that size returns with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. A stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
 
 Automations and subagents get this view too when they can use `sessions_history`. Subagents without it, and subagents started with a copy of their parent's history, send their full history. Claude CLI, Codex, and ACP agents manage the history of a session they resume themselves.
 
@@ -272,12 +272,7 @@ with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--ena
 
 ### Ollama
 
-Pruning applies to the native Ollama API (`api: "ollama"`) on both routes:
-
-- the `ollama` provider on a local Ollama host, for local models and for signed-in `:cloud` models
-- the `ollama-cloud` provider, calling `https://ollama.com` directly
-
-After the configured `ttl` has elapsed since the last successful model request, OpenClaw can prune eligible tool results client-side. The usual [session pruning](/concepts/session-pruning) thresholds apply. This timer does not measure server-side cache expiration. A legacy `api: "openai-completions"` Ollama route uses the standard custom-provider check instead (`compat.supportsPromptCacheKey`).
+Pruning covers the `api: "ollama"` route on the local-host `ollama` provider (local and `:cloud` models) and on `ollama-cloud`. An `api: "openai-completions"` route instead uses `compat.supportsPromptCacheKey`. See [session pruning](/concepts/session-pruning#client-side-pruning).
 
 ### Other providers
 
