@@ -19,6 +19,7 @@ import {
 import { registerGatewayStartupSignalTests } from "./run-loop-startup-signals.test-support.js";
 import { registerGatewayStartupFailureTests } from "./run-loop-startup.test-support.js";
 import { registerHostedUpdateStopTests } from "./run-loop-stop.test-support.js";
+import { registerSystemdRestartOnExitTests } from "./run-loop-systemd-restart.test-support.js";
 import { registerUpdateRespawnTests } from "./run-loop-update-respawn.test-support.js";
 import * as testLoop from "./run-loop.test-support.js";
 
@@ -1181,4 +1182,6 @@ describe("runGatewayLoop", () => {
       });
     });
   });
+
+  registerSystemdRestartOnExitTests();
 });
