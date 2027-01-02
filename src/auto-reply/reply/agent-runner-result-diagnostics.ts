@@ -9,7 +9,6 @@ import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunResult,
 } from "../../agents/embedded-agent-runner/types.js";
-import { resolveModelAuthModeAsync } from "../../agents/model-auth.js";
 import { deriveContextPromptTokens, type NormalizedUsage } from "../../agents/usage.js";
 import {
   resolveSessionPluginStatusLines,
@@ -99,13 +98,7 @@ export async function buildReplyDiagnosticsPayload(params: {
       : (runResult.meta?.finalAssistantRawText ?? runResult.meta?.finalAssistantVisibleText);
     const executionTrace = runResult.meta?.executionTrace;
     const requestShaping = {
-      authMode:
-        runResult.meta?.requestShaping?.authMode ??
-        (cfg?.models?.providers && providerUsed in cfg.models.providers
-          ? await resolveModelAuthModeAsync(providerUsed, cfg, undefined, {
-              workspaceDir: followupRun.run.workspaceDir,
-            })
-          : undefined),
+      authMode: runResult.meta?.requestShaping?.authMode,
       thinking:
         runResult.meta?.requestShaping?.thinking ??
         normalizeOptionalString(followupRun.run.thinkLevel),

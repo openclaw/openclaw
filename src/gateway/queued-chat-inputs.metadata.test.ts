@@ -3,14 +3,18 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import * as harnessHooks from "../agents/harness/hook-helpers.js";
+import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import { formatAbortReplyText, tryFastAbortFromMessage } from "../auto-reply/reply/abort.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetPermissionCeiling,
   readSessionEventTargetTurnSender,
 } from "../auto-reply/reply/session-event-target.js";
+import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -19,6 +23,7 @@ import {
   appendSessionTranscriptReport,
   appendTranscriptMessage,
   listSessionPendingInputs,
+  loadSessionEntryReadOnly,
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
@@ -37,17 +42,23 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   GatewayDrainingError,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import * as userTurn from "./agent-turn/agent-run-user-turn.js";
+import * as sourceAdmission from "./agent-turn/agent-turn-source-admission.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -69,14 +80,20 @@ import {
   useBrowserFollowupFixture,
 } from "./server-methods/chat-send-pending-inputs.test-support.js";
 import * as chatSession from "./server-methods/chat-send-session.js";
+import { sessionAbortHandlers } from "./server-methods/sessions-abort.js";
 import type { RespondFn } from "./server-methods/types.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { workAdmissionUnavailableError } from "./server-request-lifecycle.js";
+import * as resetService from "./session-reset-service.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
-import { dispatchInboundMessageMock, installGatewayTestHooks } from "./test-helpers.js";
+import {
+  agentCommandMock,
+  dispatchInboundMessageMock,
+  installGatewayTestHooks,
+} from "./test-helpers.js";
 
 installGatewayTestHooks();
 const createBrowserFollowupFixture = useBrowserFollowupFixture();
@@ -94,13 +111,13 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
   );
 }
 
-async function createFixture(sessionKey?: string) {
+async function createFixture(sessionKey?: string, scopes?: string[], creatorId?: string) {
   const profile = ensureProfileForEmail("queued-metadata-author@example.test");
   setDisplayName(profile.id, "Queued author");
   const fixture = await createBrowserFollowupFixture({
     preserveContent: true,
     sessionKey,
-    createdActor: { type: "human", source: "profile", id: profile.id },
+    createdActor: { type: "human", source: "profile", id: creatorId ?? profile.id },
   });
   setClientProfile(fixture.client, { ...profile, updatedAt: 1 }, "Queued author");
   const cfg = getRuntimeConfig();
@@ -127,12 +144,13 @@ async function createFixture(sessionKey?: string) {
     profileId: profile.id,
     config: getRuntimeConfig(),
     ...fixture.scope,
-    scopes: ["operator.read", "operator.write", "operator.admin"],
+    scopes: scopes ?? ["operator.read", "operator.write", "operator.admin"],
+    ...(scopes ? { clientInfo: { id: "cli" as const, mode: "cli" as const } } : {}),
     device: pairedOperator(),
   });
   Object.assign(fixture.client, source.client);
   fixture.client.internal!.operatorAccessAuthority = null;
-  return { fixture, profile };
+  return { fixture, profile, source };
 }
 
 async function retireOriginalInputs(fixture: Fixture) {
@@ -152,6 +170,69 @@ async function retireOriginalInputs(fixture: Fixture) {
     signal: new AbortController().signal,
     assertCurrent() {},
   };
+}
+
+async function stopRecoveredInput(
+  fixture: Fixture,
+  runId: string | undefined,
+  respond: RespondFn,
+  target = fixture.scope,
+  composer = false,
+) {
+  const method = composer ? "sessions.abort" : "chat.abort";
+  const handler = composer ? sessionAbortHandlers[method]! : handleChatAbortRequest;
+  const params = {
+    ...(composer
+      ? { key: target.sessionKey, agentId: target.agentId }
+      : { sessionKey: target.sessionKey }),
+    ...(runId ? { runId } : {}),
+    userInitiated: true,
+  };
+  await handler({
+    params,
+    req: { type: "req", id: "stop-recovery", method, params },
+    client: fixture.client,
+    context: fixture.context,
+    sessionMutationAuthorization: {
+      admittedTarget: target,
+      assertCurrent() {},
+      assertTargetCurrent() {},
+    },
+    respond,
+    isWebchatConnect: () => true,
+  });
+}
+
+async function expectSavedStop(
+  fixture: Fixture,
+  runId: string,
+  wholeSession = false,
+  composer = false,
+) {
+  let atResponse: ReturnType<typeof listSessionPendingInputs> | undefined;
+  const respond = vi.fn<RespondFn>(() => {
+    atResponse = listSessionPendingInputs(fixture.scope);
+  });
+  await stopRecoveredInput(
+    fixture,
+    wholeSession ? undefined : runId,
+    respond,
+    fixture.scope,
+    composer,
+  );
+  if (composer) {
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      { ok: true, status: "aborted", abortedRunId: runId },
+      undefined,
+      undefined,
+    );
+  } else {
+    expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+  }
+  const { items } = await expectDefined(atResponse, "Stop response");
+  expect(items).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
+  expect(items[0]?.message.display).not.toBe(false);
 }
 
 it("saves Stop before confirming a recovered message is cancelled despite a temporary lock", async ({
@@ -218,25 +299,9 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
     })),
   );
   const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
-  const params = { sessionKey: fixture.scope.sessionKey, runId, userInitiated: true };
-  let atResponse: ReturnType<typeof listSessionPendingInputs> | undefined;
-  const respond = vi.fn<RespondFn>(() => {
-    atResponse = listSessionPendingInputs(fixture.scope);
-  });
   try {
     await entered.waitBefore(replay, "Recovery did not start", signal);
-    await handleChatAbortRequest({
-      params,
-      req: { type: "req", id: "stop-recovery", method: "chat.abort", params },
-      client: fixture.client,
-      context: fixture.context,
-      respond,
-      isWebchatConnect: () => true,
-    });
-    expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
-    const { items } = await expectDefined(atResponse, "Stop response");
-    expect(items).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
-    expect(items[0]?.message.display).not.toBe(false);
+    await expectSavedStop(fixture, runId);
     expect(locked).toBe(true);
   } finally {
     release.resolve();
@@ -245,6 +310,428 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
   }
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
+
+const recoveryModes = [
+  "limited",
+  "rewritten reset",
+  "revoked",
+  "consumed",
+  "delivered",
+  "unsupported",
+  "legacy",
+  "stopped",
+  "early Stop",
+  "reconnected Stop",
+  "registered exact Stop",
+  "registered session Stop",
+  "registered composer Stop",
+  "retired exact Stop",
+  "retired session Stop",
+  "retired channel Stop",
+  "session Stop",
+  "channel Stop",
+  "waiting Stop",
+  "unsaved Stop",
+  "racing Stop",
+];
+
+it.each(recoveryModes)(
+  "recovers only an unconsumed CLI agent input under its accepted source: %s",
+  async (mode) => {
+    const rewrite = mode === "rewritten reset";
+    const registeredStop = mode.startsWith("registered ");
+    const reconnect = registeredStop || mode === "reconnected Stop" || mode === "early Stop";
+    const scopes = rewrite
+      ? ["operator.admin"]
+      : reconnect
+        ? ["operator.write"]
+        : ["operator.read", "operator.write"];
+    const owner = registeredStop ? ensureProfileForEmail("creator@example.test") : undefined;
+    const {
+      fixture: created,
+      source,
+      profile,
+    } = await createFixture(
+      mode === "limited"
+        ? "agent:main:dashboard:".padEnd(513, "a")
+        : "agent:main:dashboard:agent-queue",
+      scopes,
+      owner?.id,
+    );
+    await using fixture = created;
+    const otherMember = { ...fixture.client, connId: "other-member" };
+    if (owner) {
+      const member = ensureProfileForEmail("member@example.test");
+      expect(loadSessionEntryReadOnly(fixture.scope)?.createdActor).toMatchObject({ id: owner.id });
+      for (const identityId of [profile.id, member.id]) {
+        await addSessionMember(fixture.scope, { identityId, addedBy: owner.id });
+      }
+      setClientProfile(otherMember, member);
+    }
+    const runId = "queued-cli-agent";
+    const message = rewrite
+      ? "/reset the counter"
+      : "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line";
+    const submitted = rewrite ? "ordinary input" : message;
+    using reset = vi.spyOn(resetService, "performGatewaySessionReset");
+    using hook = vi.spyOn(harnessHooks, "runAgentHarnessBeforeMessageWriteHook");
+    if (rewrite) {
+      hook.mockImplementationOnce(({ message: original }) =>
+        original.role === "user" ? { ...original, content: message } : original,
+      );
+    }
+    const turn = await userTurn.prepareAgentRunUserTurn({
+      request: {
+        message: submitted,
+        idempotencyKey: runId,
+        sessionKey: fixture.scope.sessionKey,
+        deliver: mode === "delivered",
+        thinking: "high",
+        timeout: 17,
+        ...(mode === "unsupported" ? { extraSystemPrompt: "Only this turn" } : {}),
+      },
+      client: fixture.client,
+      context: fixture.context,
+      cfg: getRuntimeConfig(),
+      admittedOperatorAuthority: source.sourceAuthority,
+      admittedSessionId: fixture.scope.sessionId,
+      sessionEntry: source.entry,
+      resolvedSessionKey: fixture.scope.sessionKey,
+      activeSessionAgentId: fixture.scope.agentId,
+      message: submitted,
+      effectiveTranscriptInputText: submitted,
+      runId,
+      images: [],
+      offloadedRefs: [],
+      senderIsOwner: false,
+      suppressVisibleSessionEffects: false,
+      requestedPromptPersistenceSuppression: false,
+      canUseInternalRuntimeHandoff: false,
+      onUserTurnMediaPersisted() {},
+      assertCurrent() {},
+    });
+    if (mode === "consumed") {
+      await turn.recorder!.persistApproved();
+      expect(turn.recorder!.isPendingInputConsumed?.()).toBe(true);
+    }
+    await userTurn.releasePreparedAgentRunUserTurn(
+      turn,
+      "interrupted",
+      AbortSignal.abort(createAgentRunRestartAbortError()),
+    );
+    const retained = await retireOriginalInputs(fixture);
+    if (reconnect) {
+      fixture.client.connId = "reconnected";
+    } else {
+      fixture.client.connect.scopes = ["operator.admin"];
+    }
+    if (mode === "revoked") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    if (mode === "legacy") {
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = NULL WHERE run_id = ?")
+        .run(runId);
+    }
+    using warn = vi.spyOn(fixture.context.logGateway, "warn");
+    fixture.context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    const send = inProcess.dispatchGatewayRequestInProcess;
+    using dispatch = vi
+      .spyOn(inProcess, "dispatchGatewayRequestInProcess")
+      .mockImplementation((method, request, options) =>
+        send(method, request, { ...options, expectFinal: true }),
+      );
+    agentCommandMock.mockClear().mockImplementationOnce(async (input) => {
+      await input.userTurnTranscriptRecorder?.persistApproved();
+    });
+    if (mode === "stopped" || mode.endsWith(" Stop")) {
+      const gate = createEnteredGate();
+      using cleanup = new DisposableStack();
+      if (registeredStop) {
+        const retain = sourceAdmission.retainAgentTurnOperatorRun;
+        cleanup
+          .use(vi.spyOn(sourceAdmission, "retainAgentTurnOperatorRun"))
+          .mockImplementationOnce(async (args) => {
+            await gate.hold();
+            return retain(args);
+          });
+      } else if (reconnect || mode === "racing Stop" || mode === "retired exact Stop") {
+        const register = sourceAdmission.registerAgentTurnSourceAdmission;
+        cleanup
+          .use(vi.spyOn(sourceAdmission, "registerAgentTurnSourceAdmission"))
+          .mockImplementationOnce(async (args) => {
+            await gate.hold();
+            return register(args);
+          });
+      } else {
+        const prepare = userTurn.prepareAgentRunUserTurn;
+        cleanup
+          .use(vi.spyOn(userTurn, "prepareAgentRunUserTurn"))
+          .mockImplementationOnce(async (args) => {
+            await gate.hold();
+            return prepare(args);
+          });
+      }
+      const { sessionKey, sessionId, storePath, agentId } = fixture.scope;
+      const { resolveGatewayContext } = fixture.context;
+      const stopChannel = () =>
+        withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+          tryFastAbortFromMessage({
+            cfg: { ...getRuntimeConfig(), session: { store: storePath } },
+            ctx: buildTestCtx({
+              CommandBody: "/stop",
+              RawBody: "/stop",
+              CommandAuthorized: true,
+              Provider: "telegram",
+              Surface: "telegram",
+              From: "telegram:123",
+              To: "telegram:123",
+              SessionKey: sessionKey,
+            }),
+          }),
+        );
+      const running =
+        mode === "session Stop" ||
+        mode === "waiting Stop" ||
+        mode === "unsaved Stop" ||
+        mode === "racing Stop"
+          ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+              createReplyOperation({
+                ...fixture.scope,
+                resetTriggered: false,
+                target: captureSessionTarget({
+                  storeScope: storePath,
+                  sessionKey,
+                  agentId,
+                  incarnation: sessionId,
+                }),
+              }),
+            )
+          : undefined;
+      running?.attachBackend({
+        kind: "embedded",
+        runId: "running-turn",
+        cancel: vi.fn(),
+        isStreaming: () => true,
+      });
+      const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+      try {
+        await gate.waitForEntry(replay, "Agent replay did not reach input preparation");
+        if (mode === "early Stop") {
+          const other = { ...fixture.client };
+          setClientProfile(other, { id: "other-sender", updatedAt: 1 });
+          for (const [client, target] of [
+            [other, fixture.scope],
+            [fixture.client, { ...fixture.scope, sessionKey: "agent:main:other" }],
+            [fixture.client, { ...fixture.scope, sessionId: "new-session" }],
+          ] as const) {
+            const respond = vi.fn<RespondFn>();
+            await stopRecoveredInput({ ...fixture, client }, runId, respond, target);
+            expect(respond).toHaveBeenCalledWith(
+              false,
+              undefined,
+              expect.objectContaining({ code: "INVALID_REQUEST" }),
+            );
+          }
+          expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+            { runId, state: "queued" },
+          ]);
+          fixture.client.connect.scopes = ["operator.admin"];
+        }
+        if (mode === "waiting Stop" || mode === "unsaved Stop" || mode === "racing Stop") {
+          const racing = mode === "racing Stop";
+          const register = async () => {
+            gate.release();
+            await vi.waitFor(() =>
+              expect(getRpcSourceForGateway(runId, resolveGatewayContext)?.input.phase).toBe(
+                "waiting",
+              ),
+            );
+          };
+          if (racing) {
+            fixture.client.connect.scopes = ["operator.admin"];
+          } else {
+            await register();
+          }
+          const write = pendingStore.preparePendingInputStore;
+          using saving = vi.spyOn(pendingStore, "preparePendingInputStore");
+          saving.mockImplementationOnce(async (...args: Parameters<typeof write>) => {
+            if (racing) {
+              await register();
+            } else {
+              running?.complete();
+            }
+            if (mode === "unsaved Stop") {
+              throw new Error("Stop write failed");
+            }
+            return await write(...args);
+          });
+          const respond = vi.fn<RespondFn>();
+          const stop = stopRecoveredInput(fixture, racing ? runId : undefined, respond);
+          if (mode === "unsaved Stop") {
+            await expect(stop).rejects.toThrow("Stop write failed");
+            expect(respond).not.toHaveBeenCalled();
+          } else {
+            await stop;
+            expect(respond).toHaveBeenCalledWith(true, {
+              ok: true,
+              aborted: true,
+              runIds: [runId],
+            });
+            expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+              { runId, state: "cancelled", endCause: "user-stop" },
+            ]);
+          }
+        } else if (registeredStop) {
+          expect(getRpcSourceForGateway(runId, resolveGatewayContext)).toBeDefined();
+          const composer = mode === "registered composer Stop";
+          const wholeSession = composer || mode === "registered session Stop";
+          const denied = vi.fn<RespondFn>();
+          await stopRecoveredInput(
+            { ...fixture, client: otherMember },
+            wholeSession ? undefined : runId,
+            denied,
+            fixture.scope,
+            composer,
+          );
+          expect(denied.mock.calls[0]?.slice(0, 3)).toEqual([
+            false,
+            undefined,
+            expect.objectContaining({ message: "unauthorized" }),
+          ]);
+          expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+            { runId, state: "queued" },
+          ]);
+          await expectSavedStop(fixture, runId, wholeSession, composer);
+        } else if (mode === "reconnected Stop") {
+          await expectSavedStop(fixture, runId);
+        } else if (mode.startsWith("retired ")) {
+          const prepare = pendingStore.preparePendingInputStore;
+          using store = vi
+            .spyOn(pendingStore, "preparePendingInputStore")
+            .mockImplementationOnce(async (...args) => {
+              const pending = await prepare(...args);
+              const mutate = pending.mutate;
+              pending.mutate = async (...params) => {
+                const receipt = await mutate(...params);
+                expect(receipt.withdrawnInputId).toBeDefined();
+                gate.release();
+                await replay;
+                return receipt;
+              };
+              return pending;
+            });
+          if (mode === "retired channel Stop") {
+            const stopped = await stopChannel();
+            expect(store).toHaveBeenCalled();
+            expect(stopped.handled).toBe(true);
+            expect(formatAbortReplyText(stopped)).toBe("⚙️ Cancelled 1 queued message.");
+          } else {
+            const respond = vi.fn<RespondFn>();
+            await stopRecoveredInput(
+              fixture,
+              mode === "retired exact Stop" ? runId : undefined,
+              respond,
+            );
+            expect(store).toHaveBeenCalled();
+            expect(respond).toHaveBeenCalledWith(true, {
+              ok: true,
+              aborted: true,
+              runIds: [runId],
+            });
+          }
+        } else if (mode === "channel Stop") {
+          const registered = expectDefined(
+            getRpcSourceForGateway(runId, resolveGatewayContext),
+            "registered replay",
+          );
+          const stopped = await stopChannel();
+          expect(stopped.handled).toBe(true);
+          expect(registered.input.abortSignal.aborted).toBe(true);
+          expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+            { runId, state: "cancelled", endCause: "user-stop" },
+          ]);
+        } else {
+          const wholeSession = mode === "session Stop";
+          const waiting = getRpcSourceForGateway(runId, resolveGatewayContext);
+          const respond = vi.fn<RespondFn>();
+          using failure = vi.spyOn(pendingStore, "preparePendingInputStore");
+          failure.mockRejectedValueOnce(new Error("Stop write failed"));
+          await expect(
+            stopRecoveredInput(fixture, wholeSession ? undefined : runId, respond),
+          ).rejects.toThrow("Stop write failed");
+          expect(respond).not.toHaveBeenCalled();
+          if (running) {
+            expect(running.abortSignal.aborted).toBe(true);
+            expect(waiting?.input.abortSignal.aborted).toBe(true);
+          } else {
+            await expectSavedStop(fixture, runId);
+          }
+        }
+      } finally {
+        running?.complete();
+        gate.release();
+        await replay;
+      }
+      expect(agentCommandMock).not.toHaveBeenCalled();
+      if (mode === "session Stop" || mode === "unsaved Stop") {
+        return;
+      }
+      const next = await retireOriginalInputs(fixture);
+      await continueSessionQueuedInputs(fixture.context, next.target, next);
+      await fixture.finishDispatch();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(agentCommandMock).not.toHaveBeenCalled();
+      return;
+    }
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await fixture.finishDispatch();
+    if (!rewrite && mode !== "limited" && mode !== "consumed") {
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { state: "cancelled", endCause: mode === "revoked" ? "revoked" : "restart-unrecoverable" },
+      ]);
+      if (mode === "legacy") {
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `Queued input ${runId} was not sent after restart: Error: Queued input has no original operator source`,
+          ),
+        );
+      }
+      return;
+    }
+    if (mode === "consumed") {
+      expect(dispatch).not.toHaveBeenCalled();
+    } else {
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        "agent",
+        expect.objectContaining({
+          message,
+          idempotencyKey: runId,
+          thinking: "high",
+          timeout: 17,
+          deliver: false,
+          replyChannel: "webchat",
+        }),
+        expect.objectContaining({
+          client: expect.objectContaining({ connect: expect.objectContaining({ scopes }) }),
+        }),
+      );
+      expect(reset).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(agentCommandMock).toHaveBeenCalledTimes(1);
+      if (rewrite) {
+        expect(agentCommandMock.mock.calls[0]?.[0].message).toContain(message);
+      }
+    }
+    expect(
+      fixture
+        .readTranscript()
+        .filter((row) => JSON.stringify(row).includes(JSON.stringify(message))),
+    ).toHaveLength(1);
+  },
+);
 
 it("retains a recording queued before destinations were saved for an explicit resend", async () => {
   const created = await createFixture();

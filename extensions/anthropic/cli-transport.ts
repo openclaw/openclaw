@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -22,6 +23,7 @@ export type ClaudeCliTransport = {
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  mcpStatus(): Promise<Record<string, unknown>>;
 };
 
 export async function createClaudeCliTransport({
@@ -60,19 +62,22 @@ export async function createClaudeCliTransport({
     throw error;
   }
   const requests = new Map<string, AbortController>();
-  const initializeId = randomUUID();
-  const {
-    promise: ready,
-    resolve: resolveReady,
-    reject: rejectReady,
-  } = createDeferred<Record<string, unknown>>();
-  void ready.catch(() => {});
+  let startupRequest:
+    | {
+        id: string;
+        subtype: string;
+        reply: ReturnType<typeof createDeferred<Record<string, unknown>>>;
+      }
+    | undefined;
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
   let forcedExit = false;
   let hasExited = false;
   let exitError: Error | undefined;
+  let cleanupFailure: OwnedStdioCleanupError | undefined;
+  let extinction: Promise<unknown> | undefined;
+  const waitForExtinction = () => (extinction ??= child.waitForExtinction?.());
   let inputFailure: Promise<unknown> | undefined;
   let terminateTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -102,7 +107,7 @@ export async function createClaudeCliTransport({
     if (process.platform === "win32" && !hasExited) {
       forcedExit = true;
       child.kill("SIGKILL");
-      void child.waitForExtinction?.().then(
+      void waitForExtinction()?.then(
         () => child.stdin?.end(),
         () => {},
       );
@@ -119,7 +124,7 @@ export async function createClaudeCliTransport({
       return;
     }
     closed = true;
-    rejectReady(new Error("Claude CLI closed before initialization completed."));
+    startupRequest?.reply.reject(new Error("Claude CLI closed before initialization completed."));
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -135,7 +140,7 @@ export async function createClaudeCliTransport({
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
-        await Promise.race([exited, child.waitForExtinction?.() ?? child.wait()]);
+        await Promise.race([exited, waitForExtinction() ?? child.wait()]);
         const failure = context?.abortSignal?.aborted
           ? context.abortSignal.reason
           : forcedExit
@@ -153,7 +158,7 @@ export async function createClaudeCliTransport({
     }
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
-      rejectReady(diagnostic);
+      startupRequest?.reply.reject(diagnostic);
       onError(diagnostic);
       close();
     }
@@ -204,6 +209,22 @@ export async function createClaudeCliTransport({
         }
       });
     });
+  };
+  const requestStartup = async (subtype: "initialize" | "mcp_status") => {
+    const id = randomUUID();
+    const reply = createDeferred<Record<string, unknown>>();
+    void reply.promise.catch(() => {});
+    startupRequest = { id, subtype, reply };
+    try {
+      await send({
+        type: "control_request",
+        request_id: id,
+        request: subtype === "initialize" ? { subtype, ...initialize } : { subtype },
+      });
+      return await reply.promise;
+    } finally {
+      startupRequest = undefined;
+    }
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     if (requests.has(id)) {
@@ -263,9 +284,11 @@ export async function createClaudeCliTransport({
     }
     if (message.type === "control_response") {
       const response = message.response;
-      if (isRecord(response) && response.request_id === initializeId) {
+      if (startupRequest && isRecord(response) && response.request_id === startupRequest.id) {
         if (response.subtype === "success") {
-          resolveReady(isRecord(response.response) ? response.response : {});
+          startupRequest.reply.resolve(isRecord(response.response) ? response.response : {});
+        } else if (startupRequest.subtype === "mcp_status") {
+          startupRequest.reply.resolve({});
         } else {
           throw new Error("Claude CLI initialization failed.");
         }
@@ -382,16 +405,25 @@ export async function createClaudeCliTransport({
       }
     },
     waitForExit: async () => {
-      const extinct = Promise.all([
-        child.wait().catch(() => undefined),
-        child.waitForExtinction?.(),
-      ]).then(
+      if (cleanupFailure) {
+        if (
+          "confirmExtinction" in child &&
+          typeof child.confirmExtinction === "function" &&
+          child.confirmExtinction() === true
+        ) {
+          child.dispose();
+          return;
+        }
+        throw cleanupFailure;
+      }
+      const extinct = Promise.all([child.wait().catch(() => undefined), waitForExtinction()]).then(
         () => undefined,
         (cause: unknown) => {
-          throw new Error(
+          cleanupFailure = new OwnedStdioCleanupError(
             "Claude CLI process cleanup could not be confirmed; retry the message. If it fails again, restart the Gateway.",
             { cause },
           );
+          throw cleanupFailure;
         },
       );
       await Promise.race([exited, extinct]);
@@ -399,13 +431,7 @@ export async function createClaudeCliTransport({
       child.dispose();
     },
     send,
-    async initialize() {
-      await send({
-        type: "control_request",
-        request_id: initializeId,
-        request: { subtype: "initialize", ...initialize },
-      });
-      return await ready;
-    },
+    initialize: () => requestStartup("initialize"),
+    mcpStatus: () => requestStartup("mcp_status"),
   };
 }

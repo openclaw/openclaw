@@ -12,6 +12,7 @@ import {
   shouldAttemptTtsPayload,
 } from "./tts-config.js";
 import { setTtsMaxLength } from "./tts-settings-writes.js";
+import * as settings from "./tts-settings.js";
 
 const tempDirs = createTempDirTracker();
 afterAll(tempDirs.cleanup);
@@ -30,6 +31,23 @@ describe("shouldAttemptTtsPayload", () => {
   ) => shouldAttemptTtsPayload({ preparedTtsPreferences: {}, ...params });
   const writePrefs = (tts: Record<string, unknown>) =>
     writeFileSync(prefsPath, JSON.stringify({ tts }));
+
+  it.each(["constructor", "__proto__", "__PROTO__"])("own persona lookup: %s", async (persona) => {
+    const configured = persona === "__PROTO__";
+    const chosen = { label: "Chosen", provider: "google" };
+    const personas: TtsConfig["personas"] = configured ? { __PROTO__: chosen } : {};
+    const cfg: OpenClawConfig = { tts: { auto: "always", persona, personas } };
+    const config = settings.resolveTtsConfig(cfg);
+    expect.soft(Object.hasOwn(config.personas, persona.toLowerCase())).toBe(configured);
+    expect(Object.getPrototypeOf(config.personas)).toBe(Object.prototype);
+    const expected = configured ? expect.objectContaining(chosen) : undefined;
+    expect(settings.resolveTtsPersonaFromPrefs(config, { tts: { persona } })).toEqual(expected);
+    const snapshot = settings.resolveTtsSettingsSnapshot({ cfg, preparedTtsPreferences: {} });
+    expect(snapshot.persona).toEqual(expected);
+    const hint = await settings.buildTtsSystemPromptHintAsync(cfg);
+    const line = hint?.match(/^Active TTS persona:.*$/m)?.[0];
+    expect(line).toBe(configured ? "Active TTS persona: Chosen." : undefined);
+  });
 
   it("warns for malformed optional preferences but keeps missing files quiet", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

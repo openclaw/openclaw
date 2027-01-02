@@ -229,10 +229,26 @@ it("updates reserved avatars on theme publication", async () => {
   expect(view.image()?.getAttribute("src")).toContain("favicon.svg");
 });
 
-it("uses UI mount/build for the remote Gateway's system mark", () => {
+it("keeps the mounted system mark on the UI build as motion preferences change", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const motionQuery = vi.fn(() => media);
+  const matchMedia = window.matchMedia.bind(window);
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(prefers-reduced-motion: reduce)" ? motionQuery() : matchMedia(query),
+  );
   setAvatarGatewayOrigin(gateway, ["avatar-token"]);
   vi.stubGlobal("__OPENCLAW_CONTROL_UI_BASE_PATH__", "/control");
   document.documentElement.setAttribute("data-openclaw-control-ui-build-id", "build-1");
   const view = mountAgent({ id: "openclaw" });
-  expect(view.image()?.getAttribute("src")).toBe("/control/favicon.svg?v=build-1");
+  const reply = mountAgent({ id: "openclaw" });
+  expect(motionQuery).toHaveBeenCalledOnce();
+  const image = view.image();
+  expect(image?.getAttribute("src")).toBe("/control/favicon-still.svg?v=build-1");
+  expect(reply.image()?.src).toBe(image?.src);
+  media.matches = false;
+  media.dispatchEvent(new Event("change"));
+  flush();
+  expect(view.image()).toBe(image);
+  expect(image?.getAttribute("src")).toBe("/control/favicon.svg?v=build-1");
+  expect(reply.image()?.src).toBe(image?.src);
 });

@@ -117,6 +117,7 @@ export type ModelFetchOptions = {
   sanitizeSse?: boolean;
   onSseComment?: () => void;
   formatJsonSseData?: (data: string) => string;
+  matchesSelectedBearer?: (bearer: string) => boolean;
 };
 
 export interface AiTransportHost {

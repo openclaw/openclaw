@@ -49,7 +49,7 @@ import java.util.UUID
 
 private enum class ChatFileAction { Open, Share }
 
-private data class ChatDownloadedFile(
+internal data class ChatDownloadedFile(
   val file: File,
   val mimeType: String,
 )
@@ -88,21 +88,11 @@ internal fun ChatFileAttachment(
           stageChatFile(context, name, loaded).also { downloaded = it }
         }
       currentCoroutineContext().ensureActive()
-      val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", local.file)
-      val intent =
-        Intent(if (action == ChatFileAction.Open) Intent.ACTION_VIEW else Intent.ACTION_SEND).apply {
-          if (action == ChatFileAction.Open) {
-            setDataAndType(uri, local.mimeType)
-          } else {
-            type = local.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-          }
-          clipData = ClipData.newRawUri(local.file.name, uri)
-          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-      context.startActivity(
-        if (action == ChatFileAction.Share) Intent.createChooser(intent, name) else intent,
-      )
+      if (action == ChatFileAction.Share) {
+        shareChatFile(context, local, name)
+      } else {
+        context.startActivity(chatFileIntent(context, local, Intent.ACTION_VIEW))
+      }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: ActivityNotFoundException) {
@@ -166,7 +156,31 @@ internal fun ChatFileAttachment(
   }
 }
 
-private suspend fun stageChatFile(
+internal fun shareChatFile(
+  context: Context,
+  local: ChatDownloadedFile,
+  title: String,
+) = context.startActivity(Intent.createChooser(chatFileIntent(context, local, Intent.ACTION_SEND), title))
+
+private fun chatFileIntent(
+  context: Context,
+  local: ChatDownloadedFile,
+  action: String,
+): Intent {
+  val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", local.file)
+  return Intent(action).apply {
+    if (action == Intent.ACTION_VIEW) {
+      setDataAndType(uri, local.mimeType)
+    } else {
+      type = local.mimeType
+      putExtra(Intent.EXTRA_STREAM, uri)
+    }
+    clipData = ClipData.newRawUri(local.file.name, uri)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  }
+}
+
+internal suspend fun stageChatFile(
   context: Context,
   name: String,
   loaded: GatewayLoadedMedia.Buffered,
