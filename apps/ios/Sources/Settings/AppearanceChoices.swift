@@ -178,11 +178,16 @@ final class AppearanceChoices {
             guard !Task.isCancelled else { return }
             guard let index = self.themes.firstIndex(where: { $0.id == entry.id }) else { continue }
             self.themes[index].isLoading = false
-            guard let data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tokens = json["definition"] as? [String: Any],
-                  OpenClawThemePalette.custom(definition: tokens) != nil,
-                  let definition = try? JSONSerialization.data(withJSONObject: tokens)
+            let tokens: [String: Any]?
+            if let data {
+                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                tokens = json?["definition"] as? [String: Any]
+            } else {
+                guard self.selection.themeID == entry.id, let cached = self.selection.definition else { continue }
+                tokens = try? JSONSerialization.jsonObject(with: cached) as? [String: Any]
+            }
+            guard let tokens, OpenClawThemePalette.custom(definition: tokens) != nil,
+                  let definition = try? JSONSerialization.data(withJSONObject: tokens, options: .sortedKeys)
             else { continue }
             self.themes[index].appearance = Self.appearance(entry.id, definition: definition)
             self.themes[index].definition = definition
