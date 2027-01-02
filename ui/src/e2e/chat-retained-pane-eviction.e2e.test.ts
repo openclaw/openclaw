@@ -18,6 +18,7 @@ suite.define(() => {
         "agent:main:render-pending",
         "agent:main:render-eviction",
       ] as const;
+      const first = { key: keys[0], kind: "direct", sessionId: "evicted-session" } as const;
       const messageId = "retained-full-reply";
       const fullReply = "The recovered reply stays loaded while other conversations are opened.";
       const gateway = await installMockGateway(page, {
@@ -25,6 +26,7 @@ suite.define(() => {
         sessions: keys.map((key, index) => ({
           key,
           kind: "direct",
+          ...(index === 0 ? first : {}),
           label: `Conversation ${index + 1}`,
           updatedAt: 4 - index,
         })),
@@ -32,6 +34,7 @@ suite.define(() => {
           keys.map((key, index) => [
             key,
             {
+              ...(index === 0 ? { deltaCursor: "evicted-tail" } : {}),
               messages: [
                 {
                   role: "assistant",
@@ -88,6 +91,35 @@ suite.define(() => {
       }
       expect(await getInitialHistoryRequests(gateway, keys[1])).toHaveLength(1);
       expect(await gateway.getRequests("chat.message.get", { messageId })).toHaveLength(1);
+
+      const match = { key: first.key };
+      const after = await gateway.deferNext("sessions.messages.subscribe", match);
+      await select(first.key);
+      const reopened = await gateway.waitForRequest("sessions.messages.subscribe", {
+        after,
+        match,
+      });
+      const reply = activePane.getByText("Conversation 1 reply.", { exact: true });
+      expect(await reply.count()).toBe(0);
+      expect(reopened.params).toMatchObject({ initialHistory: { cursor: "evicted-tail" } });
+      await gateway.resolveDeferred(
+        "sessions.messages.subscribe",
+        {
+          key: first.key,
+          initialHistory: {
+            ok: true,
+            payload: {
+              kind: "delta",
+              sessionInfo: first,
+              messages: [],
+              deltaCursor: "current-tail",
+            },
+          },
+        },
+        { match },
+      );
+      await reply.waitFor();
+      expect(await getInitialHistoryRequests(gateway, first.key)).toHaveLength(2);
     });
   });
 });

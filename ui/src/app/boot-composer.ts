@@ -16,7 +16,7 @@ const ROUTE_COMPOSER_NAME = "openclaw-route-composer";
 
 type StartupTextarea = HTMLTextAreaElement & {
   bootInput?: boolean;
-  releaseGuard?: () => void;
+  guard?: EventListener;
   writer?: string | false | null;
   scope?: string;
 };
@@ -39,7 +39,9 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     return;
   }
   const input: StartupTextarea = candidate;
-  input.releaseGuard?.();
+  if (input.guard) {
+    removeEventListener("beforeunload", input.guard);
+  }
   const applicationRoute = initial.startsApplicationRouter;
   if (!applicationRoute || !document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
     candidate.remove();

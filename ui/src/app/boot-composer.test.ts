@@ -202,6 +202,7 @@ describe("boot composer", () => {
     expect(hint.isConnected).toBe(true);
     expect(takeBootComposer(null, gatewayUrl, "account-a-scope")).toBeNull();
     expect(hint.isConnected).toBe(false);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
   });
 
   it.each(["account-a", "account-b"])(

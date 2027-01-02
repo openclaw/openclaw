@@ -128,10 +128,14 @@
               localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
           ) {
             root.setAttribute("data-openclaw-warm-frame", "holding");
-            setTimeout(() => {
-              if (root.getAttribute("data-openclaw-warm-frame") === "holding")
+            var warmDeadline = performance.now() + 450;
+            function expireWarmFrame() {
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
+              if (performance.now() >= warmDeadline)
                 root.setAttribute("data-openclaw-warm-frame", "fallback");
-            }, 450);
+              else requestAnimationFrame(expireWarmFrame);
+            }
+            requestAnimationFrame(expireWarmFrame);
           }
           if (selected) {
             var target = new URL(selected, location.href);
@@ -1513,7 +1517,6 @@
                 <textarea
                   hidden
                   id="openclaw-boot-composer"
-                  name="openclaw-route-composer"
                   rows="1"
                   dir="auto"
                   enterkeyhint="enter"
@@ -1536,7 +1539,7 @@
           /iPad|iPhone|iPod|Android/.test(nav.userAgent) ||
           (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
         var modifier = root.hasAttribute("data-openclaw-boot-send-shortcut");
-        var composedAt = -1;
+        var composedAt = -Infinity;
         input.addEventListener("compositionend", function (event) {
           composedAt = event.timeStamp;
         });
@@ -1547,7 +1550,7 @@
             touch ||
             event.isComposing ||
             event.keyCode === 229 ||
-            (composedAt >= 0 && Math.abs(event.timeStamp - composedAt) < 100) ||
+            Math.abs(event.timeStamp - composedAt) < 100 ||
             (modifier && !event.metaKey && !event.ctrlKey)
           ) {
             return;
@@ -1569,9 +1572,8 @@
           hint.hidden = !event.isTrusted || !input.value;
           input.removeAttribute("data-submit-queued");
         };
-        var guard = (event) => input.value && event.preventDefault();
-        addEventListener("beforeunload", guard);
-        input.releaseGuard = () => removeEventListener("beforeunload", guard);
+        input.guard = (event) => input.value && event.preventDefault();
+        addEventListener("beforeunload", input.guard);
       })();
     </script>
     <section

@@ -129,6 +129,8 @@ async function prepareWarmPage(page: Page) {
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.selectedSessionKey, "chat"));
   await gateway.waitForRequest("connect");
   await gateway.resolveDeferred("connect");
+  const cold = await gateway.waitForRequest("sessions.messages.subscribe", { match });
+  expect(cold.params).not.toHaveProperty("initialHistory.cursor");
   const pane = page.locator(".chat-pane-cache__pane--active");
   await pane.locator(".chat-virtual-row .chat-text").first().waitFor();
   await openChatDetails(page);
@@ -189,12 +191,14 @@ async function prepareWarmPage(page: Page) {
   await page.addInitScript(installVisibleSurfaceProbe);
   await page.clock.install();
   await pauseVirtualClock(page);
-  return { gateway, match, scenario: fixture.scenario };
+  const cursor = saved && "deltaCursor" in saved.snapshot && saved.snapshot.deltaCursor;
+  expect(cursor).toEqual(expect.any(String));
+  return { gateway, match, cursor, scenario: fixture.scenario };
 }
 
 async function admitCurrentHistory(
   page: Page,
-  { gateway, match }: Awaited<ReturnType<typeof prepareWarmPage>>,
+  { gateway, match, cursor }: Awaited<ReturnType<typeof prepareWarmPage>>,
 ) {
   await page.clock.runFor(50);
   await gateway.waitForRequest("connect");
@@ -207,7 +211,7 @@ async function admitCurrentHistory(
   await page.clock.runFor(100);
   const request = await gateway.waitForRequest("sessions.messages.subscribe", { match });
   expect(request.params).toHaveProperty("initialHistory");
-  expect(request.params).not.toHaveProperty("initialHistory.cursor");
+  expect(request.params).toHaveProperty("initialHistory.cursor", cursor);
   await page
     .locator(".chat-thread :is(.loading-skeleton, [data-panel-skeleton=chat])")
     .first()
