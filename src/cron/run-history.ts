@@ -122,23 +122,61 @@ export function projectCronRunHistoryPage(
   return selectCronRunHistoryPage(records, options).page;
 }
 
+export type NormalizedCronRunHistoryPageOptions = {
+  jobId: string | undefined;
+  limit: number;
+  offset: number;
+  statuses: CronRunStatus[] | null;
+  deliveryStatuses: CronDeliveryStatus[] | null;
+  runId: string | undefined;
+  agentId: string | undefined;
+  query: string;
+  sortDir: CronRunHistorySortDir;
+  view: "full" | "summary";
+};
+
+export function normalizeCronRunHistoryPageOptions(
+  options: Pick<
+    ReadCronRunHistoryPageOptions,
+    | "jobId"
+    | "limit"
+    | "offset"
+    | "status"
+    | "statuses"
+    | "deliveryStatus"
+    | "deliveryStatuses"
+    | "runId"
+    | "agentId"
+    | "query"
+    | "sortDir"
+    | "view"
+  >,
+): NormalizedCronRunHistoryPageOptions {
+  return {
+    jobId: options.jobId ? normalizeCronRunJobId(options.jobId) : undefined,
+    limit: Math.max(1, Math.min(200, Math.floor(options.limit ?? 50))),
+    offset: Math.max(0, Math.floor(options.offset ?? 0)),
+    statuses: normalizeStatusFilter(options.statuses, options.status, isCronRunStatus),
+    deliveryStatuses: normalizeStatusFilter(
+      options.deliveryStatuses,
+      options.deliveryStatus,
+      isCronDeliveryStatus,
+    ),
+    runId: normalizeOptionalString(options.runId),
+    agentId: options.agentId ? normalizeAgentId(options.agentId) : undefined,
+    query: normalizeLowercaseStringOrEmpty(options.query),
+    sortDir: options.sortDir === "asc" ? "asc" : "desc",
+    view: options.view === "summary" ? "summary" : "full",
+  };
+}
+
 export function selectCronRunHistoryPage(
   records: readonly CronRunRecord[],
   options: ReadCronRunHistoryPageOptions,
 ): { page: CronRunHistoryPage; records: CronRunRecord[] } {
-  const jobId = options.jobId ? normalizeCronRunJobId(options.jobId) : undefined;
-  const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
-  const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const statuses = normalizeStatusFilter(options.statuses, options.status, isCronRunStatus);
-  const deliveryStatuses = normalizeStatusFilter(
-    options.deliveryStatuses,
-    options.deliveryStatus,
-    isCronDeliveryStatus,
-  );
-  const runId = normalizeOptionalString(options.runId);
-  const agentId = options.agentId ? normalizeAgentId(options.agentId) : undefined;
-  const query = normalizeLowercaseStringOrEmpty(options.query);
-  const sortMultiplier = options.sortDir === "asc" ? -1 : 1;
+  const { jobId, limit, offset, statuses, deliveryStatuses, runId, agentId, query, sortDir, view } =
+    normalizeCronRunHistoryPageOptions(options);
+  const sortMultiplier = sortDir === "asc" ? -1 : 1;
   let rows = records
     .filter(
       (record) =>
@@ -184,7 +222,7 @@ export function selectCronRunHistoryPage(
   const selected = rows.slice(boundedOffset, boundedOffset + limit);
   const entries = selected.map(({ entry }) => entry);
   attachJobNames(entries, options.jobNameById);
-  if (options.view === "summary") {
+  if (view === "summary") {
     for (const entry of entries) {
       delete entry.diagnostics;
       delete entry.delivery;

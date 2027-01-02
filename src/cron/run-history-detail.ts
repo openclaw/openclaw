@@ -204,8 +204,8 @@ export function resolveCronRunRecordTimestamp(
 }
 
 export function compareCronRunRecordsNewestFirst(
-  left: CronRunRecord,
-  right: CronRunRecord,
+  left: Pick<CronRunRecord, "id" | "createdAt" | "endedAt" | "lastEventAt">,
+  right: Pick<CronRunRecord, "id" | "createdAt" | "endedAt" | "lastEventAt">,
 ): number {
   return (
     resolveCronRunRecordTimestamp(right) - resolveCronRunRecordTimestamp(left) ||

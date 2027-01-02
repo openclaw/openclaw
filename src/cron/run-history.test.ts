@@ -355,6 +355,7 @@ it("includes legacy delivery confirmations before paging cron history", () =>
       { deliveryStatus: "unknown" as const },
       { deliveryStatus: "not-requested" as const, sortDir: "asc" as const },
       { offset: 99, limit: 2 },
+      { offset: 1e20, limit: 2 },
       { runId: "legacy" },
     ]) {
       const direct = readCronRunHistoryPageInDatabase(
@@ -371,6 +372,26 @@ it("includes legacy delivery confirmations before paging cron history", () =>
         hasAnyJobRow: undefined,
       });
     }
+    recordCronRunInDatabase(db, {
+      ...outcome(storeKey, "padded"),
+      endedAt: 30,
+      detail: outcomeDetail(storeKey, { runId: " padded-id ", sessionId: "s-padded" }),
+    });
+    recordCronRunInDatabase(db, {
+      ...outcome(storeKey, "alias"),
+      endedAt: 31,
+      detail: outcomeDetail(storeKey, { runId: "other-run", sessionId: "padded-id" }),
+    });
+    expect(
+      readCronRunHistoryBindingInDatabase(db, storeKey, "job", { runId: " padded-id " }),
+    ).toHaveLength(1);
+    expect(
+      runIds(
+        readCronRunHistoryPageInDatabase(db, storeKey, "job", undefined, undefined, {
+          runId: "padded-id",
+        }).entries,
+      ),
+    ).toEqual(["other-run"]);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>
