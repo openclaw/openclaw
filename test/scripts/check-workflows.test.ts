@@ -2322,44 +2322,42 @@ describe("check-workflows", () => {
     }
   });
 
-  it
-    .skipIf(process.platform === "win32")
-    .each([
-      { phase: "old", status: 1, calls: [] },
-      { phase: "venv", status: 12, calls: ["venv"] },
-      { phase: "pip", status: 14, calls: ["venv", "pip"] },
-      { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
-      { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
-      { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
-      { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
-      { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
-      { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
-      { phase: "stock-build-signal", status: 1, calls: [] },
-      ...(process.getuid?.() === 0
-        ? []
-        : [
-            {
-              phase: "stock-prek-actionlint",
-              status: 0,
-              calls: ["version", "venv", "pip", "hook"],
-            },
-          ]),
-      ...(hasPrekPackage()
-        ? [
-            ...(process.getuid?.() === 0
-              ? []
-              : [{ phase: "stock-npm-readonly", status: 0, calls: ["venv", "pip", "hook"] }]),
-            { phase: "stock-npm-error", status: 0, calls: ["venv", "pip", "hook"] },
-            { phase: "stock-npm-signal", status: 1, calls: [] },
-            { phase: "stock-npm-version", status: 1, calls: [] },
-            { phase: "stock-npm-scan", status: 13, calls: ["scan"] },
-          ]
-        : []),
-      { phase: "stock-broken-launcher", status: 1, calls: [] },
-      { phase: "stock-verify-denied", status: 1, calls: [] },
-      { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
-      { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
-    ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
+  it.skipIf(process.platform === "win32").each([
+    { phase: "old", status: 1, calls: [] },
+    { phase: "venv", status: 12, calls: ["venv"] },
+    { phase: "pip", status: 14, calls: ["venv", "pip"] },
+    { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
+    { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-build-signal", status: 1, calls: [] },
+    ...(process.getuid?.() === 0
+      ? []
+      : [
+          {
+            phase: "stock-prek-actionlint",
+            status: 0,
+            calls: ["version", "venv", "pip", "hook"],
+          },
+        ]),
+    ...(hasPrekPackage()
+      ? [
+          ...(process.getuid?.() === 0
+            ? []
+            : [{ phase: "stock-npm-readonly", status: 0, calls: ["venv", "pip", "hook"] }]),
+          { phase: "stock-npm-error", status: 0, calls: ["venv", "pip", "hook"] },
+          { phase: "stock-npm-signal", status: 1, calls: [] },
+          { phase: "stock-npm-version", status: 1, calls: [] },
+          { phase: "stock-npm-scan", status: 13, calls: ["scan"] },
+        ]
+      : []),
+    { phase: "stock-broken-launcher", status: 1, calls: [] },
+    { phase: "stock-verify-denied", status: 1, calls: [] },
+    { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
+  ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
     const stage = path.join(temp, "temporary files");
     mkdirSync(stage, { mode: 0o700 });
