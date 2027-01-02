@@ -57,6 +57,11 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
           });
           if (result.status === "redirect") {
+            if (process.env.OPENCLAW_SHELL === "exec") {
+              defaultRuntime.log(
+                terminalText`Agent: in a direct chat with the owner, don't send this link. Call the openclaw tool with connectMcpServer "${name}" instead; it shows them a Sign in button.`,
+              );
+            }
             defaultRuntime.log(
               terminalText`Open this URL to connect the Gateway's shared account for "${name}":`,
             );
