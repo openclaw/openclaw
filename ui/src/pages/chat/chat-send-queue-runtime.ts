@@ -63,7 +63,6 @@ export function settleQueuedChatSendFailure(
 ): QueuedChatSendResult {
   const id = prepared.id;
   const { sessionKey } = scope;
-  const routingSessionKey = prepared.routingSessionKey;
   const restoreComposer = () =>
     !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const unsaved = chatOutboxOwner(host).hasVolatile(host, id);

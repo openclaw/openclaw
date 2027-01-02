@@ -299,8 +299,9 @@ it.each(
     if (storageMode === "durable") {
       admitHostQueueItems(host);
     } else {
-      keepVolatileQueuedMessage(host, sessionKey, item);
+      keepVolatileQueuedMessage(host, sessionKey, item, undefined, { retryable: true });
     }
+    expect(chatOutboxOwner(host).hasVolatile(host, item.id)).toBe(storageMode === "memory");
     const ready = createDeferred();
     const requested = createDeferred();
     const previousError = host.chatError;
