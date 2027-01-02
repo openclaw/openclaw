@@ -823,6 +823,126 @@ describe("pending Gateway credentials", () => {
     },
   );
 
+  it.each(["untouched", "history", "reconnect"] as const)(
+    "resolves a startup-installed session after late admission: %s",
+    async (action) => {
+      const resolution = createDeferred<{ ok: true; key: string; agentId: string }>();
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
+      );
+      const savedGatewayUrl = "wss://saved.example";
+      const admittedGatewayUrl = "wss://gateway.example";
+      saveSettings({
+        ...loadSettings(),
+        gatewayUrl: savedGatewayUrl,
+        sessionKey: "agent:main:saved",
+        lastActiveSessionKey: "agent:main:saved",
+      });
+      saveSettings(
+        {
+          ...loadSettings(),
+          gatewayUrl: admittedGatewayUrl,
+          sessionKey: "agent:main:admitted",
+          lastActiveSessionKey: "agent:main:admitted",
+        },
+        { selectGateway: false },
+      );
+      const store = createGatewayStoreTestStore({
+        configureClient(client) {
+          client.request.mockImplementation(async (method: string, params?: unknown) => {
+            if (method === "agents.list") {
+              return {
+                defaultId: "main",
+                mainKey: "main",
+                scope: "per-sender",
+                agents: [{ id: "main", kind: "agent" }],
+              };
+            }
+            if (method === "sessions.resolve") {
+              if ((params as { key?: string })?.key === "agent:main:admitted") {
+                return resolution.promise;
+              }
+              return {
+                ok: true,
+                key: (params as { key?: string } | undefined)?.key,
+                agentId: "main",
+              };
+            }
+            throw new Error(`Unexpected Gateway request: ${method}`);
+          });
+        },
+      });
+      vi.spyOn(gatewayStore, "createApplicationGateway").mockReturnValue(store.gateway);
+      window.history.replaceState(
+        {},
+        "",
+        `/chat#nativeControlAuth=${encodeURIComponent(admittedGatewayUrl)}`,
+      );
+      runtime = bootstrapApplication();
+      const start = runtime.start();
+      const hello = {
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
+        snapshot: { sessionDefaults: { defaultAgentId: "main", mainKey: "main" } },
+      } as unknown as GatewayHelloOk;
+      await vi.waitFor(() => expect(store.clients).toHaveLength(1));
+      store.current().testOptions.onHello?.(hello);
+      await start;
+      await vi.waitFor(() => expect(window.location.pathname).toContain("saved"));
+      const channel = new MessageChannel();
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "openclaw.native-control-auth",
+              gatewayUrl: admittedGatewayUrl,
+            }),
+            origin: "",
+            ports: [channel.port2 as unknown as MessagePort],
+          }),
+        );
+        await vi.waitFor(() => expect(store.clients).toHaveLength(2));
+        store.current().testOptions.onHello?.(hello);
+        await vi.waitFor(() =>
+          expect(store.current().request).toHaveBeenCalledWith(
+            "sessions.resolve",
+            expect.objectContaining({ key: "agent:main:admitted" }),
+            expect.anything(),
+          ),
+        );
+        const saved = window.location.pathname;
+        expect(runtime.context.gateway.connection.gatewayUrl).toBe(admittedGatewayUrl);
+        if (action === "history") {
+          for (const path of ["/chat/main", saved]) {
+            window.history.replaceState({}, "", path);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }
+        } else if (action === "reconnect") {
+          const revision = store.gateway.connectionRevision;
+          store.gateway.connect({ gatewayUrl: admittedGatewayUrl, token: "fixture-new" });
+          expect(store.gateway.connectionRevision).toBeGreaterThan(revision);
+          store.current().testOptions.onHello?.(hello);
+        }
+        resolution.resolve({ ok: true, key: "agent:main:admitted", agentId: "main" });
+        if (action !== "untouched") {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
+          expect(window.location.pathname).toBe(saved);
+          return;
+        }
+        await vi.waitFor(() => expect(window.location.pathname).toContain("admitted"));
+        expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
+  );
+
   it("preserves explicit Home navigation while the admitted session resolves", async () => {
     vi.stubGlobal("navigator", {
       language: "en-US",

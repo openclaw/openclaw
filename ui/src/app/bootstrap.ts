@@ -222,6 +222,13 @@ export function bootstrapApplication(
   const initialRoutingLocationReady = firstRunDefaultLanding
     ? Promise.resolve(initialRoutingLocation)
     : resolveInitialLocation();
+  let startupLanding: RouteLocation | null = initialRoutingLocation;
+  const releaseStartupLanding = () => {
+    startupLanding = null;
+  };
+  if (pendingNativeControlAuth && !deferredNativeStart) {
+    startupLifecycle.addDisposer(history.listen(releaseStartupLanding));
+  }
   const config = createApplicationConfigCapability({
     resourceBasePath,
     embedded: initial.embedded,
@@ -505,6 +512,7 @@ export function bootstrapApplication(
     requested: "push" | "replace",
     canonicalSource?: Readonly<RouteLocation>,
   ) => {
+    releaseStartupLanding();
     pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
     if (!routerStarted) {
@@ -615,14 +623,18 @@ export function bootstrapApplication(
         return;
       }
       const admittedSelection = loadGatewaySessionSelection(admittedGatewayUrl);
+      const currentLanding = history.location();
+      const admittedRevision = gateway.connectionRevision;
       if (
         !deferredNativeStart &&
         isPersistedSessionLanding(applicationLocation, basePath) &&
         gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
-        isPersistedSessionLanding(history.location(), basePath)
+        startupLanding &&
+        (isPersistedSessionLanding(currentLanding, basePath) ||
+          sameRouteLocation(currentLanding, startupLanding))
       ) {
         void resolveInitialApplicationLocation({
-          location: history.location(),
+          location: applicationLocation,
           basePath,
           sessionKey: admittedSelection.sessionKey,
           gateway,
@@ -634,8 +646,10 @@ export function bootstrapApplication(
           .then((resolved) => {
             if (
               startupLifecycle.signal.aborted ||
+              !startupLanding ||
+              gateway.connectionRevision !== admittedRevision ||
               gateway.connection.gatewayUrl !== admittedGatewayUrl ||
-              !isPersistedSessionLanding(history.location(), basePath) ||
+              !sameRouteLocation(history.location(), currentLanding) ||
               sameRouteLocation(history.location(), resolved)
             ) {
               return;
@@ -790,6 +804,9 @@ export function bootstrapApplication(
               history,
               initialLocationReady: resolveInitialLocation(),
               installLocation: async (location) => {
+                if (startupLanding) {
+                  startupLanding = location;
+                }
                 const routeId = routeIdFromPath(location.pathname, basePath);
                 if (routeId) {
                   await router.navigate(routeId, context, { history: "replace" }, location);
