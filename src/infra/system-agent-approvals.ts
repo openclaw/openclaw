@@ -33,6 +33,7 @@ export type SystemAgentApprovalResolved = {
   ts: number;
   request?: SystemAgentApprovalRequestPayload;
   applicationStatus?: SystemAgentApprovalApplicationStatus;
+  configSaved?: true;
   terminalStatus?: "expired" | "cancelled";
 };
 

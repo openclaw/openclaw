@@ -805,6 +805,54 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         }
       });
 
+      it("does not confirm masked Setup edits in an independent projection or its echo", async () => {
+        const pending = codexConfig("workspace-write");
+        const retirement = createDeferredCore();
+        let write = makeWrite(pending, "pending");
+        const harness = await createReadyReloader(async () => write.snapshot, {
+          initialConfig: codexConfig("read-only"),
+          prepareConfigCandidate: async ({ sourceConfig }) => {
+            const effective = { ...sourceConfig };
+            delete effective.logging;
+            return { runtimeConfig: effective, compareConfig: effective };
+          },
+          onHotReload: async () => {
+            throw drainFailure(
+              "held",
+              new PluginAdmittedWorkDeferredError("busy", [], undefined, [retirement.promise]),
+            );
+          },
+        });
+        try {
+          await flushWatcherChange(harness);
+          const edited: OpenClawConfig = {
+            ...pending,
+            logging: { level: "debug" },
+            ui: { seamColor: "#223344" },
+          };
+          write = makeWrite(edited, "masked");
+          const results = [];
+          for (const revision of [2, 3]) {
+            const receipt = createRuntimeConfigWriteApplication(undefined, {
+              allowSourceAcceptance: true,
+            });
+            receipt.recordConfigChange(pending, edited);
+            harness.emitWrite(attachRuntimeConfigWriteApplication({ ...write, revision }, receipt));
+            await flushReload(harness.reloader);
+            results.push(await receipt.result);
+          }
+          expect(harness.onNoopConfigCommit.mock.lastCall?.[1]).toEqual({
+            ...codexConfig("read-only"),
+            ui: edited.ui,
+          });
+          expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+          expect(results).toEqual(["failed", "failed"]);
+        } finally {
+          await harness.reloader.stop();
+          retirement.resolve();
+        }
+      });
+
       it("applies a later Talk edit while plugin work and cleanup keep the replacement deferred", async () => {
         const initialConfig: OpenClawConfig = {
           ...codexConfig("read-only"),

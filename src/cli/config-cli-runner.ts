@@ -118,6 +118,26 @@ function collectChangedLeafPaths(value: unknown, prefix: string): string[] {
       );
 }
 
+function formatSetupApplication(status: RuntimeConfigWriteApplicationStatus): string {
+  if (typeof status === "object") {
+    return `Saved; waiting to apply. ${status.reason} ${status.appliesWhen}`;
+  }
+  switch (status) {
+    case "applied":
+      return "Saved and applied to the active Gateway.";
+    case "source-accepted-reload-off":
+      return "Saved. The Gateway accepted the configuration source. Automatic reload is off.";
+    case "superseded":
+      return "Saved, then superseded by a later change. Check the current settings before making another edit.";
+    case "restart-pending":
+      return "Saved; waiting for the Gateway to restart to apply.";
+    case "applied-restart-required":
+      return "Saved and applied, but a recovery restart is required.";
+    default:
+      return `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
+  }
+}
+
 export async function runConfigOperations(params: {
   runtime: RuntimeEnv;
   operations: ConfigSetOperation[];
@@ -548,6 +568,7 @@ export async function runConfigOperations(params: {
           captureGatewayRootWorkAdmissionContinuationScope()?.run,
           {
             allowDeferredAcknowledgement: true,
+            allowSourceAcceptance: true,
           },
         )
       : undefined;
@@ -579,6 +600,10 @@ export async function runConfigOperations(params: {
     });
     params.onConfigWritten?.(committed);
     if (application) {
+      if (committed.persistedSourceConfig) {
+        currentConfig = committed.snapshot.sourceConfig;
+        nextConfig = committed.persistedSourceConfig;
+      }
       const outcome = application.claimed ? await application.result : "unclaimed";
       const status =
         typeof outcome === "object"
@@ -590,16 +615,7 @@ export async function runConfigOperations(params: {
           : outcome;
       runtimeApplication = status;
       params.onRuntimeApplication?.(status);
-      committedHint =
-        typeof status === "object"
-          ? `Saved; waiting to apply. ${status.reason} ${status.appliesWhen}`
-          : status === "applied"
-            ? "Saved and applied to the active Gateway."
-            : status === "restart-pending"
-              ? "Saved; waiting for the Gateway to restart to apply."
-              : status === "applied-restart-required"
-                ? "Saved and applied, but a recovery restart is required."
-                : `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
+      committedHint = formatSetupApplication(status);
     }
   }
   if (removedGatewayAuthPaths.length > 0) {
@@ -609,7 +625,9 @@ export async function runConfigOperations(params: {
       ),
     );
   }
-  const requestedPaths = operations.map(({ requestedPath }) => toDotPath(requestedPath));
+  const requestedPaths = runtimeApplication
+    ? []
+    : operations.map(({ requestedPath }) => toDotPath(requestedPath));
   const actualPaths = diffConfigPaths(currentConfig, nextConfig);
   const expanded = new Set<string>();
   for (const actualPath of actualPaths) {
@@ -630,16 +648,21 @@ export async function runConfigOperations(params: {
         : [actualPath];
     paths.forEach((entry) => expanded.add(entry));
   }
-  const paths = [...expanded];
+  const paths = [...expanded].filter(
+    (path) =>
+      !runtimeApplication ||
+      !AUTO_MANAGED_CONFIG_META_PATHS.some((entry) => entry.join(".") === path),
+  );
   let hint = committedHint ?? "No gateway restart needed.";
   const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
   const unconfirmedApplication =
     runtimeApplication === "failed" ||
     runtimeApplication === "unclaimed" ||
     runtimeApplication === "stopped";
-  if ((!committedHint || unconfirmedApplication) && paths.length > 0) {
+  const acceptedOff = runtimeApplication === "source-accepted-reload-off";
+  if ((!committedHint || unconfirmedApplication || acceptedOff) && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
-    const reloadOff = resolveGatewayReloadSettings(nextConfig).mode === "off";
+    const reloadOff = acceptedOff || resolveGatewayReloadSettings(nextConfig).mode === "off";
     let recoveryHint: string | undefined;
     if (portChanged || plan.restartGateway || (plan.hotReasons.length > 0 && reloadOff)) {
       recoveryHint =
@@ -649,8 +672,9 @@ export async function runConfigOperations(params: {
     } else if (plan.hotReasons.length > 0 && !committedHint) {
       recoveryHint = "Change will apply without restarting the gateway.";
     } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
-      recoveryHint =
-        "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+      recoveryHint = acceptedOff
+        ? "Restart the gateway if it uses the changed settings."
+        : "Automatic reload is off. Restart the gateway if it uses the changed settings.";
     }
     if (recoveryHint) {
       hint = committedHint ? `${committedHint} ${recoveryHint}` : recoveryHint;

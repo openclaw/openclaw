@@ -171,18 +171,37 @@ export function runWithCandidateWaitingRoots<T>(
   return transaction();
 }
 
+export function settleRuntimeClaim(
+  claim: RuntimeConfigWriteApplicationClaim,
+  status: RuntimeConfigWriteApplicationStatus,
+  effectiveConfig?: OpenClawConfig,
+) {
+  const masked =
+    effectiveConfig &&
+    claim.allowSourceAcceptance &&
+    claim.isCarriedBy?.(effectiveConfig) === false;
+  claim.settle(masked ? "failed" : status);
+}
+
 export function settleCandidateApplications(
   candidate: GatewayConfigReloadCandidate | null | undefined,
   status: RuntimeConfigWriteApplicationStatus,
+  effectiveConfig?: OpenClawConfig,
 ) {
   for (const application of candidateApplications(candidate)) {
-    application.settle(
+    if (
       status === "applied" &&
-        candidate &&
-        application.isCarriedBy?.(candidate.compareConfig) === false
-        ? "superseded"
-        : status,
-    );
+      candidate &&
+      application.isCarriedBy?.(candidate.compareConfig) === false
+    ) {
+      application.settle("superseded");
+    } else {
+      settleRuntimeClaim(
+        application,
+        status,
+        effectiveConfig === candidate?.compareConfig ? undefined : effectiveConfig,
+      );
+    }
   }
 }
 

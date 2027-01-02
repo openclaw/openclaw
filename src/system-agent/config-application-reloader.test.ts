@@ -126,18 +126,10 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
     const record = fixture.initial.pluginRegistry.plugins.find(({ id }) => id === pluginId);
     assert(record);
     const instance = getPluginInstance(record);
-    assert(
-      instance,
-      JSON.stringify({
-        status: record.status,
-        error: record.error,
-        source: record.source,
-        logs: fixture.log.error.mock.calls,
-      }),
-    );
+    assert(instance);
     let lease: PreparedModelRuntimeLease | undefined = await fixture.acquireTurn();
     expect(factoryObserver.calls).toBe(0);
-    expect(instance.retainedWorkCount, JSON.stringify(instance.retentionSnapshot())).toBe(0);
+    expect(instance.retainedWorkCount).toBe(0);
     expect(lease.run(() => fixture.tools("not-allowed-probe", lease))).toEqual([]);
     expect(instance.retainedWorkCount).toBe(0);
     expect(factoryObserver.calls).toBe(0);
@@ -228,10 +220,11 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
       );
       await wakeNext();
       const result = await racePromiseWithAbortSignal(operation, signal);
-      expect(result.runtimeApplication, JSON.stringify(reloadLog.error.mock.calls)).toMatchObject({
-        status: "deferred",
-      });
-      expect(logs.join("\n")).toContain("Saved; waiting to apply");
+      expect(
+        typeof result.runtimeApplication === "object" &&
+          result.runtimeApplication.status === "deferred",
+      ).toBe(true);
+      expect(logs.join("\n").includes("Saved; waiting to apply")).toBe(true);
       expect(instance.retainedWorkCount).toBe(1);
       expect(fixture.registryOwner.registry.plugins.find(({ id }) => id === pluginId)).toBe(record);
       await expectHeldValue();
@@ -264,7 +257,15 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
   });
 });
 
-it.for([
+const writes: {
+  name: string;
+  initial: OpenClawConfig;
+  path: string;
+  value: string;
+  saved: OpenClawConfig;
+  runtimeApplied: boolean;
+  enabled: boolean;
+}[] = [
   {
     name: "ordinary logging change with automatic reload enabled",
     initial: { gateway: { mode: "local" }, logging: { level: "info" } },
@@ -362,17 +363,41 @@ it.for([
     runtimeApplied: false,
     enabled: false,
   },
-] satisfies Array<{
-  name: string;
-  initial: OpenClawConfig;
-  path: string;
-  value: string;
-  saved: OpenClawConfig;
-  runtimeApplied: boolean;
-  enabled: boolean;
-}>)(
-  "acknowledges a saved Setup write while the Gateway waits for its plugin lifecycle lease: $name",
-  async (scenario, { signal }) => {
+  {
+    name: "whole gateway with port and reload disabled",
+    initial: {},
+    path: "gateway",
+    value: '{"port":19001,"reload":{"mode":"off"}}',
+    saved: { gateway: { port: 19001, reload: { mode: "off" } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+  {
+    name: "whole gateway with bind and reload disabled",
+    initial: { gateway: { bind: "lan", auth: { mode: "token", token: "synthetic-test-only" } } },
+    path: "gateway",
+    value:
+      '{"bind":"loopback","reload":{"mode":"off"},"auth":{"mode":"token","token":"synthetic-test-only"}}',
+    saved: { gateway: { bind: "loopback", reload: { mode: "off" } } },
+    runtimeApplied: false,
+    enabled: false,
+  },
+];
+
+it.for(
+  writes.flatMap((scenario) => {
+    const waits = ["held"];
+    if (!scenario.enabled) {
+      waits.push("free");
+      if (scenario.path === "gateway.reload.mode") {
+        waits.push("short");
+      }
+    }
+    return waits.map((wait) => ({ wait, scenario, name: scenario.name }));
+  }),
+)(
+  "reports a saved Setup write with a $wait lifecycle lease: $name",
+  async ({ wait, scenario }, { signal }) => {
     await withOpenClawTestState({ label: "setup-held-lifecycle-lease" }, async (state) => {
       const initial = scenario.initial;
       await state.writeConfig(initial);
@@ -444,7 +469,7 @@ it.for([
         let blocked = false;
         vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
           async (options, run) => {
-            if (!blocked && options.onHeld) {
+            if (wait !== "free" && !blocked && options.onHeld) {
               blocked = true;
               held.resolve(options.onHeld);
               await release.promise;
@@ -457,46 +482,62 @@ it.for([
           runtime,
           { approved: true },
         );
-        const settled = vi.fn();
-        void operation.then(settled, () => {});
-        const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
-        assert(receipt);
-        const receiptSettled = vi.fn();
-        void receipt.result.then(receiptSettled);
-        onHeld(4_999);
-        await Promise.resolve();
-        expect(receiptSettled).not.toHaveBeenCalled();
-        onHeld(5_000);
-        expect(await racePromiseWithAbortSignal(receipt.result, signal)).toMatchObject({
-          status: "deferred",
-        });
-        const result = await racePromiseWithAbortSignal(operation, signal);
-        expect(result).toMatchObject({
-          applied: true,
-          runtimeApplication: {
-            status: "deferred",
-            reason: expect.stringContaining("plugin lifecycle lease"),
-            appliesWhen: expect.stringContaining("No retry is needed."),
-          },
-        });
-        const reply = log.mock.calls.flat().join("\n");
-        expect(reply).toContain("Saved; waiting to apply");
-        expect(reply).not.toContain("Saved and applied");
-        if (!scenario.enabled) {
-          expect(result.runtimeApplication).toMatchObject({
-            status: "deferred",
-            appliesWhen: expect.stringContaining(
-              "Changing the reload mode alone does not require a restart",
-            ),
-          });
-          expect(reply).toContain("Changing the reload mode alone does not require a restart");
-          expect(reply).not.toContain("Restart the Gateway to apply the saved change");
-          if (scenario.path !== "gateway.reload.mode") {
-            expect(reply).toContain("settings requiring runtime activation");
+        const visible = vi.fn();
+        void operation.then(visible, () => {});
+        if (wait !== "free") {
+          const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
+          assert(receipt);
+          const acknowledged = vi.fn();
+          void receipt.result.then(acknowledged);
+          onHeld(4_999);
+          await Promise.resolve();
+          expect(acknowledged).not.toHaveBeenCalled();
+          if (wait === "held") {
+            onHeld(5_000);
+            const early = await racePromiseWithAbortSignal(receipt.result, signal);
+            expect(typeof early === "object" && early.status === "deferred").toBe(true);
+            onHeld(7_000);
+          } else {
+            release.resolve();
           }
+        }
+        const result = await racePromiseWithAbortSignal(operation, signal);
+        expect(result.applied).toBe(true);
+        const reply = log.mock.calls.flat().join("\n");
+        expect(reply.includes("Saved and applied")).toBe(false);
+        if (wait === "held") {
+          const status = result.runtimeApplication;
+          assert(typeof status === "object" && status.status === "deferred");
+          expect(status.reason.includes("plugin lifecycle lease")).toBe(true);
+          expect(status.appliesWhen.includes("No retry is needed.")).toBe(true);
+          expect(reply.includes("Saved; waiting to apply")).toBe(true);
+          expect(reply.includes("Changing the reload mode alone does not require a restart")).toBe(
+            !scenario.enabled,
+          );
+          expect(reply.includes("Restart the Gateway to apply the saved change")).toBe(false);
+          expect(reply.includes("settings requiring runtime activation")).toBe(!scenario.enabled);
+          expect(reply.includes("processed automatically")).toBe(scenario.enabled);
         } else {
-          expect(reply).toContain("processed automatically");
-          expect(reply).not.toContain("Automatic reload is off");
+          expect(result.runtimeApplication).toBe("source-accepted-reload-off");
+          expect(/Gateway accepted/i.test(reply) && /automatic reload is off/i.test(reply)).toBe(
+            true,
+          );
+          expect(/failed|not confirmed|retry|inspect|waiting to apply/i.test(reply)).toBe(false);
+          const conditional = [
+            "logging.level",
+            "ui.seamColor",
+            "gateway.remote.sshIdentity",
+          ].includes(scenario.path);
+          expect(/restart the gateway if it uses/i.test(reply)).toBe(conditional);
+          expect(/restart the gateway to apply/i.test(reply)).toBe(
+            !conditional && scenario.path !== "gateway.reload.mode",
+          );
+          if (scenario.path === "gateway.reload.mode") {
+            expect(/restart/i.test(reply)).toBe(false);
+          }
+        }
+        if (scenario.saved.gateway?.port === 19001) {
+          expect(reply.includes("gateway install --force --port 19001")).toBe(true);
         }
         expect(getRuntimeConfigSnapshot()).toEqual(beforeRuntime);
         expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toMatchObject(scenario.saved);
@@ -513,8 +554,8 @@ it.for([
         } else {
           expect(getRuntimeConfigSnapshot()).toEqual(beforeRuntime);
         }
-        expect(settled).toHaveBeenCalledExactlyOnceWith(result);
-        expect(receiptSettled).toHaveBeenCalledTimes(1);
+        expect(visible.mock.calls.length).toBe(1);
+        expect(log.mock.calls.filter((call) => call.join(" ").includes("Saved")).length).toBe(1);
       } finally {
         unsubscribe();
         release.resolve();

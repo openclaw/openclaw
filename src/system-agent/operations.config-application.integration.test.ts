@@ -51,8 +51,8 @@ describe("Setup config application feedback", () => {
           );
           expect(JSON.parse(fs.readFileSync(configPath, "utf8")).logging.level).toBe("debug");
           expect(result).toMatchObject({ applied: true, runtimeApplication: application });
-          expect(logs.join("\n")).toContain("Saved; waiting to apply");
-          expect(logs.join("\n")).not.toContain("Change will apply without restarting");
+          expect(logs.join("\n").includes("Saved; waiting to apply")).toBe(true);
+          expect(logs.join("\n").includes("Change will apply without restarting")).toBe(false);
           expect(appendSystemAgentAuditEntry).toHaveBeenLastCalledWith(
             expect.objectContaining({
               details: { path: "logging.level" },
@@ -85,20 +85,24 @@ describe("Setup config application feedback", () => {
               { approved: true },
             );
             expect(result).toMatchObject({ applied: true, runtimeApplication: status });
-            expect(logs.join("\n")).toContain(
-              status === "applied"
-                ? "Saved and applied to the active Gateway"
-                : status === "applied-restart-required"
-                  ? "Saved and applied, but a recovery restart is required."
-                  : "runtime application is not confirmed (unclaimed)",
-            );
+            expect(
+              logs
+                .join("\n")
+                .includes(
+                  status === "applied"
+                    ? "Saved and applied to the active Gateway"
+                    : status === "applied-restart-required"
+                      ? "Saved and applied, but a recovery restart is required."
+                      : "runtime application is not confirmed (unclaimed)",
+                ),
+            ).toBe(true);
             const unchanged = await executeSystemAgentOperation(
               { kind: "config-set", path: "logging.level", value: "debug" },
               runtime,
               { approved: true },
             );
             expect(unchanged.runtimeApplication).toBeUndefined();
-            expect(logs.join("\n")).toContain("No change");
+            expect(logs.join("\n").includes("No change")).toBe(true);
           } finally {
             unsubscribe();
           }
@@ -284,15 +288,22 @@ describe("Setup config application feedback", () => {
           expect(result).toMatchObject({ applied: true, runtimeApplication: scenario.status });
           expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject(scenario.saved);
           const reply = logs.join("\n");
-          expect(reply).toContain(`runtime application is not confirmed (${scenario.status})`);
+          if (scenario.status === "superseded") {
+            expect(reply.includes("superseded")).toBe(true);
+            expect(/retry|not confirmed/i.test(reply)).toBe(false);
+          } else {
+            expect(
+              reply.includes(`runtime application is not confirmed (${scenario.status})`),
+            ).toBe(true);
+          }
           for (const expected of scenario.includes) {
-            expect(reply).toContain(expected);
+            expect(reply.includes(expected)).toBe(true);
           }
           for (const unexpected of scenario.excludes) {
-            expect(reply).not.toContain(unexpected);
+            expect(reply.includes(unexpected)).toBe(false);
           }
           if (scenario.path === "gateway.port" && scenario.status !== "superseded") {
-            expect(reply).toContain("gateway install --force --port 19001");
+            expect(reply.includes("gateway install --force --port 19001")).toBe(true);
           }
           expect(appendSystemAgentAuditEntry).toHaveBeenLastCalledWith(
             expect.objectContaining({ details: { path: scenario.path } }),
@@ -304,42 +315,53 @@ describe("Setup config application feedback", () => {
     );
   });
 
-  it("preserves installed service and environment port guidance alongside the restart receipt", async () => {
-    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "18789");
-    try {
-      await withConfigFileHarness(
-        "setup-application-",
-        '{"gateway":{"mode":"local","port":18789}}',
-        async ({ configPath }) => {
-          setRuntimeConfigSnapshot({ gateway: { mode: "local", port: 18789 } });
-          const unsubscribe = registerRuntimeConfigWriteListener((event) => {
-            getRuntimeConfigWriteApplication(event)?.claim()?.settle("restart-pending");
-          });
-          const { runtime, logs } = createTestRuntime();
-          try {
-            const result = await executeSystemAgentOperation(
-              { kind: "config-set", path: "gateway.port", value: "19001" },
-              runtime,
-              { approved: true },
-            );
-            expect(result).toMatchObject({ applied: true, runtimeApplication: "restart-pending" });
-            expect(JSON.parse(fs.readFileSync(configPath, "utf8")).gateway.port).toBe(19001);
-            expect(logs.join("\n")).toContain(
-              "Saved; waiting for the Gateway to restart to apply.",
-            );
-            expect(logs.join("\n")).toContain("gateway install --force --port 19001");
-            expect(logs.join("\n")).toContain(
-              "OPENCLAW_GATEWAY_PORT currently selects port 18789; set it to 19001",
-            );
-          } finally {
-            unsubscribe();
-          }
-        },
-      );
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+  it.each(["restart-pending", "source-accepted-reload-off"] as const)(
+    "preserves service and environment port guidance for %s",
+    async (status) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", "18789");
+      try {
+        await withConfigFileHarness(
+          "setup-application-",
+          '{"gateway":{"mode":"local","port":18789}}',
+          async ({ configPath }) => {
+            setRuntimeConfigSnapshot({ gateway: { mode: "local", port: 18789 } });
+            const unsubscribe = registerRuntimeConfigWriteListener((event) => {
+              getRuntimeConfigWriteApplication(event)?.claim()?.settle(status);
+            });
+            const { runtime, logs } = createTestRuntime();
+            try {
+              const result = await executeSystemAgentOperation(
+                { kind: "config-set", path: "gateway.port", value: "19001" },
+                runtime,
+                { approved: true },
+              );
+              expect(result).toMatchObject({ applied: true, runtimeApplication: status });
+              expect(JSON.parse(fs.readFileSync(configPath, "utf8")).gateway.port).toBe(19001);
+              expect(
+                logs
+                  .join("\n")
+                  .includes(
+                    status === "restart-pending"
+                      ? "Saved; waiting for the Gateway to restart to apply."
+                      : "Automatic reload is off. Restart the gateway to apply.",
+                  ),
+              ).toBe(true);
+              expect(logs.join("\n").includes("gateway install --force --port 19001")).toBe(true);
+              expect(
+                logs
+                  .join("\n")
+                  .includes("OPENCLAW_GATEWAY_PORT currently selects port 18789; set it to 19001"),
+              ).toBe(true);
+            } finally {
+              unsubscribe();
+            }
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.for(["root", "include"] as const)(
     "audits the saved %s change even when another edit commits before the receipt settles",

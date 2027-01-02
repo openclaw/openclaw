@@ -18,6 +18,7 @@ export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
   | "restart-pending"
+  | "source-accepted-reload-off"
   | "superseded"
   | "failed"
   | "stopped"
@@ -27,6 +28,7 @@ export type RuntimeConfigWriteApplicationStatus =
 export type RuntimeConfigWriteApplicationClaim = {
   verifiedSshDestinations?: RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"];
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
+  allowSourceAcceptance?: boolean;
   acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
@@ -45,7 +47,10 @@ const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApp
 
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
-  options: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+  options: Pick<
+    RuntimeConfigWriteApplicationClaim,
+    "prepare" | "requireImmediateApplication" | "allowSourceAcceptance"
+  > & {
     allowDeferredAcknowledgement?: boolean;
   } = {},
 ): RuntimeConfigWriteApplication {
@@ -70,7 +75,12 @@ export function createRuntimeConfigWriteApplication(
         return null;
       }
       claimed = true;
+      let acknowledged = false;
       const acknowledge = (status: RuntimeConfigWriteApplicationStatus) => {
+        if (acknowledged) {
+          return;
+        }
+        acknowledged = true;
         delete claim.runTransaction;
         delete claim.acknowledgeDeferred;
         result.resolve(status);

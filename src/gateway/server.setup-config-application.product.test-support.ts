@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { readConfiguredLogTail } from "../logging/log-tail.js";
-import { flushLogger } from "../logging/logger.js";
 import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
@@ -18,6 +18,7 @@ import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { readObjectPath } from "../shared/dot-path.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { output, type InputItem } from "./server.plugin-reload-product-fixture.test-support.js";
@@ -30,7 +31,7 @@ const TOOL = "setup_application_probe";
 const HOLD = "SETUP-APPLICATION-HOLD-75d1";
 const PROBE = "SETUP-APPLICATION-NEW-75d1";
 
-it("keeps saved and active config distinct until a real plugin turn releases", async ({
+it("distinguishes saved, accepted and active Setup writes on a managed Gateway", async ({
   signal,
 }) => {
   const started = performance.now();
@@ -44,8 +45,7 @@ it("keeps saved and active config distinct until a real plugin turn releases", a
   const release = createDeferred();
   const applied = createDeferred();
   const newValue = createDeferred<Record<string, unknown>>();
-  const policyAccepted = createDeferred();
-  let policyCommitted = false;
+  let onCommit: ((hash: string) => void) | undefined;
   const failed = createDeferred<never>();
   void failed.promise.catch(() => {});
   let gateway: Awaited<ReturnType<typeof startSetupProductGateway>> | undefined;
@@ -108,7 +108,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
               return;
             }
             if (raw.includes(HOLD)) {
-              expect(result).toEqual({ value: "old" });
+              expect(isDeepStrictEqual(result, { value: "old" })).toBe(true);
               stage("model-tool-output-held");
               held.resolve();
               await release.promise;
@@ -147,7 +147,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
         entries: { [PLUGIN]: { enabled: true, config: { value: "old" } } },
       },
       tools: { profile: "full" as const, codeMode: false, toolSearch: false },
-      gateway: { controlUi: { enabled: false } },
+      gateway: { controlUi: { enabled: false, communityInvite: false } },
     };
     await state.writeConfig(cfg);
     await seedInstalledPluginIndex(
@@ -166,23 +166,103 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
     });
     stage("gateway-start");
     gateway = await startSetupProductGateway(state.configPath, ({ event, payload }) => {
-      if (
-        event === "config.changed" &&
-        payload !== null &&
-        typeof payload === "object" &&
-        "changedPaths" in payload &&
-        Array.isArray(payload.changedPaths) &&
-        payload.changedPaths.some(
-          (entry: unknown) =>
-            typeof entry === "string" &&
-            (entry === "gateway.reload" || entry.startsWith("gateway.reload.")),
-        )
-      ) {
-        policyCommitted = true;
-        policyAccepted.resolve();
+      if (event === "config.changed" && isRecord(payload) && typeof payload.hash === "string") {
+        onCommit?.(payload.hash);
       }
     });
     stage("gateway-ready");
+    const sessionId = randomUUID();
+    const { client } = gateway;
+    const chat = async (message: string) => {
+      const { reply } = await wait(
+        client.request<{ reply: string }>("openclaw.chat", { sessionId, message }),
+      );
+      return reply;
+    };
+    const saved = async (key: string) =>
+      readObjectPath(JSON.parse(await fs.readFile(state.configPath, "utf8")), key.split("."));
+    const revision = async () => {
+      const current = await wait(
+        client.request<{
+          hash: string;
+          configRevisionHash: string | null;
+          appliedConfigHash: string | null;
+          applyFailed?: boolean;
+        }>("config.get", {}),
+      );
+      expect(typeof current.hash).toBe("string");
+      expect(typeof current.configRevisionHash).toBe("string");
+      expect(typeof current.appliedConfigHash).toBe("string");
+      expect(current.applyFailed === true).toBe(false);
+      return current;
+    };
+    const propose = async (key: string, value: string) => {
+      const message = await chat(`config set ${key} ${value}`);
+      expect(message.includes(key)).toBe(true);
+      const before = await revision();
+      const change = createDeferred<string>();
+      let committed = false;
+      onCommit = (hash) => {
+        if (hash !== before.hash) {
+          committed = true;
+          change.resolve(hash);
+        }
+      };
+      return {
+        get committed() {
+          return committed;
+        },
+        async accepted(runtimeApplied: boolean) {
+          const hash = await wait(change.promise);
+          onCommit = undefined;
+          const after = await revision();
+          expect(after.hash === hash).toBe(true);
+          expect(after.configRevisionHash !== before.configRevisionHash).toBe(true);
+          expect(after.appliedConfigHash === after.configRevisionHash).toBe(runtimeApplied);
+          expect(after.appliedConfigHash !== before.appliedConfigHash).toBe(runtimeApplied);
+        },
+      };
+    };
+    const expectAcceptedOff = (reply: string) => {
+      expect(reply.includes("Saved")).toBe(true);
+      expect(/Gateway accepted/i.test(reply)).toBe(true);
+      expect(/automatic reload is off/i.test(reply)).toBe(true);
+      expect(
+        /failed|not confirmed|retry|inspect|saved and applied|waiting to apply/i.test(reply),
+      ).toBe(false);
+    };
+    const activeInvite = () => getRuntimeConfigSnapshot()?.gateway?.controlUi?.communityInvite;
+    expect(activeInvite() === false).toBe(true);
+    stage("reload-off-approval");
+    const off = await propose("gateway.reload.mode", "off");
+    const offReply = await chat("yes");
+    stage("reload-off-replied");
+    expectAcceptedOff(offReply);
+    expect(/restart the gateway|gateway restart (?:is )?required/i.test(offReply)).toBe(false);
+    await off.accepted(false);
+    expect((await saved("gateway.reload.mode")) === "off").toBe(true);
+    expect(getRuntimeConfigSnapshot()?.gateway?.reload?.mode === "off").toBe(false);
+    expect(gateway.starts).toBe(1);
+    stage("reload-off-accepted");
+
+    const hot = await propose("gateway.controlUi.communityInvite", "true");
+    const hotReply = await chat("yes");
+    expectAcceptedOff(hotReply);
+    expect(/restart the gateway/i.test(hotReply)).toBe(true);
+    await hot.accepted(false);
+    expect((await saved("gateway.controlUi.communityInvite")) === true).toBe(true);
+    expect(activeInvite() === false).toBe(true);
+    stage("hot-saved-inactive");
+
+    const hybrid = await propose("gateway.reload.mode", "hybrid");
+    const hybridReply = await chat("yes");
+    expect(hybridReply.includes("Saved and applied to the active Gateway.")).toBe(true);
+    await hybrid.accepted(true);
+    expect((await saved("gateway.reload.mode")) === "hybrid").toBe(true);
+    expect(activeInvite() === true).toBe(true);
+    expect(gateway.starts).toBe(1);
+    stage("hybrid-applied");
+
     const runId = randomUUID();
     await gateway.client.request("chat.send", {
       sessionKey: "agent:main:dashboard:" + randomUUID(),
@@ -196,52 +276,30 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
     const instance = getPluginInstance(record);
     assert(instance);
     expect(instance.retentionSnapshot().total).toBeGreaterThan(0);
-    const sessionId = randomUUID();
+    const pluginPath = `plugins.entries.${PLUGIN}.config.value`;
     stage("setup-proposal");
-    const proposal = await wait(
-      gateway.client.request<{ reply: string }>("openclaw.chat", {
-        sessionId,
-        message: `config set plugins.entries.${PLUGIN}.config.value new`,
-      }),
-    );
-    expect(proposal.reply).toContain("new");
-    const diskValue = async () => {
-      const disk = JSON.parse(await fs.readFile(state.configPath, "utf8")) as typeof cfg;
-      return disk.plugins.entries[PLUGIN]?.config.value;
-    };
-    expect(await diskValue()).toBe("old");
+    const proposal = await chat(`config set ${pluginPath} new`);
+    expect(proposal.includes("new")).toBe(true);
+    expect((await saved(pluginPath)) === "old").toBe(true);
     stage("setup-approval");
-    const approved = await wait(
-      gateway.client.request<{ reply: string }>("openclaw.chat", { sessionId, message: "yes" }),
-    );
-    stage("setup-replied");
-    await flushLogger();
-    const reloadLogs = await readConfiguredLogTail({ limit: 100, maxBytes: 128 * 1024 }, (line) =>
-      /reload|plugin|config/i.test(line),
-    );
-    process.stderr.write(`SETUP_PRODUCT_RELOAD_LOGS ${JSON.stringify(reloadLogs.lines)}\n`);
-    const evidence = JSON.stringify({
-      approved,
-      active: activeValue(),
-      disk: await diskValue(),
-      retention: instance.retentionSnapshot(),
-      minimalGateway: process.env.OPENCLAW_TEST_MINIMAL_GATEWAY,
-      reload: getRuntimeConfigSnapshot()?.gateway?.reload,
-    });
-    process.stderr.write(`SETUP_PRODUCT_OUTCOME ${evidence}\n`);
-    expect(approved.reply, evidence).toContain("Saved; waiting to apply.");
-    expect(approved.reply).not.toContain("Saved and applied to the active Gateway.");
-    expect(await diskValue()).toBe("new");
-    expect(activeValue()).toBe("old");
+    const approved = await chat("yes");
+    expect(approved.includes("Saved; waiting to apply.")).toBe(true);
+    expect(approved.includes("Saved and applied to the active Gateway.")).toBe(false);
+    expect((await saved(pluginPath)) === "new").toBe(true);
+    expect(activeValue() === "old").toBe(true);
     expect(instance.retentionSnapshot().total).toBeGreaterThan(0);
-    stage("release-held-turn");
+    stage("plugin-saved-waiting");
     release.resolve();
-    expect(
-      await wait(gateway.client.request("agent.wait", { runId, timeoutMs: 30_000 })),
-    ).toMatchObject({ status: "ok" });
+    const waitForTurn = async (id: string) => {
+      const { status } = await wait(
+        client.request<{ status: string }>("agent.wait", { runId: id, timeoutMs: 30_000 }),
+      );
+      expect(status === "ok").toBe(true);
+    };
+    await waitForTurn(runId);
     await wait(applied.promise);
     stage("runtime-applied");
-    expect(activeValue()).toBe("new");
+    expect(activeValue() === "new").toBe(true);
     expect(instance.retentionSnapshot().total).toBe(0);
     expect(gateway.starts, "Deferred application must not require a restart").toBe(1);
     const probeRunId = randomUUID();
@@ -251,18 +309,11 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       idempotencyKey: probeRunId,
       deliver: false,
     });
-    expect(await wait(newValue.promise)).toEqual({ value: "new" });
-    expect(
-      await wait(gateway.client.request("agent.wait", { runId: probeRunId, timeoutMs: 30_000 })),
-    ).toMatchObject({ status: "ok" });
-    const policySession = randomUUID();
-    const policyProposal = await wait(
-      gateway.client.request<{ reply: string }>("openclaw.chat", {
-        sessionId: policySession,
-        message: "config set gateway.reload.mode off",
-      }),
-    );
-    expect(policyProposal.reply).toContain("gateway.reload.mode");
+    expect(isDeepStrictEqual(await wait(newValue.promise), { value: "new" })).toBe(true);
+    await waitForTurn(probeRunId);
+    stage("plugin-probed");
+
+    const heldOff = await propose("gateway.reload.mode", "off");
     const leaseAcquired = createDeferred();
     const releasePolicyLease = createDeferred();
     let policyLease: Promise<void> | undefined;
@@ -282,42 +333,31 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       });
     try {
       stage("reload-switch-approval");
-      const policyResult = await wait(
-        gateway.client.request<{ reply: string }>("openclaw.chat", {
-          sessionId: policySession,
-          message: "yes",
-        }),
-      );
+      const policyReply = await chat("yes");
       assert(policyLease, "The policy write must wait on a real lifecycle lease");
-      expect(policyResult.reply).toContain("Saved; waiting to apply.");
-      expect(policyResult.reply).toContain("waiting for the plugin lifecycle lease");
-      expect(policyResult.reply).toContain(
-        "Changing the reload mode alone does not require a restart",
-      );
-      expect(policyResult.reply).not.toContain("Restart the Gateway to apply the saved change");
-      expect(policyResult.reply).toContain("No retry is needed.");
-      const saved = JSON.parse(await fs.readFile(state.configPath, "utf8")) as {
-        gateway?: { reload?: { mode?: string } };
-      };
-      expect(saved.gateway?.reload?.mode).toBe("off");
-      expect(policyCommitted).toBe(false);
+      expect(policyReply.includes("Saved; waiting to apply.")).toBe(true);
+      expect(policyReply.includes("waiting for the plugin lifecycle lease")).toBe(true);
+      expect(
+        policyReply.includes("Changing the reload mode alone does not require a restart"),
+      ).toBe(true);
+      expect(policyReply.includes("Restart the Gateway to apply the saved change")).toBe(false);
+      expect(policyReply.includes("No retry is needed.")).toBe(true);
+      expect((await saved("gateway.reload.mode")) === "off").toBe(true);
+      expect(heldOff.committed).toBe(false);
       expect(gateway.starts).toBe(1);
       stage("reload-switch-deferred");
-      process.stderr.write(
-        `SETUP_PRODUCT_POLICY_OUTCOME ${JSON.stringify({ reply: policyResult.reply, savedMode: saved.gateway?.reload?.mode, starts: gateway.starts })}\n`,
-      );
     } finally {
       releasePolicyLease.resolve();
       await policyLease;
       leaseSpy.mockRestore();
     }
-    await wait(policyAccepted.promise);
-    expect(policyCommitted).toBe(true);
+    await heldOff.accepted(false);
     expect(gateway.starts, "The reload switch alone must not restart the Gateway").toBe(1);
-    expect(activeValue()).toBe("new");
+    expect(activeValue() === "new").toBe(true);
     stage("reload-switch-accepted");
   } finally {
     stage("cleanup");
+    process.stderr.write(`SETUP_PRODUCT_STARTS ${gateway?.starts ?? 0}\n`);
     release.resolve();
     unwatch();
     await model?.close();

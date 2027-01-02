@@ -51,6 +51,7 @@ import {
   reportConfigReloadFailure,
   runWithCandidateWaitingRoots,
   settleCandidateApplications,
+  settleRuntimeClaim,
   transferCandidateApplications,
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
@@ -364,6 +365,7 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(
         candidate,
         opts.hasOutstandingGatewayRestart?.() ? "applied-restart-required" : status,
+        nextCompareConfig,
       );
     };
     let observedInstallRecords: PluginInstallRecords | undefined;
@@ -676,7 +678,16 @@ export function startGatewayConfigReloader(
     const acceptSourceOnly = async (message: string) => {
       opts.log.info(message);
       await commitReloadBaseline(false);
-      settleCandidateApplications(candidate, "failed");
+      const acceptOff = followUp.mode === "auto" && nextSettings.mode === "off" && !pluginLifecycle;
+      for (const claim of candidateApplications(candidate)) {
+        if (!acceptOff || !claim.allowSourceAcceptance || !claim.isCarriedBy) {
+          claim.settle("failed");
+        } else if (claim.isCarriedBy(nextSourceConfig)) {
+          claim.settle("source-accepted-reload-off");
+        } else {
+          claim.settle(independent ? "failed" : "superseded");
+        }
+      }
       return completeApplication();
     };
     if (followUp.mode === "none") {
@@ -723,7 +734,7 @@ export function startGatewayConfigReloader(
       if (deferred.independentApplied) {
         for (const claim of candidateApplications(candidate)) {
           if (claim.isCarriedBy?.(currentRuntimeEnvSourceConfig)) {
-            claim.settle("applied");
+            settleRuntimeClaim(claim, "applied", currentCompareConfig);
           }
         }
       }
@@ -777,6 +788,7 @@ export function startGatewayConfigReloader(
       settleIndependentConfigApplications(
         candidate,
         nextSourceConfig,
+        nextCompareConfig,
         applicationStatus,
         deferred.error.message,
       );
@@ -1072,13 +1084,16 @@ export function startGatewayConfigReloader(
       return;
     }
     const candidate = pendingInProcessConfig ?? retryCandidate;
-    const reloadOff = candidate && resolveSettings(candidate.config).mode === "off";
+    const reloadOff =
+      candidate &&
+      resolveSettings(candidate.preparedCandidate?.runtimeConfig ?? candidate.config).mode ===
+        "off";
     for (const claim of candidateApplications(candidate)) {
       claim.acknowledgeDeferred?.({
         status: "deferred",
         reason: "The Gateway is waiting for the plugin lifecycle lease.",
         appliesWhen: reloadOff
-          ? "The saved change will be evaluated when the lease is available. Automatic reload is off (gateway.reload.mode=off). Changing the reload mode alone does not require a restart; settings requiring runtime activation remain pending until a Gateway restart. No retry is needed."
+          ? "The saved change will be evaluated when the lease is available. Changing the reload mode alone does not require a restart. If automatic reload stays off (gateway.reload.mode=off), settings requiring runtime activation remain pending until a Gateway restart. No retry is needed."
           : "The saved change will be processed automatically when the lease is available. No retry is needed.",
       });
     }
@@ -1336,7 +1351,11 @@ export function startGatewayConfigReloader(
         return;
       }
       const receipt = getRuntimeConfigWriteApplication(event);
-      const application = receipt?.claim();
+      let application = receipt?.claim();
+      if (application?.isCarriedBy?.(event.sourceConfig) === false) {
+        application.settle("superseded");
+        application = undefined;
+      }
       if (receipt && application?.runTransaction) {
         waiters.track(receipt.result);
       }

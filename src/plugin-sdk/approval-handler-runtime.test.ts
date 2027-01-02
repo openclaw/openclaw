@@ -38,6 +38,11 @@ const cases: Array<[Partial<SystemAgentView>, string, string]> = [
   [{ decision: "allow-always" }, "Allowed always", applying],
   [{ decision: "deny" }, "Denied", denied],
   [{ applicationStatus: "applied" }, "Applied", applied],
+  [
+    { applicationStatus: "applied", configSaved: true },
+    "Saved",
+    "✅ OpenClaw configuration change approved and saved. See Setup for activation details.",
+  ],
   [{ applicationStatus: "not-applied" }, "Completion unconfirmed", unconfirmed],
   [{ decision: "deny", applicationStatus: "not-applied" }, "Denied", denied],
   [{ decision: "deny", applicationStatus: "applied" }, "Applied", denied],

@@ -105,6 +105,7 @@ export type ResolvedApprovalView =
   | (SystemAgentApprovalViewBase &
       ResolvedApprovalState & {
         applicationStatus?: SystemAgentApprovalApplicationStatus;
+        configSaved?: true;
         terminalStatus?: "expired" | "cancelled";
       });
 export type ExpiredApprovalView =

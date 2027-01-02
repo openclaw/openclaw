@@ -216,6 +216,157 @@ it.each([false, true])(
   },
 );
 
+it.each(["restart", "held", "recovery", "off"] as const)(
+  "discards an overwritten port receipt before %s feedback but processes the canonical edit",
+  async (caseName) => {
+    const initial = { gateway: { port: 18789 } };
+    const written = { gateway: { port: 19001 } };
+    const observed: OpenClawConfig =
+      caseName === "recovery"
+        ? { ...initial, hooks: { enabled: true } }
+        : { gateway: { port: 19002, ...(caseName === "off" ? { reload: { mode: "off" } } : {}) } };
+    const write = makeWrite(observed, "external-port");
+    const harness = createReloaderHarness(async () => write.snapshot, {
+      initialConfig: initial,
+      onHotReload: async () => "applied-restart-required",
+    });
+    await harness.reloader.ready;
+    if (caseName === "held") {
+      const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+      vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementationOnce(
+        (options, run) => {
+          assert.isDefined(options.onHeld);
+          options.onHeld(5_000);
+          return withLease(options, run);
+        },
+      );
+    }
+    const application = createRuntimeConfigWriteApplication(undefined, {
+      allowDeferredAcknowledgement: true,
+      allowSourceAcceptance: true,
+    });
+    const unsubscribe = registerRuntimeConfigWriteListener((event) => harness.emitWrite(event));
+    try {
+      publishRuntimeConfigWrite({
+        ...write,
+        previousSourceConfig: initial,
+        writtenSourceConfig: written,
+        deferRuntimeActivation: true,
+        preparedCandidates: new Map(),
+        writeOptions: attachRuntimeConfigWriteApplication({}, application),
+      });
+      await flushReload(harness.reloader);
+      expect(harness.onConfigAccepted.mock.calls[0]?.[2]).toEqual(observed);
+      expect(harness.onRestart).toHaveBeenCalledTimes(
+        caseName === "restart" || caseName === "held" ? 1 : 0,
+      );
+      await expect(application.result).resolves.toBe("superseded");
+    } finally {
+      unsubscribe();
+    }
+  },
+);
+
+it.each([
+  "merge",
+  "overwrite",
+  "strict",
+  "no evidence",
+  "none",
+  "restart",
+  "reject",
+  "stop",
+] as const)("settles each reload-off receipt with its own evidence: %s", async (kind) => {
+  const initial: OpenClawConfig = { gateway: { reload: { mode: "hybrid" } } };
+  const off: OpenClawConfig = { gateway: { reload: { mode: "off" } } };
+  const next: OpenClawConfig = {
+    ...(kind === "overwrite" ? initial : off),
+    logging: { level: "debug" },
+  };
+  const write = makeWrite(next, "later", { revision: 2 });
+  const harness = createReloaderHarness(async () => write.snapshot, { initialConfig: initial });
+  await harness.reloader.ready;
+  const first = createRuntimeConfigWriteApplication(undefined, { allowSourceAcceptance: true });
+  first.recordConfigChange(initial, off);
+  const inherited =
+    kind === "restart" ? { mode: "restart" as const, reason: "explicit" } : undefined;
+  harness.emitWrite(
+    attachRuntimeConfigWriteApplication(makeWrite(off, "first", { afterWrite: inherited }), first),
+  );
+  const second = createRuntimeConfigWriteApplication(undefined, {
+    allowDeferredAcknowledgement: true,
+    allowSourceAcceptance: kind !== "strict",
+  });
+  if (kind !== "no evidence" && kind !== "none") {
+    second.recordConfigChange(off, next);
+  }
+  if (kind === "none") {
+    write.afterWrite = { mode: "none", reason: "writer handles activation" };
+  }
+  if (kind === "reject") {
+    harness.onConfigAccepted.mockRejectedValueOnce(new Error("rejected"));
+  }
+  harness.emitWrite(attachRuntimeConfigWriteApplication(write, second));
+  if (kind === "stop") {
+    await harness.reloader.stop();
+  } else {
+    await flushReload(harness.reloader);
+  }
+  const accepted = "source-accepted-reload-off";
+  const expected = {
+    merge: [accepted, accepted],
+    overwrite: ["superseded", "applied"],
+    strict: [accepted, "failed"],
+    "no evidence": [accepted, "failed"],
+    none: ["failed", "failed"],
+    restart: ["failed", "failed"],
+    reject: ["failed", "failed"],
+    stop: ["stopped", "stopped"],
+  };
+  await expect(Promise.all([first.result, second.result])).resolves.toEqual(expected[kind]);
+  if (kind !== "overwrite") {
+    expect(harness.onConfigRevisionApplied).not.toHaveBeenCalled();
+    expect(harness.onHotReload).not.toHaveBeenCalled();
+    expect(harness.onRestart).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["hybrid", "off", "recovery"] as const)(
+  "does not confirm a Setup reload switch masked by an override during %s",
+  async (scenario) => {
+    const recovery = scenario === "recovery";
+    const mode = recovery ? "hybrid" : scenario;
+    const initial: OpenClawConfig = { gateway: { reload: { mode } } };
+    const written: OpenClawConfig = {
+      gateway: { reload: { mode: mode === "hybrid" ? "off" : "hybrid" } },
+    };
+    if (recovery) {
+      written.hooks = { enabled: true };
+    }
+    const write = makeWrite(written, "masked-mode");
+    const harness = createReloaderHarness(async () => write.snapshot, {
+      initialConfig: initial,
+      prepareConfigCandidate: async ({ sourceConfig }) => {
+        const effective = { ...sourceConfig, gateway: initial.gateway };
+        return { runtimeConfig: effective, compareConfig: effective };
+      },
+      onHotReload: async () => "applied-restart-required",
+    });
+    await harness.reloader.ready;
+    const application = createRuntimeConfigWriteApplication(undefined, {
+      allowSourceAcceptance: true,
+    });
+    application.recordConfigChange(initial, written);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await flushReload(harness.reloader);
+    expect(harness.onConfigAccepted.mock.calls[0]?.[2]).toEqual(written);
+    expect(harness.onReloadEnabledChange).toHaveBeenLastCalledWith(mode === "hybrid");
+    expect(harness.onHotReload).toHaveBeenCalledTimes(recovery ? 1 : 0);
+    expect(harness.onRestart).not.toHaveBeenCalled();
+    await expect(application.result).resolves.toBe("failed");
+  },
+);
+
 it("applies an automatic write after the same source was accepted without runtime application", async () => {
   const initialConfig = { gateway: { reload: {} } };
   const harness = await readyHarness("source-only-follow-up", { initialConfig });
@@ -443,7 +594,10 @@ it.each([
     await harness.reloader.ready;
     const application = createRuntimeConfigWriteApplication(undefined, {
       allowDeferredAcknowledgement: true,
+      allowSourceAcceptance: true,
     });
+    application.recordConfigChange(initial, write.sourceConfig);
+    const claim = vi.spyOn(application, "claim");
     const settled = vi.fn();
     void application.result.then(settled);
     harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
@@ -453,6 +607,9 @@ it.each([
       onHeld(4_999);
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).not.toHaveBeenCalled();
+      const issued = claim.mock.results[0];
+      assert(issued?.type === "return" && issued.value);
+      const final = vi.spyOn(issued.value, "settle");
       onHeld(5_000);
       await expect(application.result).resolves.toMatchObject({
         status: "deferred",
@@ -460,12 +617,22 @@ it.each([
       });
       const receipt = await application.result;
       assert(typeof receipt === "object");
+      onHeld(8_000);
+      expect(issued.value.acknowledgeDeferred).toBeUndefined();
+      expect(issued.value.isCarriedBy?.(write.sourceConfig)).toBe(true);
+      expect(final).not.toHaveBeenCalled();
+      release.resolve();
+      await flushReload(harness.reloader);
+      expect(final).toHaveBeenCalledExactlyOnceWith(
+        mode === "off" ? "source-accepted-reload-off" : "applied",
+      );
+      expect(issued.value.isCarriedBy?.(write.sourceConfig)).toBe(false);
+      expect(await application.result).toBe(receipt);
       expect(receipt.appliesWhen).toContain("No retry is needed.");
       expect(receipt.appliesWhen).not.toContain("Restart the Gateway to apply the saved change");
     } finally {
       release.resolve();
     }
-    await flushReload(harness.reloader);
     expect(harness.onConfigAccepted).toHaveBeenCalledOnce();
     expect(harness.onHotReload).toHaveBeenCalledTimes(reloads);
   },

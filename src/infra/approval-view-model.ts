@@ -152,7 +152,13 @@ export function buildResolvedApprovalView(
     decision: resolved.decision,
     resolvedBy: resolved.resolvedBy,
     ...(view.approvalKind === "system-agent"
-      ? { applicationStatus: resolved.applicationStatus, terminalStatus: resolved.terminalStatus }
+      ? {
+          applicationStatus: resolved.applicationStatus,
+          terminalStatus: resolved.terminalStatus,
+          ...("configSaved" in resolved && resolved.configSaved
+            ? { configSaved: resolved.configSaved }
+            : {}),
+        }
       : {}),
   };
 }

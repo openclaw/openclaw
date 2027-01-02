@@ -969,7 +969,7 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                       "human-operator",
                     );
                     const result = await withinTest(pending, test.signal);
-                    expect(applied, JSON.stringify(result)).toBe(change.outcome === "apply");
+                    expect(applied).toBe(change.outcome === "apply");
                     expect(await readValue()).toEqual(
                       change.outcome === "apply" ? change.expected : original,
                     );

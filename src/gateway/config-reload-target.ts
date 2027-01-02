@@ -12,7 +12,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { loadGatewayStartupPluginPlan } from "../plugins/gateway-startup-plugin-loader.js";
 import { withPluginInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
-import { candidateApplications } from "./config-reload-candidates.js";
+import { candidateApplications, settleRuntimeClaim } from "./config-reload-candidates.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
@@ -352,6 +352,7 @@ export function resolveConfigReloadDelta(
 export function settleIndependentConfigApplications(
   candidate: GatewayConfigReloadCandidate | null | undefined,
   nextSourceConfig: OpenClawConfig,
+  nextCompareConfig: OpenClawConfig,
   applicationStatus: void | GatewayHotReloadApplication,
   reason: string,
 ) {
@@ -359,7 +360,7 @@ export function settleIndependentConfigApplications(
     typeof applicationStatus === "object" ? applicationStatus.status : applicationStatus;
   for (const claim of candidateApplications(candidate)) {
     if (claim.isCarriedBy?.(nextSourceConfig)) {
-      claim.settle(status ?? "applied");
+      settleRuntimeClaim(claim, status ?? "applied", nextCompareConfig);
     } else {
       claim.settle({
         status: "deferred",

@@ -4,6 +4,7 @@ type SystemAgentResolvedView = Extract<ResolvedApprovalView, { approvalKind: "sy
 type ApprovalTerminalOutcome =
   | ResolvedApprovalView["decision"]
   | "cancelled"
+  | "saved"
   | "applied"
   | "not-applied";
 
@@ -12,6 +13,7 @@ const TERMINAL_LABELS = {
   "allow-always": "Allowed always",
   deny: "Denied",
   cancelled: "Cancelled",
+  saved: "Saved",
   applied: "Applied",
   "not-applied": "Completion unconfirmed",
 };
@@ -29,6 +31,9 @@ function interpretApprovalTerminalOutcome(
   }
   if (view.terminalStatus === "cancelled") {
     return "cancelled";
+  }
+  if (view.configSaved && view.applicationStatus === "applied" && view.decision !== "deny") {
+    return "saved";
   }
   return view.decision === "deny" &&
     (precedence === "denial" || view.applicationStatus === "not-applied")
@@ -48,6 +53,9 @@ export function formatChannelApprovalResolvedLabel(
 
 export function buildSystemAgentApprovalResolvedText(view: SystemAgentResolvedView): string {
   const outcome = interpretApprovalTerminalOutcome(view, "denial");
+  if (outcome === "saved") {
+    return "✅ OpenClaw configuration change approved and saved. See Setup for activation details.";
+  }
   return outcome === "cancelled"
     ? "⚠️ OpenClaw change was cancelled because its run ended. No change was made. Retry."
     : outcome === "deny"

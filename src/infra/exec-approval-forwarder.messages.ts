@@ -227,6 +227,7 @@ export function buildForwardedSystemAgentResolvedPayload(params: {
             decision: resolved.decision,
             resolvedBy: resolved.resolvedBy,
             applicationStatus: resolved.applicationStatus,
+            configSaved: resolved.configSaved,
             terminalStatus: resolved.terminalStatus,
           }),
   });
