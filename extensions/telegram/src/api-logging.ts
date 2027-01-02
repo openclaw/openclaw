@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { formatTelegramRequestDiagnostics } from "./transport-diagnostics.js";
 
 type TelegramApiLoggingParams<T> = {
   operation: string;
@@ -27,6 +28,10 @@ export function isTelegramSkippedUpdateError(err: unknown): boolean {
 }
 
 export function formatTelegramTransportDiagnostics(error: unknown): string {
+  const scoped = formatTelegramRequestDiagnostics(error);
+  if (scoped) {
+    return scoped;
+  }
   const fields: { code?: string; syscall?: string } = {};
   for (const candidate of collectErrorGraphCandidates(error, (current) => [
     current.cause,
@@ -50,6 +55,19 @@ export function formatTelegramTransportDiagnostics(error: unknown): string {
   return fields.code || fields.syscall ? ` transport=${JSON.stringify(fields)}` : "";
 }
 
+function formatTelegramApiRefusal(error: unknown): string {
+  if (!(error instanceof GrammyError)) {
+    return "";
+  }
+  if (error.error_code === 400 && error.description === "Bad Request: chat not found") {
+    return " (Telegram: chat not found)";
+  }
+  if (error.error_code === 403 && error.description === "Forbidden: bot was blocked by the user") {
+    return " (Telegram: bot was blocked by the user)";
+  }
+  return "";
+}
+
 export async function withTelegramApiErrorLogging<T>(
   params: TelegramApiLoggingParams<T>,
 ): Promise<T> {
@@ -58,11 +76,14 @@ export async function withTelegramApiErrorLogging<T>(
     return await fn();
   } catch (err) {
     if (!isTelegramSkippedUpdateError(err) && (!shouldLog || shouldLog(err))) {
-      const transport = formatTelegramTransportDiagnostics(err);
+      const scoped = formatTelegramRequestDiagnostics(err);
+      const transport = scoped ?? formatTelegramTransportDiagnostics(err);
       const errText =
-        err instanceof HttpError || transport
-          ? `network request failed${transport}`
-          : formatErrorMessage(err);
+        scoped && !(err instanceof HttpError)
+          ? `request failed${formatTelegramApiRefusal(err)}${transport}`
+          : err instanceof HttpError || transport
+            ? `network request failed${transport}`
+            : formatErrorMessage(err);
       const log = runtime?.error ?? ((message: string) => fallbackLogger.error(message));
       log(`telegram ${operation} failed: ${errText}`);
     }

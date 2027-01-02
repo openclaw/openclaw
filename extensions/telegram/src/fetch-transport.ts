@@ -47,6 +47,7 @@ import {
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
 } from "./request-authority.js";
+import { observeTelegramDispatcher } from "./transport-diagnostics.js";
 
 export { normalizeTelegramApiRoot as resolveTelegramApiBase } from "./api-root.js";
 
@@ -567,10 +568,8 @@ export function createTelegramTransport(
       getTelegramRequestAuthority(init),
     );
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const callerProvidedDispatcher = Boolean(
-      // SAFETY: This reads Undici's optional dispatcher extension only to see whether the caller set one.
-      (init as RequestInitWithDispatcher | undefined)?.dispatcher,
-    );
+    const callerDispatcher = (init as RequestInitWithDispatcher | undefined)?.dispatcher;
+    const callerProvidedDispatcher = Boolean(callerDispatcher);
     const stickyStartIndex = Math.min(stickyAttemptIndex, transportAttempts.length - 1);
     const stickyCooldownError = callerProvidedDispatcher
       ? null
@@ -661,7 +660,14 @@ export function createTelegramTransport(
                   }),
               )
             : dispatcher;
-        const response = await requestFetch(input, init, requestDispatcher);
+        const response = await requestFetch(
+          input,
+          init,
+          observeTelegramDispatcher(
+            requestDispatcher,
+            attempt.exportAttempt.dispatcherPolicy?.mode,
+          ),
+        );
         signal?.throwIfAborted();
         captureResponse(response, attemptIndex === startIndex ? undefined : attemptIndex);
         recordSuccessfulAttempt(attemptIndex);
