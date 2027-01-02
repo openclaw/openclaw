@@ -302,7 +302,10 @@ export function buildPluginManifestRegistry(
     if (!manifestRes.ok) {
       diagnostics.push({
         level: "error",
-        pluginId: candidate.diagnosticIdHint ?? candidate.idHint,
+        pluginId:
+          resolvePluginCandidateInstallOwner(candidate) ??
+          candidate.diagnosticIdHint ??
+          candidate.idHint,
         message: manifestRes.error,
         source: manifestRes.manifestPath,
         code:

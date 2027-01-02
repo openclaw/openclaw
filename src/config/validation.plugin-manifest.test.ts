@@ -28,7 +28,7 @@ async function validateWithInvalidManifest(
   if (options.native) {
     fs.writeFileSync(
       path.join(installPath, "package.json"),
-      JSON.stringify({ name: "notes", openclaw: { extensions: ["./index.js"] } }),
+      JSON.stringify({ name: "vault-tools", openclaw: { extensions: ["./index.js"] } }),
     );
     fs.writeFileSync(path.join(installPath, "index.js"), "export default {};\n");
   }
@@ -70,6 +70,7 @@ it.each([
   ["not an object", true, { manifest: "[]" }],
   ["empty in a native plugin", true, { native: true }],
   ["empty in a disabled native plugin", false, { native: true }],
+  ["empty in a channel plugin", true, { native: true, channels: { notes: { enabled: true } } }],
 ] as const)(
   "warns about an installed plugin manifest that is %s and keeps its settings",
   async (_case, enabled, options) => {
@@ -88,7 +89,7 @@ it.each([
       ),
       warnings.join("\n"),
     ).toBe(true);
-    expect(warnings.join("\n")).not.toContain("stale config entry");
+    expect(warnings.join("\n")).not.toMatch(/stale|not found/);
   },
 );
 

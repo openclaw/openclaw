@@ -12,6 +12,7 @@ import {
 import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enablement.js";
 import {
   createBlockedPluginDiagnosticLookup,
+  findInvalidPluginManifest,
   findUninspectedPluginDiagnostic,
 } from "../plugins/discovery-availability.js";
 import { resolveManifestCommandAliasOwnerInRegistry } from "../plugins/manifest-command-aliases.js";
@@ -152,6 +153,16 @@ export function validateExplicitPluginConfig(params: {
     }
     if (isRetiredPluginId(pluginId)) {
       warnings.push({ path: issuePath, message: formatRemovedPluginConfigWarning(pluginId) });
+      return;
+    }
+    const invalidManifest = findInvalidPluginManifest(registry.diagnostics, pluginId);
+    if (invalidManifest) {
+      if (!options?.warnOnly) {
+        issues.push({
+          path: issuePath,
+          message: `plugin ${pluginId}: ${invalidManifest.message} (${invalidManifest.source})`,
+        });
+      }
       return;
     }
     const blockedDiagnostic = findBlockedPluginDiagnostic(pluginId);

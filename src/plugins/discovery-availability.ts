@@ -177,6 +177,19 @@ export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiag
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
+export function findInvalidPluginManifest(
+  diagnostics: readonly PluginDiagnostic[],
+  pluginId: string,
+) {
+  const id = normalizePluginId(pluginId);
+  return diagnostics.find(
+    (diagnostic) =>
+      diagnostic.code === "plugin-manifest-invalid" &&
+      diagnostic.pluginId !== undefined &&
+      normalizePluginId(diagnostic.pluginId) === id,
+  );
+}
+
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
   return {
     path: configPath,
@@ -214,10 +227,7 @@ export function createBlockedPluginDiagnosticLookup(params: {
     }
   };
   for (const diag of params.diagnostics) {
-    if (
-      diag.code !== "plugin-manifest-invalid" &&
-      !diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)
-    ) {
+    if (!diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)) {
       continue;
     }
     if (!diag.pluginId && diag.source) {
