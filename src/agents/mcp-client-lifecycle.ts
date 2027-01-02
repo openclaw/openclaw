@@ -1,7 +1,15 @@
-import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
+import {
+  InsufficientScopeError,
+  ProtocolError,
+  SdkHttpError,
+  UnauthorizedError,
+  type Client,
+  type Transport,
+} from "@modelcontextprotocol/client";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import { isMcpRequestTimeoutError } from "./mcp-error.js";
 import {
   McpSseSessionExpiredError,
   OpenClawSSEClientTransport,
@@ -50,6 +58,34 @@ export function isMcpHttpSessionExpired(
   );
 }
 
+export function shouldValidateMcpHttpSessionAfterError(
+  session: Pick<LifecycleSession, "transport" | "transportType">,
+  error: unknown,
+): boolean {
+  return (
+    session.transportType === "streamable-http" &&
+    session.transport instanceof OpenClawStreamableHTTPClientTransport &&
+    session.transport.sessionId !== undefined &&
+    !(error instanceof ProtocolError) &&
+    !(error instanceof InsufficientScopeError) &&
+    !(error instanceof UnauthorizedError) &&
+    !isMcpRequestTimeoutError(error) &&
+    !(error instanceof SdkHttpError && error.status < 500)
+  );
+}
+
+export function isMcpHttpStatusError(error: unknown): boolean {
+  return (
+    error instanceof SdkHttpError ||
+    error instanceof InsufficientScopeError ||
+    error instanceof UnauthorizedError
+  );
+}
+
+export function isMcpProtocolError(error: unknown): boolean {
+  return error instanceof ProtocolError;
+}
+
 export async function connectMcpClient(params: {
   client: Pick<Client, "connect" | "close">;
   transport: Transport;
@@ -82,7 +118,6 @@ export async function connectMcpClient(params: {
       () => (signal.reason instanceof Error ? signal.reason : new Error("MCP startup aborted")),
     );
   } catch (error) {
-    const { isMcpRequestTimeoutError } = await import("./mcp-error.js");
     if (deadline.aborted || isMcpRequestTimeoutError(error)) {
       await disposeMcpClient(
         {

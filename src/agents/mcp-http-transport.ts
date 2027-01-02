@@ -13,20 +13,30 @@ import {
   type Transport,
   type JSONRPCMessage,
   isInitializeRequest,
+  isInitializedNotification,
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
+import {
+  captureGuardedFetchRequestAuthority,
+  runInDetachedGuardedFetchContext,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import {
   collectRequestHeaderSecretValues,
   createNormalizedSecretRedactor,
 } from "../infra/request-header-secrets.js";
 import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
-import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
+import { isSessionMcpReadOnlyProbeUnavailableError } from "./agent-bundle-mcp-request-context.js";
+import {
+  captureMcpStartupContext,
+  recordMcpInitializeRetryDeadline,
+} from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -44,6 +54,17 @@ class McpHttpResponseTooLargeError extends Error {
 
 function isMcpSseEventTooLargeError(error: Error): boolean {
   return error.message.includes(`MCP SSE event exceeds ${STDIO_DEFAULT_MAX_BUFFER_SIZE} bytes`);
+}
+
+function isInitializedNotificationBody(body: unknown): boolean {
+  if (typeof body !== "string") {
+    return false;
+  }
+  try {
+    return isInitializedNotification(JSON.parse(body));
+  } catch {
+    return false;
+  }
 }
 
 function isEventStreamResponse(response: Response): boolean {
@@ -511,6 +532,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
   private failedStartupSessionId?: string;
+  private runInInitializedNotificationContext?: <T>(run: () => Promise<T>) => Promise<T>;
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
@@ -532,10 +554,20 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (post) {
         this.postRefused = false;
       }
+      const cleanupFetch = () =>
+        post &&
+        this.runInInitializedNotificationContext &&
+        isInitializedNotificationBody(init?.body)
+          ? this.runInInitializedNotificationContext(() => this.cleanupFetch(input, init))
+          : this.cleanupFetch(input, init);
       const fetchResponse = async () =>
         limitMcpHttpResponse(
-          await this.cleanupFetch(input, init).catch((error: unknown) => {
-            if (post && !init.signal?.aborted) {
+          await cleanupFetch().catch((error: unknown) => {
+            if (
+              post &&
+              !init.signal?.aborted &&
+              !isSessionMcpReadOnlyProbeUnavailableError(error)
+            ) {
               this.postRefused = true;
             }
             throw error;
@@ -624,26 +656,44 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    if (
+    const outgoing: JSONRPCMessage =
       this.modernClientCapabilities &&
       "method" in message &&
       (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
-    ) {
-      return this.transport.send(
-        {
-          ...message,
-          params: {
-            ...message.params,
-            _meta: {
-              ...message.params?._meta,
-              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+        ? {
+            ...message,
+            params: {
+              ...message.params,
+              _meta: {
+                ...message.params?._meta,
+                [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+              },
             },
-          },
-        },
-        options,
-      );
+          }
+        : message;
+    if (isInitializedNotification(outgoing)) {
+      const authority = captureGuardedFetchRequestAuthority();
+      const runInStartupCapture = captureMcpStartupContext();
+      if (!authority && !runInStartupCapture) {
+        return this.transport.send(outgoing, options);
+      }
+      const restoreContext = <T>(run: () => Promise<T>): Promise<T> => {
+        const runWithAuthority = () =>
+          authority ? withGuardedFetchRequestAuthority(authority, () => run()) : run();
+        return runInStartupCapture ? runInStartupCapture(runWithAuthority) : runWithAuthority();
+      };
+      return runInDetachedAsyncContext(async () => {
+        this.runInInitializedNotificationContext = restoreContext;
+        try {
+          return await this.transport.send(outgoing, options);
+        } finally {
+          if (this.runInInitializedNotificationContext === restoreContext) {
+            this.runInInitializedNotificationContext = undefined;
+          }
+        }
+      });
     }
-    return this.transport.send(message, options);
+    return this.transport.send(outgoing, options);
   }
 
   async terminateSession(): Promise<void> {

@@ -113,6 +113,7 @@ type ResolveApiKeyForProfileParams = {
   signal?: AbortSignal;
   validateOAuthCredential?: (credential: OAuthCredential) => void;
   assertRefreshAdmission?: () => void;
+  allowRefresh?: boolean;
 };
 
 const offlineEmbeddingAgent = new AsyncLocalStorage<{ agentDir?: string }>();
@@ -182,6 +183,7 @@ async function resolveOAuthProfileAccess(
     validateCredential: params.validateOAuthCredential,
     assertRefreshAdmission: params.assertRefreshAdmission,
     signal: params.signal,
+    allowRefresh: params.allowRefresh,
   });
   return resolved
     ? buildApiKeyProfileResult({
@@ -464,6 +466,7 @@ async function resolveApiKeyForProfileOwned(
           validateOAuthCredential: params.validateOAuthCredential,
           assertRefreshAdmission: params.assertRefreshAdmission,
           signal: params.signal,
+          allowRefresh: params.allowRefresh,
         });
         params.signal?.throwIfAborted();
         if (fallbackResolved) {
