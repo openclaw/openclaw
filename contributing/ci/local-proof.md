@@ -349,8 +349,10 @@ the hook, it tries an installed `pre-commit` or `python3 -m pre_commit` before
 asking pnpm to download prek. Stock hooks split long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
-If you change a hook, repeat its ID or add global settings, the checker
-uses a hook runner. It passes that scanner's hooks together in
+The checker requires the pinned upstream hook for each scanner. If you
+change a hook, repeat its ID, use the scanner name as an alias or add
+global settings, the checker uses a hook runner. Local and third-party
+hooks with the same ID or alias run alongside the scanner. It passes that scanner's hooks together in
 configuration order, with the global settings, original `SKIP` and all
 candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
@@ -375,7 +377,7 @@ Aliases go through the runner's own selectors. In particular, prek treats
 If you use Python-specific expressions such as `(?a)`, install pre-commit.
 It takes precedence when both runners are available. The checker
 returns a failing runner's exit code and also reports changes to untracked
-workflows, even when a hook such as `zizmor --fix` exits successfully.
+workflows and linked regular files, even when a hook such as `zizmor --fix` exits successfully.
 
 The checker uses the configured `PREK_HOME` or the platform default when the
 store and its cached actionlint binary are protected against writes by
@@ -498,11 +500,13 @@ When no matching zizmor wheel or prek npm package is available for a tool,
 the checker tries a verified Cargo build from the cache, then an installed
 `pre-commit` or `python3 -m pre_commit` to run the pinned hook. This lets an
 existing Python installation use a compatible wheel even if Node targets a
-different architecture. If those options are unavailable, install Rust with
-Cargo and the host's native build tools. Both builds use the exact published
-crate version and its lockfile. Go and Cargo run a fresh build
+different architecture. If no runner is installed, the checker tries to
+build the missing tool with Cargo using the exact published crate version
+and its lockfile. If it cannot acquire the tool, it tries the temporary
+pre-commit environment described above. An interrupted build, failed
+verification or failed scan stops the check. Go and Cargo run a fresh build
 from its private directory before removing it. If the cache refuses to launch
-a copy, the verified build is still usable. A failing scan is final.
+a copy, the verified build is still usable.
 
 For an offline checkout, supply a matching actionlint executable, a previous
 build or a primed Go hook. For zizmor, supply a matching executable, a completed

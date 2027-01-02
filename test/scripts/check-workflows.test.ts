@@ -981,10 +981,59 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([
+    ["actionlint", "pre-commit", 13],
+    ["actionlint", "prek", 0],
+    ["zizmor", "pre-commit", 0],
+    ["zizmor", "prek", 13],
+  ] as const)("runs every ID and alias for %s together via %s", (tool, runner, status) => {
+    const { temp, config, configPath } = workflowFixture();
+    const settings = parse(config) as {
+      repos: { repo: string; rev?: string; hooks: Record<string, unknown>[] }[];
+    };
+    const pin = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === tool))!;
+    const local = { name: "check", language: "system", entry: "check" };
+    const before = { ...local, id: "check-name", alias: tool };
+    const after = { ...local, id: tool, alias: tool, stages: ["manual"] };
+    const sibling = { repo: "https://example.com/hooks", rev: "v1", hooks: [{ id: tool }] };
+    settings.repos.unshift({
+      repo: "local",
+      hooks: [before, { ...local, id: "other", alias: tool + "-extra" }],
+    });
+    settings.repos.push(sibling, { repo: "local", hooks: [after] });
+    writeFileSync(configPath, stringify(settings));
+    writeCommand(temp, "node", ["echo post >> post"]);
+    writeCommand(temp, tool, ['if [ "$1" = --version ]; then exit 1; fi', "exit 41"]);
+    const skip = (tool === "zizmor" ? "actionlint" : "zizmor") + ",check-name";
+    writeCommand(temp, runner, [
+      'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+      'test "$1 $2 $4" = "run --config ' + tool + '" && test "$SKIP" = "' + skip + '" || exit 8',
+      "echo run >> count",
+      '/bin/cp "$3" selected',
+      "exit " + status,
+    ]);
+    const run = () =>
+      spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: skip },
+      });
+    const result = run();
+    expect(result.status, result.stderr).toBe(status);
+    expect(existsSync(path.join(temp, "post"))).toBe(!status);
+    expect(parse(readFileSync(path.join(temp, "selected"), "utf8"))).toEqual({
+      repos: [{ repo: "local", hooks: [before] }, pin, sibling, { repo: "local", hooks: [after] }],
+    });
+    pin.hooks = [{ id: "renamed", alias: tool }];
+    writeFileSync(configPath, stringify(settings));
+    expect(run().stderr).toContain("No hook with id " + tool);
+    expect(readFileSync(path.join(temp, "count"), "utf8")).toBe("run\n");
+  });
+
   it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
     "detects untracked workflow changes even when %s reports success",
     (runner) => {
-      const { temp, configPath, config } = workflowFixture();
+      const { temp, workflowDir, configPath, config } = workflowFixture();
       writeFileSync(
         configPath,
         config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline --fix"),
@@ -994,21 +1043,25 @@ describe("check-workflows", () => {
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
         'test "$4" = zizmor || exit 9',
         '/bin/cp "$3" selected',
-        "echo fixed >> .github/workflows/a.yaml",
+        'echo fixed >> ".github/workflows/$WORKFLOW"',
       ]);
-      const result = spawnSync(testNodeExecPath, [scriptPath], {
-        cwd: temp,
-        encoding: "utf8",
-        env: { HOME: temp, PATH: temp, SKIP: "actionlint" },
-      });
-      expect(result.status, result.stderr).toBe(1);
-      expectContains(
-        result.stderr,
-        "zizmor changed workflow files",
-        "[check-workflows] FAILED (exit 1)",
-      );
-      expect(readFileSync(path.join(temp, "selected"), "utf8")).toContain("zizmor --offline");
-      expect(existsSync(path.join(temp, "post"))).toBe(false);
+      symlinkSync("../../other", path.join(workflowDir, "link.yml"));
+      writeFileSync(path.join(temp, "other"), "original");
+      for (const workflow of ["a.yaml", "link.yml"]) {
+        const result = spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, SKIP: "actionlint", WORKFLOW: workflow },
+        });
+        expect(result.status, result.stderr).toBe(1);
+        expectContains(
+          result.stderr,
+          "zizmor changed workflow files",
+          "[check-workflows] FAILED (exit 1)",
+        );
+        expect(readFileSync(path.join(temp, "selected"), "utf8")).toContain("zizmor --offline");
+        expect(existsSync(path.join(temp, "post"))).toBe(false);
+      }
     },
   );
 
@@ -2089,15 +2142,24 @@ describe("check-workflows", () => {
     { phase: "pip", status: 14, calls: ["venv", "pip"] },
     { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
     { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
-  ])("cleans up the configured pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
+  ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
     const stage = path.join(temp, "temporary files");
     mkdirSync(stage, { mode: 0o700 });
-    writeFileSync(
-      configPath,
-      config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
-    );
+    const stock = phase.startsWith("stock-");
+    const tool = phase === "stock-actionlint" ? "actionlint" : "zizmor";
+    if (!stock) {
+      writeFileSync(
+        configPath,
+        config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline"),
+      );
+    }
+    if (phase === "stock-zizmor") {
+      writeCommand(temp, "cargo", ["exit 12"]);
+    }
     writeCommand(temp, "node", ["echo post >> post"]);
     writeCommand(temp, "python3", [
       'if [ "$*" = "-m pre_commit --version" ]; then exit 1; fi',
@@ -2114,29 +2176,42 @@ describe("check-workflows", () => {
       "  exit 0",
       "fi",
       'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
-      'test "$6 $7 $8" = "zizmor --files .github/workflows/a.yaml" || exit 21',
-      'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = actionlint && test -z "$PREK_BINARY" || exit 22',
-      'command -p grep -q "zizmor --offline" "$5" || exit 23',
+      'test "$6 $7 $8" = "$TOOL --files .github/workflows/a.yaml" || exit 21',
+      'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = "' +
+        (tool === "zizmor" ? "actionlint" : "zizmor") +
+        '" && test -z "$PREK_BINARY" || exit 22',
+      ...(stock ? [] : ['command -p grep -q "zizmor --offline" "$5" || exit 23']),
       "echo hook >> calls",
-      'if [ "$PHASE" = hook ]; then exit 13; fi',
+      'if [ "$PHASE" = hook ] || [ "$PHASE" = stock-zizmor ]; then exit 13; fi',
       "exit 0",
     ]);
     const marker = path.join(temp, "calls");
     writeFileSync(marker, "");
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: {
-        HOME: temp,
-        PATH: temp,
-        TMPDIR: stage,
-        SKIP: "actionlint",
-        PREK_BINARY: "ignored",
-        PHASE: phase,
-        VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
-        PIN: phase === "python310" ? "4.6.2" : "4.7.0",
+    const result = spawnSync(
+      testNodeExecPath,
+      stock
+        ? [
+            "--import",
+            "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+            scriptPath,
+          ]
+        : [scriptPath],
+      {
+        cwd: temp,
+        encoding: "utf8",
+        env: {
+          HOME: temp,
+          PATH: temp,
+          TMPDIR: stage,
+          SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
+          TOOL: tool,
+          PREK_BINARY: "ignored",
+          PHASE: phase,
+          VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
+          PIN: phase === "python310" ? "4.6.2" : "4.7.0",
+        },
       },
-    });
+    );
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
     if (phase === "old" || phase === "venv") {

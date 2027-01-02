@@ -747,6 +747,7 @@ export function runCargoTool(
   beforeBuild: () => true | undefined,
 ) {
   const expected = `${tool} ${version}`;
+  let unavailable = `Cannot stage ${expected}. Use a private, writable, executable temporary directory.`;
   const ran = runCompiledTool(
     tool,
     version,
@@ -760,9 +761,11 @@ export function runCargoTool(
         { cwd: stage, stdio: "inherit" },
       );
       if (result.status !== 0) {
-        throw new Error(
-          `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`,
-        );
+        if (result.signal) {
+          throw new Error(`Build of ${expected} interrupted by ${result.signal}.`);
+        }
+        unavailable = `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`;
+        return undefined;
       }
       return bin;
     },
@@ -772,11 +775,9 @@ export function runCargoTool(
     },
     beforeBuild,
   );
-  if (!ran) {
-    throw new Error(
-      `Cannot stage ${expected}. Use a private, writable, executable temporary directory.`,
-    );
-  }
+  // Only an acquisition miss is recoverable. Verification and scanner
+  // failures throw before reaching this point.
+  return ran ? undefined : unavailable;
 }
 
 function executableZizmor(file: string, bytes: Buffer) {

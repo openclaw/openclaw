@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -262,6 +262,8 @@ function workflowPlan(
 ) {
   const { repos, ...settings } = config;
   const matches: typeof repos = [];
+  const pinned: typeof repos = [];
+  let reuseScannerCache = true;
   const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
@@ -272,10 +274,26 @@ function workflowPlan(
         "https://github.com/",
       )
       .replace(/(?:\.git)?\/?$/u, "");
-    if (upstream !== pinnedRepo) {
-      continue;
+    // Pin the scanner itself. The runner selects all hooks by ID or alias,
+    // including local checks declared before or after the pinned scanner.
+    const pins = upstream === pinnedRepo ? entry.hooks.filter((hook) => hook.id === tool) : [];
+    if (pins.length) {
+      pinned.push({ ...entry, hooks: pins });
     }
-    const hooks = entry.hooks.flatMap((hook, i) => (hook.id === tool ? [i] : []));
+    const hooks = entry.hooks.flatMap((hook, i) => {
+      if (hook.id !== tool && hook.alias !== tool) {
+        return [];
+      }
+      // Local system hooks use no checkout. Other companions need a private
+      // store because the scanner's receipt cannot validate their environments.
+      if (
+        !(upstream === pinnedRepo && hook.id === tool) &&
+        !(entry.repo === "local" && checkoutLanguages.has(hook.language ?? ""))
+      ) {
+        reuseScannerCache = false;
+      }
+      return [i];
+    });
     if (hooks.length) {
       matches.push({ ...entry, hooks: hooks.map((i) => entry.hooks[i]!) });
       const original = sources[index]!;
@@ -288,26 +306,27 @@ function workflowPlan(
       );
     }
   }
-  if (!matches.length) {
+  if (!pinned.length) {
     throw new Error(`No hook with id ${tool} in ${configPath}`);
   }
-  if (matches.some((entry) => entry.rev !== revision)) {
+  if (pinned.some((entry) => entry.rev !== revision)) {
     throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
   }
-  const { repo, hooks } = matches[0]!;
-  const caches = matches.flatMap((entry) =>
+  const { repo, hooks } = pinned[0]!;
+  const runsAtCommit = (hook: z.infer<typeof hookSettings>) => {
+    const stages = hook.stages?.length ? hook.stages : settings.default_stages;
+    return !stages || stages.includes("pre-commit") || stages.includes("commit");
+  };
+  const caches = pinned.flatMap((entry) =>
     entry.hooks.map((hook) => {
-      const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-      const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
-      const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
+      const skip = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
       return {
         tool,
         repo: entry.repo,
         revision,
-        selected,
         language,
-        requirement: hookCacheRequirement(language, selected && !skip),
+        requirement: hookCacheRequirement(language, runsAtCommit(hook) && !skip),
         args: hook.args ?? undefined,
         dependencies: hook.additional_dependencies ?? undefined,
         languageVersion:
@@ -337,12 +356,13 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    caches,
+    hasCommitStage: matches.some((entry) => entry.hooks.some(runsAtCommit)),
+    caches: reuseScannerCache ? caches : [],
   };
 }
 
 function workflowDigest(file: string) {
-  return lstatSync(file, { throwIfNoEntry: false })?.isFile()
+  return statSync(file, { throwIfNoEntry: false })?.isFile()
     ? hash("sha256", readFileSync(file))
     : null;
 }
@@ -575,7 +595,7 @@ function runHookRunner(
   plan: WorkflowPlan,
   selected: string[],
   env: NodeJS.ProcessEnv,
-  installed = installedPreCommit(env),
+  installed: PreCommitRunner | undefined,
 ) {
   const { tool, configText } = plan;
   const invoke = (runner: PreCommitRunner) => {
@@ -615,11 +635,7 @@ function runHookRunner(
   }
   return withConfiguredHook(configText, undefined, ({ home, file }) => {
     env.PREK_HOME = home;
-    if (
-      plan.kind === "configured" &&
-      prekSkips.has(tool) &&
-      plan.caches.some((hook) => hook.selected)
-    ) {
+    if (plan.kind === "configured" && prekSkips.has(tool) && plan.hasCommitStage) {
       return runPrek(local, ["validate-config", "--full", file], env, [], tool);
     }
     return runPrek(
@@ -635,7 +651,7 @@ function runHookRunner(
 function runInstalledHook(
   plan: WorkflowPlan,
   files: string[],
-  env = workflowHookEnv(process.env, plan.kind),
+  env: NodeJS.ProcessEnv,
 ): true | undefined {
   const runner = installedPreCommit(env);
   if (!runner) {
@@ -645,12 +661,31 @@ function runInstalledHook(
   return true;
 }
 
+function runStockBuild(
+  plan: Extract<WorkflowPlan, { kind: "stock" }>,
+  files: string[],
+  scan: (command: string) => void,
+  env = workflowHookEnv(process.env, plan.kind),
+) {
+  const actionlint = plan.tool === "actionlint";
+  const unavailable = runCargoTool(
+    actionlint ? "prek" : "zizmor",
+    actionlint ? PREK_VERSION : ZIZMOR_VERSION,
+    scan,
+    () => runInstalledHook(plan, files, env),
+  );
+  if (unavailable) {
+    console.warn(`[check-workflows] ${unavailable} Trying the pinned hook.`);
+    runHookRunner(plan, files, env, undefined);
+  }
+}
+
 function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
   const env = workflowHookEnv(process.env, plan.kind);
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (plan.kind === "configured" || tool === "zizmor") {
-    return runHookRunner(plan, selected, env);
+    return runHookRunner(plan, selected, env, installedPreCommit(env));
   }
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
@@ -661,11 +696,10 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     const args = ["run", "--config", file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: home }, selected, tool, offline);
   };
-  const installed = () => runInstalledHook(plan, selected, env);
   if (!local && !packaged) {
-    return runCargoTool("prek", PREK_VERSION, (command) => scan({ command, args: [] }), installed);
+    return runStockBuild(plan, selected, (command) => scan({ command, args: [] }), env);
   }
-  if (!local && !offline && installed()) {
+  if (!local && !offline && runInstalledHook(plan, selected, env)) {
     return;
   }
   scan(local);
@@ -747,7 +781,7 @@ async function runZizmor(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenam
   }
   const platform = zizmorWheel();
   if (!platform) {
-    return runCargoTool("zizmor", ZIZMOR_VERSION, lint, () => runInstalledHook(plan, filenames));
+    return runStockBuild(plan, filenames, lint);
   }
   const executable = await stageZizmor(platform, downloadTimeoutMs);
   if (typeof executable === "string") {
