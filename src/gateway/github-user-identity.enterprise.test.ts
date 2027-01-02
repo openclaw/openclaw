@@ -16,6 +16,7 @@ import {
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { getUserPreferences, setUserPreferences } from "../state/user-preferences.test-support.js";
 import { getUserProfileListItem } from "../state/user-profile-list-item.test-support.js";
@@ -243,6 +244,36 @@ it("requires fresh sign-in after historical evidence or a principal alias move w
     expect(getUserProfileListItem(profile.id).githubIdentity?.login).toBe("enterprise-ada");
     expect(getUserProfileListItem(profile.id).emails).not.toContain("ada@enterprise.example");
     expect(getUserPreferences(profile.id, [CREDIT_KEY])).toEqual({});
+  });
+});
+
+it("repairs a legacy identity table before persisting enterprise GitHub proof", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const first = await enterpriseSync("ada@enterprise.example")();
+    const { db } = openOpenClawStateDatabase();
+    db.exec("ALTER TABLE user_profile_identities DROP COLUMN verified_email_json");
+    expect(tableHasColumn(db, "user_profile_identities", "verified_email_json")).toBe(false);
+
+    await enterpriseSync("ada@enterprise.example")();
+
+    expect(tableHasColumn(db, "user_profile_identities", "verified_email_json")).toBe(true);
+    const binding = db
+      .prepare("SELECT binding_id FROM user_profile_emails WHERE email = ?")
+      .get("github:ghe.example.test:101") as { binding_id: string };
+    expect(
+      db
+        .prepare(
+          "SELECT verified_email_json FROM user_profile_identities WHERE provider = ? AND subject = ?",
+        )
+        .get("github:ghe.example.test", "101"),
+    ).toEqual({
+      verified_email_json: JSON.stringify({
+        version: 1,
+        profileId: first.profileId,
+        bindingId: binding.binding_id,
+        email: "ada@enterprise.example",
+      }),
+    });
   });
 });
 

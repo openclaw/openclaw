@@ -10,6 +10,7 @@ import {
   publishUserProfileIdentityChange,
 } from "./user-profile-events.js";
 import { publishUserProfilesChange } from "./user-profile-list.js";
+import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   runUserProfileWriteTransaction,
   type UserProfileMutationContext,
@@ -61,6 +62,9 @@ function applyEnterpriseGitHubIdentity(
     ...(email ? { email } : {}),
   });
   const kysely = userProfilesDb(db);
+  if (!tableHasColumn(db, "user_profile_identities", "verified_email_json")) {
+    ensureColumn(db, "user_profile_identities", "verified_email_json TEXT");
+  }
   const before = executeSqliteQueryTakeFirstSync(
     db,
     kysely
