@@ -463,7 +463,10 @@ describe("handleProjectIconHttpRequest", () => {
     `${origin}/__openclaw__/project-icon/${encodeURIComponent(projectId)}`;
 
   it("serves a listed project's icon to a read-scoped caller", async () => {
-    const root = await makeWorkspace({ "favicon.svg": SVG_BYTES, "favicon.png": PNG_BYTES });
+    const svg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#18a060"/></svg>',
+    );
+    const root = await makeWorkspace({ "favicon.svg": svg, "favicon.png": PNG_BYTES });
     cfg = { agents: { entries: { main: {} }, defaults: { workspace: root } } };
     const response = await fetch(projectRoute("workspace:main"));
     expect(response.status).toBe(200);
@@ -471,16 +474,34 @@ describe("handleProjectIconHttpRequest", () => {
       "content-type": "image/svg+xml",
       "content-disposition": 'attachment; filename="project-icon"',
     });
-    expect(Buffer.from(await response.arrayBuffer())).toEqual(SVG_BYTES);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(svg);
     const raster = await fetch(`${projectRoute("workspace:main")}?raster=1`);
     expect(raster.headers.get("content-type")).toBe("image/png");
     const thumbnail = Buffer.from(await raster.arrayBuffer());
-    expect(thumbnail.subarray(0, 8)).toEqual(PNG_BYTES.subarray(0, 8));
-    expect(thumbnail.readUInt32BE(16)).toBe(72);
+    const { default: photon } = await import("@silvia-odwyer/photon-node");
+    const rendered = photon.PhotonImage.new_from_byteslice(thumbnail);
+    try {
+      expect(rendered.get_width()).toBe(72);
+      expect([...rendered.get_raw_pixels().subarray(0, 4)]).toEqual([24, 160, 96, 255]);
+    } finally {
+      rendered.free();
+    }
     expect(raster.headers.get("etag")).not.toBe(response.headers.get("etag"));
     expect(mocks.authorizeRead).toHaveBeenCalledWith(
       expect.objectContaining({ requiredOperatorMethod: "projects.list" }),
     );
+  });
+
+  it("skips blank SVG thumbnails without changing the original project icon", async () => {
+    const text = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text y="12">A</text></svg>');
+    const root = await makeWorkspace({ "favicon.svg": text, "favicon.png": PNG_BYTES });
+    cfg = { agents: { defaults: { workspace: root } } };
+    const url = projectRoute("workspace:main");
+    const raster = await fetch(`${url}?raster=1`);
+    expect(Buffer.from(await raster.arrayBuffer())).toEqual(PNG_BYTES);
+    expect(Buffer.from(await (await fetch(url)).arrayBuffer())).toEqual(text);
+    cfg = { agents: { defaults: { workspace: await makeWorkspace({ "favicon.svg": text }) } } };
+    expect((await fetch(`${url}?raster=1`)).status).toBe(404);
   });
 
   it("hides a private registered project's icon from readers, including after a writer loads it", async () => {

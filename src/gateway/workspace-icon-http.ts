@@ -75,7 +75,10 @@ const workspaceIconCache = new LruCache<Promise<WorkspaceIconResolution>>(
   WORKSPACE_ICON_CACHE_MAX_ENTRIES,
 );
 
-async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
+async function scanWorkspaceIcon(
+  workspaceRoot: string,
+  raster: boolean,
+): Promise<WorkspaceIconResolution> {
   for (const relativePath of WORKSPACE_ICON_RELATIVE_PATHS) {
     const opened = await openRootFile({
       absolutePath: path.join(workspaceRoot, relativePath),
@@ -95,7 +98,10 @@ async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconRe
     } finally {
       await closeFileDescriptor(opened.fd);
     }
-    const icon = await resolveHttpImageRepresentation(relativePath, body);
+    let icon = await resolveHttpImageRepresentation(relativePath, body);
+    if (raster && icon?.contentType === "image/svg+xml") {
+      icon = await rasterizeProjectIcon(icon);
+    }
     if (icon) {
       return icon;
     }
@@ -103,13 +109,17 @@ async function scanWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconRe
   return null;
 }
 
-export function resolveWorkspaceIcon(workspaceRoot: string): Promise<WorkspaceIconResolution> {
-  const cacheKey = path.resolve(workspaceRoot);
+export function resolveWorkspaceIcon(
+  workspaceRoot: string,
+  raster = false,
+): Promise<WorkspaceIconResolution> {
+  const root = path.resolve(workspaceRoot);
+  const cacheKey = raster ? `raster:${root}` : root;
   const cached = workspaceIconCache.get(cacheKey);
   if (cached) {
     return cached;
   }
-  const pending = scanWorkspaceIcon(cacheKey);
+  const pending = scanWorkspaceIcon(root, raster);
   workspaceIconCache.set(cacheKey, pending);
   return pending;
 }
@@ -218,8 +228,6 @@ export async function handleWorkspaceIconHttpRequest(
   return true;
 }
 
-const projectRasters = new WeakMap<WorkspaceIcon, Promise<WorkspaceIconResolution>>();
-
 async function rasterizeProjectIcon(icon: WorkspaceIcon): Promise<WorkspaceIconResolution> {
   try {
     const { Resvg, renderAsync } = await import("@resvg/resvg-js");
@@ -229,6 +237,9 @@ async function rasterizeProjectIcon(icon: WorkspaceIcon): Promise<WorkspaceIconR
       font,
       fitTo: { mode: width >= height ? "width" : "height", value: 72 },
     });
+    if (!image.pixels.some((value, index) => index % 4 === 3 && value > 0)) {
+      return null;
+    }
     return createHttpImageRepresentation(image.asPng(), "image/png");
   } catch {
     return null;
@@ -271,12 +282,8 @@ export async function handleProjectIconHttpRequest(
       )
     : undefined;
   const root = localWorkspaceRoot(project?.repoRoot);
-  let icon = root ? await resolveWorkspaceIcon(root) : null;
-  if (icon?.contentType === "image/svg+xml" && url?.searchParams.get("raster") === "1") {
-    const raster = projectRasters.get(icon) ?? rasterizeProjectIcon(icon);
-    projectRasters.set(icon, raster);
-    icon = await raster;
-  }
+  const raster = url?.searchParams.get("raster") === "1";
+  const icon = root ? await resolveWorkspaceIcon(root, raster) : null;
   if (!icon) {
     res.setHeader("cache-control", root ? "private, max-age=60" : "no-store");
     res.setHeader("vary", "Authorization, Cookie");
