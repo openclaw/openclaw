@@ -6,7 +6,8 @@ import { buildRuntimeAccountStatusSnapshot } from "openclaw/plugin-sdk/status-he
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
-const relink = "Run: openclaw channels login (scan QR on the gateway host).";
+const relink =
+  "Run: openclaw channels login (scan QR on the gateway host). With several channels or accounts, add --channel whatsapp --account=<id>, using the ID from channels status.";
 const repair =
   "Run: openclaw doctor (or restart the gateway). If it persists, relink via channels login and check logs.";
 const issue = (kind: ChannelStatusIssue["kind"], message: string, fix = repair) => ({
