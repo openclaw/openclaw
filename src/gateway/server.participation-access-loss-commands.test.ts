@@ -34,7 +34,7 @@ import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
-import { GatewayRequestContext } from "./server-methods/types.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   chatEvents,
   holdReplies,
