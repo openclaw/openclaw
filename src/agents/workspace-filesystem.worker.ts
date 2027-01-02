@@ -1,13 +1,15 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync } from "node:fs";
+import { closeSync, constants, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { FsSafeError, openLocalFileSafely, root as fsRoot, type Root } from "../infra/fs-safe.js";
-import { lstatIfExists } from "../infra/path-existence.js";
+import { lstatIfExists, statIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -76,6 +78,130 @@ function isUnusableStagedInput(error: unknown): boolean {
     hasErrnoCode(cause, "EACCES") ||
     hasErrnoCode(cause, "EPERM")
   );
+}
+
+async function hasPlainWorkspacePermissions(dir: string): Promise<boolean> {
+  const run = promisify(execFile);
+  const options = { env: { LC_ALL: "C" } };
+  if (process.platform === "darwin") {
+    const { stdout, stderr } = await run("/bin/ls", ["-ldne", dir], options);
+    return !stderr && /^d[\w-]{9}[@.]?\s/.test(stdout) && !stdout.trimEnd().includes("\n");
+  }
+  if (process.platform !== "linux") {
+    return true;
+  }
+  if (await statIfExists("/usr/bin/getfacl")) {
+    const { stdout, stderr } = await run("/usr/bin/getfacl", ["-cpEn", "--", dir], options);
+    return (
+      !stderr && /^user::[rwx-]{3}\ngroup::[rwx-]{3}\nother::[rwx-]{3}$/.test(stdout.trimEnd())
+    );
+  }
+  const probe = `import errno, os, sys
+for key in ("system.posix_acl_access", "system.posix_acl_default"):
+    try:
+        os.getxattr(sys.argv[1], key)
+    except OSError as error:
+        if error.errno != errno.ENODATA:
+            raise
+    else:
+        sys.exit(1)
+print("absent")`;
+  const { stdout, stderr } = await run("/usr/bin/python3", ["-IS", "-c", probe, dir], options);
+  return !stderr && stdout === "absent\n";
+}
+
+function assertSharedOwnerAccess(parentUid: number, folderUid: number, user: string | undefined) {
+  if (folderUid === parentUid) {
+    return;
+  }
+  const uid = user?.split(":", 1)[0];
+  if (uid && /^\d+$/u.test(uid) && Number(uid) !== parentUid && Number(uid) !== folderUid) {
+    return;
+  }
+  throw new Error(
+    "Cannot preserve who controls shared folder permissions. Have the owner or an administrator prepare the shared folder with the same owner, group and permissions as the parent, then retry.",
+  );
+}
+
+async function prepareSharedWorkspace(
+  dir: string,
+  user: string | undefined,
+  existing: boolean,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  const parentDir = path.dirname(dir);
+  const parent = await statIfExists(parentDir);
+  const uid = process.geteuid?.();
+  if (!parent || uid === undefined) {
+    return false;
+  }
+  if (existing) {
+    assertSharedOwnerAccess(parent.uid, (await fs.stat(dir)).uid, user);
+    return false;
+  }
+  const recovery =
+    "Cannot preserve sandbox workspace permissions. Have the owner prepare the shared folder with the same access as the parent, then retry.";
+  const plain = await hasPlainWorkspacePermissions(parentDir).catch(() => false);
+  if (!plain) {
+    throw new Error(recovery);
+  }
+  const root = await fsRoot(parentDir);
+  assertCurrent();
+  const stage = await fs.mkdtemp(path.join(parentDir, ".workspace-"));
+  let moved = false;
+  try {
+    await using folder = await fs.open(stage, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const child = await folder.stat();
+    const assertStage = () => {
+      const current = lstatSync(stage);
+      if (child.uid !== uid || current.dev !== child.dev || current.ino !== child.ino) {
+        throw new Error("Shared workspace changed during creation");
+      }
+      assertCurrent();
+    };
+    const mode = parent.mode & 0o3777;
+    let owner = parent.uid;
+    if (child.uid !== owner || child.gid !== parent.gid) {
+      assertStage();
+      try {
+        await folder.chown(owner, parent.gid);
+      } catch (error) {
+        if (
+          !hasErrnoCode(error, "EPERM") ||
+          child.gid !== parent.gid ||
+          (mode & 0o1770) !== 0o770
+        ) {
+          throw error;
+        }
+        owner = uid;
+      }
+    }
+    assertStage();
+    await folder.chmod(mode);
+    const actual = await folder.stat();
+    if (actual.uid !== owner || actual.gid !== parent.gid || (actual.mode & 0o3777) !== mode) {
+      throw new Error(recovery);
+    }
+    assertSharedOwnerAccess(parent.uid, actual.uid, user);
+    await root.move(path.basename(stage), path.basename(dir), {
+      assertBeforeMutation: assertStage,
+    });
+    moved = true;
+    return true;
+  } catch (error) {
+    if (
+      (error instanceof FsSafeError && error.code === "helper-unavailable") ||
+      hasErrnoCode(error, "EPERM") ||
+      hasErrnoCode(error, "EACCES")
+    ) {
+      throw new Error(recovery, { cause: error });
+    }
+    throw error;
+  } finally {
+    if (!moved) {
+      await fs.rmdir(stage);
+    }
+  }
 }
 
 async function removeLegacyState(
@@ -413,7 +539,18 @@ export async function executeWorkspaceFilesystemOperation(
       }
       case "copy": {
         assertCurrent();
-        await fs.mkdir(dir, { recursive: true });
+        if (
+          !operation.sharedNative ||
+          !(await prepareSharedWorkspace(
+            dir,
+            operation.sharedNative.user?.trim(),
+            Boolean(original.root[1]),
+            assertCurrent,
+          ))
+        ) {
+          assertCurrent();
+          await fs.mkdir(dir, { recursive: true });
+        }
         for (const evidence of filesystem) {
           assertWorkspaceFilesystemEvidence(evidence);
         }

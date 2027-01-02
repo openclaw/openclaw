@@ -33,8 +33,10 @@ vi.mock("./sandbox/docker-backend.js", () => ({
   dockerSandboxBackendManager: {},
   podmanSandboxBackendManager: {},
 }));
+// mock-isolation: Keep synthetic identity sandboxes out of the persistent runtime registry.
 vi.mock("./sandbox/registry.js", () => ({
   readRegisteredSandboxRuntimeIds: async () => [],
+  readSharedSandboxMounts: async () => [],
   updateRegistry: vi.fn(),
 }));
 vi.mock("../skills/loading/workspace-skill-sync.runtime.js", () => ({
@@ -56,6 +58,10 @@ async function fixture(
     allowInSandbox: true,
   },
 ) {
+  const discovery = vi
+    .spyOn(await import("./sandbox/shared-workspace-transition.js"), "findSharedParent")
+    .mockResolvedValue(undefined);
+  onTestFinished(() => discovery.mockRestore());
   const stateDir = tempDirs.make("sandbox-github-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const profileDir = resolveManagedGitHubProfileDir({

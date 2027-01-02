@@ -5,11 +5,20 @@ import { toErrorObject } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
 import {
+  assertSharedDockerIdentity,
+  assertSharedDockerAbsent,
+  containerState,
+} from "./container-inspect.js";
+import {
+  sandboxInspectionSignal,
+  verifyDockerDaemon,
+  bindSelectedDockerDaemon,
   bindDockerPersistentTarget,
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
 import {
+  type SandboxContainerEngine,
   bindPodmanSandboxEngine,
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -19,6 +28,7 @@ import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import { dockerPersistentExecContainerName } from "./persistent-exec.types.js";
 import {
   readRegistry,
+  type readSharedSandboxMounts,
   readBrowserRegistry,
   assertSandboxRegistryRetirementCurrent,
   assertSandboxRegistryEntryCurrent,
@@ -96,7 +106,14 @@ export async function prepareLocalWorkspaceFileRead(params: {
 }) {
   const runtimes = (
     await readLocalWorkspaceRuntimes(params.runtimeWorkspaceDir ?? params.workspaceDir)
-  ).filter((runtime) => runtime.kind !== "persistent");
+  )
+    .filter((runtime) => runtime.kind !== "persistent")
+    .filter(
+      (runtime) =>
+        runtime.kind !== "container" ||
+        runtime.entry.sessionKey !== "shared" ||
+        (runtime.entry.backendId !== "ssh" && runtime.entry.backendId !== "openshell"),
+    );
   const assertCurrent = () => {
     params.assertCurrent();
     for (const runtime of runtimes) {
@@ -113,7 +130,7 @@ export async function prepareLocalWorkspaceFileRead(params: {
   }
   const { sandboxContainerShowsWorkspacePaths } = await import("./mount-plan.js");
   for (const runtime of runtimes) {
-    const { engine, backendTarget, containerName } = localWorkspaceRuntimeEngine(runtime);
+    const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(runtime);
     await validateSandboxContainerEngineTarget(engine, backendTarget);
     assertCurrent();
     if (
@@ -131,8 +148,11 @@ export async function prepareLocalWorkspaceFileRead(params: {
   return assertCurrent;
 }
 
-function localWorkspaceRuntimeEngine(
-  runtime: Awaited<ReturnType<typeof readLocalWorkspaceRuntimes>>[number],
+export async function localWorkspaceRuntimeEngine(
+  runtime: Awaited<
+    ReturnType<typeof readLocalWorkspaceRuntimes | typeof readSharedSandboxMounts>
+  >[number],
+  signal?: AbortSignal,
 ) {
   const containerName =
     runtime.kind === "persistent"
@@ -143,22 +163,38 @@ function localWorkspaceRuntimeEngine(
   const backendTarget =
     runtime.kind === "persistent"
       ? dockerPersistentTargetToEngineTarget(runtime.record.backendTarget)
-      : runtime.kind === "container"
-        ? runtime.entry.backendTarget
-        : undefined;
+      : runtime.entry.backendTarget;
+  let selected: SandboxContainerEngine | undefined;
+  if (
+    runtime.kind !== "persistent" &&
+    backendId === "docker" &&
+    runtime.entry.sessionKey === "shared" &&
+    !backendTarget
+  ) {
+    if (!runtime.entry.dockerDaemonId) {
+      throw new Error("Original shared Docker daemon is unknown");
+    }
+    selected = (await bindSelectedDockerDaemon(runtime.entry.dockerDaemonId, signal)).engine;
+  }
   if (backendId !== "docker" && backendId !== "podman") {
     throw new Error("Local workspace backend cannot fence host projection writes");
   }
   if (backendId === "podman" && !backendTarget) {
     throw new Error("Local workspace Podman engine owner is missing");
   }
+  const daemonId =
+    runtime.kind !== "persistent" && backendId === "docker" && runtime.entry.sessionKey === "shared"
+      ? (runtime.entry.dockerDaemonId ??
+        (backendTarget && dockerPersistentTargetFromEngineTarget(backendTarget).daemonId))
+      : undefined;
   return {
+    daemonId,
     engine:
       backendId === "podman"
         ? bindPodmanSandboxEngine(backendTarget!)
         : backendTarget
           ? bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(backendTarget))
-          : DOCKER_SANDBOX_ENGINE,
+          : (selected ?? DOCKER_SANDBOX_ENGINE),
     backendTarget,
     containerName,
     expectedId,
@@ -227,7 +263,7 @@ export async function quiesceLocalWorkspace(params: {
   const retirements: Array<() => Promise<void>> = [];
   const prepared: Array<{
     runtime: (typeof selected)[number]["runtime"];
-    target: ReturnType<typeof localWorkspaceRuntimeEngine>;
+    target: Awaited<ReturnType<typeof localWorkspaceRuntimeEngine>>;
     id: string;
     isPaused: boolean;
     observedAt: number;
@@ -236,7 +272,8 @@ export async function quiesceLocalWorkspace(params: {
     if (runtime.kind === "persistent" && runtime.record.phase === "stopped") {
       continue;
     }
-    const target = localWorkspaceRuntimeEngine(runtime);
+    const signal = sandboxInspectionSignal();
+    const target = await localWorkspaceRuntimeEngine(runtime, signal);
     const { engine, backendTarget, containerName, expectedId } = target;
     const captureRetirement = (id: string | null) => {
       if (runtime.kind === "persistent") {
@@ -256,32 +293,54 @@ export async function quiesceLocalWorkspace(params: {
       });
     };
     phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.engine_target");
-    await validateSandboxContainerEngineTarget(engine, backendTarget);
+    await validateSandboxContainerEngineTarget(engine, backendTarget, signal);
     params.assertCurrent();
     phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.authority");
     await runtime.assertCurrent();
     phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.inspect");
-    const inspect = await execContainer(
-      engine,
-      [
-        "inspect",
-        "-f",
-        "{{.Id}} {{.State.Running}} {{.State.Paused}}",
-        expectedId ?? containerName,
-      ],
-      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
-    );
-    params.assertCurrent();
-    if (inspect.code !== 0) {
-      if (/no such (?:container|object)|does not exist/iu.test(inspect.stderr)) {
-        phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.authority");
-        await runtime.assertCurrent();
-        captureRetirement(null);
-        continue;
+    const inspect = async () => {
+      if (target.daemonId && runtime.kind !== "persistent") {
+        const current = await containerState(engine, containerName, {
+          strict: true,
+          includePaused: true,
+          signal,
+        });
+        if (!current.exists) {
+          await assertSharedDockerAbsent(engine, runtime.entry.instanceId, signal);
+          await verifyDockerDaemon(engine, target.daemonId, signal);
+          return undefined;
+        }
+        await verifyDockerDaemon(engine, target.daemonId, signal);
+        assertSharedDockerIdentity(current, runtime.entry, runtime.kind === "browser");
+        return [current.id, String(current.running), String(current.paused)];
       }
-      throw new Error("Local workspace runtime could not be inspected; workspace preserved");
+      const result = await execContainer(
+        engine,
+        [
+          "inspect",
+          "-f",
+          "{{.Id}} {{.State.Running}} {{.State.Paused}}",
+          expectedId ?? containerName,
+        ],
+        { allowFailure: true, signal },
+      );
+      if (result.code !== 0) {
+        if (/no such (?:container|object)|does not exist/iu.test(result.stderr)) {
+          return undefined;
+        }
+        throw new Error("Local workspace runtime could not be inspected; workspace preserved");
+      }
+      return result.stdout.trim().split(/\s+/u);
+    };
+    const state = await inspect();
+    params.assertCurrent();
+    if (!state) {
+      phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.authority");
+      await runtime.assertCurrent();
+      captureRetirement(null);
+      continue;
     }
-    const [id, running, isPaused] = inspect.stdout.trim().split(/\s+/u);
+    const [id, running, isPaused] = state;
     if (
       !id ||
       !/^[a-f0-9]{64}$/u.test(id) ||
@@ -335,6 +394,10 @@ export async function quiesceLocalWorkspace(params: {
       params.assertCurrent();
       phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.authority");
       await runtime.assertCurrent();
+      if (target.daemonId) {
+        await verifyDockerDaemon(engine, target.daemonId);
+        params.assertCurrent();
+      }
       phases.mark("attempt.setup.sandbox.workspace_selection.quiesce.pause");
       phaseStartedAt = startedAt = performance.now();
       await execContainer(engine, ["pause", id], { signal: AbortSignal.timeout(30_000) });
@@ -351,7 +414,9 @@ export async function quiesceLocalWorkspace(params: {
       using resumePhases = observeDiagnosticsTimelinePhases(
         "attempt.setup.sandbox.workspace_selection.resume.engine_target",
       );
-      if (engine.id === "docker") {
+      if (target.daemonId) {
+        await verifyDockerDaemon(engine, target.daemonId);
+      } else if (engine.id === "docker") {
         await validateSandboxContainerEngineTarget(engine, backendTarget);
       }
       params.assertCurrent();

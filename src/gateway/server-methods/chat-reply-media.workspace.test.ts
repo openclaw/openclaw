@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { onTestFinished, beforeEach, describe, expect, it } from "vitest";
+import { onTestFinished, beforeEach, describe, expect, it, vi } from "vitest";
 import { mergeAttemptToolMediaPayloads } from "../../agents/embedded-agent-runner/run/tool-media-payloads.js";
 import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
@@ -236,12 +236,19 @@ describe("WebChat reply media workspace ownership", () => {
       },
     };
     const source = await writeMedia(path.join(selected, "host.png"));
+    using discovery = vi
+      .spyOn(
+        await import("../../agents/sandbox/shared-workspace-transition.js"),
+        "findSharedParent",
+      )
+      .mockResolvedValue(undefined);
     const sandbox = await ensureSandboxWorkspaceForSession({
       config: cfg,
       agentId: "main",
       sessionKey: TEST_SESSION_KEY,
       workspaceDir: selected,
     });
+    expect(discovery.mock.calls[0]?.[0]).toBe("docker");
     await writeMedia(
       path.join(expectDefined(sandbox, "sandbox workspace").workspaceDir, "sandbox.png"),
     );

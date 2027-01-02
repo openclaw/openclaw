@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
@@ -21,12 +22,20 @@ import type {
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { buildSandboxContainerEngineArgv } from "./container-engine.js";
-import { containerHasTerminated, dockerSandboxIsStopped } from "./container-inspect.js";
+import {
+  containerHasTerminated,
+  dockerSandboxIsStopped,
+  inspectSharedDockerRuntime,
+  recordedPodmanContainerState,
+} from "./container-inspect.js";
 import {
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
 } from "./container-lifecycle.js";
 import {
+  bindSelectedDockerDaemon,
+  sandboxInspectionSignal,
+  verifyDockerDaemon,
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
   dockerPersistentTargetToEngineTarget,
@@ -43,7 +52,6 @@ import {
   execContainerRaw,
   PODMAN_SANDBOX_ENGINE,
   type SandboxContainerEngine,
-  type SandboxContainerEngineTarget,
   validateSandboxContainerEngineTarget,
 } from "./docker.js";
 import { createSandboxInputStager } from "./input-stager.js";
@@ -54,6 +62,7 @@ import {
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
@@ -101,10 +110,18 @@ async function createContainerSandboxBackend(
       "Podman sandboxing does not support browser sandboxes. Install Docker and select the docker backend, or disable sandbox.browser.enabled.",
     );
   }
-  const dockerTarget = engine.id === "docker" ? await captureDockerPersistentTarget() : undefined;
+  const inspection =
+    engine.id === "docker" ? sandboxInspectionSignal(operatorAuthority?.signal) : undefined;
+  const dockerTarget =
+    engine.id === "docker" ? await captureDockerPersistentTarget(inspection) : undefined;
+  assertCurrent();
+  const selected =
+    !dockerTarget && engine.id === "docker" && params.scopeKey === "shared"
+      ? await bindSelectedDockerDaemon(undefined, inspection)
+      : undefined;
   assertCurrent();
   const configuredEngine = {
-    ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : engine),
+    ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : (selected?.engine ?? engine)),
     stateGuard,
   };
   phases.mark("attempt.setup.sandbox.backend.container");
@@ -112,6 +129,7 @@ async function createContainerSandboxBackend(
     {
       engine: configuredEngine,
       ...(dockerTarget ? { dockerTarget } : {}),
+      dockerDaemonId: selected?.dockerDaemonId,
       scopeKey: params.scopeKey,
       workspaceDir: params.workspaceDir,
       workspaceSource: params.workspaceSource,
@@ -170,7 +188,12 @@ async function createContainerSandboxBackend(
         execFlags: string[] = [],
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
+          const signal =
+            engineTarget || selected ? sandboxInspectionSignal(command.signal) : command.signal;
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, signal);
+          if (selected) {
+            await verifyDockerDaemon(boundEngine, selected.dockerDaemonId, signal);
+          }
         }
         assertCommandCurrent?.();
         return execContainerRaw(
@@ -248,6 +271,9 @@ async function createContainerSandboxBackend(
         async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin }) {
           if (boundEngine.id === "docker") {
             await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+            if (selected) {
+              await verifyDockerDaemon(boundEngine, selected.dockerDaemonId);
+            }
           }
           const identity = githubIdentity;
           const githubProfileDir = identity?.localIdentityEnv.GH_CONFIG_DIR;
@@ -539,8 +565,6 @@ export async function createPodmanSandboxBackend(
   );
 }
 
-const IDLE_STOP_TIMEOUT_MS = 30_000;
-
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -550,12 +574,38 @@ function createContainerSandboxBackendManager(
     prepareCurrent?: () => Promise<void>,
   ): Promise<void>;
 } {
-  const resolveTarget = (entry: SandboxRegistryEntry) => {
-    if (engine.id !== "podman") {
-      return entry.backendTarget;
+  const inspectShared = async (entry: SandboxRegistryEntry, signal?: AbortSignal) => {
+    if (engine.id !== "docker" || entry.sessionKey !== "shared") {
+      return undefined;
     }
+    const inspection = signal ?? sandboxInspectionSignal();
+    try {
+      return await inspectSharedDockerRuntime(entry, {
+        signal: inspection,
+        browser: entry.configLabelKind === "BrowserImage",
+      });
+    } catch (error) {
+      if (!signal && inspection.aborted && isAbortError(error)) {
+        throw new Error("Shared Docker inspection timed out", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  };
+  const resolveEngine = async (entry: SandboxRegistryEntry, signal?: AbortSignal) => {
     if (entry.backendTarget) {
-      return entry.backendTarget;
+      if (engine.id === "podman") {
+        await validateSandboxContainerEngineTarget(engine, entry.backendTarget);
+        return bindPodmanSandboxEngine(entry.backendTarget);
+      }
+      await validateSandboxContainerEngineTarget(engine, entry.backendTarget, signal);
+      return bindDockerPersistentTarget(
+        dockerPersistentTargetFromEngineTarget(entry.backendTarget),
+      );
+    }
+    if (engine.id === "docker") {
+      return engine;
     }
     throw Object.assign(
       new Error(
@@ -564,39 +614,36 @@ function createContainerSandboxBackendManager(
       { code: "INVALID_CONFIG" },
     );
   };
-  const bindTarget = (target: SandboxContainerEngineTarget | undefined) =>
-    target
-      ? engine.id === "podman"
-        ? bindPodmanSandboxEngine(target)
-        : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
-      : engine;
   return {
     async stopRuntime(entry, assertCurrent, prepareCurrent) {
-      const target = resolveTarget(entry);
-      await validateSandboxContainerEngineTarget(engine, target);
-      assertCurrent();
-      const runtimeEngine = bindTarget(target);
       let step: "inspect" | "unpause" | "stop" = "inspect";
-      let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+      let signal = sandboxInspectionSignal();
       try {
-        const state = await containerState(runtimeEngine, entry.containerName, {
-          strict: true,
-          includePaused: true,
-          signal,
-        });
+        const shared = await inspectShared(entry, signal);
+        const runtimeEngine = shared?.engine ?? (await resolveEngine(entry, signal));
+        assertCurrent();
+        const state =
+          shared?.state ??
+          (await containerState(runtimeEngine, entry.containerName, {
+            strict: true,
+            includePaused: true,
+            signal,
+          }));
         assertCurrent();
         if (!state.exists || (!state.running && !state.paused)) {
           return;
         }
 
         // A slow inspection must not spend the shared unpause and stop budget.
-        signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+        signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.idle-stop", 30_000));
         const options = { assertCurrent, prepareCurrent, signal };
         if (state.paused) {
           step = "unpause";
           await execContainer(runtimeEngine, ["unpause", state.id], options);
         }
         step = "stop";
+        await shared?.verify(signal);
+        assertCurrent();
         await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], options);
       } catch (error) {
         if (signal.aborted && isAbortError(error)) {
@@ -606,35 +653,30 @@ function createContainerSandboxBackendManager(
       }
     },
     async describeRuntime({ entry, config, agentId }) {
-      const target = resolveTarget(entry);
-      await validateSandboxContainerEngineTarget(engine, target);
-      const runtimeEngine = bindTarget(target);
-      const state = await containerState(runtimeEngine, entry.containerName);
-      let actualConfigLabel = entry.image;
+      const shared = await inspectShared(entry);
+      const runtimeEngine = shared?.engine ?? (await resolveEngine(entry));
+      const state =
+        shared?.state ??
+        (await containerState(runtimeEngine, entry.containerName, { strict: true }));
+      let actualConfigLabel = (state.exists && state.image) || entry.image;
       let actualImageId: string | undefined;
-      if (state.exists) {
+      if (state.exists && runtimeEngine.id === "podman") {
         try {
           const result = await execContainer(
             runtimeEngine,
-            [
-              "inspect",
-              "-f",
-              runtimeEngine.id === "podman" ? "{{.ImageName}}\t{{.Image}}" : "{{.Config.Image}}",
-              entry.containerName,
-            ],
+            ["inspect", "-f", "{{.ImageName}}\t{{.Image}}", entry.containerName],
             { allowFailure: true },
           );
           if (result.code === 0) {
-            const inspected = result.stdout.trim();
-            if (runtimeEngine.id === "podman") {
-              const [imageName, imageId] = inspected.split("\t", 2);
-              actualConfigLabel = imageName || actualConfigLabel;
-              actualImageId = imageId;
-            } else {
-              actualConfigLabel = inspected || actualConfigLabel;
-            }
+            const [imageName, imageId] = result.stdout.trim().split("\t", 2);
+            actualConfigLabel = imageName || actualConfigLabel;
+            actualImageId = imageId;
           }
-        } catch {}
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+        }
       }
       const sandboxCfg = resolveSandboxConfigForAgent(config, agentId);
       const configuredImage =
@@ -653,7 +695,11 @@ function createContainerSandboxBackendManager(
             const normalizeImageId = (value: string) => value.trim().replace(/^sha256:/u, "");
             configLabelMatch = normalizeImageId(actualImageId) === normalizeImageId(result.stdout);
           }
-        } catch {}
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+        }
       }
       return {
         running: state.running,
@@ -661,12 +707,70 @@ function createContainerSandboxBackendManager(
         configLabelMatch,
       };
     },
-    async removeRuntime({ entry }) {
-      const target = resolveTarget(entry);
-      await validateSandboxContainerEngineTarget(engine, target);
-      const runtimeEngine = bindTarget(target);
+    async removeRuntime({ entry, explicitRecreate }) {
+      if (engine.id === "docker" && entry.sessionKey === "shared") {
+        const remove = await prepareSharedDockerRemoval(entry, explicitRecreate);
+        await remove();
+        return;
+      }
+      const runtimeEngine = await resolveEngine(entry);
+      if (engine.id === "podman" && entry.retainedParent) {
+        const { containerName, instanceId } = entry;
+        const state = await containerState(runtimeEngine, containerName, {
+          strict: true,
+          signal: sandboxInspectionSignal(),
+        });
+        if (!instanceId || (state.exists && state.id !== instanceId)) {
+          throw new Error(
+            "Shared Podman sandbox identity changed. Restore the original container before retrying.",
+          );
+        }
+        if (state.exists) {
+          await removeSandboxContainerRuntime(runtimeEngine, containerName, {
+            id: instanceId,
+            assertCurrent: () => assertSandboxRegistryRetirementCurrent("container", entry),
+          });
+        }
+        const signal = sandboxInspectionSignal();
+        if (
+          (await recordedPodmanContainerState(runtimeEngine, instanceId, signal)).exists ||
+          (await recordedPodmanContainerState(runtimeEngine, containerName, signal)).exists
+        ) {
+          throw new Error(
+            "Shared Podman sandbox removal is unconfirmed. Check the original container and its name.",
+          );
+        }
+        return;
+      }
       await removeSandboxContainerRuntime(runtimeEngine, entry.containerName);
     },
+  };
+}
+
+export async function prepareSharedDockerRemoval(
+  entry: SandboxRegistryEntry,
+  explicitRecreate = false,
+  assertCurrent: () => void = () => {},
+  guard?: SandboxContainerEngine["stateGuard"],
+) {
+  const { engine, state, verify } = await inspectSharedDockerRuntime(entry, {
+    explicitRecreate,
+    guard,
+  });
+  assertCurrent();
+  return async () => {
+    await verify(sandboxInspectionSignal());
+    assertCurrent();
+    await removeSandboxContainerRuntime(engine, entry.containerName, {
+      id: state.exists ? state.id : null,
+      assertCurrent,
+    });
+    const signal = sandboxInspectionSignal();
+    if ((await containerState(engine, entry.containerName, { strict: true, signal })).exists) {
+      throw new Error("Shared Docker sandbox removal is unconfirmed.");
+    }
+    await verify(signal);
+    assertCurrent();
   };
 }
 

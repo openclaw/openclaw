@@ -8,6 +8,7 @@ import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
+  sharedSourcesOverlapWorkspace,
   resolveDockerSourceNamespace,
   translateSandboxMountSources,
   type InspectedSandboxMount,
@@ -15,6 +16,9 @@ import {
 import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
+import { readPrivateSandboxRoots } from "./registry.js";
+import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
+import { matchesSandboxWorkspaceRoot, resolveSandboxWorkspaceDir } from "./shared.js";
 import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
@@ -33,6 +37,75 @@ export async function prepareSandboxMountPlan(
     assertCurrent,
     engine.stateGuard?.stateOwnerPath,
   );
+}
+
+export async function sharedSandboxSourcesOverlapPrivateRoots(
+  sources: readonly string[],
+  cfg: { workspaceRoot: string; additionalWorkspaceRoots?: readonly string[] },
+) {
+  return sharedSourcesOverlapWorkspace(
+    sources,
+    resolveSandboxWorkspaceDir(cfg.workspaceRoot, "shared"),
+    true,
+    "local",
+    await readPrivateSandboxRoots(cfg.additionalWorkspaceRoots),
+  );
+}
+
+export async function assertSharedSandboxMountPlan(
+  params: {
+    scopeKey: string;
+    workspaceDir: string;
+    cfg: Pick<SandboxMountPlanInput, "workspaceAccess"> & {
+      additionalWorkspaceRoots?: readonly string[];
+    };
+  },
+  engine: SandboxContainerEngine,
+  plan: SandboxMountPlan,
+  retained?: readonly InspectedSandboxMount[],
+  previous?: SandboxRegistryEntry | SandboxBrowserRegistryEntry | null,
+) {
+  if (previous?.dockerDaemonId && !previous.backendTarget && !previous.instanceId) {
+    if (
+      params.scopeKey !== "shared" ||
+      params.cfg.workspaceAccess !== "rw" ||
+      !previous.workspaceDir ||
+      !retained ||
+      !(await matchesSandboxWorkspaceRoot(previous.workspaceDir, [params.workspaceDir])) ||
+      (await compareSandboxMountPlan({
+        engine,
+        containerName: previous.containerName,
+        plan,
+        mounts: retained,
+      })) !== "match"
+    ) {
+      throw new Error(
+        "Cannot verify the original Docker workspace. Restore the original container and mounts before retrying.",
+      );
+    }
+  }
+  if (params.scopeKey !== "shared" || params.cfg.workspaceAccess === "rw") {
+    return;
+  }
+  const sources = plan.binds.flatMap((bind) => splitSandboxBindSpec(bind)?.host ?? []);
+  for (const mount of retained ?? []) {
+    if (mount.type === "bind") {
+      sources.push(mount.source);
+    }
+  }
+  if (
+    await sharedSourcesOverlapWorkspace(
+      sources,
+      params.workspaceDir,
+      true,
+      (await resolveDockerSourceNamespace(engine)) ?? "local",
+      await readPrivateSandboxRoots(params.cfg.additionalWorkspaceRoots),
+    )
+  ) {
+    throw new Error(
+      "A shared sandbox mount overlaps private workspaces. Keep workspaceRoot outside the agent workspace and shared binds. Back up any runtime-only files before recreating an existing sandbox.",
+    );
+  }
 }
 
 function mountInspectionSignal(parent?: AbortSignal) {

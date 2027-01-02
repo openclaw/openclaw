@@ -10,6 +10,7 @@ export type SandboxBackendRuntimeInfo = {
 };
 
 export type SandboxBackendManager = {
+  sharedRuntimeIdV1?: string;
   describeRuntime(params: {
     entry: SandboxRegistryEntry;
     config: OpenClawConfig;
@@ -19,13 +20,21 @@ export type SandboxBackendManager = {
     entry: SandboxRegistryEntry;
     config: OpenClawConfig;
     agentId?: string;
+    explicitRecreate?: boolean;
   }): Promise<void>;
+};
+
+type SharedSandboxWorkspaceV1 = {
+  bind(runtimeId: string, identity: string): { registered: boolean; instanceId?: string };
+  provision(create: () => Promise<string | undefined>, pendingInstanceId?: string): Promise<void>;
 };
 
 export type CreateSandboxBackendParams = {
   sessionKey: string;
   scopeKey: string;
   registeredRuntimeIds?: readonly string[];
+  setupSignal?: AbortSignal;
+  sharedWorkspaceV1?: SharedSandboxWorkspaceV1;
   runtimeId?: string;
   assertRuntimeCurrent?: () => void;
   workspaceDir: string;

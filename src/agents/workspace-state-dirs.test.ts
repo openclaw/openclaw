@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as paths from "../infra/path-existence.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   resolveOpenClawAgentSqlitePath,
@@ -27,7 +28,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function setup(mode: "all" | "non-main" = "all") {
+function setup(mode: "all" | "non-main" = "all", otherAgent = false) {
   const home = fs.realpathSync(tempDirs.make("openclaw-workspace-readiness-"));
   vi.stubEnv("HOME", home);
   vi.stubEnv("OPENCLAW_HOME", home);
@@ -41,7 +42,10 @@ function setup(mode: "all" | "non-main" = "all") {
   const cfg = {
     session: { store: databasePath },
     agents: {
-      entries: { main: {} },
+      entries: {
+        main: otherAgent ? { workspace: workspaceDir } : {},
+        ...(otherAgent ? { other: { sandbox: { scope: "agent" as const } } } : {}),
+      },
       defaults: {
         workspace: workspaceDir,
         sandbox: { mode, scope: "session", workspaceAccess: "ro", workspaceRoot },
@@ -49,7 +53,7 @@ function setup(mode: "all" | "non-main" = "all") {
     },
   } satisfies OpenClawConfig;
   return {
-    ready: () => assertConfiguredWorkspaceStateReady({ cfg, env }),
+    ready: (operation?: "doctor") => assertConfiguredWorkspaceStateReady({ cfg, env, operation }),
     databasePath,
     addLegacyWorkspace(sessionKey: string, required = false, attested = true) {
       const entry = {
@@ -104,6 +108,25 @@ it.each([false, true])("classifies non-main mode (required: %s)", async (require
     await expect(readiness).resolves.toBeUndefined();
   }
 });
+
+it.each(["EACCES", "ENOTDIR"])(
+  "keeps other workspaces available when one sandbox lookup fails with %s",
+  async (code) => {
+    const state = setup("all", true);
+    const copy = state.addLegacyWorkspace("agent:main:unavailable", false, false);
+    const lookup = paths.lstatIfExists;
+    vi.spyOn(paths, "lstatIfExists").mockImplementation(async (dir, missing) => {
+      if (dir === copy) {
+        throw Object.assign(new Error(code), { code });
+      }
+      return lookup(dir, missing);
+    });
+    await expect(state.ready()).resolves.toBeUndefined();
+    await expect(state.ready("doctor")).rejects.toThrow(code);
+    const blocked = state.addLegacyWorkspace("agent:main:attested");
+    await expect(state.ready()).rejects.toThrow(blocked);
+  },
+);
 
 it("does not create a missing session store during readiness", async () => {
   const state = setup();

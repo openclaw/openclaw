@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -91,10 +92,14 @@ function currentFact(
 export function assertSandboxRegistryRetirementCurrent(
   kind: Kind,
   entry: Entry,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; requireUnchangedUse?: boolean } = {},
 ): void {
   const current = currentFact(entry, kind, options);
-  if (!current || !sameSandboxRegistryGeneration(current, entry)) {
+  if (
+    !current ||
+    !sameSandboxRegistryGeneration(current, entry) ||
+    (options.requireUnchangedUse && current.lastUsedAtMs !== entry.lastUsedAtMs)
+  ) {
     throw new Error("Sandbox runtime generation changed during retirement");
   }
 }
@@ -110,6 +115,9 @@ export function assertSandboxRegistryFactsCurrent(entry: Entry, kind: Kind): voi
     current.sessionKey !== entry.sessionKey ||
     current.createdAtMs !== entry.createdAtMs ||
     current.workspaceDir !== entry.workspaceDir ||
+    !isDeepStrictEqual(current.backendTarget, entry.backendTarget) ||
+    current.dockerDaemonId !== entry.dockerDaemonId ||
+    current.instanceId !== entry.instanceId ||
     current.configHash !== entry.configHash
   ) {
     throw new Error("Sandbox browser workspace owner changed");

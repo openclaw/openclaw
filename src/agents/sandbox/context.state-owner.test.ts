@@ -13,6 +13,8 @@ import * as custody from "./context-custody.test-support.js";
 const registry = vi.hoisted(() => ({
   readRegisteredSandboxRuntimeIds: vi.fn<() => Promise<string[]>>(),
   updateRegistry: vi.fn(),
+  readSharedSandboxMounts: async () => [],
+  readPrivateSandboxRoots: async () => [],
 }));
 const builtinFactories = vi.hoisted(() => ({ docker: vi.fn(), podman: vi.fn() }));
 vi.mock("./docker-backend.js", async (importOriginal) => ({
@@ -28,6 +30,17 @@ vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
 const roots = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.clearAllMocks());
 
+function prepareBuiltin(backend: "docker" | "podman") {
+  builtinFactories[backend].mockResolvedValueOnce({
+    id: backend,
+    runtimeId: "synthetic-builtin",
+    runtimeLabel: "Synthetic built-in",
+    workdir: "/workspace",
+    buildExecSpec: vi.fn(),
+    runShellCommand: vi.fn(),
+  });
+}
+
 it.each(["docker", "podman"] as const)(
   "does not await plugin runtime discovery for built-in %s setup",
   async (backend) => {
@@ -37,14 +50,7 @@ it.each(["docker", "podman"] as const)(
       registry.readRegisteredSandboxRuntimeIds.mockImplementation(async () => {
         throw new Error("Built-in setup must not wait for plugin runtime discovery");
       });
-      builtinFactories[backend].mockResolvedValueOnce({
-        id: backend,
-        runtimeId: "synthetic-builtin",
-        runtimeLabel: "Synthetic built-in",
-        workdir: "/workspace",
-        buildExecSpec: vi.fn(),
-        runShellCommand: vi.fn(),
-      });
+      prepareBuiltin(backend);
       try {
         const context = await custody.prepareContext(
           custody.createConfig({ backend }),
@@ -56,6 +62,48 @@ it.each(["docker", "podman"] as const)(
       } finally {
         registry.readRegisteredSandboxRuntimeIds.mockReset();
       }
+    });
+  },
+);
+
+it.each(["docker", "podman"] as const)(
+  "keeps the implicit shared %s account when the mount moves",
+  async (backend) => {
+    using discovery = vi
+      .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+      .mockResolvedValue(undefined);
+    const root = roots.make("sandbox-shared-account-");
+    const workspaceRoot = path.join(root, "sandboxes");
+    fs.mkdirSync(workspaceRoot);
+    const stat = fs.promises.stat.bind(fs.promises);
+    using ownership = vi.spyOn(fs.promises, "stat").mockImplementation(async (dir, options) => {
+      const info = await stat(dir, options);
+      if (dir === workspaceRoot && info && typeof info.uid === "number") {
+        Object.assign(info, { uid: 1000, gid: 27 });
+      }
+      return info;
+    });
+    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+      using _ = custody.acquireOwner(root);
+      for (const user of [undefined, "2000:2001"]) {
+        prepareBuiltin(backend);
+        const context = await custody.prepareContext(
+          custody.createConfig(
+            { backend, scope: "shared", workspaceAccess: "none", workspaceRoot, docker: { user } },
+            { agents: { defaults: { skipBootstrap: true } } },
+          ),
+          "agent:main:main",
+          path.join(root, "agent"),
+        );
+        try {
+          expect(path.dirname(context?.workspaceDir ?? "")).toBe(workspaceRoot);
+          expect(context?.docker.user).toBe(user ?? "1000:27");
+        } finally {
+          context?.[Symbol.dispose]?.();
+        }
+      }
+      expect(ownership).toHaveBeenCalledWith(workspaceRoot);
+      expect(discovery.mock.calls[0]?.[0]).toBe(backend);
     });
   },
 );

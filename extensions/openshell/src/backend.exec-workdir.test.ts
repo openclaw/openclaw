@@ -159,6 +159,9 @@ async function createBackend(
     workspace?: string;
     publicationStore?: PublicationStore;
     registeredRuntimeIds?: readonly string[];
+    assertRuntimeCurrent?: () => void;
+    onProvision?: (instanceId?: string) => void;
+    bindSharedWorkspace?: (runtimeId: string, identity: string) => boolean;
   } = {},
 ) {
   const {
@@ -167,6 +170,9 @@ async function createBackend(
     workspaceAccess = "rw",
     publicationStore,
     registeredRuntimeIds,
+    assertRuntimeCurrent,
+    bindSharedWorkspace,
+    onProvision,
     ...config
   } = params;
   const factory = createFactory({
@@ -181,6 +187,19 @@ async function createBackend(
     agentWorkspaceDir,
     skillsWorkspaceDir,
     ...(registeredRuntimeIds === undefined ? {} : { registeredRuntimeIds }),
+    assertRuntimeCurrent,
+    sharedWorkspaceV1: bindSharedWorkspace
+      ? {
+          bind(runtimeId, identity) {
+            const registered = bindSharedWorkspace(runtimeId, identity);
+            return { registered, instanceId: registered ? "sandbox-first" : undefined };
+          },
+          provision: async (create) => {
+            const instanceId = await create();
+            onProvision?.(instanceId);
+          },
+        }
+      : undefined,
     cfg: { ...createOpenShellBackendSandboxConfig(), workspaceAccess },
   });
   createdBackends.push(backend);
@@ -285,7 +304,11 @@ async function createAdoptedRemoteBackend(
   });
 }
 
-const cliResult = (stdout = trustedOpenShellRuntimeOutput(), stderr = "", code = 0) => ({
+const cliResult = (
+  stdout = JSON.stringify({ ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-first" }),
+  stderr = "",
+  code = 0,
+) => ({
   stdout,
   stderr,
   code,
@@ -768,6 +791,319 @@ it("refreshes materialized skills once per handle, not between remote operations
     expect(seedUploadCalls()).toHaveLength(initialUploads);
     expect(sshCalls("rm -rf")).toHaveLength(initialClears);
   });
+});
+
+it("does not create a shared sandbox from an ambiguous lookup error", async () => {
+  const dir = await createWorkspace("lookup");
+  cliMocks.runOpenShellCli.mockResolvedValue(
+    cliResult("", "cannot determine whether sandbox not found or offline", 1),
+  );
+  await expect(
+    createBackend("shared", dir, {
+      workspaceAccess: "none",
+      mode: "remote",
+      gatewayEndpoint: "http://primary.test",
+      bindSharedWorkspace: () => false,
+    }),
+  ).rejects.toThrow(/cannot determine/);
+  expect(cliActions()).toEqual(["get"]);
+});
+
+it("does not claim an existing empty OpenShell sandbox from its name and creation label", async () => {
+  const dir = await createWorkspace("empty");
+  await expect(
+    createBackend("shared", dir, {
+      mode: "mirror",
+      workspaceAccess: "none",
+      gatewayEndpoint: "http://fixture.test",
+      bindSharedWorkspace: () => false,
+    }),
+  ).rejects.toThrow(/verify.*shared OpenShell/i);
+  expect(cliActions()).toEqual(["get"]);
+  expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+});
+
+it("binds managed roots and destination before reusing a named shared sandbox", async () => {
+  const dir = await createWorkspace("shared-identity");
+  let saved: string | undefined;
+  const bindSharedWorkspace = (_id: string, identity: string) => {
+    if (saved && identity !== saved) {
+      throw new Error("changed destination");
+    }
+    const match = saved !== undefined;
+    saved = identity;
+    return match;
+  };
+  const opts = {
+    mode: "remote",
+    workspaceAccess: "none",
+    gateway: "primary",
+    gatewayEndpoint: "http://primary.test",
+    bindSharedWorkspace,
+  } as const;
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  cliMocks.runOpenShellCli.mockResolvedValueOnce(cliResult("", "sandbox not found", 1));
+  const first = await createBackend("shared", dir, opts);
+  const registered = { ...opts, registeredRuntimeIds: [first.runtimeId] };
+  await createBackend("shared", dir, registered);
+  for (const changed of [
+    { gateway: "other" },
+    { workspace: "team-b" },
+    { remoteWorkspaceDir: "/sandbox/b" },
+    { remoteAgentWorkspaceDir: "/agent/b" },
+  ]) {
+    await expect(createBackend("shared", dir, { ...registered, ...changed })).rejects.toThrow(
+      "changed destination",
+    );
+  }
+});
+
+it("pins the selected gateway across initialization, SSH, reopen and removal", async () => {
+  const workspace = await createWorkspace();
+  const config = resolveOpenShellPluginConfig({ mode: "remote" });
+  const manager = createManager({ pluginConfig: config });
+  let active = "first";
+  let saved = "";
+  const bindSharedWorkspace = (_id: string, identity: string) => {
+    if (saved && saved !== identity) {
+      throw new Error("changed gateway");
+    }
+    saved = identity;
+    return false;
+  };
+  let exists = false;
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args, context }) => {
+    if (args[0] === "gateway") {
+      const selected = active;
+      active = "second";
+      return cliResult(
+        JSON.stringify([
+          { active: true, name: selected, endpoint: "http://" + selected + ".test" },
+        ]),
+      );
+    }
+    if (args[1] === "get" && !exists) {
+      return cliResult("", "sandbox not found", 1);
+    }
+    if (args[1] === "create" && !args.includes("--help")) {
+      expect(args).toContain("--output");
+      exists = true;
+    }
+    expect(context.config).toMatchObject({
+      gateway: "first",
+      gatewayEndpoint: "http://first.test",
+    });
+    return cliResult();
+  });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  const opts = { mode: "remote", workspaceAccess: "none", bindSharedWorkspace } as const;
+  const first = await createBackend("shared", workspace, opts);
+  expect(cliMocks.createOpenShellSshSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      context: expect.objectContaining({
+        config: expect.objectContaining({ gatewayEndpoint: "http://first.test" }),
+      }),
+    }),
+  );
+  await expect(
+    createBackend("shared", workspace, { ...opts, registeredRuntimeIds: [first.runtimeId] }),
+  ).rejects.toThrow("changed gateway");
+  const request = {
+    config: {},
+    entry: {
+      ...createOpenShellRuntimeEntryFixture(first.runtimeId),
+      sessionKey: "shared",
+      configHash: saved,
+      instanceId: "sandbox-first",
+    },
+  };
+  await expect(manager.describeRuntime(request)).rejects.toThrow(/shared OpenShell/);
+  await expect(manager.removeRuntime(request)).rejects.toThrow(/shared OpenShell/);
+  expect(cliActions()).not.toContain("delete");
+  active = "first";
+  const sameGateway = cliMocks.runOpenShellCli.getMockImplementation()!;
+  for (const other of [
+    { id: "sandbox-first" },
+    { ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-first", phase: "Deleting" },
+    { ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "sandbox-next" },
+  ]) {
+    cliMocks.runOpenShellCli.mockImplementation(async (args) =>
+      args.args[1] === "get" ? cliResult(JSON.stringify(other)) : sameGateway(args),
+    );
+    await expect(manager.removeRuntime(request)).rejects.toThrow(
+      /ownership|identity|deletion is pending/,
+    );
+    expect(cliActions()).not.toContain("delete");
+    active = "first";
+  }
+  cliMocks.runOpenShellCli.mockImplementation(async (call) => {
+    if (call.args[1] === "delete") {
+      return cliResult("deletion accepted");
+    }
+    return sameGateway(call);
+  });
+  await expect(manager.removeRuntime(request)).rejects.toThrow(/unconfirmed/);
+  expect(cliCalls("delete")).toHaveLength(1);
+  exists = false;
+  active = "first";
+  await manager.removeRuntime(request);
+  expect(cliCalls("delete")).toHaveLength(1);
+});
+
+it("checks the current shared owner again after inspecting a remote sandbox", async () => {
+  const dir = await createWorkspace("expired-owner");
+  await writeFiles(dir, { "seed.txt": "seed" });
+  let active = true;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async () => {
+    active = false;
+    return sshResult("0\n");
+  });
+  await expect(
+    createBackend("shared", dir, {
+      mode: "remote",
+      workspaceAccess: "none",
+      assertRuntimeCurrent: () => {
+        if (!active) {
+          throw new Error("owner expired");
+        }
+      },
+    }),
+  ).rejects.toThrow("owner expired");
+  expect(sshCalls("rm -rf")).toHaveLength(0);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps private remote commands working without Python while shared inspection stays mandatory",
+  async () => {
+    const tools = await createWorkspace("tools");
+    for (const name of ["sh", "ls", "cat"]) {
+      await fs.symlink(`/bin/${name}`, path.join(tools, name));
+    }
+    const workspace = await createWorkspace();
+    await writeFiles(workspace, { "seed.txt": "local" });
+    resetOpenShellBackendMocks();
+    sdkMocks.remoteRoot = await createWorkspace("remote");
+    sdkMocks.remoteAgentRoot = await createWorkspace("agent");
+    await writeFiles(sdkMocks.remoteRoot, { ".note": "saved" });
+    vi.stubEnv("PATH", tools);
+    const open = (scope: string) =>
+      createBackend(scope, workspace, { mode: "remote", workspaceAccess: "none" });
+    const backend = await open("agent:main");
+    const result = await backend.runShellCommand({
+      script: 'cat "$1"',
+      args: ["/sandbox/.note"],
+    });
+    expect(result.stdout.toString()).toBe("saved");
+    await expect(open("shared")).rejects.toThrow(/python3/i);
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(sshCalls("rm -rf")).toHaveLength(0);
+  },
+);
+
+it("stops shared initialization on a failed directory probe without clearing any root", async () => {
+  const dir = await createWorkspace("shared-probe");
+  await writeFiles(dir, { "seed.txt": "seed" });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue({ ...sshResult("0\n"), code: 1 });
+  await expect(
+    createBackend("shared", dir, { mode: "remote", workspaceAccess: "none" }),
+  ).rejects.toThrow(/inspect|enumerat/i);
+  expect(sshCalls("rm -rf")).toHaveLength(0);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
+it.each([
+  { interrupt: "upload", retry: "empty", uploads: 2 },
+  { interrupt: "upload", retry: "partial", uploads: 1 },
+  { interrupt: "upload", retry: "foreign", uploads: 1 },
+  { interrupt: "get", retry: "empty", uploads: 1 },
+  { interrupt: "get", retry: "foreign", uploads: 0 },
+])(
+  "reopens a shared instance after an interrupted $interrupt ($retry)",
+  async ({ interrupt, retry, uploads }) => {
+    const dir = await createWorkspace("shared-restart");
+    await writeFiles(dir, { "seed.txt": "seed" });
+    let name: string | undefined;
+    let saved: string | undefined;
+    let created = false;
+    let interrupted = false;
+    const create = () =>
+      createBackend("shared", dir, {
+        mode: "remote",
+        workspaceAccess: "none",
+        gateway: "primary",
+        gatewayEndpoint: "http://primary.test",
+        bindSharedWorkspace: (id) => {
+          name = id;
+          return saved === "sandbox-first";
+        },
+        onProvision: (id) => {
+          saved = id;
+        },
+        registeredRuntimeIds: saved && name ? [name] : [],
+      });
+    sdkMocks.runSshSandboxCommand.mockImplementation(async () =>
+      sshResult(interrupted && retry === "partial" ? "1\n" : "0\n"),
+    );
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+      if (args[1] === "get") {
+        if (!created) {
+          return cliResult("", "sandbox not found", 1);
+        }
+        if (!interrupted && interrupt === "get") {
+          interrupted = true;
+          throw new Error("get interrupted");
+        }
+        if (interrupted && retry === "foreign") {
+          return cliResult(
+            JSON.stringify({ ...JSON.parse(trustedOpenShellRuntimeOutput()), id: "other" }),
+          );
+        }
+      }
+      if (args[1] === "create" && !args.includes("--help")) {
+        expect(created).toBe(false);
+        created = true;
+      }
+      if (args[1] === "upload" && !interrupted) {
+        interrupted = true;
+        throw new Error("upload interrupted");
+      }
+      return cliResult();
+    });
+    await expect(create()).rejects.toThrow(`${interrupt} interrupted`);
+    expect(saved).toBe("sandbox-first");
+    const clears = sshCalls("rm -rf").length;
+    const next = await create();
+    if (retry === "foreign") {
+      await expect(withExec(next, undefined, "keep")).rejects.toThrow(/shared OpenShell/i);
+    } else {
+      await withExec(next, undefined, "keep");
+    }
+    expect(seedUploadCalls()).toHaveLength(uploads);
+    if (retry !== "empty") {
+      expect(sshCalls("rm -rf")).toHaveLength(clears);
+    }
+  },
+);
+
+it("keeps a nonempty unregistered shared remote workspace untouched", async () => {
+  const dir = await createWorkspace("shared-remote");
+  await writeFiles(dir, { "seed.txt": "seed" });
+  const create = (registeredRuntimeIds?: string[]) =>
+    createBackend("shared", dir, { mode: "remote", workspaceAccess: "none", registeredRuntimeIds });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
+  await expect(create()).rejects.toThrow(/shared.*backup|shared.*save/i);
+  expect(seedUploadCalls()).toHaveLength(0);
+  expect(sshCalls("rm -rf")).toHaveLength(0);
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  const fresh = await create();
+  expect(seedUploadCalls()).toHaveLength(1);
+  const clears = sshCalls("rm -rf").length;
+  expect(clears).toBeGreaterThan(0);
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
+  await withExec(await create([fresh.runtimeId]), undefined, "keep");
+  expect(seedUploadCalls()).toHaveLength(1);
+  expect(sshCalls("rm -rf")).toHaveLength(clears);
 });
 
 it("keeps publication metadata off the remote-mode initialization path", async () => {

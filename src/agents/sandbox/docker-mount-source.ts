@@ -1,11 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
-import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
+import {
+  getSandboxHostPathPolicyKey,
+  isSandboxHostPathAbsolute,
+  normalizeSandboxHostPath,
+} from "./host-paths.js";
+import { isSandboxRuntimeWorkspaceSlug } from "./shared.js";
 import {
   normalizeMountContainerPath,
   sandboxMountOptionsReadOnly,
@@ -191,6 +198,125 @@ export async function resolveDockerSourceNamespace(
   }
 }
 
+function sourceMounts(source: string, mounts: readonly InspectedSandboxMount[]) {
+  const mount = mounts
+    .filter((entry) => isPathInside(entry.destination, source))
+    .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+  const children = mounts
+    .filter((entry) => entry.destination !== source && isPathInside(source, entry.destination))
+    .toSorted((a, b) =>
+      a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
+    );
+  return { mount, children };
+}
+
+function localMountNamespace(): InspectedSandboxMount[] {
+  const mounts: InspectedSandboxMount[] = [];
+  for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n")) {
+    const [device, root, destination] = line.split(" ", 5).slice(2);
+    if (!device || !root || !destination) {
+      throw new Error("Cannot identify the local sandbox mount namespace.");
+    }
+    mounts.push({
+      type: "bind",
+      source: path.posix.join("/", device, decodeMountInfoPath(root)),
+      destination: decodeMountInfoPath(destination),
+      writable: false,
+    });
+  }
+  return mounts;
+}
+
+export async function sharedSourcesOverlapWorkspace(
+  sources: readonly string[],
+  workspaceDir: string,
+  shared: boolean,
+  namespace?: readonly InspectedSandboxMount[] | "local",
+  additionalRoots: readonly string[] = [],
+): Promise<boolean> {
+  const target = shared ? path.dirname(workspaceDir) : workspaceDir;
+  if (namespace === "local") {
+    if (
+      await sharedSourcesOverlapWorkspace(sources, workspaceDir, shared, undefined, additionalRoots)
+    ) {
+      return true;
+    }
+    if (process.platform !== "linux") {
+      return false;
+    }
+    const mounts = localMountNamespace();
+    const translated: string[] = [];
+    for (const source of sources) {
+      const resolved = await resolveIdentityPathViaExistingAncestor(source);
+      const { mount, children } = sourceMounts(resolved, mounts);
+      if (!mount) {
+        throw new Error("Cannot identify shared sandbox source mount.");
+      }
+      translated.push(
+        path.posix.join(mount.source, path.posix.relative(mount.destination, resolved)),
+        ...children.map((child) => child.source),
+      );
+    }
+    return sharedSourcesOverlapWorkspace(translated, workspaceDir, shared, mounts, additionalRoots);
+  }
+  for (const root of new Set([target, ...additionalRoots])) {
+    if (await sourceCoversRoot(sources, root, shared, namespace, root === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function sourceCoversRoot(
+  sources: readonly string[],
+  target: string,
+  shared: boolean,
+  namespace: readonly InspectedSandboxMount[] | undefined,
+  primary: boolean,
+) {
+  const resolved = await resolveIdentityPathViaExistingAncestor(target);
+  const privateSubtree = (root: string, source: string) =>
+    isPathInside(root, source) &&
+    (!shared ||
+      isSandboxRuntimeWorkspaceSlug(path.relative(root, source).split(path.sep)[0] ?? ""));
+  const overlaps = (root: string, source: string) =>
+    isPathInside(source, root) || privateSubtree(root, source);
+  if (!namespace) {
+    for (const source of sources) {
+      if (
+        overlaps(target, source) ||
+        overlaps(resolved, await resolveIdentityPathViaExistingAncestor(source))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const { mount, children } = sourceMounts(resolved, namespace);
+  if (primary && mount?.type !== "bind") {
+    throw new Error("Cannot identify the sandbox workspace on the Docker host.");
+  }
+  const host =
+    mount?.type === "bind"
+      ? getSandboxHostPathPolicyKey(
+          path.posix.join(mount.source, path.posix.relative(mount.destination, resolved)),
+        )
+      : undefined;
+  return sources.some((source) => {
+    const key = getSandboxHostPathPolicyKey(source);
+    return (
+      (host !== undefined && overlaps(host, key)) ||
+      children.some((child) => {
+        if (child.type !== "bind" || !privateSubtree(resolved, child.destination)) {
+          return false;
+        }
+        const childKey = getSandboxHostPathPolicyKey(child.source);
+        return isPathInside(childKey, key) || isPathInside(key, childKey);
+      })
+    );
+  });
+}
+
 export function translateSandboxMountSources(params: {
   source: string;
   containerPath: string;
@@ -203,9 +329,7 @@ export function translateSandboxMountSources(params: {
   if (!params.allowedRoots.some((root) => isPathInside(fs.realpathSync(root), source))) {
     throw new Error(`Sandbox mount source ${params.source} escapes its Gateway workspace roots.`);
   }
-  const mount = params.mounts
-    .filter((entry) => isPathInside(entry.destination, source))
-    .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+  const { mount, children } = sourceMounts(source, params.mounts);
   if (!mount || mount.type !== "bind") {
     throw new Error(
       `Sandbox mount source ${params.source} ${mount ? `uses an unsupported ${mount.type} mount` : "is not backed by a Gateway bind mount"}. Bind-mount the workspace and OpenClaw state directories from the Docker host into the Gateway, then restart the Gateway.`,
@@ -224,12 +348,7 @@ export function translateSandboxMountSources(params: {
       readOnly: params.readOnly,
     },
   ];
-  for (const child of params.mounts.toSorted((a, b) =>
-    a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
-  )) {
-    if (child.destination === source || !isPathInside(source, child.destination)) {
-      continue;
-    }
+  for (const child of children) {
     const target = normalizeMountContainerPath(
       path.posix.join(containerPath, path.posix.relative(source, child.destination)),
     );

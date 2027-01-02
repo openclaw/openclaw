@@ -16,7 +16,7 @@ import {
 } from "./agent-scope-config.js";
 import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import type { PersistedSandboxSession } from "./sandbox/runtime-status.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./sandbox/shared.js";
+import { isSandboxWorkspaceLink, resolveSandboxWorkspaceLayoutPaths } from "./sandbox/shared.js";
 import { listAgentWorkspaceDirs } from "./workspace-dirs.js";
 import { assertWorkspaceStateMigrationReady } from "./workspace-legacy-state.js";
 
@@ -30,6 +30,7 @@ export async function listWorkspaceStateDirs(params: {
   homedir: () => string;
   stateDir: string;
   inspectSessions?: InspectWorkspaceSessions;
+  readinessOnly?: boolean;
 }): Promise<string[]> {
   const dirs = new Set(listAgentWorkspaceDirs(params.cfg, params.env));
   const agentWorkspaces: Array<{
@@ -105,16 +106,12 @@ export async function listWorkspaceStateDirs(params: {
     })),
   );
   for (const [index, { agentId, sandbox, workspaceRoot }] of agentWorkspaces.entries()) {
-    if (sandbox.scope === "shared") {
-      dirs.add(workspaceRoot);
-      continue;
-    }
     const sessionKeys =
-      sandbox.scope === "agent"
-        ? [`agent:${agentId}:main`]
-        : expectDefined(runtimeGroups[index], "sandbox runtime group")
+      sandbox.scope === "session"
+        ? expectDefined(runtimeGroups[index], "sandbox runtime group")
             .filter((runtime) => runtime.sandboxed)
-            .map((runtime) => runtime.sessionKey);
+            .map((runtime) => runtime.sessionKey)
+        : [`agent:${agentId}:main`];
     for (const sessionKey of sessionKeys) {
       const layout = resolveSandboxWorkspaceLayoutPaths({
         cfg: { ...sandbox, workspaceRoot },
@@ -122,7 +119,12 @@ export async function listWorkspaceStateDirs(params: {
         rawSessionKey: sessionKey,
         workspaceDir: resolveAgentWorkspaceDir(params.cfg, agentId, params.env),
       });
-      dirs.add(layout.sandboxWorkspaceDir);
+      if (
+        !dirs.has(layout.sandboxWorkspaceDir) &&
+        (params.readinessOnly || !(await isSandboxWorkspaceLink(layout.sandboxWorkspaceDir)))
+      ) {
+        dirs.add(layout.sandboxWorkspaceDir);
+      }
     }
   }
 
@@ -142,6 +144,7 @@ export async function assertConfiguredWorkspaceStateReady(params: {
     env,
     homedir,
     stateDir: resolveStateDir(env, homedir),
+    readinessOnly: params.operation !== "doctor",
   });
   if (params.operation === "doctor" && workspaceDirs.length > 0) {
     const { readWorkspaceStateSnapshot } = await import("./workspace-state-store.js");

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -19,7 +19,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { runExecProcess } from "../bash-tools.exec-runtime.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js";
-import { registerSandboxBackend } from "./backend.js";
+import { createSandboxBackend, registerSandboxBackend } from "./backend.js";
 import type {
   CreateSandboxBackendParams,
   CreateReservedSandboxBackendParamsV1,
@@ -29,6 +29,8 @@ import type {
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { resolveSandboxContext } from "./context.js";
 import { removeSandboxContainer } from "./manage.js";
+import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
+import { registryEntry, reservation } from "./persistent-exec.test-helpers.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import { maybePruneSandboxes } from "./prune.js";
 import * as registry from "./registry.js";
@@ -417,6 +419,102 @@ describe("durable sandbox runtime generations", () => {
     ]);
   });
 
+  it.each(["pending", "ready"] as const)(
+    "preserves a %s shared reservation with a different source until explicit removal",
+    async (runtimeState) => {
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.scope = "shared";
+      sandbox.workspaceAccess = "none";
+      const root = sandbox.workspaceRoot!;
+      const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+      const remove = install(factory);
+      await updateRegistry({
+        containerName: "previous",
+        backendId: "reserved-test",
+        sessionKey: "shared",
+        workspaceDir: root,
+        runtimeState,
+        image: "provider-image",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+      });
+      await expect(resolve()).rejects.toThrow(/previous.*recreate/i);
+      expect(factory).not.toHaveBeenCalled();
+      await expectRuntime("previous", { runtimeState, workspaceDir: root });
+      await removeSandboxContainer("previous");
+      expect(remove).toHaveBeenCalledOnce();
+      using first = disposeContext(await resolve());
+      const child = first.context!.workspaceDir;
+      expect(path.dirname(child)).toBe(root);
+      const alias = path.join(state.root, "alias");
+      await fs.symlink(root, alias, "junction");
+      sandbox.workspaceRoot = alias;
+      using peer = disposeContext(await resolve("agent:another:peer"));
+      expect(peer.context?.runtimeId).toBe(first.context?.runtimeId);
+      expect(factory.mock.calls.map(([params]) => params.workspaceDir)).toEqual([child, child]);
+    },
+  );
+
+  it("keeps an unknown shared provider source unknown before allocation", async () => {
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    await updateRegistry({
+      containerName: "unknown",
+      backendId: "reserved-test",
+      sessionKey: "shared",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    await expect(resolve()).rejects.toThrow(/unknown.*recreate/i);
+    expect(factory).not.toHaveBeenCalled();
+    expect((await readRegistryEntry("unknown"))?.workspaceDir).toBeUndefined();
+  });
+
+  it("preserves a shared generation when a stream claims it after the runtime check", async () => {
+    const entry = { ...registryEntry, sessionKey: "shared" };
+    await updateRegistry(entry);
+    const store = createSandboxPersistentExecStore();
+    expect((await store.reserve(reservation, () => {})).ok).toBe(true);
+    await expect(registry.removeSandboxRegistryGeneration("container", entry)).rejects.toThrow(
+      /stream cleanup/,
+    );
+    expect(await readRegistryEntry(entry.containerName)).toMatchObject(entry);
+  });
+
+  it("pins the first writable source of a legacy shared reservation", async () => {
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    const original = workspaceDir;
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    await updateRegistry({
+      containerName: "unbound",
+      backendId: "reserved-test",
+      sessionKey: "shared",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    using first = disposeContext(await resolve());
+    workspaceDir = path.join(path.dirname(original), "peer");
+    using second = disposeContext(await resolve("agent:another:peer"));
+    expect(first.context?.runtimeId).toBe(second.context?.runtimeId);
+    expect(factory.mock.calls.map(([params]) => params.workspaceDir)).toEqual([original, original]);
+    expect((await readRegistryEntry("unbound"))?.workspaceDir).toBe(original);
+    const later = path.join(original, "private");
+    await fs.mkdir(later, { recursive: true });
+    config.agents!.entries = {
+      ...config.agents!.entries,
+      isolated: { sandbox: { scope: "session", workspaceRoot: later } },
+    };
+    await expect(resolve("agent:another:peer")).rejects.toThrow(/private workspace roots/);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect((await readRegistryEntry("unbound"))?.workspaceDir).toBe(original);
+  });
+
   it("replays a shared reservation from its original provider workspace", async () => {
     config.agents!.defaults!.sandbox!.scope = "shared";
     const originalWorkspace = workspaceDir;
@@ -639,6 +737,565 @@ describe("durable sandbox runtime generations", () => {
       image: "provider-image",
       configLabelKind: "Provider",
     });
+  });
+
+  it.each([false, true])(
+    "shares one first OpenShell seed and lifetime (aged registration: %s)",
+    async (aged) => {
+      await fs.mkdir(workspaceDir);
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.backend = "OpenShell";
+      sandbox.scope = "shared";
+      sandbox.prune = { idleHours: 0, maxAgeDays: 7 };
+      const runtimeId = "oc-test";
+      if (aged) {
+        await updateRegistry({
+          sessionKey: "shared",
+          backendId: "openshell",
+          containerName: runtimeId,
+          image: "provider-image",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+      }
+      let seeds = 0;
+      let replaced = false;
+      const removeRuntime = vi.fn();
+      disposeBackend = registerSandboxBackend("openshell", {
+        manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime },
+        factory: async (params: CreateSandboxBackendParams) => {
+          const bound = params.sharedWorkspaceV1?.bind(runtimeId, "verified").registered;
+          if (!bound || replaced) {
+            seeds++;
+            await params.sharedWorkspaceV1?.provision(async () => (replaced ? "next" : "first"));
+          }
+          return { ...handle({ ...params, runtimeId }), id: "openshell" };
+        },
+      });
+      const create = () =>
+        createSandboxBackend({
+          scopeKey: "shared",
+          sessionKey: "agent:main:one",
+          workspaceDir,
+          agentWorkspaceDir: workspaceDir,
+          cfg: resolveSandboxConfigForAgent(config, "main"),
+          registeredRuntimeIds: [],
+        });
+      await Promise.all([create(), create()]);
+      expect(seeds).toBe(1);
+      const first = await readRegistryEntry(runtimeId);
+      expect(first?.createdAtMs).toBeGreaterThan(1);
+      await create();
+      await maybePruneSandboxes(config);
+      expect(removeRuntime).not.toHaveBeenCalled();
+      expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(first?.createdAtMs);
+      const replace = vi.spyOn(Date, "now").mockReturnValue(first!.createdAtMs + 1000);
+      try {
+        replaced = true;
+        await create();
+        replaced = false;
+        await create();
+        expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(first!.createdAtMs + 1000);
+      } finally {
+        replace.mockRestore();
+      }
+      expect(seeds).toBe(2);
+    },
+  );
+  it("keeps a newer shared allocation across a stale publication and setup completion", async () => {
+    const { completeSandboxRegistryReservation } = await import("./registry.js");
+    const pending = {
+      containerName: "new-allocation",
+      backendId: "docker",
+      sessionKey: "shared",
+      runtimeState: "pending" as const,
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "test",
+      dockerDaemonId: "original",
+      configHash: "hash",
+      workspaceDir,
+    };
+    await updateRegistry(pending, undefined, null);
+    const allocated = { ...pending, instanceId: "a".repeat(64) };
+    await updateRegistry(allocated, undefined, pending);
+    const stale = { ...pending, instanceId: "b".repeat(64) };
+    await expect(updateRegistry(stale, undefined, null)).rejects.toThrow(/generation changed/);
+    await expect(updateRegistry(stale, undefined, pending)).rejects.toThrow(/generation changed/);
+    await expect(completeSandboxRegistryReservation(stale, false)).rejects.toThrow(
+      /generation changed/,
+    );
+    expect(await readRegistryEntry(allocated.containerName)).toMatchObject(allocated);
+    await completeSandboxRegistryReservation(allocated, false);
+    expect(await readRegistryEntry(allocated.containerName)).toMatchObject({
+      ...allocated,
+      runtimeState: "ready",
+    });
+  });
+
+  it("settles a cancelled first shared SSH upload before retrying", async () => {
+    const ssh = await import("./ssh.js");
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "ssh";
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot: "/remote/team" };
+    const abort = new AbortController();
+    const reason = new Error("chat stopped");
+    await using cleanup = heldGate();
+    const session = vi
+      .spyOn(ssh, "createSshSandboxSessionFromSettings")
+      .mockImplementation(async () => ({
+        command: "ssh",
+        host: "fixture.invalid",
+        configPath: path.join(state.root, "config"),
+      }));
+    const dispose = vi.spyOn(ssh, "disposeSshSandboxSession").mockResolvedValue();
+    let stage: string | undefined;
+    vi.spyOn(ssh, "runSshSandboxCommand").mockImplementation(async ({ remoteCommand, signal }) => {
+      signal?.throwIfAborted();
+      if (stage && remoteCommand.includes(stage)) {
+        stage = undefined;
+        await cleanup.wait();
+      }
+      return { code: 0, stdout: Buffer.from("0"), stderr: Buffer.alloc(0) };
+    });
+    const upload = vi
+      .spyOn(ssh, "uploadDirectoryToSshTarget")
+      .mockResolvedValue()
+      .mockImplementationOnce(async ({ signal, remoteRootDir }) => {
+        stage = remoteRootDir;
+        abort.abort(reason);
+        signal?.throwIfAborted();
+      });
+    const first = cleanup.track(
+      resolveSandboxContext({
+        config,
+        workspaceDir,
+        sessionKey: "agent:test:reservation",
+        abortSignal: abort.signal,
+      }),
+    );
+    await awaitGateBeforeSettlement(cleanup.entered, first, "first upload did not reach cleanup");
+    const next = cleanup.track(resolve("agent:another:peer"));
+    expect(session).toHaveBeenCalledTimes(1);
+    expect((await readRegistry()).entries).toEqual([]);
+    cleanup.release();
+    await expect(first).rejects.toMatchObject({ code: "sandbox_provisioning", cause: reason });
+    using peer = disposeContext(await next);
+    expect(peer.context?.backendId).toBe("ssh");
+    expect(upload).toHaveBeenCalledTimes(2);
+    const peerStart = session.mock.invocationCallOrder[1];
+    assert.isDefined(peerStart, "the peer should open a new SSH session");
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(peerStart);
+    expect((await readRegistry()).entries).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "recovers only the shared SSH publication whose reply was lost",
+    async () => {
+      const root = await fs.realpath(state.root);
+      const command = path.join(root, "ssh");
+      await fs.writeFile(
+        command,
+        `#!/bin/sh
+for cmd do :; done
+/bin/sh -c "$cmd" || exit $?
+case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
+`,
+        { mode: 0o700 },
+      );
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.backend = "ssh";
+      sandbox.scope = "shared";
+      sandbox.workspaceAccess = "none";
+      const workspaceRoot = path.join(root, "remote");
+      sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
+      const { resolveSshRuntimePaths } = await import("./ssh-backend.js");
+      const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+        workspaceRoot,
+        "shared",
+      );
+      await expect(resolve()).rejects.toMatchObject({ code: "sandbox_provisioning" });
+      const file = path.join(remoteWorkspaceDir, "saved.txt");
+      await fs.writeFile(file, "remote edit");
+      await closeStateDatabaseForTest();
+      const pending = await readRegistryEntry(runtimeId);
+      expect(pending?.runtimeState).toBe("pending");
+      const claim = pending?.instanceId;
+      assert.isDefined(claim);
+      const saved = path.join(root, "saved");
+      await fs.rename(runtimeRootDir, saved);
+      await fs.mkdir(remoteWorkspaceDir, { recursive: true });
+      await fs.symlink(path.join(saved, claim), path.join(runtimeRootDir, claim));
+      await expect(resolve()).rejects.toThrow(/Cannot verify the shared SSH workspace/);
+      expect(await fs.readdir(remoteWorkspaceDir)).toEqual([]);
+      await fs.rename(runtimeRootDir, path.join(root, "other"));
+      await fs.rename(saved, runtimeRootDir);
+      using peer = disposeContext(await resolve("agent:another:peer"));
+      expect(peer.context?.runtimeId).toBe(runtimeId);
+      const registered = await readRegistryEntry(runtimeId);
+      expect(registered?.instanceId).toBe(claim);
+      expect(registered?.runtimeState).not.toBe("pending");
+      expect(await fs.readFile(file, "utf8")).toBe("remote edit");
+    },
+  );
+
+  async function createSharedSshWorkspace() {
+    const root = await fs.realpath(state.root);
+    const command = path.join(root, "ssh");
+    await fs.writeFile(command, '#!/bin/sh\nfor cmd do :; done\nexec /bin/sh -c "$cmd"\n', {
+      mode: 0o700,
+    });
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "ssh";
+    sandbox.scope = "shared";
+    sandbox.workspaceAccess = "none";
+    const workspaceRoot = path.join(root, "remote");
+    sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
+    const { resolveSshRuntimePaths, sshSandboxBackendManager: manager } =
+      await import("./ssh-backend.js");
+    const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+      workspaceRoot,
+      "shared",
+    );
+
+    {
+      using first = disposeContext(await resolve());
+      expect(first.context?.runtimeId).toBe(runtimeId);
+    }
+    return { root, command, workspaceRoot, manager, runtimeRootDir, remoteWorkspaceDir, runtimeId };
+  }
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "finishes shared SSH removal after interruption at the last marker without adopting a replacement",
+    async () => {
+      const { command, root, runtimeRootDir, runtimeId, workspaceRoot } =
+        await createSharedSshWorkspace();
+      const original = (await readRegistryEntry(runtimeId))!;
+      const mode = (await fs.stat(runtimeRootDir)).mode & 0o777;
+      const transport = await fs.readFile(command, "utf8");
+      await fs.writeFile(
+        path.join(root, "sitecustomize.py"),
+        `import os
+rmdir = os.rmdir
+def interrupt(path, *args, **kwargs):
+    rmdir(path, *args, **kwargs)
+    if os.path.basename(path) == ${JSON.stringify(original.instanceId)}:
+        os._exit(33)
+os.rmdir = interrupt
+`,
+      );
+      await fs.writeFile(
+        command,
+        transport.replace("exec /bin/sh", 'export PYTHONPATH="$(dirname "$0")"\nexec /bin/sh'),
+      );
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/33/);
+      await fs.writeFile(command, transport);
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: original.instanceId });
+      const [name] = await fs.readdir(workspaceRoot);
+      const retired = path.join(workspaceRoot, name!);
+      const backup = path.join(root, "original");
+      for (const dir of [runtimeRootDir, retired]) {
+        if (dir === retired) {
+          await fs.rename(retired, backup);
+        }
+        await fs.mkdir(dir, { mode });
+        const replacement = await fs.stat(dir);
+        await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+        expect((await fs.stat(dir)).ino).toBe(replacement.ino);
+        expect(await fs.readdir(dir)).toEqual([]);
+        await fs.rmdir(dir);
+        if (dir === retired) {
+          await fs.rename(backup, retired);
+        }
+      }
+      await removeSandboxContainer(runtimeId);
+      await expectAbsent(runtimeId);
+      expect(await fs.readdir(workspaceRoot)).toEqual([]);
+      using next = disposeContext(await resolve());
+      const result = await next.context!.backend!.runShellCommand({
+        script: 'printf fresh > "$1" && cat "$1"',
+        args: [path.join(runtimeRootDir, "workspace", "note")],
+      });
+      expect(result.stdout.toString()).toBe("fresh");
+    },
+  );
+
+  it.runIf(
+    (process.platform === "linux" || process.platform === "darwin") && process.getuid?.() !== 0,
+  )("resumes partial shared SSH removal only for the original directory", async () => {
+    const { root, runtimeRootDir, runtimeId, remoteWorkspaceDir } =
+      await createSharedSshWorkspace();
+    const locked = path.join(remoteWorkspaceDir, "locked");
+    const file = path.join(locked, "kept.txt");
+    const hidden = path.join(runtimeRootDir, ".note");
+    await fs.mkdir(locked);
+    await fs.writeFile(file, "saved");
+    await fs.writeFile(hidden, "hidden");
+    const original = (await readRegistryEntry(runtimeId))!;
+    await fs.chmod(locked, 0o500);
+    try {
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/remove SSH/);
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: original.instanceId });
+      expect(await fs.readFile(file, "utf8")).toBe("saved");
+    } finally {
+      await fs.chmod(locked, 0o700);
+    }
+    const saved = path.join(root, "saved");
+    await fs.rename(runtimeRootDir, saved);
+    await fs.mkdir(runtimeRootDir);
+    await fs.mkdir(path.join(runtimeRootDir, ".claim-9bbf5421-3132-42b5-ac3c-e4f04de6d3fd"), {
+      mode: 0o700,
+    });
+    await fs.writeFile(hidden, "other");
+    await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+    expect(await fs.readFile(hidden, "utf8")).toBe("other");
+    await fs.rename(runtimeRootDir, path.join(root, "other"));
+    await fs.rename(saved, runtimeRootDir);
+    await removeSandboxContainer(runtimeId);
+    await expectAbsent(runtimeId);
+    await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+    using next = disposeContext(await resolve());
+    const result = await next.context!.backend!.runShellCommand({ script: "printf fresh" });
+    expect(result.stdout.toString()).toBe("fresh");
+    expect((await readRegistryEntry(runtimeId))?.instanceId).not.toBe(original.instanceId);
+  });
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "keeps shared SSH commands and cleanup bound to the established directory",
+    async () => {
+      const {
+        root,
+        command,
+        workspaceRoot,
+        manager,
+        runtimeRootDir,
+        remoteWorkspaceDir,
+        runtimeId,
+      } = await createSharedSshWorkspace();
+      const file = path.join(remoteWorkspaceDir, "team.txt");
+      const saved = path.join(root, "saved");
+      await fs.writeFile(file, "owner");
+      await closeStateDatabaseForTest();
+      {
+        using peer = disposeContext(await resolve("agent:another:peer"));
+        const backend = peer.context!.backend!;
+        const read = () => backend.runShellCommand({ script: 'cat "$1"', args: [file] });
+        expect((await read()).stdout.toString()).toBe("owner");
+        await fs.rename(runtimeRootDir, saved);
+        await fs.mkdir(remoteWorkspaceDir, { recursive: true });
+        await fs.writeFile(file, "other");
+        await expect(read()).rejects.toThrow(/shared SSH workspace/);
+      }
+      const entry = (await readRegistryEntry(runtimeId))!;
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace/);
+      await expect(manager.describeRuntime({ config, entry })).rejects.toThrow(
+        /shared SSH workspace/,
+      );
+      await expect(manager.removeRuntime({ config, entry })).rejects.toThrow(
+        /shared SSH workspace/,
+      );
+      await pruneImmediately();
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
+      expect(await fs.readFile(file, "utf8")).toBe("other");
+      await fs.rename(runtimeRootDir, path.join(root, "other"));
+      await closeStateDatabaseForTest();
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace/);
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
+      await fs.rename(saved, runtimeRootDir);
+      {
+        using restored = disposeContext(await resolve());
+        const result = await restored.context!.backend!.runShellCommand({
+          script: 'cat "$1"',
+          args: [file],
+        });
+        expect(result.stdout.toString()).toBe("owner");
+      }
+      await expect(manager.describeRuntime({ config, entry })).resolves.toMatchObject({
+        running: true,
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("owner");
+      const transport = await fs.readFile(command, "utf8");
+      await fs.writeFile(
+        command,
+        `#!/bin/sh
+for cmd do :; done
+/bin/sh -c "$cmd" || exit $?
+test -d "$(dirname "$0")/remote/${runtimeId}" || exit 33
+`,
+      );
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/33/);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: entry.instanceId });
+      await fs.writeFile(command, transport);
+      const offline = path.join(root, "offline");
+      await fs.rename(workspaceRoot, offline);
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      expect((await readRegistryEntry(runtimeId))?.instanceId).toBe(entry.instanceId);
+      await fs.rename(offline, workspaceRoot);
+      const replacement = path.join(root, "other");
+      await fs.rename(replacement, runtimeRootDir);
+      await fs.mkdir(path.join(runtimeRootDir, ".claim-9bbf5421-3132-42b5-ac3c-e4f04de6d3fd"), {
+        mode: 0o700,
+      });
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace|being removed/);
+      expect(await fs.readFile(file, "utf8")).toBe("other");
+      expect((await readRegistryEntry(runtimeId))?.instanceId).toBe(entry.instanceId);
+      await fs.rename(runtimeRootDir, replacement);
+      await removeSandboxContainer(runtimeId);
+      await expectAbsent(runtimeId);
+      {
+        using reopened = disposeContext(await resolve());
+        expect(reopened.context?.runtimeId).toBe(runtimeId);
+        const result = await reopened.context!.backend!.runShellCommand({
+          script: 'printf new > "$1"',
+          args: [file],
+        });
+        expect(result.code).toBe(0);
+        expect(await fs.readFile(file, "utf8")).toBe("new");
+        expect((await readRegistryEntry(runtimeId))?.instanceId).not.toBe(entry.instanceId);
+      }
+      await pruneImmediately();
+      await expectAbsent(runtimeId);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("recovers a verified OpenShell instance after the first upload is interrupted", async () => {
+    await fs.mkdir(workspaceDir);
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "openshell";
+    sandbox.scope = "shared";
+    const runtimeId = "oc-interrupted";
+    let id = "verified";
+    const provision = vi.fn(async () => id);
+    disposeBackend = registerSandboxBackend("openshell", {
+      manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime: vi.fn() },
+      factory: async (params: CreateSandboxBackendParams) => {
+        const binding = params.sharedWorkspaceV1!.bind(runtimeId, "destination");
+        if (!binding.instanceId) {
+          await params.sharedWorkspaceV1!.provision(provision);
+          throw new Error("First upload interrupted");
+        }
+        if (binding.instanceId !== id) {
+          throw new Error("Instance changed");
+        }
+        return { ...handle({ ...params, runtimeId }), id: "openshell" };
+      },
+    });
+    const create = () =>
+      createSandboxBackend({
+        scopeKey: "shared",
+        sessionKey: "agent:main:one",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg: resolveSandboxConfigForAgent(config, "main"),
+      });
+    await expect(create()).rejects.toThrow("First upload interrupted");
+    await closeStateDatabaseForTest();
+    const pending = await readRegistryEntry(runtimeId);
+    expect(pending).toMatchObject({
+      instanceId: "verified",
+      configHash: "destination",
+      sessionKey: "shared",
+      backendId: "openshell",
+      workspaceDir,
+    });
+    id = "other";
+    await expect(create()).rejects.toThrow("Instance changed");
+    expect(await readRegistryEntry(runtimeId)).toEqual(pending);
+    id = "verified";
+    await create();
+    expect(provision).toHaveBeenCalledOnce();
+    expect((await readRegistryEntry(runtimeId))?.createdAtMs).toBe(pending!.createdAtMs);
+  });
+
+  it("rejects stale remote publication and keeps an interrupted replacement pending across restart", async () => {
+    await fs.mkdir(workspaceDir);
+    const sandbox = config.agents!.defaults!.sandbox!;
+    sandbox.backend = "openshell";
+    sandbox.scope = "shared";
+    const runtimeId = "oc-team";
+    let workspace: CreateSandboxBackendParams["sharedWorkspaceV1"];
+    disposeBackend = registerSandboxBackend("openshell", {
+      manager: { sharedRuntimeIdV1: runtimeId, describeRuntime: vi.fn(), removeRuntime: vi.fn() },
+      factory: async (params: CreateSandboxBackendParams) => {
+        workspace = params.sharedWorkspaceV1;
+        const binding = workspace!.bind(runtimeId, "destination");
+        if (!binding.registered) {
+          throw new Error("Preserve unverified remote instance");
+        }
+        return { ...handle({ ...params, runtimeId }), id: "openshell" };
+      },
+    });
+    const create = () =>
+      createSandboxBackend({
+        scopeKey: "shared",
+        sessionKey: "agent:main:one",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        cfg: resolveSandboxConfigForAgent(config, "main"),
+      });
+    await updateRegistry({
+      sessionKey: "shared",
+      backendId: "openshell",
+      containerName: runtimeId,
+      workspaceDir,
+      configHash: "destination",
+      instanceId: "before",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "provider-image",
+    });
+    await create();
+    const stale = workspace!;
+    await create();
+    await workspace!.provision(async () => "new");
+    const seed = vi.fn(async () => "stale");
+    await expect(stale.provision(seed)).rejects.toThrow(/generation changed/);
+    expect(seed).not.toHaveBeenCalled();
+    await create();
+    const fresh = (await readRegistryEntry(runtimeId))!;
+    expect(fresh.instanceId).toBe("new");
+    const update = registry.updateRegistry;
+    {
+      using fail = vi
+        .spyOn(registry, "updateRegistry")
+        .mockImplementation(async (entry, guard, replaced) => {
+          if (entry.instanceId === "newer") {
+            throw new Error("interrupted settlement");
+          }
+          return update(entry, guard, replaced);
+        });
+      await expect(workspace!.provision(async () => "newer")).rejects.toThrow(
+        /interrupted settlement/,
+      );
+      expect(fail).toHaveBeenCalledTimes(2);
+    }
+    await closeStateDatabaseForTest();
+    expect(await readRegistryEntry(runtimeId)).toMatchObject({
+      runtimeState: "pending",
+      createdAtMs: fresh.createdAtMs,
+      instanceId: "new",
+    });
+    const remove = vi.fn();
+    const pending = (await readRegistryEntry(runtimeId))!;
+    await registry.removeSandboxRegistryRuntime(pending, remove, {
+      prune: { now: Date.now() + 864000000, idleHours: 0, maxAgeDays: 7 },
+    });
+    await expect(registry.removeSandboxRegistryRuntime(pending, remove)).rejects.toThrow(
+      /incomplete/,
+    );
+    expect(remove).not.toHaveBeenCalled();
+    await expect(create()).rejects.toThrow(/Preserve unverified/);
   });
 
   it("serializes concurrent creators onto one durable generation", async () => {

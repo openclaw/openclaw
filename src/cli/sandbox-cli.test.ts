@@ -16,6 +16,8 @@ describe("sandbox command registration", () => {
       ["sandbox"],
       ["sandbox", "list"],
       ["sandbox", "recreate"],
+      ["sandbox", "retire-orphan"],
+      ["sandbox", "bind-original"],
       ["sandbox", "explain"],
       ["sandbox", "recover"],
     ]) {
@@ -28,6 +30,9 @@ describe("sandbox command registration", () => {
         program.parseAsync([...commandPath, "--help"], { from: "user" }),
       ).rejects.toMatchObject({ code: "commander.helpDisplayed", exitCode: 0 });
       expect(output.join("")).toContain(commandPath.join(" "));
+      if (commandPath[1] === "recreate") {
+        expect(output.join("")).toContain("--runtime <name>");
+      }
     }
   });
 });

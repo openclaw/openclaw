@@ -5,13 +5,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
-import { resolveSandboxConfigForAgent } from "./config.js";
+import { resolveSandboxConfigForAgent, resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./fs-paths.js";
 import { createRemoteShellSandboxFsBridge } from "./remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import type { SandboxIsolationSubject } from "./types.js";
+import { iterateSandboxBindRefusals } from "./validate-sandbox-security.js";
 import {
   ensureReadOnlyWorkspaceSkillMountSources,
   resolveReadOnlyWorkspaceSkillMounts,
@@ -105,6 +107,91 @@ async function expectWriteRejected(
 }
 
 describe("resolveWorkspaceMounts", () => {
+  it.each(["none", "ro"] as const)(
+    "shares only the shared workspace with %s access",
+    (workspaceAccess) => {
+      const workspaceRoot = makeTempWorkspace();
+      const workspaceDir = makeTempWorkspace();
+      const mount = (
+        scope: "shared" | "agent" | "session",
+        rawSessionKey: string,
+        isolationSubject?: SandboxIsolationSubject,
+      ) => {
+        const layout = resolveSandboxWorkspaceLayoutPaths({
+          cfg: { scope, workspaceAccess, workspaceRoot },
+          rawSessionKey,
+          workspaceDir,
+          isolationSubject,
+        });
+        return resolveSandboxMountSelection({
+          ...layout,
+          workspaceAccess,
+          workdir: "/workspace",
+        }).mounts.find((entry) => entry.containerPath === "/workspace")!;
+      };
+      const shared = mount("shared", "agent:one:main");
+      expect(mount("shared", "agent:two:main")).toEqual(shared);
+      expect(shared.readOnly).toBe(workspaceAccess === "ro");
+      const sources = [
+        shared,
+        mount("agent", "agent:three:main"),
+        mount("session", "agent:one:chat"),
+        mount("shared", "agent:one:guest", { kind: "profile", profileId: "guest" }),
+      ].map((entry) => entry.hostPath);
+      expect(new Set(sources).size).toBe(sources.length);
+      for (const source of sources) {
+        expect(path.dirname(source)).toBe(workspaceRoot);
+      }
+    },
+  );
+
+  it("keeps a reviewed read-only bind inside the shared workspace for Docker and browsers", () => {
+    const workspaceRoot = makeTempWorkspace();
+    const workspaceDir = makeTempWorkspace();
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: { scope: "shared", workspaceAccess: "none", workspaceRoot },
+      rawSessionKey: "agent:team:main",
+      workspaceDir,
+    });
+    const { docker, browser } = resolveSandboxConfigForAgent({}, "team");
+    const refused = (root: string, source: string) => {
+      const binds = [`${source}:/team:ro`];
+      const override = resolveSandboxBrowserDockerCreateConfig({
+        docker,
+        browser: { ...browser, binds },
+      });
+      return [{ ...docker, binds }, override].map((cfg) => {
+        const refusals = [
+          ...iterateSandboxBindRefusals({ ...cfg, allowedSourceRoots: [root, workspaceDir] }),
+        ];
+        if (!refusals.length) {
+          const { mounts } = resolveSandboxMountSelection({
+            workspaceDir: root,
+            agentWorkspaceDir: workspaceDir,
+            workdir: "/workspace",
+            workspaceAccess: "none",
+            binds: cfg.binds,
+          });
+          expect(mounts).toContainEqual(
+            expect.objectContaining({ hostPath: source, containerPath: "/team", readOnly: true }),
+          );
+        }
+        return refusals.length;
+      });
+    };
+    const prior = path.join(workspaceRoot, "assets");
+    const recovered = path.join(layout.workspaceDir, "assets");
+    fs.mkdirSync(prior);
+    fs.mkdirSync(recovered, { recursive: true });
+    expect(refused(workspaceRoot, prior)).toEqual([0, 0]);
+    expect(refused(layout.workspaceDir, prior)).toEqual([1, 1]);
+    expect(refused(layout.workspaceDir, workspaceRoot)).toEqual([1, 1]);
+    expect(refused(layout.workspaceDir, recovered)).toEqual([0, 0]);
+    const separate = path.join(workspaceDir, "assets");
+    fs.mkdirSync(separate);
+    expect(refused(layout.workspaceDir, separate)).toEqual([0, 0]);
+  });
+
   it("mounts only private case output from the business-agent deployment profile", () => {
     const example = JSON5.parse<OpenClawConfig>(
       fs.readFileSync(

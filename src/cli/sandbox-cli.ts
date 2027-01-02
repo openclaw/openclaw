@@ -79,6 +79,7 @@ export function registerSandboxCli(program: Command) {
     .description("Remove containers to force recreation with updated config")
     .option("--all", "Recreate all sandbox containers", false)
     .option("--session <key>", "Exact scope key from sandbox list")
+    .option("--runtime <name>", "Only this exact runtime name within --session")
     .option("--agent <id>", "Recreate containers for specific agent")
     .option("--browser", "Only recreate browser containers", false)
     .option("--force", "Skip confirmation prompt", false)
@@ -94,7 +95,7 @@ export function registerSandboxCli(program: Command) {
         )}\n\n${theme.heading("Filter options:")}\n${theme.muted(
           "  --all          Remove all sandbox containers",
         )}\n${theme.muted(
-          "  --session      Remove container for specific session key",
+          "  --session      Remove all runtimes with the exact scope key",
         )}\n${theme.muted(
           "  --agent        Remove containers for agent (includes agent:id:* variants)",
         )}\n\n${theme.heading("Modifiers:")}\n${theme.muted(
@@ -105,6 +106,36 @@ export function registerSandboxCli(program: Command) {
       const { sandboxRecreateCommand } = await import("../commands/sandbox.js");
       await runCommandWithRuntime(defaultRuntime, () =>
         sandboxRecreateCommand(opts, defaultRuntime),
+      );
+    });
+
+  sandbox
+    .command("bind-original")
+    .description("Record the verified original Docker runtime for a legacy shared workspace")
+    .requiredOption("--runtime <name>", "Exact shared Docker runtime name from sandbox list")
+    .requiredOption("--daemon <id>", "Original Docker daemon ID")
+    .requiredOption("--instance <id>", "Full original container ID")
+    .option("--browser", "Select a shared browser registration", false)
+    .action(
+      async (opts: { runtime: string; browser: boolean; daemon: string; instance: string }) => {
+        const { sandboxBindOriginalCommand } = await import("../commands/sandbox.js");
+        await runCommandWithRuntime(defaultRuntime, () =>
+          sandboxBindOriginalCommand(opts, defaultRuntime),
+        );
+      },
+    );
+
+  sandbox
+    .command("retire-orphan")
+    .description(
+      "Acknowledge permanent loss of one legacy shared Docker runtime in a local terminal",
+    )
+    .requiredOption("--runtime <name>", "Exact shared Docker runtime name from sandbox list")
+    .option("--browser", "Select a shared browser registration", false)
+    .action(async (opts: { runtime: string; browser: boolean }) => {
+      const { sandboxRetireOrphanCommand } = await import("../commands/sandbox.js");
+      await runCommandWithRuntime(defaultRuntime, () =>
+        sandboxRetireOrphanCommand(opts, defaultRuntime),
       );
     });
 

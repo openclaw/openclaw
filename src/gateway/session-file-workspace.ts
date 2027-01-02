@@ -1,9 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
+import { sharedSandboxSourcesOverlapPrivateRoots } from "../agents/sandbox/mount-plan.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import {
+  legacySharedWorkspaceRoot,
+  resolveSandboxWorkspaceLayoutPaths,
+} from "../agents/sandbox/shared.js";
+import { resolveSandboxWorkspaceRefusal } from "../agents/sandbox/workspace-layout.js";
+import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -18,6 +24,7 @@ import {
 
 export type SessionFileSandboxWorkspace = {
   hostRoot: string;
+  legacyHostRoot?: string;
   containerRoot: string;
   runtimeWorkspaceDir: string;
 };
@@ -30,6 +37,7 @@ export async function prepareSessionFileWorkspace(
   message?: { entryId: string; storePath: string },
 ) {
   const policy = (config: OpenClawConfig, current: Partial<InternalSessionEntry>) => ({
+    config,
     roots: resolveSessionWorkspaceRoots(config, agentId, current),
     runtime: resolveSandboxRuntimeStatus({
       cfg: config,
@@ -51,6 +59,11 @@ export async function prepareSessionFileWorkspace(
     backend: value.sandbox.backend,
     scope: value.sandbox.scope,
     workspaceAccess: value.sandbox.workspaceAccess,
+    additionalWorkspaceRoots: value.sandbox.additionalWorkspaceRoots,
+    agentWorkspaces:
+      value.sandbox.scope === "shared" && value.sandbox.workspaceAccess === "none"
+        ? listAgentWorkspaceDirs(value.config)
+        : undefined,
     workspaceRoot: value.sandbox.workspaceRoot,
     workdir: value.sandbox.docker.workdir,
     binds: value.sandbox.docker.binds,
@@ -135,6 +148,21 @@ export async function prepareSessionFileWorkspace(
     : undefined;
   if (
     roots.root &&
+    selected.runtime.sandboxed &&
+    !selected.runtime.isolationSubject &&
+    selected.sandbox.scope === "shared" &&
+    selected.sandbox.workspaceAccess === "ro" &&
+    (await sharedSandboxSourcesOverlapPrivateRoots(
+      [...new Set([roots.root, roots.diffCwd ?? roots.root])],
+      selected.sandbox,
+    ))
+  ) {
+    throw sessionMutationForbiddenError(
+      "Keep shared file sources separate from private workspace roots before opening files.",
+    );
+  }
+  if (
+    roots.root &&
     !selectedEntry.worktree?.id &&
     !selectedEntry.repositoryWorkspaceId &&
     !selectedEntry.execNode &&
@@ -144,12 +172,19 @@ export async function prepareSessionFileWorkspace(
       : selected.sandbox.workspaceAccess) === "none"
   ) {
     const root = layout?.workspaceDir;
+    if (
+      root &&
+      (await resolveSandboxWorkspaceRefusal(root, layout?.scopeKey, {
+        config: cfg,
+        backend: selected.sandbox.backend,
+        additionalWorkspaceRoots: sandbox?.cfg.additionalWorkspaceRoots,
+      }))
+    ) {
+      throw sessionMutationForbiddenError(
+        "Ask an administrator to check the sandbox workspace folder and shared mounts before opening files.",
+      );
+    }
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
-  }
-  if (historical && roots.root !== prior?.fileRoot) {
-    throw sessionMutationForbiddenError(
-      "The original file source is no longer admitted by this conversation's policy.",
-    );
   }
   let sandboxWorkspace: SessionFileSandboxWorkspace | undefined;
   if (localSandbox && roots.root) {
@@ -162,11 +197,24 @@ export async function prepareSessionFileWorkspace(
     } else if (sandbox && layout) {
       const readOnlyAgent = sandbox.cfg.workspaceAccess === "ro";
       sandboxWorkspace = {
+        legacyHostRoot:
+          sandbox.cfg.workspaceAccess === "none" && roots.root === layout.workspaceDir
+            ? legacySharedWorkspaceRoot(sandbox.cfg, layout.scopeKey)
+            : undefined,
         hostRoot: readOnlyAgent ? layout.agentWorkspaceDir : layout.workspaceDir,
         containerRoot: readOnlyAgent ? SANDBOX_AGENT_WORKSPACE_MOUNT : sandbox.cfg.docker.workdir,
         runtimeWorkspaceDir: layout.workspaceDir,
       };
     }
+  }
+  if (
+    historical &&
+    roots.root !== prior?.fileRoot &&
+    (!sandboxWorkspace?.legacyHostRoot || sandboxWorkspace.legacyHostRoot !== prior?.fileRoot)
+  ) {
+    throw sessionMutationForbiddenError(
+      "The original file source is no longer admitted by this conversation's policy.",
+    );
   }
   return {
     ...roots,

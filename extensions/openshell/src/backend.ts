@@ -161,8 +161,73 @@ function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string 
   ]);
 }
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
+
+async function resolveSharedContext(context: OpenShellExecContext): Promise<OpenShellExecContext> {
+  const { config, sandboxName } = context;
+  const workspace = config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "default";
+  const endpoint = config.gatewayEndpoint ?? process.env.OPENSHELL_GATEWAY_ENDPOINT?.trim();
+  if (endpoint) {
+    return { sandboxName, config: { ...config, workspace, gatewayEndpoint: endpoint } };
+  }
+  const name = config.gateway ?? process.env.OPENSHELL_GATEWAY?.trim();
+  const result = await runOpenShellCli({ context, args: ["gateway", "list", "--output", "json"] });
+  const list = result.code === 0 ? safeParseJson<unknown>(result.stdout) : undefined;
+  const matches = Array.isArray(list)
+    ? list
+        .map((value) => asOptionalRecord(value))
+        .filter((item) => (name ? item?.name === name : item?.active === true))
+    : [];
+  const selected = matches.length === 1 ? matches[0] : undefined;
+  if (
+    typeof selected?.name !== "string" ||
+    !selected.name.trim() ||
+    typeof selected.endpoint !== "string" ||
+    !selected.endpoint.trim()
+  ) {
+    throw new Error(
+      `Cannot identify the gateway for shared OpenShell sandbox "${sandboxName}". Check openshell gateway list and select the original gateway.`,
+    );
+  }
+  return {
+    sandboxName,
+    config: { ...config, workspace, gateway: selected.name, gatewayEndpoint: selected.endpoint },
+  };
+}
+
+function sharedDestination(context: OpenShellExecContext) {
+  const { mode, from, remoteWorkspaceDir, remoteAgentWorkspaceDir } = context.config;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        openShellRuntimeIdentityKey(context),
+        mode,
+        from,
+        remoteWorkspaceDir,
+        remoteAgentWorkspaceDir,
+      ]),
+    )
+    .digest("hex");
+}
+
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
+
+const SHARED_MANAGED_ROOTS_EMPTY_SCRIPT = `python3 -c '
+import os, sys
+for root in sys.argv[1:]:
+    if os.path.islink(root):
+        sys.exit(1)
+    try:
+        entries = os.scandir(root)
+    except FileNotFoundError:
+        continue
+    with entries:
+        if next(entries, None) is not None:
+            print(1)
+            sys.exit(0)
+print(0)
+' "$@"`;
+
 async function hostSkillsPublicationEntries(
   root: string,
   guestKeys: ReadonlySet<string>,
@@ -313,7 +378,31 @@ export function createOpenShellSandboxBackendFactory(
       scopeKey: createParams.scopeKey,
       registeredRuntimeIds: createParams.registeredRuntimeIds,
     });
-    const execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
+    let execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
+    const shared = createParams.scopeKey === "shared";
+    const recorded = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
+    let registeredRuntime = recorded;
+    let instanceId: string | undefined;
+    if (shared && createParams.sharedWorkspaceV1) {
+      execContext = await resolveSharedContext(execContext);
+      const access = createParams.cfg.workspaceAccess;
+      const source = createHash("sha256")
+        .update(
+          JSON.stringify([
+            access,
+            access === "rw" ? undefined : await fs.realpath(createParams.workspaceDir),
+            access === "ro" ? await fs.realpath(createParams.agentWorkspaceDir) : undefined,
+          ]),
+        )
+        .digest("hex");
+      const binding = createParams.sharedWorkspaceV1.bind(
+        sandboxName,
+        sharedDestination(execContext) + "." + source,
+      );
+      registeredRuntime = binding.registered;
+      instanceId = binding.instanceId;
+    }
+    createParams.assertRuntimeCurrent?.();
     const runtimeKey = openShellRuntimeIdentityKey(execContext);
     openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
     const mirrorMode = params.pluginConfig.mode === "mirror";
@@ -331,7 +420,6 @@ export function createOpenShellSandboxBackendFactory(
       }
     }
     const storeKey = openShellSkillsPublicationStoreKey(execContext);
-    const registeredRuntime = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
     const currentMemoryState = openShellSkillsPublicationStates.get(runtimeKey);
     if (canPublishSkills) {
       if (!publicationStore) {
@@ -399,29 +487,112 @@ export function createOpenShellSandboxBackendFactory(
       createParams,
       execContext,
       legacyRuntimeAdopted,
+      unknownOwner:
+        shared &&
+        (createParams.sharedWorkspaceV1
+          ? !instanceId || !registeredRuntime
+          : recorded && !registeredRuntime),
+      instanceId,
       remoteWorkspaceDir: params.pluginConfig.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
       ...(publicationStore === undefined ? {} : { publicationStore }),
     });
+    if (
+      shared &&
+      (createParams.sharedWorkspaceV1 || createParams.cfg.workspaceAccess !== "rw") &&
+      !registeredRuntime
+    ) {
+      await impl.ensureSandboxExists();
+    }
     return impl.asHandle();
   };
+}
+
+function sharedInstanceId(stdout: string): string {
+  const id = asOptionalRecord(safeParseJson<unknown>(stdout))?.id;
+  if (typeof id !== "string" || !id.trim() || !hasTrustedOpenShellCreationSource(stdout)) {
+    throw new Error(
+      "Cannot verify shared OpenShell ownership. Check the original instance and preserve its files.",
+    );
+  }
+  return id;
+}
+
+function assertSharedInstance(result: { code: number; stdout: string }, expected?: string) {
+  if (result.code === 0 && parseOpenShellSandboxPhase(result.stdout) === "Deleting") {
+    throw new Error(
+      "Shared OpenShell instance deletion is pending. Check the original gateway before retrying.",
+    );
+  }
+  if (!expected || result.code !== 0 || sharedInstanceId(result.stdout) !== expected) {
+    throw new Error(
+      "Shared OpenShell instance identity changed. Restore the original sandbox before continuing.",
+    );
+  }
+}
+
+function confirmedSandboxAbsence(result: { code: number; stderr: string }) {
+  return result.code === 1 && /(?:^|message:\s*")sandbox not found"?$/iu.test(result.stderr.trim());
 }
 
 export function createOpenShellSandboxBackendManager(params: {
   pluginConfig: ResolvedOpenShellPluginConfig;
   getPublicationStore?: () => OpenShellSkillsPublicationStore;
 }): SandboxBackendManager {
+  const inspect = (context: OpenShellExecContext) =>
+    runOpenShellCli({
+      context,
+      args: ["sandbox", "get", context.sandboxName, "--output", "json"],
+    });
+  async function verifiedContext(
+    { entry, config }: Parameters<SandboxBackendManager["describeRuntime"]>[0],
+    allowLegacyAbsence: boolean,
+  ) {
+    const context = {
+      config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
+      sandboxName: entry.containerName,
+    };
+    if (entry.sessionKey !== "shared") {
+      return { context, inspected: undefined };
+    }
+    const shared = await resolveSharedContext(context);
+    if (entry.configHash?.startsWith(sharedDestination(shared) + ".")) {
+      const result = await inspect(shared);
+      if (confirmedSandboxAbsence(result)) {
+        return undefined;
+      }
+      if (entry.runtimeState === "pending") {
+        throw new Error(
+          "Shared OpenShell workspace setup did not finish. Save the remote files before recovery.",
+        );
+      }
+      assertSharedInstance(result, entry.instanceId);
+      return { context: shared, inspected: result };
+    }
+    if (
+      allowLegacyAbsence &&
+      !entry.configHash &&
+      entry.containerName === buildLegacyOpenShellSandboxName("shared")
+    ) {
+      const result = await inspect(shared);
+      if (confirmedSandboxAbsence(result)) {
+        return undefined;
+      }
+    }
+    throw new Error(
+      `Cannot verify shared OpenShell ownership for "${entry.containerName}". Restore the original gateway, workspace and managed roots. Back up remote files before retiring the sandbox.`,
+    );
+  }
   return {
-    async describeRuntime({ entry, config }) {
-      const execContext: OpenShellExecContext = {
-        config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
-        sandboxName: entry.containerName,
-      };
-      const result = await runOpenShellCli({
-        context: execContext,
-        args: ["sandbox", "get", entry.containerName, "--output", "json"],
-      });
-      const configuredSource = execContext.config.from;
+    sharedRuntimeIdV1: buildOpenShellSandboxName("shared"),
+    async describeRuntime(request) {
+      const execContext = await verifiedContext(request, true);
+      if (!execContext) {
+        return { running: false, configLabelMatch: true };
+      }
+      const { entry } = request;
+      const result = execContext.inspected ?? (await inspect(execContext.context));
+      const configuredSource = execContext.context.config.from;
       return {
         running: result.code === 0 && parseOpenShellSandboxPhase(result.stdout) === "Ready",
         actualConfigLabel: entry.image,
@@ -429,17 +600,24 @@ export function createOpenShellSandboxBackendManager(params: {
           entry.image === configuredSource && hasTrustedOpenShellCreationSource(result.stdout),
       };
     },
-    async removeRuntime({ entry, config }) {
-      const execContext: OpenShellExecContext = {
-        config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
-        sandboxName: entry.containerName,
-      };
+    async removeRuntime(request) {
+      const verified = await verifiedContext(request, request.explicitRecreate === true);
+      if (!verified) {
+        return;
+      }
+      const { context: execContext } = verified;
+      const { entry } = request;
       const result = await runOpenShellCli({
         context: execContext,
         args: ["sandbox", "delete", entry.containerName],
       });
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
+      }
+      if (entry.sessionKey === "shared" && !confirmedSandboxAbsence(await inspect(execContext))) {
+        throw new Error(
+          "OpenShell deletion is unconfirmed. Check the original sandbox before recreating it.",
+        );
       }
       if (execContext.config.mode === "mirror") {
         try {
@@ -695,6 +873,8 @@ class OpenShellSandboxBackendImpl {
       createParams: CreateSandboxBackendParams;
       execContext: OpenShellExecContext;
       legacyRuntimeAdopted: boolean;
+      unknownOwner: boolean;
+      instanceId?: string;
       remoteWorkspaceDir: string;
       remoteAgentWorkspaceDir: string;
       publicationStore?: OpenShellSkillsPublicationStore;
@@ -869,6 +1049,7 @@ class OpenShellSandboxBackendImpl {
         await this.syncWorkspaceToRemote(baseline);
         this.remoteSeedPending = false;
       }
+      await this.verifyInstance();
       const sshSession = await createOpenShellSshSession({
         context: this.params.execContext,
       });
@@ -908,6 +1089,7 @@ class OpenShellSandboxBackendImpl {
       return await this.runWorkspaceOperation(() => this.validateMirrorWorkdir(workdir));
     }
     await this.ensureSandboxExists();
+    await this.verifyInstance();
     const sshSession = await createOpenShellSshSession({ context: this.params.execContext });
     try {
       let root = this.params.remoteWorkspaceDir;
@@ -1053,11 +1235,13 @@ class OpenShellSandboxBackendImpl {
   private async runRemoteShellScriptInternal(
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> {
+    await this.verifyInstance(params.signal);
     const session = await createOpenShellSshSession({
       context: this.params.execContext,
       ...(params.signal === undefined ? {} : { signal: params.signal }),
     });
     try {
+      this.params.createParams.assertRuntimeCurrent?.();
       return await runSshSandboxCommand({
         session,
         remoteCommand: buildRemoteCommand([
@@ -1131,12 +1315,30 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
+  private async verifyInstance(signal?: AbortSignal) {
+    if (!this.params.instanceId) {
+      return;
+    }
+    const result = await this.runCli(
+      ["sandbox", "get", this.params.execContext.sandboxName, "--output", "json"],
+      undefined,
+      undefined,
+      signal,
+    );
+    assertSharedInstance(result, this.params.instanceId);
+    this.params.createParams.assertRuntimeCurrent?.();
+  }
+
   private async runCli(
     args: string[],
     failureMessage?: string,
     timeoutMs?: number,
     signal?: AbortSignal,
   ) {
+    if (args[1] === "upload" || args[1] === "download") {
+      await this.verifyInstance(signal);
+    }
+    this.params.createParams.assertRuntimeCurrent?.();
     const result = await runOpenShellCli({
       context: this.params.execContext,
       args,
@@ -1189,12 +1391,14 @@ class OpenShellSandboxBackendImpl {
     throw new Error(`Remote path escapes OpenShell managed roots: ${remotePath}`);
   }
 
-  private async ensureSandboxExists(): Promise<void> {
+  async ensureSandboxExists(): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
     const initialize = async () => {
+      this.params.createParams.assertRuntimeCurrent?.();
       await this.ensureSandboxExistsInner();
+      this.params.createParams.assertRuntimeCurrent?.();
       if (
         this.params.execContext.config.mode === "remote" &&
         !(await this.maybeSeedRemoteWorkspace())
@@ -1223,6 +1427,11 @@ class OpenShellSandboxBackendImpl {
       "json",
     ]);
     if (getResult.code === 0) {
+      if (this.params.unknownOwner) {
+        throw new Error(
+          "Cannot verify this shared OpenShell workspace. Save remote files with openshell sandbox download and have its owner set the sandbox aside before retrying.",
+        );
+      }
       if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
         const name = shellEscape(this.params.execContext.sandboxName);
         const command = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
@@ -1241,20 +1450,36 @@ class OpenShellSandboxBackendImpl {
           throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
         }
       }
-      if (
-        this.params.execContext.config.mode === "remote" &&
-        (await this.remoteManagedRootsEmpty())
-      ) {
-        this.remoteSeedPending = true;
+      const { createParams, execContext } = this.params;
+      if (createParams.sharedWorkspaceV1) {
+        assertSharedInstance(getResult, this.params.instanceId);
+      }
+      const unregisteredShared =
+        createParams.scopeKey === "shared" &&
+        (createParams.cfg.workspaceAccess !== "rw" || createParams.sharedWorkspaceV1) &&
+        !createParams.registeredRuntimeIds?.includes(execContext.sandboxName);
+      if (execContext.config.mode === "remote" || unregisteredShared) {
+        const empty = await this.remoteManagedRootsEmpty();
+        if (unregisteredShared && !empty) {
+          throw new Error(
+            `Cannot verify the shared OpenShell workspace in ${execContext.sandboxName}. Save remote files with openshell sandbox download and set the existing sandbox aside before retrying.`,
+          );
+        }
+        this.remoteSeedPending = empty && execContext.config.mode === "remote";
       }
       return;
     }
     if (this.params.legacyRuntimeAdopted) {
       throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
     }
-    if (!/\bsandbox not found\b/iu.test(getResult.stderr)) {
+    if (
+      this.params.createParams.scopeKey === "shared"
+        ? !confirmedSandboxAbsence(getResult)
+        : !/\bsandbox not found\b/iu.test(getResult.stderr)
+    ) {
       throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
     }
+    const shared = this.params.createParams.sharedWorkspaceV1;
     const detachedCreateSupported = await this.supportsDetachedSandboxCreation();
     await withOpenShellCreationSource({
       config: this.params.config,
@@ -1279,17 +1504,35 @@ class OpenShellSandboxBackendImpl {
             "--provider",
             provider,
           ]),
-          ...(detachedCreateSupported ? ["--detach", "--", "sleep", "infinity"] : ["--", "true"]),
+          ...(shared ? ["--output", "json"] : []),
+          ...(detachedCreateSupported
+            ? ["--detach", "--", "sleep", "infinity"]
+            : shared
+              ? []
+              : ["--", "true"]),
         ];
-        const created = await runOpenShellCli({
-          context: this.params.execContext,
-          args: createArgs,
-          cwd: source.cwd,
-          env: source.env,
-          timeoutMs: Math.max(this.params.execContext.config.timeoutMs, 300_000),
-        });
-        if (created.code !== 0) {
-          throw new Error(created.stderr.trim() || "openshell sandbox create failed");
+        const create = async () => {
+          this.params.createParams.assertRuntimeCurrent?.();
+          const created = await runOpenShellCli({
+            context: this.params.execContext,
+            args: createArgs,
+            cwd: source.cwd,
+            env: source.env,
+            timeoutMs: Math.max(this.params.execContext.config.timeoutMs, 300_000),
+          });
+          if (created.code !== 0) {
+            throw new Error(created.stderr.trim() || "openshell sandbox create failed");
+          }
+          if (shared) {
+            this.params.instanceId = sharedInstanceId(created.stdout);
+          }
+          return this.params.instanceId;
+        };
+        if (shared) {
+          await shared.provision(create);
+          await this.verifyInstance();
+        } else {
+          await create();
         }
       },
     });
@@ -1329,7 +1572,10 @@ class OpenShellSandboxBackendImpl {
   }
 
   private buildLegacyRuntimeUnavailableError(detail: string): Error {
-    const recreateCommand = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
+    const { scopeKey } = this.params.createParams;
+    const runtime =
+      scopeKey === "shared" ? ` --runtime ${shellEscape(this.params.execContext.sandboxName)}` : "";
+    const recreateCommand = `openclaw sandbox recreate --session ${shellEscape(scopeKey)}${runtime}`;
     return new Error(
       [
         `Registered legacy OpenShell sandbox "${this.params.execContext.sandboxName}" is not usable.`,
@@ -1549,11 +1795,18 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async remoteManagedRootsEmpty(): Promise<boolean> {
+    const shared = this.params.createParams.scopeKey === "shared";
     const result = await this.runRemoteShellScriptInternal({
-      script: REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
+      script: shared ? SHARED_MANAGED_ROOTS_EMPTY_SCRIPT : REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
       args: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
     });
-    return result.stdout.toString("utf8").trim() === "0";
+    const presence = result.stdout.toString("utf8").trim();
+    if (result.code !== 0 || (shared && presence !== "0" && presence !== "1")) {
+      throw new Error(
+        "Could not inspect the OpenShell workspace. Check access to both managed directories before retrying.",
+      );
+    }
+    return presence === "0";
   }
 
   private async maybeSeedRemoteWorkspace(): Promise<boolean> {

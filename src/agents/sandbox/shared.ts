@@ -1,6 +1,10 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
+import { sameFsObject } from "../../infra/path-case.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
 import { SANDBOX_STATE_DIR } from "./constants.js";
@@ -29,6 +33,15 @@ export function slugifySessionKey(value: string) {
   return `${base}-${hash}`;
 }
 
+export function sandboxContainerSlug(
+  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess">,
+  scopeKey: string,
+) {
+  return cfg.scope === "shared" && cfg.workspaceAccess === "rw"
+    ? "shared"
+    : slugifySessionKey(scopeKey);
+}
+
 export function buildSandboxContainerName(prefix: string, slug: string): string {
   const maxLength = 63;
   const fullName = `${prefix}${slug}`;
@@ -45,10 +58,65 @@ export function buildSandboxContainerName(prefix: string, slug: string): string 
   return `${fullName.slice(0, maxLength - identitySuffix.length)}${identitySuffix}`;
 }
 
-function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
+export function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   const resolvedRoot = resolveUserPath(root);
   const slug = slugifySessionKey(sessionKey);
   return path.join(resolvedRoot, slug);
+}
+
+export function sharedSandboxRecovery(browser = false): string {
+  return `Save any container-only or remote files first. Stop the Gateway and run openclaw sandbox recreate${browser ? " --browser" : ""} --session shared --runtime "<name>" with the exact runtime name. Confirm only if that runtime is the only one listed.`;
+}
+
+export async function matchesSandboxWorkspaceRoot(workspaceDir: string, roots: Iterable<string>) {
+  for (const root of roots) {
+    if (workspaceDir === root) {
+      return true;
+    }
+    try {
+      const [recorded, current] = await Promise.all([
+        fs.stat(workspaceDir, { bigint: true }),
+        fs.stat(root, { bigint: true }),
+      ]);
+      if (sameFsObject(recorded, current)) {
+        return true;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+    }
+  }
+  return false;
+}
+
+type SharedWorkspaceRegistration = {
+  sessionKey: string;
+  workspaceDir?: string;
+  sharedWorkspaceAccess?: string;
+};
+
+export function legacySharedWorkspaceSource(entry: SharedWorkspaceRegistration | null | undefined) {
+  return entry?.sessionKey === "shared" && !entry.sharedWorkspaceAccess
+    ? entry.workspaceDir
+    : undefined;
+}
+
+export async function assertSharedWorkspaceReplacement(
+  entry: SharedWorkspaceRegistration | null | undefined,
+  workspaceDir: string,
+  browser = false,
+) {
+  const legacy = legacySharedWorkspaceSource(entry);
+  if (legacy && (await matchesSandboxWorkspaceRoot(legacy, [workspaceDir]))) {
+    throw new Error(
+      `The older shared ${browser ? "browser" : "sandbox"} has different settings. Restore the original settings and open a chat before switching. ${sharedSandboxRecovery(browser)}`,
+    );
+  }
+}
+
+export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {
+  return (await lstatIfExists(dir, "ENOENT"))?.isSymbolicLink() ?? false;
 }
 
 const requiredSessionSubject = (sessionKey: string) =>
@@ -105,6 +173,15 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   return resolveAgentIdFromSessionKey(trimmed);
 }
 
+export function legacySharedWorkspaceRoot(
+  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">,
+  scopeKey: string,
+) {
+  return scopeKey === "shared" && cfg.scope === "shared" && cfg.workspaceAccess !== "rw"
+    ? resolveUserPath(cfg.workspaceRoot)
+    : undefined;
+}
+
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">;
   rawSessionKey: string;
@@ -115,7 +192,6 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
   const agentWorkspaceDir = resolveUserPath(
     params.workspaceDir?.trim() || DEFAULT_AGENT_WORKSPACE_DIR,
   );
-  const workspaceRoot = resolveUserPath(params.cfg.workspaceRoot);
   const scopeKey = resolveSandboxScopeKey(
     params.cfg.scope,
     params.rawSessionKey,
@@ -123,10 +199,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.agentId,
     params.isolationSubject,
   );
-  const sandboxWorkspaceDir =
-    params.cfg.scope === "shared" && !params.isolationSubject
-      ? workspaceRoot
-      : resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
+  const sandboxWorkspaceDir = resolveSandboxWorkspaceDir(params.cfg.workspaceRoot, scopeKey);
   const workspaceDir =
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
   const materializedSkillsRoot = resolveSandboxWorkspaceDir(

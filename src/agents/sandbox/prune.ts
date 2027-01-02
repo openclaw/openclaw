@@ -4,13 +4,14 @@ import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeli
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
+import { getSandboxBackendManager } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
+import { prepareSandboxRemoval, removeSharedSandboxBrowser } from "./manage.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
   startSandboxRegistryHousekeeping,
@@ -29,7 +30,7 @@ import {
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { shouldPruneSandboxRegistryEntry, type SandboxRegistryPrune } from "./registry.kernel.js";
-import { resolveSandboxAgentId } from "./shared.js";
+import { legacySharedWorkspaceSource, resolveSandboxAgentId } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
 const IDLE_STOP_MS = 15 * 60 * 1000;
@@ -81,15 +82,32 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
             .prune),
       now,
     };
+    if (
+      entry.sessionKey === "shared" &&
+      "backendId" in entry &&
+      entry.backendId === "docker" &&
+      !entry.backendTarget &&
+      !entry.dockerDaemonId
+    ) {
+      continue;
+    }
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
       : shouldStopIdleContainer(entry, now)
         ? params.stopIdle
         : undefined;
-    if (!retire) {
+    if (!retire || entry.retainedParent) {
       continue;
     }
     try {
+      if (
+        (entry.backendId === undefined ||
+          entry.backendId === "docker" ||
+          entry.backendId === "podman") &&
+        legacySharedWorkspaceSource(entry)
+      ) {
+        continue;
+      }
       phases.mark("attempt.setup.sandbox.prune.retire");
       await withSandboxRuntimePrune(entry, (assertPruneCurrent) =>
         retire(entry, prune, assertPruneCurrent),
@@ -170,7 +188,7 @@ async function pruneSandboxContainers(
         }),
       );
     },
-    remove: (entry, prune, assertPruneCurrent) => {
+    remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
@@ -180,12 +198,22 @@ async function pruneSandboxContainers(
           retireSandboxDependencyBuilder(entry, assertRemovalCurrent, true, undefined, guard),
         );
       }
+      if (entry.sessionKey === "shared" && entry.backendId === "openshell" && !entry.configHash) {
+        return;
+      }
+      const { remove, reserveRuntime } = await prepareSandboxRemoval(
+        entry,
+        config,
+        false,
+        assertRemovalCurrent,
+        guard,
+      );
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
           using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.backend_remove");
           const backendId = current.backendId ?? "docker";
-          const manager = getSandboxBackendManager(backendId);
+          const manager = getSandboxBackendManager(backendId, current.sessionKey);
           if (!manager) {
             throw new Error(
               `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
@@ -193,6 +221,9 @@ async function pruneSandboxContainers(
           }
           await guard.prepareHost?.();
           assertRemovalCurrent();
+          if (remove) {
+            return remove();
+          }
           await manager.removeRuntime({
             entry: current,
             config,
@@ -201,7 +232,7 @@ async function pruneSandboxContainers(
           assertRemovalCurrent();
         },
         {
-          reserveRuntime: usesSandboxRuntimeReservations(entry.backendId ?? "docker"),
+          reserveRuntime,
           prune,
           guard: { ...guard, beforeLegacyApply: assertRemovalCurrent },
           preservePersistentExecs: true,
@@ -240,7 +271,7 @@ async function pruneSandboxBrowsers(
         assertPruneCurrent();
       };
       using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.browser_lock");
-      await withSandboxRegistryEntryLock({ ...entry, backendId: "docker" }, async () => {
+      await withSandboxRegistryEntryLock(entry, async () => {
         phases.mark("attempt.setup.sandbox.prune.browser_read");
         assertRemovalCurrent();
         const current = (await readBrowserRegistry()).entries.find(
@@ -255,6 +286,9 @@ async function pruneSandboxBrowsers(
           assertSandboxRegistryRetirementCurrent("browser", entry);
         } catch {
           return;
+        }
+        if (current.sessionKey === "shared") {
+          return removeSharedSandboxBrowser(current, assertRemovalCurrent, false, guard);
         }
         phases.mark("attempt.setup.sandbox.prune.browser_bridge_stop");
         await guard?.prepareHost?.();

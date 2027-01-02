@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
@@ -20,6 +22,7 @@ import { settleSandboxRegistryWrite, withSandboxRegistrySettlement } from "./reg
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import {
   shouldPruneSandboxRegistryEntry,
+  sameSandboxRegistryGeneration,
   type SandboxRegistryOperations,
   type SandboxRegistryPrune,
   type SandboxRegistryWrite,
@@ -30,6 +33,7 @@ import type {
   SandboxRegistry,
   SandboxRegistryEntry,
 } from "./registry.types.js";
+import { isSandboxRuntimeWorkspaceSlug } from "./shared.js";
 
 export type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
 export { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
@@ -125,6 +129,56 @@ export async function readRegistryEntry(
   return reply.entry ? install("container", [reply.entry])[0]! : null;
 }
 
+export async function readPrivateSandboxRoots(
+  configured: readonly string[] = [],
+): Promise<string[]> {
+  const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+  const roots = new Set(configured.map((root) => resolveUserPath(root)));
+  for (const entry of [...containers.entries, ...browsers.entries]) {
+    if (
+      entry.sessionKey !== "shared" &&
+      entry.workspaceDir &&
+      isSandboxRuntimeWorkspaceSlug(path.basename(entry.workspaceDir))
+    ) {
+      roots.add(path.dirname(entry.workspaceDir));
+    }
+  }
+  return [...roots];
+}
+
+export async function readSharedSandboxMounts() {
+  const context = captureOpenClawStateReadWorkerContext();
+  const install = captureSandboxRegistryFacts(context);
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.sharedMounts", input: {} },
+    { context },
+  );
+  if (!reply) {
+    return [];
+  }
+  return [
+    ...install("container", reply.containers).map((entry) => ({
+      kind: "container" as const,
+      entry,
+    })),
+    ...install("browser", reply.browsers).map((entry) => ({ kind: "browser" as const, entry })),
+  ];
+}
+
+export async function bindSharedSandboxRuntime(
+  runtime: Awaited<ReturnType<typeof readSharedSandboxMounts>>[number],
+  binding: Extract<SandboxRegistryWrite, { operation: "bindShared" }>["binding"],
+  assertCurrent: () => void,
+  guard?: WorkspaceStateGuard,
+) {
+  await writeRegistry(
+    { operation: "bindShared", kind: runtime.kind, entry: runtime.entry, binding },
+    guard,
+    assertCurrent,
+  );
+}
+
 export async function readRegisteredSandboxRuntimeIds(params: {
   backendId: string;
   scopeKey: string;
@@ -139,8 +193,12 @@ export async function readRegisteredSandboxRuntimeIds(params: {
   return reply.runtimeIds;
 }
 
-export async function updateRegistry(entry: SandboxRegistryEntry, guard?: WorkspaceStateGuard) {
-  await writeRegistry({ operation: "update", entry }, guard);
+export async function updateRegistry(
+  entry: SandboxRegistryEntry,
+  guard?: WorkspaceStateGuard,
+  replaced?: SandboxRegistryEntry | null,
+) {
+  await writeRegistry({ operation: "update", entry, replaced }, guard);
 }
 
 export async function removeRegistryEntry(
@@ -159,7 +217,7 @@ export async function removeRegistryEntry(
 }
 
 export async function reserveSandboxRegistryEntry(
-  candidate: SandboxRegistryEntry,
+  candidate: SandboxRegistryEntry & { requireKnownWorkspace?: boolean },
   guard?: WorkspaceStateGuard,
 ): Promise<SandboxRegistryEntry> {
   const context = captureOpenClawStateWorkerContext();
@@ -190,7 +248,7 @@ const REGISTRY_LOCK_RETRIES = 9_000;
 const REGISTRY_LOCK_RETRY_MS = 100;
 
 export async function withSandboxRegistryEntryLock<T>(
-  entry: SandboxRegistryEntry,
+  entry: Pick<SandboxRegistryEntry, "containerName">,
   operation: () => Promise<T>,
   options: { context?: OpenClawStateWorkerContext; onBusy?: () => T } = {},
 ): Promise<T> {
@@ -397,6 +455,7 @@ export async function removeSandboxRegistryRuntime(
           current.backendId !== selected.backendId ||
           current.sessionKey !== selected.sessionKey ||
           current.createdAtMs !== selected.createdAtMs ||
+          (selected.sessionKey === "shared" && !sameSandboxRegistryGeneration(current, selected)) ||
           (input.prune && !shouldPruneSandboxRegistryEntry(current, input.prune))
         ) {
           return;
@@ -440,11 +499,16 @@ export async function removeSandboxRegistryGeneration(
   kind: SandboxRegistryKind,
   entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; requireUnchangedUse?: boolean } = {},
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   await writeRegistry(
-    { operation: "removeGeneration", kind, entry },
+    {
+      operation: "removeGeneration",
+      kind,
+      entry,
+      requireUnchangedUse: options.requireUnchangedUse,
+    },
     guard,
     assertCurrent,
     captureOpenClawStateWorkerContext(options),

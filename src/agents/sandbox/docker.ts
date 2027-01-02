@@ -12,7 +12,12 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
-import { containerState, recordedPodmanContainerState } from "./container-inspect.js";
+import {
+  assertSharedDockerAbsent,
+  assertSharedDockerIdentity,
+  containerState,
+  recordedPodmanContainerState,
+} from "./container-inspect.js";
 import {
   admitSandboxContainerSource,
   bindSandboxContainerSource,
@@ -24,11 +29,15 @@ import { handleHotSandboxConfigMismatch } from "./current-config.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
-  dockerPersistentTargetFromEngineTarget,
+  sandboxInspectionSignal,
+  verifyDockerDaemon,
+  matchesDockerDaemon,
+  sharedDockerRecovery,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
 import {
   compareSandboxMountPlan,
+  assertSharedSandboxMountPlan,
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
@@ -45,11 +54,15 @@ import { resolvePodmanUnsyncedRootArgs } from "./podman-unsynced-root.js";
 import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
-  removeRegistryEntry,
+  removeSandboxRegistryGeneration,
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
+import {
+  assertSharedWorkspaceReplacement,
+  buildSandboxContainerName,
+  sandboxContainerSlug,
+} from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
@@ -90,8 +103,11 @@ export async function execDockerRaw(
 
 const HOT_CONTAINER_WINDOW_MS = 5 * 60 * 1000;
 
-export async function execDocker(args: string[], opts?: ExecContainerRawOptions) {
-  return await execContainer(DOCKER_SANDBOX_ENGINE, args, opts);
+export async function execDocker(
+  args: string[],
+  opts?: ExecContainerRawOptions & { engine?: SandboxContainerEngine },
+) {
+  return await execContainer(opts?.engine ?? DOCKER_SANDBOX_ENGINE, args, opts);
 }
 
 type EnsureSandboxContainerParams = {
@@ -100,6 +116,7 @@ type EnsureSandboxContainerParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
+  dockerDaemonId?: string;
   dockerTarget?: DockerPersistentExecTarget;
   scopeKey: string;
   workspaceDir: string;
@@ -122,10 +139,10 @@ type SandboxContainerAllocation = {
 
 export function resolveSandboxContainerName(
   engineId: SandboxContainerEngine["id"],
-  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker">,
+  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker" | "workspaceAccess">,
   scopeKey: string,
 ): string {
-  const slug = cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+  const slug = sandboxContainerSlug(cfg, scopeKey);
   const prefix =
     engineId === "podman"
       ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
@@ -183,17 +200,18 @@ async function ensureSandboxContainerLifecycle<T>(
   params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.registry_read");
   let existingRegistryEntry = await readRegistryEntry(containerName);
-  if (engine.id === "docker" && existingRegistryEntry?.backendTarget) {
-    const recorded = dockerPersistentTargetFromEngineTarget(existingRegistryEntry.backendTarget);
-    if (
-      !params.dockerTarget ||
-      recorded.endpoint !== params.dockerTarget.endpoint ||
-      recorded.daemonId !== params.dockerTarget.daemonId
-    ) {
-      throw new Error(
-        "The Docker sandbox belongs to a different daemon; restore its recorded target or explicitly recreate it.",
-      );
-    }
+  if (existingRegistryEntry?.retainedParent) {
+    throw new Error(
+      "This shared sandbox is retained for file recovery. Choose another container prefix.",
+    );
+  }
+  if (
+    engine.id === "docker" &&
+    existingRegistryEntry &&
+    (params.scopeKey === "shared" || existingRegistryEntry.backendTarget) &&
+    !matchesDockerDaemon(existingRegistryEntry, params.dockerTarget, params.dockerDaemonId)
+  ) {
+    throw new Error(sharedDockerRecovery(existingRegistryEntry));
   }
   if (
     existingRegistryEntry?.runtimeState === "removing" ||
@@ -225,7 +243,13 @@ async function ensureSandboxContainerLifecycle<T>(
         throw error;
       }
       phases.mark("attempt.setup.sandbox.backend.stale_registry_remove");
-      await removeRegistryEntry(containerName, {}, stateGuard);
+      await removeSandboxRegistryGeneration(
+        "container",
+        existingRegistryEntry,
+        params.assertCurrent,
+        {},
+        stateGuard,
+      );
       existingRegistryEntry = null;
     }
   }
@@ -277,7 +301,34 @@ async function ensureSandboxContainerLifecycle<T>(
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
-  const state = await containerState(engine, containerName, { strict: needsSetupReservation });
+  const sharedWorkspace = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
+  const sharedDocker = params.scopeKey === "shared" && engine.id === "docker";
+  const inspection = sharedDocker
+    ? sandboxInspectionSignal(params.operatorAuthority?.signal)
+    : undefined;
+  const state = await containerState(engine, containerName, {
+    strict: needsSetupReservation || params.scopeKey === "shared",
+    signal: inspection,
+  });
+  const checkDaemon = async (signal?: AbortSignal) => {
+    const daemonId = params.dockerTarget?.daemonId ?? params.dockerDaemonId;
+    if (sharedDocker && daemonId) {
+      await verifyDockerDaemon(engine, daemonId, signal);
+      params.assertCurrent?.();
+    }
+  };
+  if (sharedDocker && !state.exists) {
+    await assertSharedDockerAbsent(engine, existingRegistryEntry?.instanceId, inspection);
+  }
+  await checkDaemon(inspection);
+  await assertSharedSandboxMountPlan(
+    params,
+    engine,
+    mountPlan,
+    state.exists ? state.mounts : undefined,
+    params.dockerTarget ? existingRegistryEntry : undefined,
+  );
+  params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
   const readOnlyRoot = state.exists && state.readOnlyRoot;
@@ -285,16 +336,21 @@ async function ensureSandboxContainerLifecycle<T>(
   let running = state.running;
   let currentHash: string | null = null;
   let hashMismatch = false;
-  const registryEntry = existingRegistryEntry;
+  let registryEntry = existingRegistryEntry;
   if (state.exists) {
     if (registryEntry?.runtimeState === "pending") {
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
       );
     }
+    if (sharedDocker) {
+      assertSharedDockerIdentity(state, registryEntry, false);
+    }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
     if (hashMismatch) {
+      await assertSharedWorkspaceReplacement(registryEntry, params.workspaceDir);
+      params.assertCurrent?.();
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
       phases.mark("attempt.setup.sandbox.backend.persistent_import");
       const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
@@ -347,6 +403,7 @@ async function ensureSandboxContainerLifecycle<T>(
       if (!isHot) {
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_replace");
+        await checkDaemon();
         const removed = await execContainer(engine, ["rm", "-f", containerId], {
           allowFailure: true,
         });
@@ -356,6 +413,13 @@ async function ensureSandboxContainerLifecycle<T>(
         ) {
           throw new Error(`Sandbox replacement failed; custody retained: ${removed.stderr.trim()}`);
         }
+        if (sharedDocker) {
+          const signal = sandboxInspectionSignal(params.operatorAuthority?.signal);
+          if ((await containerState(engine, containerName, { strict: true, signal })).exists) {
+            throw new Error("Shared Docker sandbox removal is unconfirmed.");
+          }
+          await checkDaemon(signal);
+        }
         releaseSandboxContainerSource(engine, containerName, containerId);
         hasContainer = false;
         running = false;
@@ -363,13 +427,39 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
+  if (!hasContainer && sharedWorkspace && engine.id === "docker" && registryEntry) {
+    const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+    if (await hasSandboxPersistentExecCustody({ containerName })) {
+      throw new Error(
+        `A sandbox stream still needs "${containerName}". Stop the watcher and finish cleanup before recreating this runtime.`,
+      );
+    }
+  }
+  if (
+    !hasContainer &&
+    sharedWorkspace &&
+    registryEntry &&
+    registryEntry.workspaceDir !== params.workspaceDir
+  ) {
+    await removeSandboxRegistryGeneration(
+      "container",
+      registryEntry,
+      params.assertCurrent,
+      {},
+      stateGuard,
+    );
+    registryEntry = null;
+  }
   const readyEntry = {
     containerName,
+    ...(sharedDocker && hasContainer ? { instanceId: containerId } : {}),
+    ...(params.scopeKey === "shared" ? { sharedWorkspaceAccess: params.cfg.workspaceAccess } : {}),
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget
       ? { backendTarget: dockerPersistentTargetToEngineTarget(params.dockerTarget) }
       : {}),
+    ...(params.dockerDaemonId ? { dockerDaemonId: params.dockerDaemonId } : {}),
     runtimeLabel: containerName,
     sessionKey: params.scopeKey,
     workspaceDir: registryEntry?.workspaceDir ?? params.workspaceDir,
@@ -393,16 +483,26 @@ async function ensureSandboxContainerLifecycle<T>(
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
+    let previous = registryEntry;
+    const publishAllocation = async () => {
+      const entry = needsSetupReservation
+        ? { ...readyEntry, runtimeState: "pending" as const }
+        : { ...readyEntry };
+      if (sharedDocker) {
+        await updateRegistry(entry, stateGuard, previous);
+        previous = entry;
+      } else {
+        await updateRegistry(entry, stateGuard);
+      }
+    };
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");
-      await updateRegistry(
-        needsSetupReservation ? { ...readyEntry, runtimeState: "pending" } : readyEntry,
-        stateGuard,
-      );
+      await publishAllocation();
     }
     let allocated = false;
     try {
+      await checkDaemon();
       phases.mark("attempt.setup.sandbox.backend.container_allocate");
       containerId = await allocateSandboxContainer({
         engine,
@@ -420,6 +520,12 @@ async function ensureSandboxContainerLifecycle<T>(
         assertCurrent: params.assertCurrent,
       });
       allocated = true;
+      if (sharedDocker) {
+        readyEntry.instanceId = containerId;
+        readyEntry.lastUsedAtMs = Date.now();
+        await publishAllocation();
+        await checkDaemon();
+      }
       if (source) {
         bindSandboxContainerSource({ engine, name: containerName, id: containerId, owner: source });
       }
@@ -429,6 +535,7 @@ async function ensureSandboxContainerLifecycle<T>(
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
+        await checkDaemon();
         phases.mark("attempt.setup.sandbox.backend.setup_command");
         await execContainer(engine, ["exec", "-i", containerId, "/bin/sh", "-lc", setupCommand], {
           signal: params.operatorAuthority?.signal,
@@ -440,8 +547,8 @@ async function ensureSandboxContainerLifecycle<T>(
       phases.mark("attempt.setup.sandbox.backend.registry_publish");
       if (needsSetupReservation) {
         await completeSandboxRegistryReservation(readyEntry, false, stateGuard);
-      } else {
-        await updateRegistry(readyEntry, stateGuard);
+      } else if (!sharedDocker || params.workspaceSource === "managed-worktree") {
+        await publishAllocation();
       }
       params.assertCurrent?.();
       return await complete(expectedHash, true);
@@ -450,12 +557,17 @@ async function ensureSandboxContainerLifecycle<T>(
         throw creationError;
       }
       if (params.operatorAuthority?.signal?.aborted) {
-        if (params.workspaceSource !== "managed-worktree" && !needsSetupReservation) {
+        if (
+          !sharedDocker &&
+          params.workspaceSource !== "managed-worktree" &&
+          !needsSetupReservation
+        ) {
           phases.mark("attempt.setup.sandbox.backend.cancelled_registry_publish");
           await updateRegistry(readyEntry, stateGuard);
         }
         throw creationError;
       }
+      await checkDaemon();
       phases.mark("attempt.setup.sandbox.backend.partial_cleanup");
       await throwAfterPartialSandboxCleanup({
         engine,
@@ -486,6 +598,7 @@ async function ensureSandboxContainerLifecycle<T>(
         allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
       });
       phases.mark("attempt.setup.sandbox.backend.container_start");
+      await checkDaemon();
       await start(readOnlyRoot);
     }
   }

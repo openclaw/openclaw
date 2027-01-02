@@ -4,6 +4,7 @@ import { parseSshTarget } from "../../infra/ssh-tunnel.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveUserPath } from "../../utils.js";
 import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
+import { remoteWorkspaceAdmission } from "./remote-shell-bootstrap-python.js";
 import {
   createRemoteShellSandboxSession,
   type RemoteShellSandboxSession,
@@ -19,6 +20,7 @@ export type SshSandboxSession = {
   command: string;
   configPath: string;
   host: string;
+  sharedWorkspace?: { root: string; claim?: string };
   assertCurrent?: () => void;
   prepareCurrent?: () => Promise<void>;
 };
@@ -134,15 +136,21 @@ export async function disposeSshSandboxSession(session: SshSandboxSession): Prom
 }
 
 function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
+  const workspace = session.sharedWorkspace;
+  const check =
+    workspace &&
+    remoteWorkspaceAdmission(workspace.root, { claim: workspace.claim, action: "verify" });
   return createRemoteShellSandboxSession({
-    buildCommand: ({ remoteCommand, tty }) => ({
+    buildCommand: ({ remoteCommand, tty }, purpose) => ({
       argv: [
         session.command,
         "-F",
         session.configPath,
         ...(tty ? ["-tt", "-o", "RequestTTY=force"] : ["-T", "-o", "RequestTTY=no"]),
         session.host,
-        remoteCommand,
+        check && purpose !== "exec-cleanup"
+          ? `${check} || exit $?; ${remoteCommand}`
+          : remoteCommand,
       ],
       env: sanitizeEnvVars(process.env).allowed,
     }),

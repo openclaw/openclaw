@@ -7,6 +7,99 @@ import {
   type SandboxContainerEngine,
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
+import {
+  SharedDockerIdentityError,
+  bindDockerPersistentTarget,
+  bindSelectedDockerDaemon,
+  dockerPersistentTargetFromEngineTarget,
+  sandboxInspectionSignal,
+  sharedDockerRecovery,
+  verifyDockerDaemon,
+} from "./docker-persistent-target.js";
+import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
+
+type SharedDockerEntry = SandboxRegistryEntry | SandboxBrowserRegistryEntry;
+
+export function assertSharedDockerIdentity(
+  state: Awaited<ReturnType<typeof containerState>>,
+  entry: Pick<SharedDockerEntry, "configHash" | "instanceId" | "sessionKey"> | undefined | null,
+  browser: boolean,
+) {
+  if (
+    !state.exists ||
+    !state.sandbox ||
+    !state.shared ||
+    state.browser !== browser ||
+    entry?.sessionKey !== "shared" ||
+    !entry.configHash ||
+    entry.configHash !== state.configHash ||
+    (entry.instanceId && state.id !== entry.instanceId)
+  ) {
+    throw new SharedDockerIdentityError(
+      "Shared Docker sandbox identity changed. Restore the original container before retrying.",
+    );
+  }
+}
+
+export async function assertSharedDockerAbsent(
+  engine: SandboxContainerEngine,
+  instanceId?: string,
+  signal?: AbortSignal,
+) {
+  if (
+    instanceId &&
+    (
+      await containerState(engine, instanceId, {
+        strict: true,
+        signal: signal ?? sandboxInspectionSignal(),
+      })
+    ).exists
+  ) {
+    throw new SharedDockerIdentityError(
+      "The original shared Docker container still exists. Restore its name before retrying.",
+    );
+  }
+}
+
+export async function inspectSharedDockerRuntime(
+  entry: SharedDockerEntry,
+  options: {
+    browser?: boolean;
+    signal?: AbortSignal;
+    explicitRecreate?: boolean;
+    guard?: SandboxContainerEngine["stateGuard"];
+  } = {},
+) {
+  const target = entry.backendTarget && dockerPersistentTargetFromEngineTarget(entry.backendTarget);
+  const legacy = !target && !entry.dockerDaemonId;
+  const unknown = sharedDockerRecovery(entry, options.browser);
+  if (legacy && !(options.explicitRecreate && entry.configHash)) {
+    throw new Error(unknown);
+  }
+  const signal = options.signal ?? sandboxInspectionSignal();
+  const bound = target
+    ? { engine: bindDockerPersistentTarget(target), dockerDaemonId: target.daemonId }
+    : await bindSelectedDockerDaemon(entry.dockerDaemonId, signal);
+  const engine = { ...bound.engine, stateGuard: options.guard };
+  const verify = (current = signal) => verifyDockerDaemon(engine, bound.dockerDaemonId, current);
+  if (target) {
+    await verify();
+  }
+  const state = await containerState(engine, entry.containerName, {
+    strict: true,
+    signal,
+    includePaused: true,
+  });
+  if (state.exists) {
+    assertSharedDockerIdentity(state, entry, options.browser === true);
+  } else if (legacy) {
+    throw new Error(unknown);
+  } else {
+    await assertSharedDockerAbsent(engine, entry.instanceId, signal);
+  }
+  await verify();
+  return { engine, state, verify };
+}
 
 function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
@@ -73,8 +166,9 @@ export async function containerHasTerminated(
 export async function readDockerContainerLabel(
   containerName: string,
   label: string,
+  engine = DOCKER_SANDBOX_ENGINE,
 ): Promise<string | null> {
-  return await readContainerLabel(DOCKER_SANDBOX_ENGINE, containerName, label);
+  return await readContainerLabel(engine, containerName, label);
 }
 
 async function readContainerLabel(
@@ -100,9 +194,10 @@ async function readContainerLabel(
 export async function readDockerContainerEnvVar(
   containerName: string,
   envVar: string,
+  engine = DOCKER_SANDBOX_ENGINE,
 ): Promise<string | null> {
   const result = await execContainer(
-    DOCKER_SANDBOX_ENGINE,
+    engine,
     ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", containerName],
     { allowFailure: true },
   );
@@ -117,14 +212,14 @@ export async function readDockerContainerEnvVar(
   return null;
 }
 
-export async function readDockerPort(containerName: string, port: number) {
-  const result = await execContainer(
-    DOCKER_SANDBOX_ENGINE,
-    ["port", containerName, `${port}/tcp`],
-    {
-      allowFailure: true,
-    },
-  );
+export async function readDockerPort(
+  containerName: string,
+  port: number,
+  engine = DOCKER_SANDBOX_ENGINE,
+) {
+  const result = await execContainer(engine, ["port", containerName, `${port}/tcp`], {
+    allowFailure: true,
+  });
   if (result.code !== 0) {
     return null;
   }
@@ -137,21 +232,37 @@ export async function readDockerPort(containerName: string, port: number) {
   return Number.isFinite(mapped) ? mapped : null;
 }
 
-export async function dockerContainerState(name: string) {
-  return await containerState(DOCKER_SANDBOX_ENGINE, name);
+export async function dockerContainerState(
+  name: string,
+  engine?: SandboxContainerEngine,
+  signal?: AbortSignal,
+) {
+  return await containerState(engine ?? DOCKER_SANDBOX_ENGINE, name, {
+    strict: Boolean(engine),
+    signal: signal ?? (engine ? sandboxInspectionSignal() : undefined),
+  });
 }
 
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
-  options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
+  options: {
+    strict?: boolean;
+    includePaused?: boolean;
+    retention?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
+  const image = engine.id === "docker" ? ',"Image":{{json .Config.Image}}' : "";
+  const retention = options.retention
+    ? ',"Name":{{json .Name}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{{json .HostConfig.RestartPolicy}},"ExecIDs":{{json .ExecIDs}}'
+    : "";
   const result = await execContainer(
     engine,
     [
       "inspect",
       "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+      `{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}${image}${retention}}`,
       name,
     ],
     { allowFailure: true, signal: options.signal },
@@ -185,7 +296,24 @@ export async function containerState(
     exists: true as const,
     running: data.State.Running,
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
+    ...(options.retention
+      ? {
+          canRetain:
+            (data.Name === name || data.Name === "/" + name) &&
+            data.AutoRemove === false &&
+            isRecord(data.RestartPolicy) &&
+            (data.RestartPolicy.Name === "no" || data.RestartPolicy.Name === "") &&
+            (data.ExecIDs === null || (Array.isArray(data.ExecIDs) && data.ExecIDs.length === 0)) &&
+            data.State.Restarting === false &&
+            !data.State.Paused,
+          stopped: isStoppedContainerState(data.State),
+        }
+      : {}),
     id: data.Id,
+    ...(typeof data.Image === "string" ? { image: data.Image.trim() } : {}),
+    shared: isRecord(data.Labels) && data.Labels["openclaw.sessionKey"] === "shared",
+    sandbox: isRecord(data.Labels) && data.Labels["openclaw.sandbox"] === "1",
+    browser: isRecord(data.Labels) && data.Labels["openclaw.sandboxBrowser"] === "1",
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
@@ -200,10 +328,19 @@ function isPodmanContainerNotFound(stderr: string): boolean {
   );
 }
 
-export async function recordedPodmanContainerState(engine: SandboxContainerEngine, name: string) {
-  const result = await execContainer(engine, ["inspect", "-f", "{{.State.Running}}", name], {
-    allowFailure: true,
-  });
+export async function recordedPodmanContainerState(
+  engine: SandboxContainerEngine,
+  name: string,
+  signal?: AbortSignal,
+) {
+  const result = await execContainer(
+    engine,
+    ["container", "inspect", "-f", "{{.State.Running}}", name],
+    {
+      allowFailure: true,
+      signal,
+    },
+  );
   if (result.code === 0) {
     return { exists: true };
   }

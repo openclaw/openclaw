@@ -16,7 +16,7 @@ import {
   type RemoteShellSandboxHandle,
 } from "./remote-fs-bridge.js";
 import {
-  ADMIT_REMOTE_WORKSPACE_ROOT,
+  remoteWorkspaceAdmission,
   PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
@@ -51,23 +51,25 @@ type ResolvedRemoteRuntimePaths = {
   remoteSkillsWorkspaceDir: string;
 };
 export type RemoteShellSandboxBackendOptions = {
-  createSession: () => Promise<RemoteShellSandboxSession>;
+  createSession: (workspaceClaim?: string) => Promise<RemoteShellSandboxSession>;
   prepareCurrent?: () => Promise<void>;
   backendId?: string;
   runtimeId?: string;
   configLabel?: string;
   configLabelKind?: string;
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
+  workspaceClaim?: string;
 };
 
 async function createClaimedWorkspaceStage(
   session: RemoteShellSandboxSession,
   root: string,
   signal?: AbortSignal,
+  claimName = ".claim-" + randomUUID(),
 ) {
   signal?.throwIfAborted();
   const directory = `${root}.bootstrap-${randomUUID()}`;
-  const claim = path.posix.join(directory, ".claim-" + randomUUID());
+  const claim = path.posix.join(directory, claimName);
   const command = (script: string) =>
     buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
   const stageNotCreated = 73;
@@ -138,11 +140,24 @@ export async function createRemoteShellSandboxBackend(
   const handle = backend.asHandle();
   if (
     handle.id === "ssh" &&
+    !options.preprovisionedWorkdir &&
+    params.scopeKey === "shared" &&
+    (params.sharedWorkspaceV1 ||
+      (params.cfg.workspaceAccess !== "rw" &&
+        !params.registeredRuntimeIds?.includes(handle.runtimeId)))
+  ) {
+    await backend.ensureRuntime({
+      requireFresh: !params.registeredRuntimeIds?.includes(handle.runtimeId),
+      signal: params.setupSignal,
+    });
+  }
+  if (
+    handle.id === "ssh" &&
     params.cfg.workspaceAccess === "rw" &&
     !options.preprovisionedWorkdir
   ) {
     bindSandboxSkillRuntimeOwner(handle, {
-      prepareRuntime: (signal) => backend.ensureRuntime(signal),
+      prepareRuntime: (signal) => backend.ensureRuntime({ signal }),
       runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
         const workdir = handle.workdir;
         const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
@@ -173,6 +188,7 @@ export async function createRemoteShellSandboxBackend(
 }
 
 class RemoteShellSandboxBackendImpl {
+  private admittedClaim?: string;
   private ensurePromise: Promise<void> | null = null;
   private refreshedSkillsForNextExecWorkdir: string | null = null;
   private readonly pendingExecs = new WeakMap<object, PendingExec>();
@@ -274,7 +290,7 @@ class RemoteShellSandboxBackendImpl {
 
   private async createSession(): Promise<RemoteShellSandboxSession> {
     this.params.createParams.assertRuntimeCurrent?.();
-    const session = await this.params.createSession();
+    const session = await this.params.createSession(this.admittedClaim);
     try {
       this.params.createParams.assertRuntimeCurrent?.();
       return session;
@@ -284,7 +300,10 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  async ensureRuntime(signal?: AbortSignal): Promise<void> {
+  async ensureRuntime({
+    signal,
+    requireFresh = false,
+  }: { signal?: AbortSignal; requireFresh?: boolean } = {}): Promise<void> {
     if (this.ensurePromise) {
       return await racePromiseWithAbortSignal(
         this.ensurePromise,
@@ -292,7 +311,7 @@ class RemoteShellSandboxBackendImpl {
         (aborted) => aborted.reason,
       );
     }
-    this.ensurePromise = this.ensureRuntimeInner(signal);
+    this.ensurePromise = this.ensureRuntimeInner(requireFresh, signal);
     try {
       await this.ensurePromise;
     } catch (error) {
@@ -301,7 +320,7 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntimeInner(signal?: AbortSignal): Promise<void> {
+  private async ensureRuntimeInner(requireFresh: boolean, signal?: AbortSignal): Promise<void> {
     if (this.params.preprovisionedWorkdir) {
       return;
     }
@@ -310,16 +329,27 @@ class RemoteShellSandboxBackendImpl {
     try {
       signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
+      const shared = this.params.createParams.sharedWorkspaceV1;
+      const claim = this.params.workspaceClaim;
+      const verify = shared && !requireFresh;
       const exists = await session.runCommand({
         signal,
-        remoteCommand: buildRemoteCommand([
-          "python3",
-          "-c",
-          ADMIT_REMOTE_WORKSPACE_ROOT,
+        remoteCommand: remoteWorkspaceAdmission(
           this.params.runtimePaths.runtimeRootDir,
-        ]),
+          shared ? { claim, action: verify ? "verify" : "setup" } : undefined,
+        ),
       });
-      if (exists.stdout.toString("utf8").trim() === "1") {
+      const presence = exists.stdout.toString("utf8").trim();
+      if (verify || (claim && presence === "claimed")) {
+        this.admittedClaim = claim;
+        return;
+      }
+      if (requireFresh && presence !== "0") {
+        throw new Error(
+          `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Restore the original directory or have its owner save a backup and move the existing directory aside before retrying.`,
+        );
+      }
+      if (presence === "1") {
         return;
       }
       this.params.createParams.assertRuntimeCurrent?.();
@@ -327,6 +357,7 @@ class RemoteShellSandboxBackendImpl {
         session,
         this.params.runtimePaths.runtimeRootDir,
         signal,
+        claim,
       );
       stagingRoot = stage.directory;
       signal?.throwIfAborted();
@@ -352,22 +383,36 @@ class RemoteShellSandboxBackendImpl {
         });
         signal?.throwIfAborted();
       }
-      this.params.createParams.assertRuntimeCurrent?.();
-      await session.runCommand({
-        signal,
-        remoteCommand: buildRemoteCommand([
-          "/bin/sh",
-          "-c",
-          'rmdir -- "$1" && shift && exec "$@"',
-          "openclaw-sandbox-publish",
-          stage.claim,
-          "python3",
-          "-c",
-          PUBLISH_REMOTE_WORKSPACE,
-          stagingRoot,
-          this.params.runtimePaths.runtimeRootDir,
-        ]),
-      });
+      const sshClaim = shared ? path.posix.basename(stage.claim) : undefined;
+      const publish = async () => {
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          signal,
+          remoteCommand: buildRemoteCommand([
+            "/bin/sh",
+            "-c",
+            shared
+              ? 'test -d "$1" && test ! -L "$1" && shift && exec "$@"'
+              : 'rmdir -- "$1" && shift && exec "$@"',
+            "openclaw-sandbox-publish",
+            stage.claim,
+            "python3",
+            "-c",
+            PUBLISH_REMOTE_WORKSPACE,
+            stage.directory,
+            this.params.runtimePaths.runtimeRootDir,
+            ...(requireFresh ? ["fresh"] : []),
+          ]),
+        });
+        stagingRoot = undefined;
+        return sshClaim;
+      };
+      if (shared) {
+        await shared.provision(publish, sshClaim);
+        this.admittedClaim = sshClaim;
+      } else {
+        await publish();
+      }
     } catch (error) {
       if (stagingRoot) {
         const cleaned = await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [
@@ -558,7 +603,7 @@ class RemoteShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
     if (purpose === "workspace") {
-      await this.ensureRuntime(params.signal);
+      await this.ensureRuntime({ signal: params.signal });
       params.signal?.throwIfAborted();
     }
     const session = await this.createSession();

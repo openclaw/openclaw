@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable, Selectable, Updateable } from "kysely";
@@ -23,7 +24,7 @@ export type SandboxRegistryOperations = {
   "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
-    input: SandboxRegistryEntry & SandboxStatePathGuard;
+    input: SandboxRegistryEntry & SandboxStatePathGuard & { requireKnownWorkspace?: boolean };
     output: SandboxRegistryEntry;
   };
   "sandboxRegistry.beginRemoval": {
@@ -37,11 +38,20 @@ export type SandboxRegistryOperations = {
   };
 };
 export type SandboxRegistryWrite =
-  | { operation: "update"; entry: SandboxRegistryEntry }
+  | { operation: "update"; entry: SandboxRegistryEntry; replaced?: SandboxRegistryEntry | null }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
+      operation: "bindShared";
+      binding:
+        | { instanceId: string; dockerDaemonId: string }
+        | { instanceId: string; retainedParent: true; containerName?: string };
+      kind: "container" | "browser";
+      entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
+    }
+  | {
       operation: "removeGeneration";
+      requireUnchangedUse?: boolean;
       kind: "container" | "browser";
       entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
     }
@@ -51,6 +61,16 @@ export type SandboxRegistryWrite =
 type SandboxRegistryRow = Selectable<DB["sandbox_registry_entries"]>;
 type SandboxRegistryDatabase = Pick<DB, "sandbox_registry_entries">;
 
+function registryKinds(kind: string) {
+  return [kind, `retained-${kind}`];
+}
+
+function logicalRegistryRow(row: SandboxRegistryRow): SandboxRegistryRow {
+  return row.registry_kind.startsWith("retained-")
+    ? { ...row, registry_kind: row.registry_kind.slice("retained-".length) }
+    : row;
+}
+
 function rowToUpdate(row: SandboxRegistryInsert): Updateable<DB["sandbox_registry_entries"]> {
   const { registry_kind: _registryKind, container_name: _containerName, ...update } = row;
   return update;
@@ -58,15 +78,21 @@ function rowToUpdate(row: SandboxRegistryInsert): Updateable<DB["sandbox_registr
 
 export function reserveSandboxRegistryInDatabase(
   db: EngineConnection,
-  candidate: SandboxRegistryEntry,
+  {
+    requireKnownWorkspace,
+    ...candidate
+  }: SandboxRegistryEntry & { requireKnownWorkspace?: boolean },
 ): SandboxRegistryEntry {
-  const rows = readRegistryRows(db, "container", {
+  const rows = readRegistryRows(db, ["container"], {
     backendId: candidate.backendId ?? "docker",
     scopeKey: candidate.sessionKey,
   });
   const existing = rows.map((row) => rowToContainerEntry(row)).find((entry) => entry !== null);
   if (existing) {
     assertSandboxRegistryReservationCurrent(existing, candidate);
+    if (requireKnownWorkspace && !existing.workspaceDir) {
+      return existing;
+    }
     if (!existing.runtimeState || !existing.workspaceDir) {
       existing.runtimeState ??= "pending";
       existing.workspaceDir ??= candidate.workspaceDir;
@@ -114,6 +140,22 @@ export function beginSandboxRegistryRemovalInDatabase(
   ) {
     return null;
   }
+  if (entry.sessionKey === "shared") {
+    if (!sameSandboxRegistryGeneration(current, entry)) {
+      throw new Error("Shared sandbox runtime generation changed. Removal canceled.");
+    }
+    if (
+      (current.backendId === "ssh" || current.backendId === "openshell") &&
+      (current.runtimeState === "pending" || current.runtimeState === "removing-pending")
+    ) {
+      if (prune) {
+        return null;
+      }
+      throw new Error(
+        "Shared remote setup is incomplete. Preserve the remote files before recovery.",
+      );
+    }
+  }
   if (!current.runtimeState && !reserveRuntime) {
     return current;
   }
@@ -131,18 +173,26 @@ export function beginSandboxRegistryRemovalInDatabase(
 function insertSandboxRegistryRowInDatabase(
   db: EngineConnection,
   row: SandboxRegistryInsert,
+  previous?: SandboxRegistryRow,
 ): void {
-  const { rows } = executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-      .insertInto("sandbox_registry_entries")
-      .values(row)
-      .onConflict((conflict) =>
-        conflict.columns(["registry_kind", "container_name"]).doUpdateSet(rowToUpdate(row)),
-      )
-      .returningAll(),
-  );
-  sandboxRegistryPublication.stage(db, rows);
+  const database = getNodeSqliteKysely<SandboxRegistryDatabase>(db);
+  const query = previous
+    ? database
+        .updateTable("sandbox_registry_entries")
+        .set(row)
+        .where("registry_kind", "in", registryKinds(previous.registry_kind))
+        .where("container_name", "=", previous.container_name)
+    : database
+        .insertInto("sandbox_registry_entries")
+        .values(row)
+        .onConflict((conflict) =>
+          conflict.columns(["registry_kind", "container_name"]).doUpdateSet(rowToUpdate(row)),
+        );
+  const { rows } = executeSqliteQuerySync(db, query.returningAll());
+  if (previous && previous.container_name !== row.container_name) {
+    sandboxRegistryPublication.stage(db, [previous], true);
+  }
+  sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow));
 }
 
 function assertSandboxRegistryReservationCurrent(
@@ -170,6 +220,8 @@ export function assertSandboxRegistryGenerationCurrent(
   if (
     current.createdAtMs !== expected.createdAtMs ||
     current.workspaceDir !== expected.workspaceDir ||
+    current.dockerDaemonId !== expected.dockerDaemonId ||
+    current.instanceId !== expected.instanceId ||
     current.configHash !== expected.configHash ||
     !isDeepStrictEqual(current.backendTarget, expected.backendTarget)
   ) {
@@ -215,39 +267,73 @@ function removeRegistryRowInDatabase(
   db: EngineConnection,
   kind: "container" | "browser",
   containerName: string,
+  includeRetained = false,
 ): void {
   const { rows } = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<SandboxRegistryDatabase>(db)
       .deleteFrom("sandbox_registry_entries")
-      .where("registry_kind", "=", kind)
+      .where("registry_kind", "in", includeRetained ? registryKinds(kind) : [kind])
       .where("container_name", "=", containerName)
       .returningAll(),
   );
-  sandboxRegistryPublication.stage(db, rows, true);
+  sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow), true);
 }
 
 export function writeSandboxRegistryInDatabase(
   db: EngineConnection,
   write: SandboxRegistryWrite,
 ): void {
-  if (write.operation === "removeGeneration") {
+  if (write.operation === "removeGeneration" || write.operation === "bindShared") {
     const { kind, entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, kind, entry.containerName);
     const current = row && (kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
-    if (!current || !sameSandboxRegistryGeneration(current, entry)) {
+    if (
+      !current ||
+      !sameSandboxRegistryGeneration(current, entry) ||
+      ((write.operation === "bindShared" || write.requireUnchangedUse) &&
+        current.lastUsedAtMs !== entry.lastUsedAtMs)
+    ) {
       throw new Error("Sandbox runtime generation changed during retirement");
     }
-    removeRegistryRowInDatabase(db, kind, entry.containerName);
+    if (write.operation === "bindShared") {
+      if (
+        current.sessionKey !== "shared" ||
+        (current.instanceId && current.instanceId !== write.binding.instanceId)
+      ) {
+        throw new Error("Shared runtime identity changed.");
+      }
+      const name = "containerName" in write.binding ? write.binding.containerName : undefined;
+      if (name) {
+        if (
+          !current.retainedParent ||
+          current.retainedFrom ||
+          readSandboxRegistryRowInDatabase(db, kind, name)
+        ) {
+          throw new Error("Shared sandbox recovery name is already in use.");
+        }
+      }
+      const binding = name
+        ? { ...write.binding, retainedFrom: current.containerName }
+        : write.binding;
+      const bound =
+        "cdpPort" in current
+          ? browserEntryToRow({ ...current, ...binding })
+          : containerEntryToRow({ ...current, ...binding });
+      insertSandboxRegistryRowInDatabase(db, bound, expectDefined(row, "shared registration"));
+      return;
+    }
+    removeRegistryRowInDatabase(db, kind, entry.containerName, current.retainedParent);
     return;
   }
   if (write.operation === "updateBrowser") {
     const { entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, "browser", entry.containerName);
-    insertSandboxRegistryRowInDatabase(
-      db,
-      browserEntryToRow(entry, row ? rowToBrowserEntry(row) : null),
-    );
+    const existing = row ? rowToBrowserEntry(row) : null;
+    if (existing?.retainedParent) {
+      throw new Error("The original shared browser is retained for recovery.");
+    }
+    insertSandboxRegistryRowInDatabase(db, browserEntryToRow(entry, existing));
     return;
   }
   if (write.operation === "removeBrowser") {
@@ -269,10 +355,25 @@ export function writeSandboxRegistryInDatabase(
   const row = readSandboxRegistryRowInDatabase(db, "container", entry.containerName);
   const existing = row ? rowToContainerEntry(row) : null;
   if (write.operation === "update") {
+    if (existing?.retainedParent) {
+      throw new Error("The original shared sandbox is retained for recovery.");
+    }
     if (entry.runtimeState === "pending" && existing?.runtimeState !== undefined) {
       assertSandboxRegistryReservationCurrent(existing, entry);
     }
-    insertSandboxRegistryRowInDatabase(db, containerEntryToRow(entry, existing));
+    if (write.replaced === null && existing) {
+      throw new Error("Sandbox runtime generation changed");
+    }
+    if (write.replaced) {
+      assertSandboxRegistryGenerationCurrent(existing, write.replaced);
+      if (existing.runtimeState !== write.replaced.runtimeState) {
+        throw new Error("Sandbox runtime generation changed");
+      }
+    }
+    insertSandboxRegistryRowInDatabase(
+      db,
+      containerEntryToRow(entry, write.replaced ? null : existing),
+    );
     return;
   }
   assertSandboxRegistryGenerationCurrent(existing, entry);
@@ -305,6 +406,8 @@ function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegi
   const next: SandboxRegistryEntry = {
     ...entry,
     backendId: entry.backendId ?? existing?.backendId,
+    dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
+    sharedWorkspaceAccess: entry.sharedWorkspaceAccess ?? existing?.sharedWorkspaceAccess,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
@@ -324,6 +427,9 @@ function browserEntryToRow(
 ) {
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
+    dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
+    sharedWorkspaceAccess: entry.sharedWorkspaceAccess ?? existing?.sharedWorkspaceAccess,
+    backendTarget: entry.backendTarget ?? existing?.backendTarget,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,
     configHash: entry.configHash ?? existing?.configHash,
@@ -339,7 +445,7 @@ function registryEntryToRow({
   | { kind: "container"; next: SandboxRegistryEntry }
   | { kind: "browser"; next: SandboxBrowserRegistryEntry }) {
   return {
-    registry_kind: kind,
+    registry_kind: next.retainedParent ? `retained-${kind}` : kind,
     container_name: next.containerName,
     session_key: next.sessionKey,
     backend_id: kind === "container" ? (next.backendId ?? null) : null,
@@ -360,6 +466,9 @@ export function insertSandboxRegistryRowIfMissingInDatabase(
   db: EngineConnection,
   row: SandboxRegistryInsert,
 ): void {
+  if (readSandboxRegistryRowInDatabase(db, row.registry_kind, row.container_name)) {
+    return;
+  }
   const { rows } = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<SandboxRegistryDatabase>(db)
@@ -452,13 +561,13 @@ function normalizeSandboxRegistryEntry(entry: SandboxRegistryEntry): SandboxRegi
 
 function readRegistryRows(
   db: EngineConnection,
-  kind: "container" | "browser",
+  kinds: ("container" | "browser")[],
   filter?: { backendId?: string; scopeKey: string },
 ): SandboxRegistryRow[] {
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
     .selectAll()
-    .where("registry_kind", "=", kind);
+    .where("registry_kind", "in", kinds.flatMap(registryKinds));
   if (filter?.backendId !== undefined) {
     query = query
       .where("session_key", "=", filter.scopeKey)
@@ -475,7 +584,7 @@ function readRegistryRows(
           .orderBy("last_used_at_ms", (order) => order.desc().nullsLast())
           .orderBy("container_name", "asc")
       : query.orderBy("container_name", "asc"),
-  ).rows;
+  ).rows.map(logicalRegistryRow);
 }
 
 export function readSandboxRegistryEntryInDatabase(
@@ -488,29 +597,52 @@ export function readSandboxRegistryEntryInDatabase(
 
 function readSandboxRegistryRowInDatabase(
   db: EngineConnection,
-  kind: "container" | "browser",
+  kind: string,
   containerName: string,
 ): SandboxRegistryRow | null {
-  return (
-    executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "=", kind)
-        .where("container_name", "=", containerName)
-        .limit(1),
-    ).rows[0] ?? null
+  const { rows } = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<SandboxRegistryDatabase>(db)
+      .selectFrom("sandbox_registry_entries")
+      .selectAll()
+      .where("registry_kind", "in", registryKinds(kind))
+      .where("container_name", "=", containerName),
   );
+  if (rows.length > 1) {
+    throw new Error("Conflicting sandbox registrations. Preserve both before recovery.");
+  }
+  return rows[0] ? logicalRegistryRow(rows[0]) : null;
 }
 
 export const sandboxRegistryReadOperations = {
+  "sandboxRegistry.sharedMounts": (_input: Record<string, never>, db: EngineConnection) => {
+    const rows = readRegistryRows(db, ["container", "browser"], { scopeKey: "shared" });
+    const containers: SandboxRegistryEntry[] = [];
+    const browsers: SandboxBrowserRegistryEntry[] = [];
+    for (const row of rows) {
+      if (row.registry_kind === "browser") {
+        const entry = expectDefined(rowToBrowserEntry(row), "shared sandbox browser");
+        if (entry.sessionKey === "shared") {
+          browsers.push(entry);
+        }
+        continue;
+      }
+      const entry = expectDefined(rowToContainerEntry(row), "shared sandbox container");
+      if (
+        entry.sessionKey === "shared" &&
+        (entry.backendId === "docker" || entry.backendId === "podman")
+      ) {
+        containers.push(entry);
+      }
+    }
+    return { type: "sandboxRegistry.sharedMounts" as const, containers, browsers };
+  },
   "sandboxRegistry.list": (
     { workspaceDir, scopeKey }: { workspaceDir?: string; scopeKey?: string },
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, "container", scopeKey === undefined ? undefined : { scopeKey })
+    entries: readRegistryRows(db, ["container"], scopeKey === undefined ? undefined : { scopeKey })
       .map((row) => rowToContainerEntry(row, workspaceDir))
       .filter(
         (entry): entry is SandboxRegistryEntry =>
@@ -526,7 +658,7 @@ export const sandboxRegistryReadOperations = {
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.runtimeIds" as const,
-    runtimeIds: readRegistryRows(db, "container", filter)
+    runtimeIds: readRegistryRows(db, ["container"], filter)
       .map((row) => rowToContainerEntry(row))
       .filter((entry): entry is SandboxRegistryEntry => entry !== null)
       .map((entry) => entry.containerName),
@@ -536,7 +668,7 @@ export const sandboxRegistryReadOperations = {
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.browsers" as const,
-    entries: readRegistryRows(db, "browser")
+    entries: readRegistryRows(db, ["browser"])
       .map((row) => rowToBrowserEntry(row, workspaceDir))
       .filter((entry): entry is SandboxBrowserRegistryEntry => entry !== null),
   }),

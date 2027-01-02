@@ -45,7 +45,8 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: Ordinary-engine fixtures must not discover or bind a real persistent Docker transport.
-vi.mock("./docker-persistent-target.js", () => ({
+vi.mock("./docker-persistent-target.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./docker-persistent-target.js")>()),
   captureDockerPersistentTarget: async () => undefined,
   bindDockerPersistentTarget: vi.fn(),
   readDockerPersistentContainer: vi.fn(),
@@ -889,11 +890,11 @@ it.each([
   { backend: "docker", kind: undefined, image: "openclaw-sandbox:trixie-slim" },
   { backend: "podman", kind: "Image", image: "localhost/openclaw-sandbox:trixie-slim" },
 ])("matches $backend $kind image identity", async ({ backend, kind, image }) => {
-  mocks.execContainer.mockResolvedValueOnce(
-    engineResult(backend === "podman" ? `${image}\tsha256:abc123\n` : `${image}\n`),
-  );
   if (backend === "podman") {
+    mocks.execContainer.mockResolvedValueOnce(engineResult(`${image}\tsha256:abc123\n`));
     mocks.execContainer.mockResolvedValueOnce(engineResult("abc123\n"));
+  } else {
+    mocks.containerState.mockResolvedValueOnce({ exists: true, running: true, image });
   }
   const manager = backend === "podman" ? podmanSandboxBackendManager : dockerSandboxBackendManager;
   await expect(
@@ -951,6 +952,78 @@ it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused
   ]);
 });
 
+it.each([undefined, 70, 65000, -2, 0])(
+  "bounds shared discovery and missing ID inspection with %s ms",
+  async (ms) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "sandbox.inspect": ms, "sandbox.idle-stop": 911 }),
+    );
+    vi.stubEnv("DOCKER_HOST", "unix:///tmp/fixture.sock");
+    const inspection = new AbortController();
+    const stop = new AbortController();
+    using budget = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(inspection.signal)
+      .mockReturnValueOnce(stop.signal);
+    const entry = {
+      ...runtimeEntry(),
+      sessionKey: "shared",
+      dockerDaemonId: "original",
+      instanceId: containerId,
+      configHash: "hash",
+    };
+    const run = () => dockerSandboxBackendManager.stopRuntime(entry, () => {});
+    try {
+      mocks.execContainer.mockImplementation(async (_engine, args: string[], options) => {
+        expect(options.signal).toBe(inspection.signal);
+        if (args[0] === "info") {
+          return engineResult("original");
+        }
+        if (args.at(-1) === containerId) {
+          inspection.abort();
+          throw createAbortError("Aborted");
+        }
+        return { ...engineResult(""), code: 1, stderr: "No such container: sandbox-1" };
+      });
+      await expect(run()).rejects.toThrow(/Idle sandbox inspect timed out/);
+      expect(budget.mock.calls).toEqual([[ms && ms > 0 ? ms : 30_000]]);
+      const next = new AbortController();
+      budget.mockReset().mockReturnValueOnce(next.signal).mockReturnValueOnce(stop.signal);
+      mocks.execContainer
+        .mockReset()
+        .mockImplementation(async (_engine, args: string[], options) => {
+          expect(options.signal).toBe(budget.mock.calls.length === 1 ? next.signal : stop.signal);
+          if (args[0] === "inspect") {
+            return engineResult(
+              JSON.stringify({
+                Id: containerId,
+                State: { Running: true, Paused: true },
+                Labels: {
+                  "openclaw.sessionKey": "shared",
+                  "openclaw.sandbox": "1",
+                  "openclaw.configHash": "hash",
+                },
+                Mounts: [],
+              }),
+            );
+          }
+          return engineResult("original");
+        });
+      await run();
+      expect(budget.mock.calls).toEqual([[ms && ms > 0 ? ms : 30_000], [911]]);
+      expect(mocks.execContainer.mock.calls.at(-1)?.[1]).toEqual([
+        "stop",
+        "--time",
+        "0",
+        containerId,
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it.each(["inspect", "unpause", "stop"] as const)(
   "reports an idle %s timeout and leaves the runtime available for a later sweep",
   async (step) => {
@@ -992,6 +1065,20 @@ it.each(["inspect", "unpause", "stop"] as const)(
       .mockResolvedValue(engineResult(""));
     await run();
     expect(commands()).toEqual(order);
+  },
+);
+
+it.each(["describeRuntime", "removeRuntime", "stopRuntime"] as const)(
+  "retains a shared primary without its original daemon before %s",
+  async (operation) => {
+    const entry = { ...runtimeEntry(), sessionKey: "shared" };
+    await expect(
+      operation === "stopRuntime"
+        ? dockerSandboxBackendManager.stopRuntime(entry, () => {})
+        : dockerSandboxBackendManager[operation]({ entry, config: createConfig() }),
+    ).rejects.toThrow(/original Docker daemon/i);
+    expect(mocks.containerState).not.toHaveBeenCalled();
+    expect(mocks.execContainer).not.toHaveBeenCalled();
   },
 );
 

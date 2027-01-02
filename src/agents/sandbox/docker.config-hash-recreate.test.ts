@@ -7,6 +7,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
+import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
 import { collectDockerFlagValues } from "./test-args.js";
 import type { SandboxConfig } from "./types.js";
@@ -67,6 +68,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   const recordContainer = (config: SandboxConfig, entry: Record<string, unknown>) =>
     registryMocks.readRegistryEntry.mockResolvedValue({
       containerName: "oc-test-shared",
+      dockerDaemonId: config.backend === "podman" ? undefined : "fixture",
       sessionKey: "shared",
       createdAtMs: 1,
       lastUsedAtMs: 0,
@@ -86,6 +88,16 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     }
     registryMocks.readRegistryEntry.mockResolvedValue(null);
   };
+
+  it("rejects a covering agent mount before creating a shared container", async () => {
+    const child = path.join(workspaceDir, "sandboxes", "shared");
+    fs.mkdirSync(child, { recursive: true });
+    prepareCreation(true);
+    await expect(
+      ensure({ cfg: createSandboxConfig([], [], "ro"), workspaceDir: child }),
+    ).rejects.toThrow(/workspaceRoot/i);
+    expectNoMutation();
+  });
 
   const hashInput = (config: SandboxConfig, workspace: string) => ({
     docker: config.docker,
@@ -215,6 +227,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     prepareCreation(true);
 
     const params = containerParams();
+    registryMocks.updateRegistry.mockImplementationOnce(async (entry) => {
+      registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    });
     const [first, second] = await Promise.all([ensure(params), ensure(params)]);
 
     expect(first).toMatchObject(allocatedContainer());
@@ -238,7 +253,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const params = { ...containerParams(), sessionKey: "shared" };
       const first = await createSandboxBackend(params);
       expect(calls("image")).toHaveLength(0);
-      expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
+      if (backendId === "podman") {
+        expect(calls("info")).toHaveLength(1);
+      } else {
+        expect(calls("info").length).toBeGreaterThan(0);
+      }
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(1);
       const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
       expect(published).toMatchObject({
@@ -249,10 +268,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         configHash: expect.any(String),
         image: cfg.docker.image,
       });
+      if (backendId === "docker") {
+        expect(published).toMatchObject({ instanceId: "c".repeat(64), dockerDaemonId: "fixture" });
+      }
       registryMocks.readRegistryEntry.mockResolvedValue(published);
       const second = await createSandboxBackend(params);
       expect(calls("inspect")).toHaveLength(3);
-      expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
+      if (backendId === "podman") {
+        expect(calls("info")).toHaveLength(1);
+      } else {
+        expect(calls("info").length).toBeGreaterThan(0);
+      }
       expect(second.runtimeId).toBe(first.runtimeId);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(2);
       expect(calls("create")).toHaveLength(1);
@@ -277,7 +303,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const replaced = await createSandboxBackend(params);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
-      expect(calls("inspect")).toHaveLength(inspections + 2);
+      expect(calls("inspect")).toHaveLength(inspections + (backendId === "docker" ? 3 : 2));
 
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
@@ -285,6 +311,156 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(5);
     },
   );
+
+  it("keeps an unclassified shared runtime when the checkout now requests direct access", async () => {
+    spawnState.labelHash = "old";
+    spawnState.inspectRunning = false;
+    const alias = path.join(tempDirs.make("openclaw-shared-alias-"), "checkout");
+    fs.symlinkSync(workspaceDir, alias, "junction");
+    recordContainer(cfg, { configHash: "old", workspaceDir: alias });
+    await expect(ensure()).rejects.toThrow(/container-only/);
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it("guides an unbound shared primary to bind-original without claiming a lookalike", async () => {
+    const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
+    spawnState.labelHash = configHash;
+    recordContainer(cfg, { dockerDaemonId: undefined, configHash, workspaceDir });
+    await expect(ensure()).rejects.toThrow(/bind-original/);
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "c".repeat(64)])(
+    "reopens a daemon-bound shared primary through the same Unix daemon (%s)",
+    async (instanceId) => {
+      const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
+      spawnState.labelHash = configHash;
+      recordContainer(cfg, { instanceId, configHash, workspaceDir });
+      const reopen = () =>
+        ensure({
+          dockerDaemonId: undefined,
+          dockerTarget: {
+            kind: "docker",
+            daemonId: "fixture",
+            endpoint: "unix:///tmp/fixture.sock",
+          },
+        });
+      if (!instanceId) {
+        spawnState.mounts = JSON.stringify([mount(path.dirname(workspaceDir), "/workspace")]);
+        await expect(reopen()).rejects.toThrow(/original Docker workspace/);
+        expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+      }
+      const { prepareSandboxMountPlan } = await import("./mount-plan.js");
+      const plan = await prepareSandboxMountPlan({
+        engine: DOCKER_SANDBOX_ENGINE,
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        workspaceAccess: "rw",
+        workdir: cfg.docker.workdir,
+      });
+      spawnState.mounts = JSON.stringify(
+        plan.binds.map((bind) => {
+          const parsed = splitSandboxBindSpec(bind);
+          if (!parsed) {
+            throw new Error("Expected a workspace bind");
+          }
+          return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
+        }),
+      );
+      await reopen();
+      expectNoMutation();
+      expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+        instanceId: "c".repeat(64),
+        backendTarget: { key: "docker:fixture" },
+      });
+    },
+  );
+
+  it("retains a shared Docker replacement with the same config label and a different ID", async () => {
+    spawnState.labelHash = "same";
+    recordContainer(cfg, { instanceId: "d".repeat(64), configHash: "same" });
+    await expect(ensure()).rejects.toThrow(/identity changed/);
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "fixture", "other", ""])(
+    "retains a missing shared primary without original daemon evidence (%s)",
+    async (daemon) => {
+      recordContainer(cfg, { dockerDaemonId: daemon });
+      spawnState.containerExists = false;
+      if (daemon === "fixture") {
+        spawnState.dockerId = "changed";
+      }
+      await expect(ensure()).rejects.toThrow(/original Docker daemon/);
+      expectNoMutation();
+      expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+    },
+  );
+
+  it("bounds the confirmation after removing an outdated shared Docker container", async () => {
+    spawnState.labelHash = "old";
+    spawnState.inspectRunning = false;
+    recordContainer(cfg, { configHash: "old" });
+    const inspection = await import("./container-inspect.js");
+    const inspect = inspection.containerState;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = new AbortController();
+    using budget = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        calls("rm").length && ms === 3210 ? deadline.signal : timeout(ms),
+      );
+    using probe = vi
+      .spyOn(inspection, "containerState")
+      .mockImplementation((engine, name, options) => {
+        if (calls("rm").length && options?.signal) {
+          deadline.abort(new Error("confirmation expired"));
+          options.signal.throwIfAborted();
+        }
+        return inspect(engine, name, options);
+      });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.inspect": 3210 }));
+    try {
+      await expect(ensure()).rejects.toThrow("confirmation expired");
+      expect(budget).toHaveBeenCalledWith(3210);
+      expect(probe.mock.calls.at(-1)?.[2]?.signal?.aborted).toBe(true);
+      expect(calls("rm")).toHaveLength(1);
+      expect(calls("create")).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("records the shared Docker ID before a post-create daemon outage without setup", async () => {
+    prepareCreation(true);
+    const target = await import("./docker-persistent-target.js");
+    const verify = target.verifyDockerDaemon;
+    using probe = vi.spyOn(target, "verifyDockerDaemon").mockImplementation(async (...args) => {
+      if (calls("create").length) {
+        throw new Error("Daemon unavailable");
+      }
+      return verify(...args);
+    });
+    await expect(ensure()).rejects.toThrow("Daemon unavailable");
+    const saved = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    expect(saved).toMatchObject({
+      instanceId: "c".repeat(64),
+      dockerDaemonId: "fixture",
+      containerName: "oc-test-shared",
+      configHash: expect.any(String),
+    });
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("start")).toHaveLength(0);
+    probe.mockRestore();
+    registryMocks.readRegistryEntry.mockResolvedValue(saved);
+    spawnState.labelHash = saved!.configHash!;
+    spawnState.containerExists = true;
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    expect(calls("create")).toHaveLength(1);
+  });
 
   it("retains managed allocation custody and stamps activity after provisioning", async () => {
     prepareCreation(true);
@@ -295,6 +471,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       if (writes.length === 1) {
         expect(calls("create")).toHaveLength(0);
         now.mockReturnValue(10_000);
+      } else if (writes.length === 2) {
+        expect(entry.instanceId).toBe("c".repeat(64));
+        expect(calls("start")).toHaveLength(0);
+        now.mockReturnValue(12_000);
       } else {
         expect(calls("start")).toHaveLength(1);
       }
@@ -305,6 +485,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(writes).toEqual([
       { createdAtMs: 1000, lastUsedAtMs: 1000 },
       { createdAtMs: 1000, lastUsedAtMs: 10_000 },
+      { createdAtMs: 1000, lastUsedAtMs: 12_000 },
     ]);
   });
 
@@ -328,6 +509,100 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(calls("create")).toHaveLength(1);
       expect(calls("image")).toHaveLength(1);
       expect(calls("start")).toHaveLength(0);
+    },
+  );
+
+  it("preserves the missing primary binding until persistent workspace custody is settled", async () => {
+    const name = "oc-test-shared-a4d26868";
+    const entry = {
+      containerName: name,
+      backendId: "docker",
+      sessionKey: "shared",
+      workspaceDir: path.dirname(workspaceDir),
+      dockerDaemonId: "fixture",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: cfg.docker.image,
+    };
+    registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    spawnState.containerExists = false;
+    using custody = vi.spyOn(
+      await import("./persistent-exec.js"),
+      "hasSandboxPersistentExecCustody",
+    );
+    custody.mockResolvedValue(true);
+    await expect(ensure(containerParams(createSandboxConfig([], [], "none")))).rejects.toThrow(
+      /stream|custody/i,
+    );
+    expect(custody).toHaveBeenCalledWith({ containerName: name });
+    expectNoMutation();
+    expect(registryMocks.removeSandboxRegistryGeneration).not.toHaveBeenCalled();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "publishes the replacement binding only while the missing generation is current (changed: %s)",
+    async (changed) => {
+      const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
+      const registry = await vi.importActual<typeof import("./registry.js")>("./registry.js");
+      using mocks = new DisposableStack();
+      for (const name of [
+        "readRegistryEntry",
+        "updateRegistry",
+        "removeSandboxRegistryGeneration",
+      ] as const) {
+        registryMocks[name].mockImplementation(registry[name]);
+        mocks.defer(() => registryMocks[name].mockReset());
+      }
+      await withOpenClawTestState({ label: "sandbox-absent-replacement" }, async (state) => {
+        const root = state.workspaceDir;
+        const child = path.join(root, "shared");
+        fs.mkdirSync(child);
+        const name = "oc-test-shared-a4d26868";
+        const entry = {
+          containerName: name,
+          sessionKey: "shared",
+          workspaceDir: root,
+          dockerDaemonId: "fixture",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          image: cfg.docker.image,
+        };
+        const original = {
+          ...entry,
+          containerName: "oc-test-shared",
+          retainedParent: true as const,
+          instanceId: "a".repeat(64),
+        };
+        await registry.updateRegistry(original);
+        const before = await registry.readRegistryEntry(original.containerName);
+        await registry.updateRegistry(entry);
+        spawnState.containerExists = false;
+        if (changed) {
+          registryMocks.removeSandboxRegistryGeneration.mockImplementationOnce(
+            async (...args: Parameters<typeof registry.removeSandboxRegistryGeneration>) => {
+              await registry.removeRegistryEntry(name);
+              await registry.updateRegistry({ ...entry, createdAtMs: 2 });
+              return registry.removeSandboxRegistryGeneration(...args);
+            },
+          );
+        }
+        const result = ensure(containerParams(createSandboxConfig([], [], "none"), child));
+        if (changed) {
+          await expect(result).rejects.toThrow(/generation changed/);
+          expectNoMutation();
+          expect(await registry.readRegistryEntry(name)).toMatchObject({
+            workspaceDir: root,
+            createdAtMs: 2,
+          });
+        } else {
+          await result;
+          const current = await registry.readRegistryEntry(name);
+          expect(current?.workspaceDir).toBe(child);
+          expect(current?.createdAtMs).toBeGreaterThan(1);
+        }
+        expect(await registry.readRegistryEntry(original.containerName)).toEqual(before);
+      });
     },
   );
 
@@ -357,7 +632,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         await registry.updateRegistry({
           containerName,
           backendId,
-          ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
+          ...(backendId === "podman"
+            ? { backendTarget: { key: "local", globalArgs: [] } }
+            : { dockerDaemonId: "fixture" }),
           sessionKey: "shared",
           workspaceDir: retainedWorkspaceDir,
           createdAtMs: 1,
@@ -647,8 +924,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       if (state === "missing") {
         await expect(operation).resolves.toMatchObject(allocatedContainer(containerName));
-        expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(
-          containerName,
+        expect(registryMocks.removeSandboxRegistryGeneration).toHaveBeenCalledWith(
+          "container",
+          expect.objectContaining({ containerName, backendTarget }),
+          undefined,
           {},
           undefined,
         );

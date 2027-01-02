@@ -58,6 +58,8 @@ vi.mock("../../runtime.js", () => ({
 vi.mock("./docker-backend.js", () => ({
   createDockerSandboxBackend: vi.fn(),
   createPodmanSandboxBackend: vi.fn(),
+  prepareSharedDockerRemoval: async (runtime: SandboxRegistryEntry) => () =>
+    backendMocks.removeRuntime({ entry: runtime }),
   dockerSandboxBackendManager: backendMocks,
   podmanSandboxBackendManager: { describeRuntime: vi.fn(), removeRuntime: vi.fn() },
 }));
@@ -335,6 +337,7 @@ describe("maybePruneSandboxes", () => {
       entries: [
         entry("shared-runtime", "main", {
           sessionKey: "shared",
+          dockerDaemonId: "fixture",
           createdAtMs: Date.now() - 2 * 86_400_000,
         }),
       ],
@@ -483,6 +486,191 @@ describe("maybePruneSandboxes", () => {
       }
     },
   );
+});
+
+it.each(["separate", "alias"] as const)(
+  "preserves expired native parents before the first chat with the agent checkout (%s)",
+  async (checkout) => {
+    const root = roots.make("sandbox-prune-parent-");
+    const alias = path.join(roots.make("sandbox-prune-alias-"), "parent");
+    await fs.symlink(root, alias, "junction");
+    const team = path.join(root, "team");
+    await fs.mkdir(team);
+    const shared = { sessionKey: "shared", configHash: "original", workspaceDir: alias };
+    const docker = { ...shared, dockerDaemonId: "original" };
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [
+        entry("podman-parent", "main", { ...shared, backendId: "podman" }),
+        entry("docker-parent", "main", docker),
+        entry("ordinary", "main", {
+          ...shared,
+          backendId: "podman",
+          workspaceDir: team,
+          sharedWorkspaceAccess: "none",
+        }),
+        entry("direct", "main", { ...shared, backendId: "podman", sharedWorkspaceAccess: "rw" }),
+      ],
+    });
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [{ ...browserEntry(), ...docker }],
+    });
+    const cached = cacheBrowser();
+    const agent = checkout === "alias" ? root : roots.make("sandbox-prune-agent-");
+    using inspect = vi
+      .spyOn(await import("./container-engine.js"), "execContainer")
+      .mockRejectedValue(new Error("unexpected browser inspection"));
+    await maybePruneSandboxes({
+      agents: {
+        defaults: { workspace: agent, sandbox: { workspaceRoot: root, prune: prunePolicy } },
+      },
+    });
+    expect(registryMocks.removeRegistryEntry.mock.calls).toEqual([["ordinary"], ["direct"]]);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
+    expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+    expect(runtimeMocks.error).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "keeps expired shared parents before and after the switch (retained=%s)",
+  async (retained) => {
+    const workspaceDir = "/old-root";
+    const original = {
+      sessionKey: "shared",
+      workspaceDir,
+      dockerDaemonId: "original",
+      ...(retained ? { retainedParent: true as const, instanceId: "a".repeat(64) } : {}),
+    };
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [entry("original", "main", original)],
+    });
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [{ ...browserEntry(), ...original }],
+    });
+    const cached = cacheBrowser();
+    await maybePruneSandboxes({
+      agents: {
+        defaults: {
+          sandbox: {
+            workspaceRoot: "/changed",
+            prune: { idleHours: 1, maxAgeDays: 1 },
+          },
+        },
+      },
+    });
+    expectBrowserRetained(cached);
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    expect(backendMocks.stopRuntime).not.toHaveBeenCalled();
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
+  },
+);
+
+it("retains a shared browser and its bridge without an original daemon target", async () => {
+  const current = { ...browserEntry(), sessionKey: "shared" };
+  registryMocks.readRegistry.mockResolvedValue({ entries: [] });
+  registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [current] });
+  const cached = cacheBrowser();
+  await maybePruneSandboxes(pruneConfig);
+  expectBrowserRetained(cached);
+  expect(bridgeMocks.stopBrowserBridgeServer).not.toHaveBeenCalled();
+});
+
+it.each(["changed", "replaced", "current"] as const)(
+  "checks a %s browser daemon before pruning its shared generation",
+  async (daemon) => {
+    const current = {
+      ...browserEntry(),
+      sessionKey: "shared",
+      configHash: "original",
+      backendTarget: { key: "docker:current", globalArgs: ["--host", "unix:///tmp/fixture.sock"] },
+    };
+    registryMocks.readRegistry.mockResolvedValue({ entries: [] });
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [current] });
+    const cached = cacheBrowser();
+    using command = vi
+      .spyOn(await import("./container-engine.js"), "execContainer")
+      .mockImplementation(async (engine, args) => {
+        expect(engine.globalArgs).toEqual(current.backendTarget.globalArgs);
+        if (args[0] === "info") {
+          return { code: 0, stdout: daemon === "changed" ? daemon : "current", stderr: "" };
+        }
+        if (args[0] === "inspect") {
+          if (daemon === "replaced") {
+            return {
+              code: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                Id: "f".repeat(64),
+                State: { Running: true, Paused: false },
+                Labels: { "openclaw.configHash": "other" },
+                Mounts: [],
+              }),
+            };
+          }
+          return { code: 1, stdout: "", stderr: "No such container" };
+        }
+        throw new Error("Unexpected command");
+      });
+    await maybePruneSandboxes(pruneConfig);
+    expect(command).toHaveBeenCalled();
+    if (daemon !== "current") {
+      expect(command.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+      expectBrowserRetained(cached);
+      expect(bridgeMocks.stopBrowserBridgeServer).not.toHaveBeenCalled();
+    } else {
+      expect(bridgeMocks.stopBrowserBridgeServer).toHaveBeenCalledOnce();
+      expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledWith(current.containerName);
+    }
+  },
+);
+
+it.each([false, true])(
+  "only prunes a bound shared runtime through a matching OpenShell manager (bound: %s)",
+  async (bound) => {
+    const { registerSandboxBackend } = await import("./backend.js");
+    const restore = registerSandboxBackend("openshell", {
+      factory: vi.fn(),
+      manager: { ...backendMocks, sharedRuntimeIdV1: "oc-current" },
+    });
+    try {
+      registryMocks.readRegistry.mockResolvedValue({
+        entries: [
+          entry("oc-current", "main", {
+            sessionKey: "shared",
+            backendId: "openshell",
+            configHash: bound ? "verified" : undefined,
+          }),
+        ],
+      });
+      await maybePruneSandboxes(pruneConfig);
+      expect(backendMocks.removeRuntime).toHaveBeenCalledTimes(Number(bound));
+      expect(registryMocks.removeRegistryEntry).toHaveBeenCalledTimes(Number(bound));
+    } finally {
+      restore();
+    }
+  },
+);
+
+it("does not automatically retire a shared row through an older OpenShell manager", async () => {
+  const { registerSandboxBackend } = await import("./backend.js");
+  const restore = registerSandboxBackend("openshell", { factory: vi.fn(), manager: backendMocks });
+  try {
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [
+        entry("oc-previous", "main", {
+          sessionKey: "shared",
+          backendId: "openshell",
+          configHash: "verified",
+        }),
+      ],
+    });
+    await maybePruneSandboxes(pruneConfig);
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
+  } finally {
+    restore();
+  }
 });
 
 it.each(["prune", "management"] as const)(

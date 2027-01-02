@@ -148,12 +148,16 @@ it("reads remote sandbox bytes instead of a stale Gateway sandbox", async () => 
     },
   };
   const caps = await mediaHost({ config });
+  using discovery = vi
+    .spyOn(await import("../sandbox/shared-workspace-transition.js"), "findSharedParent")
+    .mockResolvedValue(undefined);
   const sandbox = await ensureSandboxWorkspaceForSession({
     config,
     sessionKey: "agent:main:reply-media",
     workspaceDir: state.workspaceDir,
   });
   assert(sandbox);
+  expect(discovery.mock.calls[0]?.[0]).toBe("docker");
   fs.writeFileSync(path.join(sandbox.workspaceDir, "artifact.txt"), "stale Gateway sandbox bytes");
   const readWorkspaceFile = vi.fn(async () => Buffer.from("remote sandbox bytes"));
   const result = await caps.prepareReplyMedia!({

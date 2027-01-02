@@ -57,6 +57,7 @@ import {
 } from "./runtime-status.js";
 import { assertSshSandboxSecretOwnerAvailable } from "./secret-owner.js";
 import { resolveSandboxSession } from "./session-selection.js";
+import { legacySharedWorkspaceRoot } from "./shared.js";
 import { createStartingSandboxContext } from "./starting-context.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import { bindStreamSandboxContext } from "./stream-context.js";
@@ -278,15 +279,16 @@ async function resolveSandboxContextWithAuthority(
               })()
             : undefined;
           phases.mark("attempt.setup.sandbox.layout");
+          const setupSignal =
+            ownedParams.abortSignal && operatorAuthority?.signal
+              ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
+              : (ownedParams.abortSignal ?? operatorAuthority?.signal);
           const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
             ensureSandboxWorkspaceLayout(
               {
                 ...ownedParams,
                 deferRuntimeAdmission: true,
-                abortSignal:
-                  ownedParams.abortSignal && operatorAuthority?.signal
-                    ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
-                    : (ownedParams.abortSignal ?? operatorAuthority?.signal),
+                abortSignal: setupSignal,
               },
               selected,
               guard,
@@ -307,7 +309,7 @@ async function resolveSandboxContextWithAuthority(
           const docker = await resolveSandboxDockerUser({
             backend: cfg.backend,
             docker: cfg.docker,
-            workspaceDir,
+            workspaceDir: legacySharedWorkspaceRoot(cfg, scopeKey) ?? workspaceDir,
           });
           const resolvedCfg = docker === cfg.docker ? cfg : { ...cfg, docker };
           const executionCfg = githubIdentity
@@ -377,6 +379,7 @@ async function resolveSandboxContextWithAuthority(
                 skillsWorkspaceDir,
                 readOnlyResourceMounts,
                 cfg: executionCfg,
+                ...(executionCfg.backend === "ssh" && scopeKey === "shared" ? { setupSignal } : {}),
                 ...(ownedParams.requireCurrentConfig !== undefined
                   ? { requireCurrentConfig: ownedParams.requireCurrentConfig }
                   : {}),

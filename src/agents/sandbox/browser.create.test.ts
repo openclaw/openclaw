@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { computeSandboxBrowserConfigHash } from "./config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxConfigForAgent } from "./config.js";
 import {
@@ -38,6 +39,8 @@ const dockerMocks = vi.hoisted(() => ({
 }));
 
 const registryMocks = vi.hoisted(() => ({
+  withSandboxRegistryEntryLock: vi.fn(async (_entry: unknown, op: () => Promise<unknown>) => op()),
+  readPrivateSandboxRoots: vi.fn(async (roots: readonly string[] = []) => roots),
   readBrowserRegistry: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));
@@ -205,16 +208,34 @@ function envValue(key: string, entries = requireDockerCreateEnvEntries()) {
   ).slice(key.length + 1);
 }
 
-function reuseCreatedBrowser() {
+function reuseCreatedBrowser(running = true) {
   const entry = expectDefined(
     registryMocks.updateBrowserRegistry.mock.calls.at(-1)?.[0],
     "browser registry entry",
   );
-  dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
+  dockerMocks.dockerContainerState.mockResolvedValue({
+    exists: true,
+    running,
+    id: "a".repeat(64),
+    mounts: collectDockerFlagValues(requireDockerCreateArgs(), "-v").map((bind) => {
+      const parsed = expectDefined(splitSandboxBindSpec(bind), "browser mount");
+      return {
+        type: "bind",
+        source: parsed.host,
+        destination: parsed.container,
+        writable: !parsed.options.split(",").includes("ro"),
+      };
+    }),
+    configHash: entry.configHash,
+    sandbox: true,
+    shared: true,
+    browser: true,
+  });
   const token = envValue("OPENCLAW_BROWSER_CDP_AUTH_TOKEN");
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(entry.configHash);
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+  return entry;
 }
 
 const browserName = "openclaw-sbx-browser-session-test-0661d10a";
@@ -260,6 +281,250 @@ function latestBridgeResolved(): Record<string, unknown> {
   );
 }
 
+it.each(["none", "rw"] as const)(
+  "preserves the original shared %s browser daemon through setup and reuse",
+  async (workspaceAccess) => {
+    const target = {
+      kind: "docker" as const,
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    };
+    using capture = vi
+      .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+      .mockResolvedValue(target);
+    namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "original", stderr: "" });
+    const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+    mkdirSync(child, { recursive: true });
+    const create = () =>
+      ensureTestSandboxBrowser({
+        scopeKey: "shared",
+        cfg: { ...buildConfig(false), scope: "shared", workspaceAccess },
+        workspaceDir: workspaceAccess === "rw" ? testWorkspaceDir : child,
+      });
+    await create();
+    expect(registryMocks.updateBrowserRegistry.mock.calls[0]?.[0]).toMatchObject({
+      backendTarget: { key: "docker:original", globalArgs: ["--host", target.endpoint] },
+    });
+    const row = reuseCreatedBrowser(workspaceAccess !== "rw");
+    if (workspaceAccess === "rw") {
+      const released = {
+        ...row,
+        sharedWorkspaceAccess: undefined,
+        backendTarget: undefined,
+        instanceId: undefined,
+      };
+      registryMocks.readBrowserRegistry.mockResolvedValueOnce({ entries: [released] });
+      dockerMocks.execDocker.mockClear();
+      await expect(create()).rejects.toThrow(/bind-original.*--browser/);
+      expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+      registryMocks.readBrowserRegistry.mockResolvedValue({
+        entries: [
+          {
+            ...released,
+            dockerDaemonId: target.daemonId,
+          },
+        ],
+      });
+      dockerMocks.execDocker.mockClear();
+      const changed = buildConfig(false);
+      await expect(
+        ensureTestSandboxBrowser({
+          scopeKey: "shared",
+          cfg: {
+            ...changed,
+            scope: "shared",
+            workspaceAccess,
+            browser: { ...changed.browser, image: "other:image" },
+          },
+          workspaceDir: testWorkspaceDir,
+        }),
+      ).rejects.toThrow(/container-only/);
+      expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+    } else {
+      capture.mockResolvedValueOnce({ ...target, endpoint: "unix:///tmp/different.sock" });
+      await expect(create()).rejects.toThrow(/original Docker/i);
+    }
+    dockerMocks.execDocker.mockClear();
+    await create();
+    expect(dockerMocks.execDocker.mock.calls.map(([args]) => args)).toEqual(
+      workspaceAccess === "rw" ? [["start", "a".repeat(64)]] : [],
+    );
+    capture.mockResolvedValue({ ...target, daemonId: "replacement" });
+    dockerMocks.execDocker.mockClear();
+    await expect(create()).rejects.toThrow(/original Docker/i);
+    expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["foreign", "refused", "still present", "daemon", "replacement", "stale", "timeout"])(
+  "preserves the shared browser during uncertain %s setup",
+  async (scenario) => {
+    const target = {
+      kind: "docker" as const,
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    };
+    using capture = vi
+      .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+      .mockResolvedValue(target);
+    namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "original", stderr: "" });
+    const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+    mkdirSync(child, { recursive: true });
+    const cfg = buildConfig(false);
+    if (scenario === "timeout") {
+      cfg.browser.autoStartTimeoutMs = 0;
+    }
+    cfg.browser.autoStart = true;
+    const create = () =>
+      ensureTestSandboxBrowser({
+        scopeKey: "shared",
+        cfg: { ...cfg, scope: "shared", workspaceAccess: "none" },
+        workspaceDir: child,
+      });
+    await create();
+    expect(capture).toHaveBeenCalledOnce();
+    const entry = registryMocks.updateBrowserRegistry.mock.calls.at(-1)![0];
+    reuseCreatedBrowser();
+    dockerMocks.dockerContainerState.mockResolvedValue({
+      exists: true,
+      running: false,
+      mounts: [],
+      browser: true,
+      sandbox: true,
+      shared: true,
+      configHash: scenario === "foreign" ? "other" : entry.configHash,
+      id: (scenario === "replacement" ? "b" : "a").repeat(64),
+    });
+    dockerMocks.readDockerContainerEnvVar.mockResolvedValue(null);
+    dockerMocks.execDocker.mockClear();
+    registryMocks.updateBrowserRegistry.mockClear();
+    if (scenario === "timeout") {
+      dockerMocks.execDocker
+        .mockResolvedValueOnce({ code: 0, stdout: "", stderr: "" })
+        .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "busy" });
+      const attach = bridgeMocks.startBrowserBridgeServer.mock.calls[0]![0].onEnsureAttachTarget;
+      await expect(attach({})).rejects.toThrow(/removal is unconfirmed/);
+      expect(dockerMocks.execDocker.mock.calls.map(([args]) => args)).toEqual([
+        ["start", "a".repeat(64)],
+        ["rm", "-f", "a".repeat(64)],
+      ]);
+    } else if (scenario === "daemon" || scenario === "replacement" || scenario === "stale") {
+      if (scenario === "stale") {
+        registryMocks.readBrowserRegistry.mockResolvedValue({
+          entries: [{ ...entry, createdAtMs: entry.createdAtMs + 1 }],
+        });
+      }
+      if (scenario === "daemon") {
+        namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "other", stderr: "" });
+      }
+      const attach = bridgeMocks.startBrowserBridgeServer.mock.calls[0]![0].onEnsureAttachTarget;
+      await expect(attach({})).rejects.toThrow(/daemon|identity|owner/i);
+      expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+    } else {
+      dockerMocks.execDocker.mockResolvedValueOnce({
+        code: scenario === "refused" ? 1 : 0,
+        stdout: "",
+        stderr: "busy",
+      });
+      await expect(create()).rejects.toThrow(/identity|owner|remov|busy/i);
+      if (scenario === "foreign") {
+        expect(dockerMocks.readDockerContainerEnvVar).not.toHaveBeenCalled();
+        expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+      } else {
+        expect(dockerMocks.execDocker.mock.calls.map(([args]) => args)).toEqual([
+          ["rm", "-f", "a".repeat(64)],
+        ]);
+      }
+    }
+    expect(registryMocks.updateBrowserRegistry).not.toHaveBeenCalled();
+  },
+);
+
+it("pins the selected shared browser transport without a persistent exec endpoint", async () => {
+  using selected = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue(undefined);
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  let id = "original";
+  const fixture = "npipe:////./pipe/fixture";
+  await withEnvAsync({ DOCKER_HOST: fixture, DOCKER_CONTEXT: undefined }, async () => {
+    namespaceMocks.execContainer.mockImplementation(async (engine) => {
+      expect(engine.baseEnv?.DOCKER_HOST).toBe(fixture);
+      return { code: 0, stdout: id, stderr: "" };
+    });
+    const create = () =>
+      ensureTestSandboxBrowser({
+        scopeKey: "shared",
+        cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "none" },
+        workspaceDir: child,
+      });
+    await create();
+    const row = registryMocks.updateBrowserRegistry.mock.calls.at(-1)![0];
+    expect(selected).toHaveBeenCalledOnce();
+    expect(row.dockerDaemonId).toBe("original");
+    expect(row.backendTarget).toBeUndefined();
+    expect(row.instanceId).toBe("a".repeat(64));
+    reuseCreatedBrowser();
+    await create();
+    dockerMocks.execDocker.mockClear();
+    for (id of ["changed", ""]) {
+      await expect(create()).rejects.toThrow(/original Docker daemon/);
+    }
+    expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+  });
+});
+
+it("retains the allocated shared browser ID if port discovery fails", async () => {
+  using capture = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue({
+      kind: "docker",
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    });
+  namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "original", stderr: "" });
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  dockerMocks.readDockerPort.mockResolvedValueOnce(null);
+  await expect(
+    ensureTestSandboxBrowser({
+      scopeKey: "shared",
+      cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "none" },
+      workspaceDir: child,
+    }),
+  ).rejects.toThrow(/CDP port mapping/);
+  expect(capture).toHaveBeenCalledOnce();
+  expect(registryMocks.updateBrowserRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+    instanceId: "a".repeat(64),
+    backendTarget: { key: "docker:original" },
+    cdpPort: 0,
+  });
+});
+
+it("refuses a covering shared browser mount before creation", async () => {
+  using capture = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue({
+      kind: "docker",
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    });
+  namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "original", stderr: "" });
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  await expect(
+    ensureTestSandboxBrowser({
+      cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "ro" },
+      scopeKey: "shared",
+      workspaceDir: child,
+      agentWorkspaceDir: testWorkspaceDir,
+    }),
+  ).rejects.toThrow(/workspaceRoot/i);
+  expect(capture).toHaveBeenCalledOnce();
+  expect(dockerMocks.execDocker).not.toHaveBeenCalled();
+});
+
 beforeEach(() => {
   testWorkspaceDir = tempDirs.make("openclaw-browser-workspace-");
   vi.restoreAllMocks();
@@ -279,7 +544,22 @@ beforeEach(() => {
       return { stdout: `${SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH}\n`, stderr: "", code: 0 };
     }
     if (args[0] === "create") {
+      if (args.includes("openclaw.sessionKey=shared")) {
+        const row = registryMocks.updateBrowserRegistry.mock.calls.at(-1)![0];
+        registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [row] });
+        dockerMocks.dockerContainerState.mockResolvedValue({
+          exists: true,
+          running: false,
+          id: "a".repeat(64),
+          mounts: [],
+          sandbox: true,
+          shared: true,
+          browser: true,
+          configHash: row.configHash,
+        });
+      }
       capturedDockerCreateEnvEntries = snapshotDockerCreateEnvEntries(args);
+      return { stdout: "a".repeat(64), stderr: "", code: 0 };
     }
     return { stdout: "", stderr: "", code: 0 };
   });

@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import * as engine from "../../agents/sandbox/container-engine.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
-import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
+import { removeRegistryEntry, updateRegistry } from "../../agents/sandbox/registry.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/subagent-attachment-paths.js";
@@ -19,10 +20,12 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.native.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -41,8 +44,8 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       const cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: {
-          defaults: { sandbox: { workspaceRoot: state.path("sandboxes") } },
-          entries: { main: { workspace: state.workspaceDir } },
+          defaults: { sandbox: { backend: "podman", workspaceRoot: state.path("sandboxes") } },
+          entries: { main: { workspace: state.workspaceDir, sandbox: { backend: "docker" } } },
         },
       };
       for (const name of ["none", "view"] as const) {
@@ -108,7 +111,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const request = async (
-        operation: "list" | "get" | "download" | "assets" | "diff",
+        operation: "list" | "get" | "download" | "assets" | "diff" | "stat",
         params: Record<string, unknown> = {},
         client = owner,
       ) => {
@@ -159,13 +162,302 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       try {
         const hostFile = path.join(state.workspaceDir, "host-only.txt");
         await fs.writeFile(hostFile, "host private bytes");
+        using discovery = vi
+          .spyOn(
+            await import("../../agents/sandbox/shared-workspace-transition.js"),
+            "findSharedParent",
+          )
+          .mockResolvedValue(undefined);
+        discovery.mockResolvedValueOnce("e".repeat(64));
+        await expect(error("list")).resolves.toMatchObject({ code: "FORBIDDEN" });
         const cold = await ok("list");
+        expect(new Set(discovery.mock.calls.map(([backend]) => backend))).toEqual(
+          new Set(["docker"]),
+        );
+        delete cfg.agents!.defaults!.sandbox!.backend;
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();
         await error("get", { path: "host-only.txt" });
         await fs.mkdir(layout.workspaceDir, { recursive: true });
         await fs.mkdir(foreign.workspaceDir, { recursive: true });
         await write(layout.workspaceDir, "guest.txt", "guest work");
+        const adminKey = "agent:main:dashboard:admin-files";
+        await save(adminKey, {
+          sessionId: "admin-files-session",
+          updatedAt: 1,
+          visibility: "shared",
+          createdActor: createdBy(admin),
+          sessionRoot: state.workspaceDir,
+        });
+        const sandbox = cfg.agents!.defaults!.sandbox!;
+        sandbox.mode = "all";
+        sandbox.scope = "shared";
+        discovery.mockResolvedValueOnce("f".repeat(64));
+        await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        const shared = await ok("list", { sessionKey: adminKey }, admin);
+        expect(path.dirname(shared.root)).toBe(state.path("sandboxes"));
+        expect(shared.root).not.toBe(layout.workspaceDir);
+        const external = state.path("guest-disk");
+        await fs.rename(layout.workspaceDir, external);
+        await fs.symlink(external, layout.workspaceDir, "junction");
+        await expectContent("guest.txt", "guest work");
+        await fs.unlink(layout.workspaceDir);
+        await fs.mkdir(shared.root, { recursive: true });
+        await fs.symlink(shared.root, layout.workspaceDir, "junction");
+        await expect(error("list")).resolves.toMatchObject({ code: "FORBIDDEN" });
+        await fs.unlink(layout.workspaceDir);
+        await fs.rename(external, layout.workspaceDir);
+        await fs.rmdir(shared.root);
+        await updateRegistry({
+          sessionKey: "shared",
+          backendTarget: {
+            key: "docker:original",
+            globalArgs: ["--host", "unix:///tmp/fixture.sock"],
+          },
+          containerName: "previous-shared",
+          image: "test",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          workspaceDir: state.path("other"),
+        });
+        {
+          using daemon = vi
+            .spyOn(
+              await import("../../agents/sandbox/docker-persistent-target.js"),
+              "assertDockerPersistentTargetCurrent",
+            )
+            .mockResolvedValue(engine.DOCKER_SANDBOX_ENGINE);
+          using namespace = vi
+            .spyOn(sourceNamespace, "resolveDockerSourceNamespace")
+            .mockResolvedValue(undefined);
+          using inspect = vi.spyOn(engine, "execContainer");
+          const mount = (id: string, source: string) =>
+            inspect.mockResolvedValue({
+              stdout: JSON.stringify({
+                Id: id.repeat(64),
+                State: { Running: true, Paused: false },
+                Mounts: [{ Type: "bind", Source: source, Destination: "/workspace", RW: true }],
+              }),
+              stderr: "",
+              code: 0,
+            });
+          mount("a", state.path("other"));
+          await expectContent("guest.txt", "guest work");
+          await expectContent("guest.txt", "guest work");
+          mount("b", state.path("sandboxes"));
+          await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+            code: "FORBIDDEN",
+          });
+          expect(inspect).toHaveBeenCalledTimes(3);
+          expect(daemon).toHaveBeenCalledTimes(6);
+          expect(namespace).toHaveBeenCalled();
+
+          mount("a", state.path("other"));
+          daemon
+            .mockResolvedValueOnce(engine.DOCKER_SANDBOX_ENGINE)
+            .mockRejectedValueOnce(new Error("Docker daemon changed during inspection"));
+          await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+            code: "FORBIDDEN",
+          });
+          expect(inspect).toHaveBeenCalledTimes(4);
+          await expectContent("guest.txt", "guest work");
+        }
+        await removeRegistryEntry("previous-shared");
+        await fs.mkdir(state.path("archive"));
+        await fs.symlink(state.path("archive"), shared.root, "junction");
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await fs.unlink(shared.root);
+        await fs.mkdir(shared.root, { recursive: true });
+        const saved = state.path("sandboxes", "team.txt");
+        await fs.writeFile(saved, "parent only");
+        await error("get", { sessionKey: adminKey, path: saved }, admin);
+        await write(shared.root, "team.txt", "team work");
+        {
+          const movedKey = "agent:main:dashboard:moved-files";
+          const sessionId = "moved-files";
+          const move = (fileRoot: string) =>
+            save(movedKey, {
+              sessionId,
+              updatedAt: 1,
+              createdActor: createdBy(admin),
+              worktree: { id: "checkout", branch: "project", repoRoot: state.workspaceDir },
+              priorWorkspace: {
+                worktreeId: "checkout",
+                workspaceDir: state.workspaceDir,
+                sessionId,
+                fileRoot,
+                through: { generation: "before", maxSeq: 1 },
+              },
+            });
+          using anchors = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
+          anchors.mockResolvedValue({
+            anchors: [
+              {
+                agentId: "main",
+                sessionKey: movedKey,
+                sessionId,
+                storePath: state.path("sessions.json"),
+                entryId: "old",
+                generation: "before",
+                rawSeq: 1,
+                effectiveParentId: null,
+                activeMessagePosition: 0,
+              },
+            ],
+          });
+          const previous = { sessionKey: movedKey, path: saved, messageEntryId: "old" };
+          await move(layout.workspaceDir);
+          await expect(error("get", previous, admin)).resolves.toMatchObject({ code: "FORBIDDEN" });
+          await move(path.dirname(saved));
+          const nested = path.join(shared.root, "sandboxes");
+          await fs.mkdir(nested);
+          await write(nested, "team.txt", "different file");
+          const docker = sandbox.docker;
+          sandbox.docker = { ...docker, workdir: state.path(".") };
+          try {
+            await expectContent(saved, "team work", admin, adminKey);
+            const restored = await ok("get", previous, admin);
+            expect(restored.file.content).toBe("team work");
+            await error(
+              "get",
+              { ...previous, path: path.join(layout.workspaceDir, "guest.txt") },
+              admin,
+            );
+          } finally {
+            sandbox.docker = docker;
+          }
+        }
+        await expectContent(saved, "team work", admin, adminKey);
+        expect(
+          await ok("stat", { sessionKey: adminKey, files: [{ path: saved }] }, admin),
+        ).toMatchObject({ files: [{ path: saved, status: "file" }] });
+        await expectContent(path.join(shared.root, "team.txt"), "team work", admin, adminKey);
+        await error(
+          "get",
+          { sessionKey: adminKey, path: path.join(layout.workspaceDir, "guest.txt") },
+          admin,
+        );
+        await fs.symlink(saved, path.join(shared.root, "outside.txt"));
+        await error(
+          "get",
+          { sessionKey: adminKey, path: state.path("sandboxes", "outside.txt") },
+          admin,
+        );
+        expect(await fs.readFile(saved, "utf8")).toBe("parent only");
+        await expectContent("team.txt", "team work", admin, adminKey);
+        await expectContent("guest.txt", "guest work");
+        const originalEntries = cfg.agents!.entries;
+        sandbox.workspaceAccess = "ro";
+        await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        const folder = path.join(state.workspaceDir, "team", "private");
+        await fs.mkdir(folder, { recursive: true });
+        await write(folder, "personal.txt", "private");
+        cfg.agents!.entries = {
+          ...originalEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: folder } },
+        };
+        for (const operation of ["list", "get", "download"] as const) {
+          await expect(
+            error(
+              operation,
+              {
+                sessionKey: adminKey,
+                ...(operation === "list" ? {} : { path: "team/private/personal.txt" }),
+              },
+              admin,
+            ),
+          ).resolves.toMatchObject({ code: "FORBIDDEN" });
+        }
+        cfg.agents!.entries = originalEntries;
+        await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        sandbox.workspaceAccess = "none";
+        const privateRoot = state.path("standalone");
+        await fs.mkdir(privateRoot);
+        cfg.agents!.entries = {
+          ...originalEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: privateRoot } },
+        };
+        await withMockedPlatform("linux", async () => {
+          const parent = await fs.realpath(path.dirname(shared.root));
+          const other = await fs.realpath(privateRoot);
+          const read = fsSync.readFileSync;
+          let source = "/separate";
+          using mounts = vi
+            .spyOn(fsSync, "readFileSync")
+            .mockImplementation((file, options) =>
+              file === "/proc/self/mountinfo"
+                ? [
+                    "1 1 0:1 / / rw - overlay overlay rw",
+                    "2 1 0:2 /team " + parent + " rw - ext4 device rw",
+                    "3 1 0:2 " + source + " " + other + " rw - ext4 device rw",
+                  ].join("\n")
+                : read(file, options),
+            );
+          await expectContent("team.txt", "team work", admin, adminKey);
+          source = "/team/" + path.basename(shared.root) + "/archive";
+          await expect(
+            error("get", { sessionKey: adminKey, path: "team.txt" }, admin),
+          ).resolves.toMatchObject({ code: "FORBIDDEN" });
+          expect(mounts).toHaveBeenCalledWith("/proc/self/mountinfo", "utf8");
+        });
+        cfg.agents!.entries = originalEntries;
+        const nested = path.join(shared.root, "archive");
+        const beforeEntries = cfg.agents!.entries;
+        cfg.agents!.entries = { ...beforeEntries, isolated: { workspace: nested } };
+        setRuntimeConfigSnapshot(cfg);
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        cfg.agents!.entries = {
+          ...beforeEntries,
+          isolated: { sandbox: { scope: "session", workspaceRoot: nested } },
+        };
+        setRuntimeConfigSnapshot(cfg);
+        await expect(
+          error("get", { sessionKey: adminKey, path: "team.txt" }, admin),
+        ).resolves.toMatchObject({ code: "FORBIDDEN" });
+        cfg.agents!.entries = beforeEntries;
+        await updateRegistry({
+          sessionKey: "agent:isolated:chat",
+          containerName: "private-files",
+          backendId: "docker",
+          workspaceDir: path.join(nested, "workspace-" + "a".repeat(32)),
+          image: "test",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await removeRegistryEntry("private-files");
+        await expectContent("team.txt", "team work", admin, adminKey);
+        {
+          using commands = vi.spyOn(engine, "execContainer");
+          using namespace = vi.spyOn(sourceNamespace, "resolveDockerSourceNamespace");
+          await mockStoppedWorkspaceContainer(shared.root);
+          await updateRegistry({
+            sessionKey: "shared",
+            containerName: "remote-peer",
+            backendId: "openshell",
+            workspaceDir: shared.root,
+            configHash: "verified",
+            image: "test",
+            createdAtMs: 1,
+            lastUsedAtMs: 1,
+          });
+          await expectContent("/workspace/team.txt", "team work", admin, adminKey);
+          expect(commands).toHaveBeenCalled();
+          expect(namespace).toHaveBeenCalled();
+          await removeRegistryEntry("media-fixture");
+          await error("get", { sessionKey: adminKey, path: "/workspace/team.txt" }, admin);
+          await removeRegistryEntry("remote-peer");
+        }
+        sandbox.mode = "off";
+        sandbox.scope = undefined;
         await write(layout.workspaceDir, "index.html", '<link rel="stylesheet" href="style.css">');
         await write(layout.workspaceDir, "style.css", "body { color: blue; }");
         const foreignFile = path.join(foreign.workspaceDir, "foreign.txt");
@@ -223,6 +515,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await error("get", { path: alias });
           expect(commands).not.toHaveBeenCalled();
           await mockStoppedWorkspaceContainer(layout.workspaceDir, "/task/work", mounts);
+          await updateRegistry({
+            sessionKey: "shared",
+            containerName: "remote-seed",
+            backendId: "ssh",
+            workspaceDir: layout.workspaceDir,
+            configHash: "verified",
+            image: "test",
+            createdAtMs: 1,
+            lastUsedAtMs: 1,
+          });
           const relative = await ok("get", { path: "guest.txt" });
           expect((await ok("get", { path: alias })).file).toMatchObject({
             content: "guest work",
@@ -378,14 +680,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await expectContent("host-only.txt", "host private bytes");
         }
         cfg.agents!.defaults!.sandbox!.workspaceAccess = "none";
-        const adminKey = "agent:main:dashboard:admin-files";
-        await save(adminKey, {
-          sessionId: "admin-files-session",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: createdBy(admin),
-          sessionRoot: state.workspaceDir,
-        });
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
         await expectSandboxRequired(adminKey, "host-only.txt", [
           "list",

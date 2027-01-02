@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   DOCKER_SANDBOX_ENGINE,
@@ -37,6 +38,38 @@ export function dockerPersistentTargetFromEngineTarget(
   });
 }
 
+export class SharedDockerIdentityError extends Error {}
+
+type DockerOrigin = {
+  backendTarget?: SandboxContainerEngineTarget;
+  dockerDaemonId?: string;
+  instanceId?: string;
+};
+
+export function sharedDockerRecovery(entry: DockerOrigin, browser = false) {
+  const recovery =
+    entry.backendTarget || entry.dockerDaemonId || entry.instanceId
+      ? "Restore the recorded connection and original container before retrying."
+      : `Have a host administrator verify the original container and run openclaw sandbox bind-original${browser ? " --browser" : ""} on the original host.`;
+  return `Cannot verify the original Docker daemon. ${recovery}`;
+}
+
+export function matchesDockerDaemon(
+  entry: DockerOrigin,
+  target?: DockerPersistentExecTarget,
+  selectedDaemonId?: string,
+) {
+  const daemonId = target?.daemonId ?? selectedDaemonId;
+  if (!daemonId || (entry.dockerDaemonId !== undefined && entry.dockerDaemonId !== daemonId)) {
+    return false;
+  }
+  if (entry.backendTarget) {
+    const recorded = dockerPersistentTargetFromEngineTarget(entry.backendTarget);
+    return recorded.daemonId === daemonId && recorded.endpoint === target?.endpoint;
+  }
+  return entry.dockerDaemonId === daemonId;
+}
+
 export function bindDockerPersistentTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngine {
@@ -54,11 +87,51 @@ export function bindDockerPersistentTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: ["--host", parsed.endpoint], baseEnv };
 }
 
-export async function captureDockerPersistentTarget(): Promise<
-  DockerPersistentExecTarget | undefined
-> {
+export function sandboxInspectionSignal(caller?: AbortSignal) {
+  const deadline = AbortSignal.timeout(resolveTimeoutMs("sandbox.inspect", 30_000));
+  return caller ? AbortSignal.any([caller, deadline]) : deadline;
+}
+
+export async function verifyDockerDaemon(
+  engine: SandboxContainerEngine,
+  expected: string,
+  signal = sandboxInspectionSignal(),
+) {
+  const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
+  if (!expected || info.stdout.trim() !== expected) {
+    throw new SharedDockerIdentityError(
+      "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
+    );
+  }
+}
+
+export async function bindSelectedDockerDaemon(
+  expected?: string,
+  signal = sandboxInspectionSignal(),
+) {
+  const baseEnv = { ...process.env };
+  const engine: SandboxContainerEngine = { ...DOCKER_SANDBOX_ENGINE, baseEnv };
+  if (!baseEnv.DOCKER_CONTEXT?.trim() && !baseEnv.DOCKER_HOST?.trim()) {
+    const selected = await execContainer(engine, ["context", "show"], { signal });
+    baseEnv.DOCKER_CONTEXT = selected.stdout.trim();
+    if (!baseEnv.DOCKER_CONTEXT) {
+      throw new Error("Cannot identify the selected Docker context.");
+    }
+  }
+  const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
+  const dockerDaemonId = info.stdout.trim();
+  if (!dockerDaemonId || (expected !== undefined && dockerDaemonId !== expected)) {
+    throw new SharedDockerIdentityError(
+      "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
+    );
+  }
+  return { engine, dockerDaemonId };
+}
+
+export async function captureDockerPersistentTarget(
+  signal = sandboxInspectionSignal(),
+): Promise<DockerPersistentExecTarget | undefined> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.docker_context");
-  const signal = AbortSignal.timeout(30_000);
   const context = process.env.DOCKER_CONTEXT?.trim();
   let endpoint = context ? undefined : process.env.DOCKER_HOST?.trim();
   if (!endpoint) {

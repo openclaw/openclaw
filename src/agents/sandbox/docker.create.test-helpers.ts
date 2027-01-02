@@ -28,6 +28,7 @@ function freshSpawnState() {
     labelHash: "",
     mounts: "[]",
     tmpfs: null as Record<string, string> | null,
+    dockerId: "fixture",
     podmanInfo: "true\tfalse\t\t5.0.0\n",
     podmanConnections: "[]\n",
     podmanMachines: "[]\n",
@@ -36,8 +37,10 @@ function freshSpawnState() {
 const spawnState = freshSpawnState();
 
 const registryMocks = vi.hoisted(() => ({
+  readPrivateSandboxRoots: vi.fn(async (roots: readonly string[] = []) => roots),
   readRegistryEntry: vi.fn(),
   readRegisteredSandboxRuntimeIds: vi.fn(),
+  removeSandboxRegistryGeneration: vi.fn(),
   removeRegistryEntry: vi.fn(),
   updateRegistry: vi.fn(),
   completeSandboxRegistryReservation: vi.fn(),
@@ -71,6 +74,7 @@ async function createNamespaceMock() {
   );
   return {
     parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
+    sharedSourcesOverlapWorkspace: actual.sharedSourcesOverlapWorkspace,
     translateSandboxMountSources: actual.translateSandboxMountSources,
     resolveDockerSourceNamespace,
   };
@@ -110,6 +114,15 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
   if (command !== "docker" && command !== "podman") {
     return result(1, "", `unexpected command: ${command}`);
   }
+  if (command === "docker" && args[0] === "info") {
+    return result(0, spawnState.dockerId);
+  }
+  if (command === "docker" && args[0] === "context" && args[1] === "show") {
+    return result(0, "fixture");
+  }
+  if (command === "podman" && args[0] === "container" && args[1] === "inspect") {
+    args = args.slice(1);
+  }
   if (args[0] === "inspect") {
     const format = args[2];
     if (args[1] === "-f" && format === "{{.State.Running}}") {
@@ -129,7 +142,11 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
               Id: "c".repeat(64),
               State: { Running: spawnState.inspectRunning, Paused: false },
               ReadonlyRootfs: spawnState.readOnlyRoot,
-              Labels: { "openclaw.configHash": spawnState.labelHash },
+              Labels: {
+                "openclaw.configHash": spawnState.labelHash,
+                "openclaw.sandbox": "1",
+                "openclaw.sessionKey": "shared",
+              },
               Mounts: JSON.parse(spawnState.mounts),
               Tmpfs: spawnState.tmpfs,
             }),
@@ -247,6 +264,10 @@ export function createSandboxContainerTestHarness() {
   }): Promise<SpawnCall> {
     const workspaceDir = params.workspaceDir ?? "/tmp/workspace";
     await docker.ensureSandboxContainer({
+      dockerDaemonId:
+        params.engine?.id !== "podman" && (params.scopeKey ?? "shared") === "shared"
+          ? "fixture"
+          : undefined,
       scopeKey: params.scopeKey ?? "shared",
       workspaceDir,
       agentWorkspaceDir: workspaceDir,
@@ -271,6 +292,7 @@ export function createSandboxContainerTestHarness() {
     resolveDockerSourceNamespace.mockResolvedValue(undefined);
     registryMocks.readRegistryEntry.mockClear();
     registryMocks.readRegisteredSandboxRuntimeIds.mockClear().mockResolvedValue([]);
+    registryMocks.removeSandboxRegistryGeneration.mockReset().mockResolvedValue(undefined);
     registryMocks.removeRegistryEntry.mockClear().mockResolvedValue(undefined);
     registryMocks.updateRegistry.mockClear().mockResolvedValue(undefined);
     registryMocks.completeSandboxRegistryReservation.mockClear().mockResolvedValue(undefined);
@@ -291,7 +313,12 @@ export function createSandboxContainerTestHarness() {
         engine?: import("./docker.js").SandboxContainerEngine;
       },
     ) {
-      return docker.ensureSandboxContainer({ engine: DOCKER_SANDBOX_ENGINE, ...params });
+      return docker.ensureSandboxContainer({
+        engine: DOCKER_SANDBOX_ENGINE,
+        dockerDaemonId:
+          params.engine?.id !== "podman" && params.scopeKey === "shared" ? "fixture" : undefined,
+        ...params,
+      });
     },
     get resolveDockerEnvPolicyEpoch() {
       return docker.resolveDockerEnvPolicyEpoch;

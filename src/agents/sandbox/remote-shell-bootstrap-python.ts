@@ -1,4 +1,5 @@
 import { GUEST_FILESYSTEM_RENAME_NO_REPLACE_PYTHON } from "@openclaw/fs-safe/guest";
+import { buildRemoteCommand } from "./remote-shell-command.js";
 
 const REMOTE_WORKSPACE_CUSTODY = [
   "uid = os.geteuid()",
@@ -7,7 +8,7 @@ const REMOTE_WORKSPACE_CUSTODY = [
   "def check_owner(path, entry):",
   "    if entry.st_uid not in (0, uid):",
   "        refuse(path, 'owned by uid %d instead of root or the sandbox account. Choose a workspaceRoot that only they control.' % entry.st_uid)",
-  "def admit_directory(path, entry, remaining):",
+  "def admit_directory(path, entry, remaining, repair=True):",
   "    check_owner(path, entry)",
   "    if not stat.S_ISDIR(entry.st_mode):",
   "        refuse(path, 'not a real directory')",
@@ -15,14 +16,60 @@ const REMOTE_WORKSPACE_CUSTODY = [
   "        return",
   "    # Older owned workspace/runtime roots followed the login umask. Preserve their contents.",
   "    # Permissions above those two roots belong to the administrator of the remote host.",
-  "    if remaining > 1 or entry.st_uid != uid:",
+  "    if not repair or remaining > 1 or entry.st_uid != uid:",
   "        refuse(path, 'writable by other users. Have its owner run chmod go-w on it.')",
   "    os.chmod(path, stat.S_IMODE(entry.st_mode) & ~0o022)",
 ].join("\n");
 
-export const ADMIT_REMOTE_WORKSPACE_ROOT = [
+const REMOVE_SHARED_WORKSPACE = [
+  "import ctypes, errno, os, shutil, stat, sys",
+  GUEST_FILESYSTEM_RENAME_NO_REPLACE_PYTHON,
+  "def retirement_name(entry):",
+  "    return '%s.%d.%d' % (sys.argv[2], entry.st_dev, entry.st_ino)",
+  "def retired_names(parent):",
+  "    return [name for name in os.listdir(parent) if name.startswith(sys.argv[2] + '.')]",
+  "def finish_removal(parent):",
+  "    names = retired_names(parent)",
+  "    if not names:",
+  "        return",
+  "    retired = os.path.join(parent, names[0])",
+  "    entry = os.lstat(retired)",
+  "    if names != [retirement_name(entry)]:",
+  "        unverified()",
+  "    admit_directory(retired, entry, 0, repair=False)",
+  "    try:",
+  "        os.rmdir(os.path.join(retired, sys.argv[2]))",
+  "    except FileNotFoundError:",
+  "        pass",
+  "    os.rmdir(retired)",
+  "def remove_workspace(root):",
+  "    parent, leaf = os.path.split(root)",
+  "    if retired_names(parent):",
+  "        unverified()",
+  "    retired = retirement_name(os.lstat(root))",
+  "    for name in os.listdir(root):",
+  "        if name == sys.argv[2]:",
+  "            continue",
+  "        child = os.path.join(root, name)",
+  "        if stat.S_ISDIR(os.lstat(child).st_mode):",
+  "            shutil.rmtree(child)",
+  "        else:",
+  "            os.unlink(child)",
+  "    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)",
+  "    try:",
+  "        rename_no_replace(parent_fd, leaf, parent_fd, retired)",
+  "    finally:",
+  "        os.close(parent_fd)",
+  "    finish_removal(parent)",
+].join("\n");
+
+const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "import os, stat, sys",
   REMOTE_WORKSPACE_CUSTODY,
+  "remove = sys.argv[3:] == ['remove']",
+  "verify = remove or sys.argv[3:] == ['verify']",
+  "def unverified():",
+  "    raise SystemExit('Cannot verify the shared SSH workspace. Restore the original directory, including its hidden files, before retrying.')",
   "pending = [part for part in sys.argv[1].split('/') if part]",
   "current, links = '/', 0",
   "admit_directory(current, os.lstat(current), len(pending))",
@@ -37,6 +84,11 @@ export const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "    try:",
   "        entry = os.lstat(path)",
   "    except FileNotFoundError:",
+  "        if remove and not pending:",
+  "            finish_removal(current)",
+  "            sys.exit(0)",
+  "        if verify:",
+  "            unverified()",
   "        if not pending:",
   "            print('0')",
   "            sys.exit(0)",
@@ -57,10 +109,48 @@ export const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "        if target.startswith('/'):",
   "            current = '/'",
   "        continue",
-  "    admit_directory(path, entry, len(pending))",
+  "    admit_directory(path, entry, len(pending), repair=not verify and (bool(pending) or len(sys.argv) == 2))",
   "    current = path",
+  "if len(sys.argv) > 2 and sys.argv[2]:",
+  "    try:",
+  "        claim = os.lstat(os.path.join(current, sys.argv[2]))",
+  "        if stat.S_ISDIR(claim.st_mode) and claim.st_uid == uid and not claim.st_mode & 0o077:",
+  "            if remove:",
+  "                remove_workspace(current)",
+  "            if not verify:",
+  "                print('claimed')",
+  "            sys.exit(0)",
+  "    except FileNotFoundError:",
+  "        pass",
+  "if verify:",
+  "    unverified()",
   "print('1')",
 ].join("\n");
+
+export function remoteWorkspaceAdmission(
+  root: string,
+  shared?: { claim?: string; action: "setup" | "verify" | "remove" },
+) {
+  const claim = shared?.claim;
+  if (
+    shared &&
+    (shared.action !== "setup" || claim !== undefined) &&
+    (!claim || !/^\.claim-[0-9a-f-]{36}$/.test(claim))
+  ) {
+    throw new Error(
+      "Cannot verify the shared SSH workspace. Restore the original registration before retrying.",
+    );
+  }
+  return buildRemoteCommand([
+    "python3",
+    "-c",
+    shared?.action === "remove"
+      ? `${REMOVE_SHARED_WORKSPACE}\n${ADMIT_REMOTE_WORKSPACE_ROOT}`
+      : ADMIT_REMOTE_WORKSPACE_ROOT,
+    root,
+    ...(shared ? [claim ?? "", shared.action] : []),
+  ]);
+}
 
 const REMOVE_OWNED_STAGE = [
   "def remove_owned_stage(staging):",
@@ -91,7 +181,7 @@ export const PUBLISH_REMOTE_WORKSPACE = [
   GUEST_FILESYSTEM_RENAME_NO_REPLACE_PYTHON,
   REMOTE_WORKSPACE_CUSTODY,
   REMOVE_OWNED_STAGE,
-  "staging, destination = sys.argv[1:]",
+  "staging, destination = sys.argv[1:3]",
   "parent = os.path.dirname(destination)",
   "if os.path.dirname(staging) != parent:",
   "    raise ValueError('bootstrap staging must share the destination parent')",
@@ -102,6 +192,8 @@ export const PUBLISH_REMOTE_WORKSPACE = [
   "    except OSError as error:",
   "        if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):",
   "            raise OSError(error.errno, 'remote workspace directory publication failed; check directory rename support and parent permissions: ' + str(error), destination) from error",
+  "        if sys.argv[3:] == ['fresh']:",
+  "            raise SystemExit('Shared SSH workspace appeared during setup. Save the remote files and verify the workspace before retrying.')",
   "        winner = os.lstat(os.path.basename(destination), dir_fd=parent_fd)",
   "        admit_directory(destination, winner, 0)",
   "        remove_owned_stage(staging)",

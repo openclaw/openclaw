@@ -1,3 +1,5 @@
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type {
   CreateSandboxBackendParams,
@@ -6,15 +8,17 @@ import type {
 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
+import { hashTextSha256 } from "./hash.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   createRemoteShellSandboxBackend,
   resolveRemoteShellRuntimePaths as resolveSshRuntimePaths,
 } from "./remote-shell-backend.js";
+import { remoteWorkspaceAdmission } from "./remote-shell-bootstrap-python.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 import { assertSshSandboxSecretOwnerAvailable } from "./secret-owner.js";
-import { resolveSandboxAgentId } from "./shared.js";
+import { resolveSandboxAgentId, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import {
   buildRemoteCommand,
   createSshSandboxSessionFromSettings,
@@ -24,19 +28,100 @@ import {
   uploadDirectoryToSshTarget,
 } from "./ssh.js";
 
+async function sharedSshIdentity({
+  cfg,
+  workspaceDir,
+  agentWorkspaceDir,
+}: Pick<CreateSandboxBackendParams, "cfg" | "workspaceDir" | "agentWorkspaceDir">) {
+  return hashTextSha256(
+    JSON.stringify([
+      cfg.ssh.target,
+      cfg.ssh.workspaceRoot,
+      cfg.workspaceAccess,
+      cfg.workspaceAccess === "rw"
+        ? undefined
+        : await resolveIdentityPathViaExistingAncestor(workspaceDir),
+      cfg.workspaceAccess === "ro"
+        ? await resolveIdentityPathViaExistingAncestor(agentWorkspaceDir)
+        : undefined,
+    ]),
+  );
+}
+
+type ManagementParams = Parameters<SandboxBackendManager["describeRuntime"]>[0];
+
+async function verifiedSharedConfig({ entry, config, agentId }: ManagementParams) {
+  if (!entry.configHash || !entry.workspaceDir || entry.runtimeState === "pending") {
+    return undefined;
+  }
+  for (const id of agentId ? [agentId] : listAgentIds(config)) {
+    const cfg = resolveSandboxConfigForAgent(config, id);
+    if (
+      cfg.backend !== "ssh" ||
+      cfg.scope !== "shared" ||
+      cfg.ssh.target !== entry.image ||
+      resolveSshRuntimePaths(cfg.ssh.workspaceRoot, "shared").runtimeId !== entry.containerName
+    ) {
+      continue;
+    }
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg,
+      rawSessionKey: "shared",
+      agentId: id,
+      workspaceDir: resolveAgentWorkspaceDir(config, id),
+    });
+    if (
+      (await sharedSshIdentity({ cfg, ...layout })) === entry.configHash &&
+      (cfg.workspaceAccess === "rw" ||
+        (await resolveIdentityPathViaExistingAncestor(layout.workspaceDir)) === entry.workspaceDir)
+    ) {
+      return { cfg, agentId: id };
+    }
+  }
+  return undefined;
+}
+
 async function runSshRuntimeManagement(
-  { entry, config, agentId }: Parameters<SandboxBackendManager["describeRuntime"]>[0],
+  { entry, config, agentId }: ManagementParams,
   action: "describe" | "remove",
 ) {
   const effectiveAgentId = agentId ?? resolveSandboxAgentId(entry.sessionKey);
-  const cfg = resolveSandboxConfigForAgent(config, effectiveAgentId);
+  const selected = resolveSandboxConfigForAgent(config, effectiveAgentId);
+  const shared = entry.sessionKey === "shared";
+  const matched = shared ? await verifiedSharedConfig({ entry, config, agentId }) : undefined;
+  const cfg = matched?.cfg ?? selected;
+  if (cfg.backend === "ssh") {
+    assertSshSandboxSecretOwnerAvailable({
+      config,
+      scope: cfg.scope,
+      agentId: matched?.agentId ?? effectiveAgentId,
+    });
+  }
+  if (shared && !matched) {
+    throw new Error(
+      `Cannot verify shared SSH runtime ownership for "${entry.containerName}". Restore the original destination, workspace and access settings or have its owner back up and move the remote directory aside.`,
+    );
+  }
   if (cfg.backend !== "ssh" || !cfg.ssh.target) {
     return { cfg, result: undefined };
   }
-  assertSshSandboxSecretOwnerAvailable({ config, scope: cfg.scope, agentId: effectiveAgentId });
   const runtimePaths = resolveSshRuntimePaths(cfg.ssh.workspaceRoot, entry.sessionKey);
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });
   try {
+    if (shared && action === "remove" && entry.runtimeState === "removing") {
+      const result = await runSshSandboxCommand({
+        session,
+        remoteCommand: remoteWorkspaceAdmission(runtimePaths.runtimeRootDir, {
+          claim: entry.instanceId,
+          action: "remove",
+        }),
+        allowFailure: true,
+      });
+      return { cfg, result };
+    }
+    if (shared) {
+      session.sharedWorkspace = { root: runtimePaths.runtimeRootDir, claim: entry.instanceId };
+    }
     const result = await runSshSandboxCommand({
       session,
       remoteCommand: buildRemoteCommand([
@@ -85,13 +170,27 @@ async function createSshSandboxBackendInternal(
   if (!target) {
     throw new Error('Sandbox backend "ssh" requires agents.defaults.sandbox.ssh.target.');
   }
-  return createRemoteShellSandboxBackend(params, {
+  let prepared = params;
+  let workspaceClaim: string | undefined;
+  if (params.scopeKey === "shared" && params.sharedWorkspaceV1 && !preprovisionedWorkdir) {
+    const name = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey).runtimeId;
+    const { registered: verified, instanceId } = params.sharedWorkspaceV1.bind(
+      name,
+      await sharedSshIdentity(params),
+    );
+    workspaceClaim = instanceId;
+    if (!verified) {
+      prepared = { ...params, registeredRuntimeIds: [] };
+    }
+  }
+  return createRemoteShellSandboxBackend(prepared, {
     backendId: "ssh",
     configLabel: target,
+    workspaceClaim,
     configLabelKind: "Target",
     preprovisionedWorkdir,
     prepareCurrent: guard?.prepareHost,
-    createSession: async (): Promise<RemoteShellSandboxSession> => {
+    createSession: async (claim): Promise<RemoteShellSandboxSession> => {
       await using resources = new AsyncDisposableStack();
       if (
         !preprovisionedWorkdir &&
@@ -107,6 +206,10 @@ async function createSshSandboxBackendInternal(
         await createSshSandboxSessionFromSettings({ ...params.cfg.ssh, target }),
         disposeSshSandboxSession,
       );
+      if (claim) {
+        const paths = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey);
+        session.sharedWorkspace = { root: paths.runtimeRootDir, claim };
+      }
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
       const lifetime = resources.move();

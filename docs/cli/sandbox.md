@@ -21,7 +21,9 @@ openclaw sandbox list --json
 ```
 
 Shows each sandbox with its status, backend, age, idle time, and session or agent. For Docker and Podman,
-`imageMatch` checks only the image. If Docker is unavailable, `running` and `imageMatch` are `null` in JSON.
+`imageMatch` checks only the image. If a backend can't verify one runtime, that row shows
+`unknown` and the other results stay visible. In JSON, `running` and `imageMatch` are `null` for that row.
+A container saved for recovery shows its recovery name followed by its original name.
 
 ### `openclaw sandbox recreate`
 
@@ -33,18 +35,25 @@ Replace `<exact-scope-key>` with the full `Session` value from `openclaw sandbox
 openclaw sandbox recreate --all
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "<exact-scope-key>"
+openclaw sandbox recreate --session "<exact-scope-key>" --runtime "<name>"
 openclaw sandbox recreate --browser --all      # only browser containers
 ```
 
 Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 
-| Flag              | Effect                                                    |
-| ----------------- | --------------------------------------------------------- |
-| `--all`           | Recreate every sandbox.                                   |
-| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
-| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
-| `--browser`       | Only browser containers.                                  |
-| `--force`         | Skip the confirmation.                                    |
+| Flag               | Effect                                           |
+| ------------------ | ------------------------------------------------ |
+| `--all`            | Recreate every sandbox.                          |
+| `--session <key>`  | Recreate all runtimes with this exact scope key. |
+| `--runtime <name>` | Narrow `--session` to one exact runtime name.    |
+| `--agent <id>`     | Recreate all sandboxes of one agent.             |
+| `--browser`        | Only browser containers.                         |
+| `--force`          | Skip the confirmation.                           |
+
+Several runtimes can share a scope key. To remove just one, use `--runtime` with the name from
+`sandbox list`. For a saved container, use the `openclaw-recovery-` name. For other runtimes
+with a different label, use the name in parentheses. In JSON, use `containerName`.
+Add `--browser` to both commands for a browser. If the name, key, or kind doesn't match, nothing is removed.
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
 `--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
@@ -55,9 +64,9 @@ For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes tha
 next run copies your local workspace again.
 </Warning>
 
-The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
-restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
-to `--all`.
+The selected sandbox's backend must be reachable. If a Podman runtime shows `unknown` after a connection change,
+restore the original connection, or use `recreate --session` with the exact key and `--runtime` with the known name.
+Do not guess a name or key or fall back to `--all`.
 
 #### Recreate while the Gateway runs
 
@@ -88,6 +97,53 @@ sandbox are stopped.
 If you use Docker over TCP or SSH, remove old sandboxes before switching to another Docker.
 
 For browser containers and other backends, stop the Gateway and use `openclaw sandbox recreate`.
+
+### `openclaw sandbox bind-original`
+
+Use this as the host administrator when a shared Docker sandbox or browser has a
+registration without a recorded Docker origin. This can include a working `rw`
+workspace. The command records the original daemon and container IDs and leaves
+the container and files in place.
+
+1. Finish active work and stop the Gateway. In a local terminal, use `openclaw sandbox list`
+   or `openclaw sandbox list --browser` to identify the registration.
+2. Connect to the original daemon. Check `docker info --format '{{.ID}}'` and
+   `docker inspect --format '{{.Id}}' "<name>"` against your records. A matching name
+   alone cannot identify the original. If unsure, leave the registration unchanged.
+3. Run the command for one exact runtime. Add `--browser` for a browser.
+
+   ```bash
+   openclaw sandbox bind-original --runtime "<name>" --daemon "<daemon-id>" --instance "<full-container-id>"
+   ```
+
+4. Confirm only if the displayed registration and both IDs match. Restart the Gateway and
+   open a chat. OpenClaw can reuse an unchanged `rw` container. If the original still
+   mounts the old shared root, OpenClaw checks it again before stopping and keeping
+   it for [file recovery](/gateway/sandboxing/workspace-access#shared-workspaces).
+
+### `openclaw sandbox retire-orphan`
+
+Use this only as the host administrator when the original shared Docker sandbox or browser
+is permanently gone and its old registration has no recorded Docker origin. If the original
+is available, [bind it](#openclaw-sandbox-bind-original) on its own daemon.
+
+1. Ensure the old runtime can never reach these workspaces again, including after restoring
+   the host, daemon, or a backup. A missing name on the current daemon doesn't establish this.
+   If you're unsure, leave the registration in place. A mistake could expose private files.
+2. Stop the Gateway. In a local terminal, check the exact name in `openclaw sandbox list`
+   (add `--browser` for a browser). Select one registration:
+
+   ```bash
+   openclaw sandbox retire-orphan --runtime "<name>"
+   openclaw sandbox retire-orphan --browser --runtime "<browser-name>"
+   ```
+
+3. Check the kind, name, and creation time. Type the displayed phrase only if you can
+   confirm permanent retirement. Restart the Gateway after the command succeeds.
+
+This removes only the selected local registration. It leaves Docker containers and files
+in place. If the registration changes, a container with that name exists, or a command
+still needs it, resolve that conflict first. There is no force or bulk option.
 
 ### `openclaw sandbox recover`
 
