@@ -311,15 +311,14 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
   }
 
   it("claims nothing about a lost Save while offline and confirms it after reconnecting", async () => {
-    const { page, gateway, source, setFile } = await loseSave();
+    const { page, gateway, setFile } = await loseSave();
     await setFile(telegram({ ...before.channels.telegram, dmPolicy: "pairing" }), "h1");
     gateway.emit({ phase: "offline" });
     await waitForSolid(() =>
-      expect(
-        source.runtimeConfig.state.connected || page.querySelector(".btn.primary"),
-      ).toBeTruthy(),
+      expect(text(page, ".channels-detail__footer .channels-detail__status")).toBe(
+        "Unsaved changes",
+      ),
     );
-    await settle();
     expect(alertText(page)).toBe("Disconnected while saving. Reconnect to check your changes.");
     gateway.emit({ phase: "connected" });
     await waitForSolid(() =>
