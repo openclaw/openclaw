@@ -13,6 +13,7 @@ import {
   usesPluginCatalogOrder,
 } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import type {
   ClawHubPluginCatalogEntry,
   ClawHubPluginDetail,
@@ -21,6 +22,12 @@ import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
+import {
+  getOfficialExternalPluginCatalogEntryForLegacyNpmPackage,
+  resolveOfficialExternalPluginId,
+  resolveOfficialExternalPluginInstallSources,
+  resolveOfficialExternalPluginLabel,
+} from "./official-external-plugin-catalog.js";
 
 const DISCOVERY_ID_PREFIX = "ch_";
 const LOCAL_DISCOVERY_ID_PREFIX = "local_";
@@ -130,6 +137,9 @@ export function joinClawHubPluginCatalog(params: {
   remote: readonly ClawHubPluginCatalogEntry[];
   categories?: readonly PluginDiscoveryCategory[];
   local: PluginsListResult;
+  registry?: string;
+  allowRetiredReplacement?: boolean;
+  useInstalledInventoryId?: boolean;
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
@@ -141,6 +151,9 @@ export function joinClawHubPluginCatalog(params: {
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
+  const allowRetiredReplacement =
+    params.allowRetiredReplacement !== false && isDefaultClawHubBaseUrl(params.registry);
+  const replacementIds = new Set<string>();
   const filter = params.capabilityFilter;
   const matches = (id: string) => {
     if (!filter) {
@@ -151,6 +164,20 @@ export function joinClawHubPluginCatalog(params: {
   };
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
+    const replacement =
+      localPlugin?.installed || !allowRetiredReplacement
+        ? undefined
+        : resolveRetiredClawHubReplacement(plugin, params.local);
+    if (replacement) {
+      replacementIds.add(replacement.id);
+      return projectRetiredClawHubReplacement(
+        plugin,
+        replacement,
+        params.local,
+        params.useInstalledInventoryId === true,
+        params.categories,
+      );
+    }
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
@@ -194,6 +221,7 @@ export function joinClawHubPluginCatalog(params: {
     .filter(
       (plugin) =>
         matches(plugin.id) &&
+        !replacementIds.has(plugin.id) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -247,6 +275,64 @@ function localClawHubIdentity(plugin: PluginCatalogEntry): string | undefined {
     plugin.clawhubPackage ??
     (plugin.install?.source === "clawhub" ? plugin.install.packageName : undefined)
   );
+}
+
+function resolveRetiredClawHubReplacement(
+  remote: ClawHubPluginCatalogEntry,
+  local: PluginsListResult,
+): PluginCatalogEntry | undefined {
+  if (!remote.isOfficial) {
+    return undefined;
+  }
+  const entry = getOfficialExternalPluginCatalogEntryForLegacyNpmPackage(remote.packageName);
+  if (!entry?.name) {
+    return undefined;
+  }
+  const id = resolveOfficialExternalPluginId(entry);
+  const [source] = resolveOfficialExternalPluginInstallSources(entry);
+  if (!id || source?.source !== "npm" || !source.expectedIntegrity) {
+    return undefined;
+  }
+  const packageName = entry.name;
+  return (
+    local.plugins.find((plugin) => plugin.id === id && plugin.packageName === packageName) ?? {
+      id,
+      packageName,
+      name: resolveOfficialExternalPluginLabel(entry),
+      ...(entry.description ? { description: entry.description } : {}),
+      origin: "official",
+      installed: false,
+      enabled: false,
+      state: "not-installed",
+      install: { source: "official", pluginId: id },
+    }
+  );
+}
+
+function projectRetiredClawHubReplacement(
+  remote: ClawHubPluginCatalogEntry,
+  replacement: PluginCatalogEntry,
+  local: PluginsListResult,
+  useInstalledInventoryId: boolean,
+  categories?: readonly PluginDiscoveryCategory[],
+): PluginDiscoveryEntry {
+  const projected = projectLocalDiscoveryEntry(
+    {
+      ...replacement,
+      categories: [...new Set([...remote.categories, ...localDiscoveryCategories(replacement)])],
+    },
+    local.mutationAllowed,
+    true,
+    categories,
+  );
+  return {
+    ...projected,
+    id:
+      useInstalledInventoryId && replacement.installed
+        ? pluginCatalogId(replacement)
+        : encodePluginDiscoveryId(remote.packageName),
+    catalog: { ...projected.catalog, official: true },
+  };
 }
 
 function projectLocalDiscoveryEntry(
@@ -360,8 +446,26 @@ export function joinLocalPluginDetail(params: {
 export function joinClawHubPluginDetail(params: {
   remote: ClawHubPluginDetail;
   local: PluginsListResult;
+  allowRetiredReplacement?: boolean;
 }): { plugin: PluginDiscoveryEntry; detail: PluginDiscoveryDetail } {
-  const [plugin] = joinClawHubPluginCatalog({ remote: [params.remote], local: params.local });
+  const { remote, local } = params;
+  const replacement =
+    params.allowRetiredReplacement &&
+    isDefaultClawHubBaseUrl(remote.registry) &&
+    !findLocalPluginByIdentity(local, remote.packageName)?.installed
+      ? resolveRetiredClawHubReplacement(remote, local)
+      : undefined;
+  if (replacement) {
+    return {
+      ...joinLocalPluginDetail({ plugin: replacement, local }),
+      plugin: projectRetiredClawHubReplacement(remote, replacement, local, false),
+    };
+  }
+  const [plugin] = joinClawHubPluginCatalog({
+    remote: [remote],
+    local,
+    allowRetiredReplacement: false,
+  });
   if (!plugin) {
     throw new Error("ClawHub returned no plugin detail.");
   }

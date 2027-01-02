@@ -10,10 +10,16 @@ import {
 import { createPluginDeclaredSurface } from "../../test/helpers/plugin-declared-surface.js";
 import {
   joinClawHubPluginCatalog,
+  joinClawHubPluginDetail,
   joinLocalPluginDetail,
+  pluginCatalogId,
+  projectClawHubPluginInspection,
   resolvePluginDiscoveryIdentity,
 } from "./catalog-discovery.js";
-import { createRemotePluginCatalogFixture } from "./catalog-discovery.test-support.js";
+import {
+  createRemotePluginCatalogFixture,
+  createRetiredQqBotDetailFixture,
+} from "./catalog-discovery.test-support.js";
 
 const remote = createRemotePluginCatalogFixture();
 
@@ -33,6 +39,94 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 }
 
 describe("plugin discovery identity and local join", () => {
+  it.each([false, true])(
+    "uses the official replacement for retired QQ Bot (installed: %s)",
+    (isInstalled) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      const canonical = installed({ id: "openclaw-qqbot", packageName, name: "QQ Bot" });
+      const retiredCatalogRow: PluginCatalogEntry = {
+        id: "@openclaw/qqbot",
+        name: "QQ Bot",
+        packageName: "@openclaw/qqbot",
+        clawhubPackage: "@openclaw/qqbot",
+        origin: "official",
+        installed: false,
+        enabled: false,
+        state: "not-installed",
+        install: { source: "official", pluginId: "@openclaw/qqbot" },
+      };
+      const local = catalogState(
+        isInstalled ? [retiredCatalogRow, canonical] : [retiredCatalogRow],
+      );
+      const retired = createRetiredQqBotDetailFixture();
+      const items = joinClawHubPluginCatalog({
+        remote: [retired, remote],
+        local,
+        registry: retired.registry,
+        useInstalledInventoryId: true,
+        intent: "all",
+      });
+
+      expect(items).toHaveLength(2);
+      const replacement = items.find((item) => item.catalog.packageName === packageName);
+      expect(replacement).toMatchObject({
+        id: isInstalled ? pluginCatalogId(canonical) : "ch_QG9wZW5jbGF3L3FxYm90",
+        catalog: { name: "QQ Bot", packageName, official: true },
+        local: {
+          pluginId: "openclaw-qqbot",
+          installed: isInstalled,
+          action: isInstalled ? "manage" : "install",
+          ...(isInstalled ? {} : { install: { source: "official", pluginId: "openclaw-qqbot" } }),
+        },
+      });
+      expect(items.find((item) => item.catalog.packageName === remote.packageName)).toMatchObject({
+        local: { present: false, action: "install" },
+      });
+      expect(
+        joinClawHubPluginDetail({
+          local,
+          allowRetiredReplacement: true,
+          remote: retired,
+        }),
+      ).toMatchObject({
+        plugin: { ...replacement, id: "ch_QG9wZW5jbGF3L3FxYm90" },
+        detail: { packageName, origin: "local" },
+      });
+    },
+  );
+
+  it("keeps an installed legacy QQ Bot attached to its own listing", () => {
+    const retired = createRetiredQqBotDetailFixture();
+    const local = catalogState([installed({ id: "qqbot", clawhubPackage: retired.packageName })]);
+    expect(
+      joinClawHubPluginDetail({ remote: retired, local, allowRetiredReplacement: true }),
+    ).toMatchObject({
+      plugin: {
+        catalog: { packageName: retired.packageName },
+        local: { pluginId: "qqbot", action: "manage" },
+      },
+      detail: { origin: "clawhub" },
+    });
+  });
+
+  it("keeps an explicit remote inspection on the selected QQ Bot release", () => {
+    const retired = createRetiredQqBotDetailFixture();
+    expect(
+      projectClawHubPluginInspection({ remote: retired, local: catalogState([]), config: {} }),
+    ).toMatchObject({
+      plugin: { origin: "clawhub", version: "2026.7.1" },
+      source: { kind: "clawhub", packageName: "@openclaw/qqbot" },
+      catalog: {
+        plugin: { catalog: { packageName: "@openclaw/qqbot" } },
+        detail: {
+          origin: "clawhub",
+          packageName: "@openclaw/qqbot",
+          selectedRelease: { version: "2026.7.1" },
+        },
+      },
+    });
+  });
+
   it.each([
     {
       artifactContracts: { webSearchProviders: ["finder"] },

@@ -76,8 +76,8 @@ async function readCatalogPage(params: {
     if (!local.plugins) {
       throw new Error("Plugin installation status is unavailable.");
     }
-    items = joinClawHubPluginCatalog({ remote: remote.items, local: local.plugins }).map((entry) =>
-      Object.assign({ kind: "plugin" as const, registry }, entry),
+    items = joinClawHubPluginCatalog({ remote: remote.items, local: local.plugins, registry }).map(
+      (entry) => Object.assign({ kind: "plugin" as const, registry }, entry),
     );
     nextCursor = remote.nextCursor;
   } else {

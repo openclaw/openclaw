@@ -154,10 +154,10 @@ labels off.
 | `{ "status": "unavailable", "reason": "..." }` | The release is missing or may not be downloaded.                   |
 | `{ "status": "unknown", "reason": "..." }`     | Not known. ClawHub releases always report this; you can still try. |
 
-To install from your own client, ask the user to confirm. Then call `plugins.install` with
-`source: "clawhub"`, the exact `packageName` you received, and `selectedRelease.version` when
-present. If the Gateway asks for capability consent or a policy acknowledgment, show it and
-retry.
+After user confirmation, pass `plugin.local.install` to `plugins.install` when present.
+Only if it is absent and `detail.origin` is `"clawhub"`, send `source: "clawhub"`,
+`detail.packageName` as `packageName`, and `detail.selectedRelease.version` as `version` if present.
+If the Gateway asks for capability consent or a policy acknowledgment, show it and retry.
 
 ### Mutation results and recovery
 
@@ -222,7 +222,7 @@ The response contains `items` and `mode` (`catalog`, `trending`, or `search`).
 Each item has `kind`, `registry`, `id`, `catalog` metadata, and `local` facts. Treat
 `(kind, registry, id)` as its identity.
 
-- **Plugins:** `ch_...` IDs work with `plugins.catalog.get`, and `catalog.packageName` is the install name.
+- **Plugins:** Pass `ch_...` IDs to `plugins.catalog.get` and [use the returned install action](#catalog-detail-and-client-confirmation).
 - **Skills:** the ID equals `installRef` (`@publisher/slug` or a source-qualified external reference). Pass it unchanged as `slug` to skill lifecycle RPCs. `installOnly` entries have no detail card. Local facts include `agentId`, `installed`, `enabled`, `eligible`, and, when installed, `skillKey`.
 
 ### Bulk keyword discovery

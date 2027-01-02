@@ -83,9 +83,16 @@ type SkillEntry = {
 function pluginCards(
   remote: readonly ClawHubPluginCatalogEntry[],
   local: Awaited<ReturnType<typeof listManagedPlugins>>,
+  installedPackages: Map<string, string>,
 ): ClawHubRecommendation[] {
   registerClawHubCatalogIconUrls(remote.map((entry) => entry.iconUrl));
-  return joinClawHubPluginCatalog({ remote, local }).map((entry) => ({
+  const entries = joinClawHubPluginCatalog({ remote, local });
+  for (const entry of entries) {
+    if (entry.local.installed && entry.catalog.packageName) {
+      installedPackages.set(entry.id, entry.catalog.packageName);
+    }
+  }
+  return entries.map((entry) => ({
     type: "clawhub",
     kind: "plugin",
     id: entry.id,
@@ -156,9 +163,14 @@ async function skillCards(
   return cards;
 }
 
-function packageReference(card: ClawHubRecommendation) {
+function packageReference(
+  card: ClawHubRecommendation,
+  installedPackages?: ReadonlyMap<string, string>,
+) {
   const ref =
-    card.kind === "plugin" ? resolvePluginDiscoveryIdentity(card.id)?.identity : card.skillRef;
+    card.kind === "plugin"
+      ? (installedPackages?.get(card.id) ?? resolvePluginDiscoveryIdentity(card.id)?.identity)
+      : card.skillRef;
   return ref && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(ref) ? ref : undefined;
 }
 
@@ -199,6 +211,7 @@ export async function resolveClawHubRecommendations(
         ? "missing"
         : lookupFailed(page)(error);
   let cards: ClawHubRecommendation[] = [];
+  const installedPackages = new Map<string, string>();
   let notice: string | undefined;
   if ("plugin" in request || "skill" in request) {
     if ("plugin" in request) {
@@ -210,7 +223,7 @@ export async function resolveClawHubRecommendations(
         return unavailable;
       }
       if (found !== "missing") {
-        cards = pluginCards([found[0]], found[1]);
+        cards = pluginCards([found[0]], found[1], installedPackages);
       }
     } else {
       const requested = parseRequestedClawHubSkillRef(request.skill.toLowerCase());
@@ -310,6 +323,7 @@ export async function resolveClawHubRecommendations(
           )
           .slice(0, CLAWHUB_RECOMMENDATION_LIMIT),
         local,
+        installedPackages,
       );
     };
     let publisherUnknown = false;
@@ -412,7 +426,7 @@ export async function resolveClawHubRecommendations(
       .map((card) =>
         card.kind === "skill"
           ? `${card.skillRef} is already installed for ${params.agentId}.`
-          : `${packageReference(card) ?? "This plugin"} is already installed.`,
+          : `${packageReference(card, installedPackages) ?? "This plugin"} is already installed.`,
       );
     const available = cards.filter((card) => !card.installed);
     const summary = [notice, ...installed].filter(Boolean).join("\n");
@@ -425,7 +439,7 @@ export async function resolveClawHubRecommendations(
       notice,
       ...cards.map(
         (card) =>
-          `${packageReference(card) ?? card.kind}: ${card.installed ? "Installed" : "Available to install"}.`,
+          `${packageReference(card, installedPackages) ?? card.kind}: ${card.installed ? "Installed" : "Available to install"}.`,
       ),
     ]
       .filter(Boolean)

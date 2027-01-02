@@ -644,6 +644,30 @@ it("retains a failed uninstall, resumes inspection, and allows retry", async () 
   expect(find(".plugins-row-message")).toBeNull();
 });
 
+it("opens installed controls when a legacy listing identifies the installed plugin", async () => {
+  const catalogId = "local_b3BlbmNsYXctcXFib3Q";
+  const listingId = "ch_QG9wZW5jbGF3L3FxYm90";
+  const plugin = createPlugin({
+    id: "openclaw-qqbot",
+    name: "QQ Bot",
+    catalogId,
+  });
+  const catalog = catalogFor(plugin, listingId, true);
+  const inventory = createResult(plugin);
+  const fixture = pageFixture({
+    "plugins.list": () => inventory,
+    "plugins.catalog.get": () => catalog,
+    "plugins.inspect": () => createInspectResult({ plugin }),
+  });
+  const { page } = await fixture.mount(pathForPluginCatalogEntry(listingId), inventory);
+
+  await waitForText(page, "QQ Bot", "h1");
+  await waitForSolid(() => expect(findPluginSwitch(page, "QQ Bot")).toBeTruthy());
+  expect(fixture.calls("plugins.inspect").map(([, params]) => params)).toContainEqual({
+    pluginId: plugin.id,
+  });
+});
+
 it.each(["removed", "available", "navigated", "failed"] as const)(
   "reconciles a local discovery uninstall with %s selection",
   async (outcome) => {

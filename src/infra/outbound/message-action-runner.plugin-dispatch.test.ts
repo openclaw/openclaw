@@ -1,17 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { createRetiredQqBotDetailFixture } from "../../plugins/catalog-discovery.test-support.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import {
+  CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY,
+  readClawHubRecommendations,
+} from "../../shared/clawhub-recommendations.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
+import { resolveClawHubRecommendations } from "./clawhub-recommendations.js";
 import {
   createAlwaysConfiguredPluginConfig,
   createGatewayActionPlugin,
@@ -270,6 +276,48 @@ describe("runMessageAction plugin dispatch", () => {
       expectUncalled(clawhub.detail, clawhub.skill, clawhub.local, clawhub.workspace);
     },
   );
+  it("keeps a chat recommendation for the installed Tencent QQ Bot readable", async () => {
+    const retired = createRetiredQqBotDetailFixture();
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", retired.registry);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    clawhub.detail.mockResolvedValueOnce(retired);
+    clawhub.local.mockResolvedValueOnce({
+      plugins: [
+        {
+          id: "openclaw-qqbot",
+          name: "OpenClaw QQ Bot",
+          packageName: "@tencent-connect/openclaw-qqbot",
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        },
+      ],
+      diagnostics: [],
+      mutationAllowed: true,
+    });
+    const { cards, notice, text } = await resolveClawHubRecommendations({
+      config: {},
+      agentId: "main",
+      delivery: "cards",
+      request: { plugin: retired.packageName },
+    });
+
+    expect(notice).toBe("@tencent-connect/openclaw-qqbot is already installed.");
+    expect(text).toBe(
+      "@tencent-connect/openclaw-qqbot is already installed.\n@tencent-connect/openclaw-qqbot: Installed.",
+    );
+    expect(
+      readClawHubRecommendations({ [CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY]: cards }),
+    ).toMatchObject([
+      {
+        id: "ch_QG9wZW5jbGF3L3FxYm90",
+        kind: "plugin",
+        installed: true,
+        pluginId: "openclaw-qqbot",
+      },
+    ]);
+  });
+
   it.each([
     [
       { plugin: "@tiny-fish/openclaw-plugin" },

@@ -215,7 +215,12 @@ export function createPluginDetailReads(options: {
       if (isCurrent()) {
         const local = result.plugin.local;
         const currentInstalled = state.result?.plugins.find(
-          (plugin) => plugin.installed && plugin.catalogId === detail.id,
+          (plugin) =>
+            plugin.installed &&
+            (plugin.catalogId === detail.id ||
+              (result.detail.origin === "local" &&
+                result.plugin.id === detail.id &&
+                plugin.id === local.pluginId)),
         );
         if (local.installed && state.result && !currentInstalled) {
           setState({ catalogDetail: null });
