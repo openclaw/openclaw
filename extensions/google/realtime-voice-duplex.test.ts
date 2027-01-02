@@ -23,13 +23,21 @@ vi.mock("./google-genai-runtime.js", async (importOriginal) => ({
 
 function makeSocket() {
   const events = new PassThrough({ objectMode: true });
+  const order: string[] = [];
   return {
     events,
+    order,
     receive: () => events,
     send: vi.fn(async (_event: { event_type: string; data?: string }) => {}),
     complete: vi.fn(async () => {}),
-    cancel: vi.fn(async () => events.end()),
-    detach: vi.fn(() => events.end()),
+    cancel: vi.fn(async () => {
+      order.push("cancel");
+      events.end();
+    }),
+    detach: vi.fn(() => {
+      order.push("detach");
+      events.end();
+    }),
   };
 }
 
@@ -85,6 +93,7 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.connect()).rejects.toMatchObject(safeError);
     expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(safeError));
     expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
+    expect(interactions.cancel).not.toHaveBeenCalled();
   });
 
   it("waits for the server, clocks input through pauses, and completes only on acknowledgement", async () => {
@@ -284,14 +293,16 @@ describe("Google Live Duplex relay", () => {
     void Promise.resolve(closed).catch(() => {});
     socket.events.write({ event_type: "interaction.requires_reconnection" });
     try {
-      await vi.waitFor(() => expect(interactions.cancel).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(socket.cancel).toHaveBeenCalledOnce());
       await expect(closed).rejects.toThrow("completion");
+      expect(socket.order).toEqual(["cancel", "detach"]);
+      expect(interactions.cancel).not.toHaveBeenCalled();
     } finally {
       socket.events.end();
     }
   });
 
-  it("reports a missing completion and cancels the outstanding interaction", async () => {
+  it("reports a missing completion and cancels over the live socket before detaching", async () => {
     const { bridge, socket, onClose, onError } = setup();
     socket.events.write({ event_type: "interaction.connected" });
     await bridge.connect();
@@ -300,11 +311,70 @@ describe("Google Live Duplex relay", () => {
     await expect(closed).rejects.toThrow("before completion");
     expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
     expect(onError).toHaveBeenCalledOnce();
-    expect(interactions.cancel).toHaveBeenCalledWith(
-      "test-interaction",
-      { api_version: "v1beta" },
-      expect.anything(),
+    expect(socket.order).toEqual(["cancel", "detach"]);
+    expect(interactions.cancel).not.toHaveBeenCalled();
+  });
+
+  it("awaits live socket cancellation before detaching when an active relay fails", async () => {
+    const { bridge, socket, onError, onClose } = setup();
+    const order: string[] = [];
+    let releaseCancel!: () => void;
+    socket.cancel.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          order.push("cancel:start");
+          releaseCancel = () => {
+            order.push("cancel:end");
+            socket.events.end();
+            resolve();
+          };
+        }),
     );
+    socket.detach.mockImplementation(() => {
+      order.push("detach");
+      socket.events.end();
+    });
+    socket.send.mockRejectedValueOnce(new Error("transport write failed"));
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    await vi.waitFor(() => expect(socket.cancel).toHaveBeenCalledOnce());
+    expect(socket.detach).not.toHaveBeenCalled();
+    releaseCancel();
+    await expect(bridge.close()).rejects.toThrow("Gemini Live Duplex connection failed");
+    expect(order).toEqual(["cancel:start", "cancel:end", "detach"]);
+    expect(interactions.cancel).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
+  });
+
+  it("preserves original failure or reports 60s idle expiry when live cancellation fails", async () => {
+    const { bridge, socket } = setup();
+    socket.cancel.mockRejectedValueOnce(new Error("socket closed"));
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    const closed = bridge.close();
+    socket.events.end();
+    await expect(closed).rejects.toThrow("before completion");
+    expect(socket.detach).toHaveBeenCalledOnce();
+    expect(interactions.cancel).not.toHaveBeenCalled();
+
+    const setupAbort = setup();
+    let resolveConnect!: (value: typeof setupAbort.socket) => void;
+    interactions.connect.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConnect = resolve;
+      }),
+    );
+    setupAbort.socket.cancel.mockRejectedValueOnce(new Error("socket closed"));
+    const connecting = setupAbort.bridge.connect();
+    void Promise.resolve(connecting).catch(() => {});
+    await vi.waitFor(() => expect(interactions.connect).toHaveBeenCalledTimes(2));
+    const aborting = setupAbort.bridge.close();
+    resolveConnect(setupAbort.socket);
+    await expect(aborting).rejects.toThrow("60s idle");
+    await expect(connecting).rejects.toThrow("60s idle");
+    expect(setupAbort.socket.detach).toHaveBeenCalledOnce();
+    expect(interactions.cancel).not.toHaveBeenCalled();
   });
 
   it("ignores new event types and rejects malformed fields on consumed events", async () => {
