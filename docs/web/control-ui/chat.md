@@ -552,9 +552,9 @@ The Android app shows the same card. If the video cannot load, **Retry** tries a
 - **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
 - **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
 
-Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
-working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
-send** invitation, your messages always wait their turn.
+Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is
+working**. Above the composer, steer or edit queued messages. To reorder, choose **Move
+earlier** or **Move later** from the message menu. **Can send** guests always queue.
 
 <a id="send-and-history-semantics" />
 

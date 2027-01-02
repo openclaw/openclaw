@@ -96,7 +96,10 @@ describe.skipIf(!enabled)("Queue control through a real Gateway", () => {
           apiKey: "synthetic-queue-fixture-key",
           baseUrl: `http://127.0.0.1:${provider.port}/v1`,
           models: [{ id: "local", name: "Local synthetic inference" }],
-          config: { update: { checkOnStart: false } },
+          config: {
+            update: { checkOnStart: false },
+            gateway: { controlUi: { enabled: true, root: path.resolve("dist/control-ui") } },
+          },
         });
         await instance.startGateway();
         return { baseUrl: `http://127.0.0.1:${instance.port}/`, close };
@@ -160,7 +163,25 @@ describe.skipIf(!enabled)("Queue control through a real Gateway", () => {
                 await expect.poll(texts).toEqual([first, second, third]);
                 await expect.poll(() => rows.getByText("Queued", { exact: true }).count()).toBe(3);
 
-                const grip = rows.filter({ hasText: third }).locator(".chat-queue__grip:enabled");
+                const row = rows.filter({ hasText: third });
+                const actions = row.getByRole("button", {
+                  name: `Actions for queued message: ${third}`,
+                });
+                const earlier = page.getByRole("menuitem", { name: "Move earlier" });
+                const later = page.getByRole("menuitem", { name: "Move later" });
+                await actions.click();
+                await earlier.waitFor();
+                expect(await later.isDisabled()).toBe(true);
+                await earlier.click();
+                await expect.poll(texts).toEqual([first, third, second]);
+                await expect
+                  .poll(() => actions.evaluate((el) => document.activeElement === el))
+                  .toBe(true);
+                await actions.click();
+                await later.click();
+                await expect.poll(texts).toEqual(messages);
+
+                const grip = row.locator(".chat-queue__grip:enabled");
                 await grip.focus();
                 await page.keyboard.press("ArrowUp");
                 await expect.poll(texts).toEqual([first, third, second]);
