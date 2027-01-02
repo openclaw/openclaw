@@ -4,6 +4,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 import { isComputerObservationAction } from "./tools/computer-tool-shared.js";
@@ -82,8 +83,21 @@ const READ_ONLY_SHELL_COMMANDS = new Set([
 const READ_ONLY_GH_PR_SUBCOMMANDS = new Set(["checks", "diff", "list", "status", "view"]);
 const READ_ONLY_GH_ISSUE_SUBCOMMANDS = new Set(["list", "status", "view"]);
 
-const UNSAFE_RG_FLAGS = new Set(["--hostname-bin", "--pre", "--pre-glob", "--search-zip", "-z"]);
-const UNSAFE_RG_VALUE_FLAGS = ["--hostname-bin", "--pre", "--pre-glob"] as const;
+const UNSAFE_RG_FLAGS = new Set(["--hostname-bin", "--pre", "--pre-glob", "--search-zip"]);
+const RG_VALUE_SHORT_FLAGS = new Set("ABCEGMTdefgjmrt");
+const RG_VALUE_LONG_FLAGS = new Set(
+  (
+    "after-context before-context color colors context context-separator dfa-size-limit " +
+    "encoding engine field-context-separator field-match-separator file generate glob glob-not " +
+    "hostname-bin hyperlink-format iglob ignore-file in in0 max-bytes max-columns max-count " +
+    "max-depth maxdepth max-filesize path-separator pre pre-glob regex-size-limit regexp " +
+    "replace sort sortr threads type type-add type-clear type-not"
+  )
+    .split(" ")
+    .map((name) => `--${name}`),
+);
+const NO_MATCH_SEARCH_PROGRAMS = new Set(["rg", "grep", "egrep", "fgrep"]);
+const NO_MATCH_SHELL_WRAPPERS = new Set(["bash", "sh", "zsh"]);
 const SHELL_EXPANSION_CHARS = new Set(["$", "*", "?", "[", "]", "{", "}", "~"]);
 
 type ToolMutationState = {
@@ -197,13 +211,88 @@ function isReadOnlySedCommand(tokens: readonly string[]): boolean {
 }
 
 function hasUnsafeRipgrepFlag(tokens: readonly string[]): boolean {
-  return tokens.some((token) => {
-    const normalized = normalizeLowercaseStringOrEmpty(token);
-    return (
-      UNSAFE_RG_FLAGS.has(normalized) ||
-      UNSAFE_RG_VALUE_FLAGS.some((flag) => normalized.startsWith(`${flag}=`))
-    );
-  });
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token || token === "-") {
+      continue;
+    }
+    if (token === "--") {
+      break;
+    }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      const name = normalizeLowercaseStringOrEmpty(eq === -1 ? token : token.slice(0, eq));
+      if (UNSAFE_RG_FLAGS.has(name)) {
+        return true;
+      }
+      if (eq === -1 && RG_VALUE_LONG_FLAGS.has(name)) {
+        index += 1;
+      }
+      continue;
+    }
+    if (!token.startsWith("-")) {
+      continue;
+    }
+    for (let charIndex = 1; charIndex < token.length; charIndex += 1) {
+      const flag = token.charAt(charIndex);
+      if (flag === "z") {
+        return true;
+      }
+      if (RG_VALUE_SHORT_FLAGS.has(flag)) {
+        if (charIndex === token.length - 1) {
+          index += 1;
+        }
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+function plainShellProgram(token: string | undefined, allowed: ReadonlySet<string>) {
+  if (!token) {
+    return undefined;
+  }
+  const hasSep = /[\\/]/u.test(token);
+  if (hasSep && !token.startsWith("/") && !/^[a-zA-Z]:[\\/]/u.test(token)) {
+    return undefined;
+  }
+  const base = normalizeLowercaseStringOrEmpty(
+    token.slice(Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\")) + 1),
+  );
+  const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
+  return allowed.has(name) ? name : undefined;
+}
+
+export function isConfirmedNoMatchShellSearch(params: {
+  command: unknown;
+  exitCode: unknown;
+  output?: unknown;
+}): boolean {
+  if (
+    params.exitCode !== 1 ||
+    typeof params.command !== "string" ||
+    (params.output != null && (typeof params.output !== "string" || params.output.trim() !== ""))
+  ) {
+    return false;
+  }
+  let argv = splitShellArgs(params.command, { rejectShellSyntax: true });
+  if (!argv?.length) {
+    return false;
+  }
+  if (
+    argv.length === 3 &&
+    plainShellProgram(argv[0], NO_MATCH_SHELL_WRAPPERS) &&
+    /^-(?:c|lc|cl)$/u.test(argv[1] ?? "")
+  ) {
+    argv = splitShellArgs(argv[2] ?? "", { rejectShellSyntax: true });
+    if (!argv?.length) {
+      return false;
+    }
+  }
+  const program =
+    argv.length >= 2 ? plainShellProgram(argv[0], NO_MATCH_SEARCH_PROGRAMS) : undefined;
+  return program !== undefined && (program !== "rg" || !hasUnsafeRipgrepFlag(argv));
 }
 
 function isReadOnlyGhCommand(tokens: readonly string[]): boolean {
