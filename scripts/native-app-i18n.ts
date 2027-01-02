@@ -79,7 +79,8 @@ type NativeLocaleSyncOptions = {
   translationsDir?: string;
 };
 type NativeI18nCommand = {
-  command: "baseline" | "check" | "sync" | "verify";
+  command: "baseline" | "check" | "merge" | "sync" | "verify";
+  from?: string;
   force?: boolean;
   refreshIds?: string[];
   locale?: string;
@@ -1451,13 +1452,86 @@ export async function syncNativeLocale(
   return { carried: reusableById.size, changed, fallback, translated: translated.size };
 }
 
-export function parseNativeI18nCommand(argv: string[]): NativeI18nCommand {
-  const [command, ...args] = argv;
-  if (command !== "baseline" && command !== "check" && command !== "sync" && command !== "verify") {
-    throw new Error(
-      "usage: node --import tsx scripts/native-app-i18n.ts baseline --write|check|sync [--write] [--locale <code>] [--force | --refresh-id <native-id> ...]|verify",
+export async function mergeNativeLocales(
+  refreshedDir: string,
+  sourceInventory: readonly NativeI18nEntry[],
+  options: { force?: boolean; translationsDir?: string } = {},
+): Promise<void> {
+  const entries = sourceInventory
+    .filter(usesNativeTranslation)
+    .toSorted((left, right) => compareCodePoints(left.id, right.id));
+  const translationsDir = options.translationsDir ?? TRANSLATIONS_DIR;
+  for (const locale of NATIVE_I18N_LOCALES) {
+    const readArtifact = async (directory: string) => {
+      const artifact = JSON.parse(
+        await readFile(path.join(directory, `${locale}.json`), "utf8"),
+      ) as NativeTranslationArtifact;
+      if (artifact.locale !== locale) {
+        throw new Error(`native locale artifact ${locale} declares locale ${artifact.locale}`);
+      }
+      return {
+        version: artifact.version,
+        translations: new Map(
+          Object.entries(expandNativeTranslations(locale, artifact.version, artifact.translations)),
+        ),
+      };
+    };
+    const [current, refreshed] = await Promise.all([
+      readArtifact(translationsDir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      }),
+      readArtifact(refreshedDir),
+    ]);
+    const [preferred, fallback] = options.force ? [refreshed, current] : [current, refreshed];
+    const translations: Record<string, string> = {};
+    const pending: string[] = [];
+    for (const { id } of entries) {
+      const translated = preferred?.translations.get(id) ?? fallback?.translations.get(id);
+      if (translated === undefined) {
+        pending.push(id);
+      } else {
+        translations[id] = translated;
+      }
+    }
+    const artifact: NativeTranslationArtifact = {
+      version: refreshed.version,
+      locale,
+      translations: refreshed.version === 3 ? groupNativeTranslations(translations) : translations,
+    };
+    const pendingIds = new Set(pending);
+    validateNativeLocaleArtifact(
+      locale,
+      entries.filter((entry) => !pendingIds.has(entry.id)),
+      artifact,
+    );
+    await writeFile(
+      path.join(translationsDir, `${locale}.json`),
+      `${JSON.stringify(artifact, null, 2)}\n`,
+      "utf8",
+    );
+    process.stdout.write(
+      `native-app-i18n: locale=${locale} merged=${entries.length - pending.length} pending=${pending.length}\n`,
     );
   }
+}
+
+export function parseNativeI18nCommand(argv: string[]): NativeI18nCommand {
+  const [command, ...args] = argv;
+  if (
+    command !== "baseline" &&
+    command !== "check" &&
+    command !== "merge" &&
+    command !== "sync" &&
+    command !== "verify"
+  ) {
+    throw new Error(
+      "usage: node --import tsx scripts/native-app-i18n.ts baseline --write|check|merge --write --from <directory> [--force]|sync [--write] [--locale <code>] [--force | --refresh-id <native-id> ...]|verify",
+    );
+  }
+  let from: string | undefined;
   let locale: string | undefined;
   const requestedRefreshIds: string[] = [];
   let force = false;
@@ -1470,6 +1544,15 @@ export function parseNativeI18nCommand(argv: string[]): NativeI18nCommand {
     }
     if (argument === "--write") {
       write = true;
+      continue;
+    }
+    if (argument === "--from") {
+      const value = args[index + 1];
+      if (from || !value || value.startsWith("-")) {
+        throw new Error("native locale merge requires one directory after `--from`");
+      }
+      from = value;
+      index += 1;
       continue;
     }
     if (argument === "--refresh-id") {
@@ -1517,13 +1600,17 @@ export function parseNativeI18nCommand(argv: string[]): NativeI18nCommand {
   if (command === "baseline" && !write) {
     throw new Error("native i18n baseline requires `--write`");
   }
-  if (force && (command !== "sync" || !write || !locale)) {
+  if (command === "merge" ? !write || !from : from) {
+    throw new Error("native locale merge requires `merge --write --from <directory>`");
+  }
+  if (force && command !== "merge" && (command !== "sync" || !write || !locale)) {
     throw new Error("native full refresh requires `sync --write --locale <code> --force`");
   }
   return {
     command,
     locale,
     write,
+    ...(from ? { from } : {}),
     ...(force ? { force } : {}),
     ...(refreshIds.length > 0 ? { refreshIds } : {}),
   };
@@ -1537,7 +1624,10 @@ async function main() {
       : undefined;
   const entries = await syncNativeI18n({
     checkInventory:
-      parsed.command === "check" || parsed.command === "verify" || parsed.locale !== undefined,
+      parsed.command === "check" ||
+      parsed.command === "merge" ||
+      parsed.command === "verify" ||
+      parsed.locale !== undefined,
     checkLocales: parsed.command === "check",
     reportObsolete,
     write:
@@ -1545,6 +1635,9 @@ async function main() {
       parsed.write &&
       parsed.locale === undefined,
   });
+  if (parsed.from) {
+    await mergeNativeLocales(path.resolve(parsed.from), entries, { force: parsed.force });
+  }
   if (parsed.locale) {
     await syncNativeLocale(parsed.locale, entries, {
       outputVersion: 3,

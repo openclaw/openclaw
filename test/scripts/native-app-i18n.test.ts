@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   collectNativeI18nEntriesFromSources,
   extractNativeI18nCandidates,
   isConditionalBranchIdentifier,
+  mergeNativeLocales,
   NATIVE_I18N_LOCALES,
   parseNativeI18nCommand,
   syncNativeLocale,
@@ -894,6 +895,42 @@ describe("native app i18n inventory", () => {
       };
     };
     expect(workflow.jobs?.refresh?.strategy?.matrix?.locale).toEqual(NATIVE_I18N_LOCALES);
+  });
+
+  it("merges finished translations into newer source without reusing text for changed copy", async () => {
+    const translationsDir = tempDirs.make("openclaw-native-i18n-main-");
+    const refreshedDir = tempDirs.make("openclaw-native-i18n-run-");
+    const [kept, renamed, added] = ["Open", "Save", "Save all"].map((source) =>
+      expectDefined(
+        assignNativeI18nIds([testCandidate("android", "apps/android/Open.kt", 1, source)])[0],
+        source,
+      ),
+    );
+    const write = (directory: string, translations: Record<string, string>) =>
+      Promise.all(
+        NATIVE_I18N_LOCALES.map((locale) =>
+          writeFile(
+            path.join(directory, `${locale}.json`),
+            JSON.stringify({ version: 3, locale, translations }),
+          ),
+        ),
+      );
+    const entries = [kept!, added!];
+    await write(translationsDir, { [kept!.id]: "current" });
+    await write(refreshedDir, { [kept!.id]: "refreshed", [renamed!.id]: "old copy" });
+
+    for (const [force, expected, newLocale] of [
+      [false, "current", false],
+      [true, "refreshed", false],
+      [false, "refreshed", true],
+    ] as const) {
+      if (newLocale) {
+        await rm(path.join(translationsDir, "sv.json"));
+      }
+      await mergeNativeLocales(refreshedDir, entries, { force, translationsDir });
+      const artifact = JSON.parse(await readFile(path.join(translationsDir, "sv.json"), "utf8"));
+      expect(artifact.translations).toEqual({ [kept!.id]: expected });
+    }
   });
 
   it("migrates v1 translations deterministically and drops stale IDs after a source edit", async () => {
