@@ -1,5 +1,6 @@
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import type { OpenClawPluginApi, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createTestPluginApi,
@@ -464,6 +465,39 @@ it("reads the replacement's store when the running service stops during a reques
   abortRead(new Error("aborted"));
   expect(await request).not.toHaveProperty("speed");
   expect(retiring.warn).not.toHaveBeenCalled();
+});
+
+it("uses Standard speed and pricing when automatic Fast expires during the store read", async () => {
+  vi.resetModules();
+  const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
+  const { promise: holdRead, resolve: release } = Promise.withResolvers<void>();
+  const live = register([], { registerPlugin, holdRead });
+  const started = Promise.withResolvers<void>();
+  live.readStore.mockImplementationOnce(started.resolve);
+  const standardCost = { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 };
+  const model = makeModel("claude-opus-5-5", { cost: { ...standardCost } });
+  const payload = {};
+  const base = vi.fn<StreamFn>((target, _context, options) => {
+    options?.onPayload?.(payload, target);
+    return createAssistantMessageEventStream();
+  });
+  let elapsedMs = 60_000;
+  const stream = live.provider.wrapStreamFn!({
+    provider: model.provider,
+    modelId: model.id,
+    streamFn: base,
+    extraParams: { fastMode: () => elapsedMs <= 60_000 },
+  })!;
+
+  const request = stream(model, { messages: [] }, { apiKey: "sk-ant-api03-test-key" });
+  await started.promise;
+  expect(base).not.toHaveBeenCalled();
+  elapsedMs++;
+  release();
+  await request;
+
+  expect(payload).not.toHaveProperty("speed");
+  expect(base.mock.calls[0]?.[0].cost).toEqual(standardCost);
 });
 
 it("sends a Standard request while a retried store read is pending", async () => {

@@ -153,20 +153,17 @@ export function createAnthropicFastModeWrapper(
     delete payload.service_tier;
     payload.speed = "fast";
   });
-  return (model, context, options) => {
-    const resolved = typeof enabled === "function" ? enabled() : enabled;
-    if (resolved === undefined) {
-      return underlying(model, context, options);
-    }
-    return withPlan(model, context, options, resolved, waitForAnswers);
-  };
+  return (model, context, options) => withPlan(model, context, options, waitForAnswers);
   function withPlan(
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
-    resolved: boolean,
     wait: typeof waitForAnswers,
   ): ReturnType<StreamFn> {
+    const resolved = typeof enabled === "function" ? enabled() : enabled;
+    if (resolved === undefined) {
+      return underlying(model, context, options);
+    }
     const { allowsServiceTier } = resolveAnthropicPayloadPolicy({
       provider: model.provider,
       api: model.api,
@@ -193,7 +190,7 @@ export function createAnthropicFastModeWrapper(
       const loaded = wait();
       const signal = options?.signal;
       return (signal ? waitForAbortSignal(signal, loaded) : loaded).then(() =>
-        withPlan(model, context, options, resolved, undefined),
+        withPlan(model, context, options, undefined),
       );
     }
     if (plan === "native") {
