@@ -22,6 +22,7 @@ OpenClaw people page: https://www.openclaw.org/people
 3. **Refactor-only PRs** → Don't open a PR. We are not accepting refactor-only changes unless a maintainer explicitly asks for them as part of a concrete fix.
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
+6. **Third-party hosting and model provider docs** → We close issues and PRs proposing new vendor guides, listings, or one-click deployment templates or links outside the [documented exceptions](VISION.md#third-party-hosting-and-model-provider-docs). Publish these in the provider's own docs instead. If an exception applies, cite the Foundation's decision or the integration OpenClaw maintains. Corrections to existing guides, listings, templates, and links are welcome.
 
 ## Cloning
 
@@ -99,6 +100,23 @@ Do not change the linker while other jobs are using the same `node_modules`.
 Declare dependencies in the package that imports them; root tooling and tests
 must declare their own development dependencies rather than rely on hoisting.
 
+## Configurable timeouts
+
+Users must be able to change how long OpenClaw waits without editing code or rebuilding it. This applies to new and changed production deadlines in core, the CLI, plugins, and web and native clients. A named constant alone is still a hard-coded timeout.
+
+- Reuse the setting that owns the operation. If none exists, agree on a user-facing setting before adding one. An internal parameter that no user can set does not count.
+- Resolve the timeout once: explicit per-call or command override, then the user's setting, then the built-in default. Validate units and range at the boundary. Preserve existing defaults and the documented meaning of zero or an unset value.
+- Pass the resolved budget through wrappers, retries, and transports. A fixed 10-second HTTP timeout still breaks a request configured for 60 seconds. Respect cancellation and any shorter deadline the caller already set. Distinguish stopping a wait from cancelling the work.
+- Document the setting, units, default, scope, and any unavoidable platform or protocol limit. Test the real call path with the setting omitted and with both shorter and longer values. Check explicit overrides and invalid inputs too.
+
+This rule covers deadlines that stop work or stop waiting for it. Test harness limits, animation delays, and polling intervals are not operation timeouts. Retention periods, permission validity, and schema compatibility grace periods are separate policies, not operation deadlines. Do not turn a platform timer maximum or an external protocol constraint into a user preference.
+
+For a new operation, use a stable name in the [timeout map](docs/gateway/configuration-reference.md#operation-timeouts). Resolve it when the operation starts, not when its module loads. For example, pass `explicitMs ?? resolveTimeoutMs("session-title", 15_000, cfg)` to the title generator. Reuse the name for callers that share the same budget. Give independent work its own name, even if the defaults match.
+
+Run `pnpm timeouts:catalog:gen` when adding or moving a deadline and `pnpm timeouts:catalog:check` to verify the [reference](docs/reference/operation-timeouts.json). Run `pnpm check:configurable-timeouts` to catch new fixed timeout options, abort signals, and cancellation timers in JavaScript and TypeScript, plus common literal waits in Swift, Kotlin, Rust, Python and shell scripts. The check blocks fixed deadlines it can trace to calls and constructors.
+
+Review advisories too. A script can declare a default before reading a flag, and a filter can remove a timeout option. Trace the value to the operation that stops waiting. Verify that changing the setting changes that wait.
+
 ## Before You PR
 
 - Use **Node 24.24.0+ LTS** or **Node 26.15.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
@@ -153,6 +171,7 @@ changes generally require a repository admin or an active member of
 
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
+- `/allow-schema-floor-change` for database changes that can stop people from going back to an older release. Only a user with the `maintain` or `admin` role who did not work on the PR can approve, and no author is exempt. Make the change additive instead whenever you can. See [schema floor review](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#schema-floor-review).
 
 Maintain authors also qualify when all dependency-sensitive edits update, remove,
 or reuse existing direct dependencies, update existing workspace override

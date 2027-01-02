@@ -3,7 +3,9 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
@@ -17,8 +19,11 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import type { ToolSearchCatalogRef } from "../tool-search-types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
+import { listMessageToolBriefly } from "../tools/message-tool-listing.js";
+import { buildMessageToolSchemaFromActions } from "../tools/message-tool-schema.js";
 import { log } from "./logger.js";
 import { prepareMemoryFlushPrefix } from "./run/memory-flush-prefix.js";
 import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
@@ -884,6 +889,103 @@ describe("session tool surface", () => {
       );
     },
   );
+
+  it("keeps a saved full definition when the tool later lists a shorter one", async () => {
+    const entries: SessionEntry[] = [];
+    const full = tool("message", "Send messages.");
+    const listed = tool("message", "Send messages. More fields: silent.", {
+      type: "object",
+      properties: {},
+    });
+    const saved = definitions(surface([full]));
+    await persist(entries);
+    fixture.reload();
+    const next = surface([listed], entries);
+    expect(definitions(next)).toEqual(saved);
+    expect(next[0]!.execute).toBe(listed.execute);
+    fixture.reload();
+    expect(definitions(surface([listed]))).toEqual(definitions([listed]));
+  });
+
+  it.each(["mobile_ui", "fixture_transfer"])(
+    "settles %s route loss and return without changing other pinned tools",
+    async (nodeToolName) => {
+      const entries: SessionEntry[] = [];
+      const nodes = tool("nodes", "Discover nodes.");
+      const nodeTool = tool(nodeToolName, "Use a compatible paired device.");
+      if (nodeToolName !== "mobile_ui") {
+        setPluginToolMeta(nodeTool, {
+          pluginId: "fixture",
+          optional: false,
+          nodeToolOffer: { commands: ["fixture.fetch"] },
+        });
+      }
+      expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
+
+      const next = surface([tool("nodes", "Changed discovery."), nodeTool], entries);
+      expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
+        { name: nodes.name, description: nodes.description },
+        { name: nodeTool.name, description: nodeTool.description },
+      ]);
+      await persist(entries);
+      fixture.reload();
+
+      const afterRemoval = prepareSessionToolSurface({
+        state: fixture.state,
+        routeKey,
+        toolPolicy: "policy-a",
+        entries,
+        tools: [nodes],
+        ...(nodeToolName === "mobile_ui"
+          ? { mobileUiUnavailable: true }
+          : { absentPluginNodeOffers: new Map([[nodeToolName, true]]) }),
+      });
+      expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
+      expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
+      expect(surface([nodes, nodeTool], entries).map(({ name }) => name)).toEqual([
+        "nodes",
+        nodeToolName,
+      ]);
+    },
+  );
+
+  it("checks a guest's message call against the full schema behind a saved short one", async () => {
+    const entries: SessionEntry[] = [];
+    const schema = buildMessageToolSchemaFromActions(["send"], {
+      includePresentation: true,
+      includeDeliveryPin: false,
+      includeBestEffort: false,
+    });
+    const tools = [tool("message", "Send messages.", schema), tool("tool_describe")];
+    const catalog = {
+      current: { entries: [{ source: "openclaw", name: "message" }] },
+    } as unknown as ToolSearchCatalogRef;
+    const owner = listMessageToolBriefly(tools, catalog);
+    expect(owner[0]!.parameters).not.toBe(schema);
+    surface(owner);
+    await persist(entries);
+    fixture.reload();
+    const guest = listMessageToolBriefly(tools, catalog, {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:guest",
+      tools: ["message"],
+    });
+    const pinned = surface(guest, entries).find(({ name }) => name === "message")!;
+    expect(pinned.parameters).toEqual(owner[0]!.parameters);
+    expect(
+      prepareResolvedToolCall(pinned as never, {
+        type: "toolCall",
+        id: "call",
+        name: "message",
+        arguments: { action: "send", message: "Hi", dryRun: 1 },
+      }),
+    ).toMatchObject({ kind: "prepared", args: { dryRun: true } });
+  });
 
   it.each(["warm", "restored", "legacy"] as const)(
     "keeps the publication definition and pinned tools through discovery refresh (%s)",

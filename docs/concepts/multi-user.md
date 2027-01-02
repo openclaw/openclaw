@@ -16,7 +16,7 @@ Several people who trust each other can use the same OpenClaw agent. Each sessio
 Everyone who can operate an agent can make it do anything that agent can do. Session ownership, sidebar visibility, and presence are usability features, not security boundaries. If people must not access each other's sessions, tools, credentials, or files, give them separate agents or separate gateway/host trust boundaries.
 </Warning>
 
-A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's.
+A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's. An automation still [runs as its owner](/automation/cron-jobs/how-it-works#who-a-job-runs-as) after someone else edits it.
 
 ## World-readable session links
 
@@ -236,7 +236,7 @@ The transcript shows who sent each message where it can. If someone adds input w
 
 <a id="restarted-command-output-without-requester-custody" />
 
-After an upgrade and restart, an unfinished command result with no known requester appears in the chat as a System message. It does not start a turn, and the model does not see it.
+After an upgrade and restart, an unfinished command result with no known requester appears in the chat as a System message. It does not start a turn, and the model does not see it. If an automation started the chat for its current owner, the model sees the result with the next message, unless it was saved by an older version that didn't record this.
 
 ## Related
 

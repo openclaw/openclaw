@@ -8,7 +8,6 @@ import type { GeneratedImageAsset } from "./asset-types.js";
 import { generatedImageAssetFromBase64 } from "./image-assets.js";
 import type { ImageGenerationRequest } from "./provider-types.js";
 
-const DEFAULT_OUTPUT_MIME = "image/png";
 const GOOGLE_IMAGE_MALFORMED_RESPONSE = "Google image generation response malformed";
 
 function mapSizeToImageConfig(
@@ -148,9 +147,8 @@ export function parseGoogleImageGenerationResponse(
       base64: standardData,
       index: images.length,
       mimeType:
-        normalizeOptionalString(inline.mimeType) ??
-        normalizeOptionalString(inline.mime_type) ??
-        DEFAULT_OUTPUT_MIME,
+        normalizeOptionalString(inline.mimeType) ?? normalizeOptionalString(inline.mime_type),
+      sniffMimeType: true,
     });
     if (!image) {
       throw new Error(GOOGLE_IMAGE_MALFORMED_RESPONSE);

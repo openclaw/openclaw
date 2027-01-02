@@ -3,10 +3,16 @@ import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { resolveMediaFactLocalRef } from "../../agents/embedded-agent-runner/run/images.media-refs.js";
+import { executeAgentTurn } from "../../auto-reply/reply/agent-runner-execution.js";
+import { createFollowupRunner } from "../../auto-reply/reply/followup-runner.js";
+import { enqueueFollowupRun } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
@@ -16,8 +22,10 @@ import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { getMediaDir } from "../../media/store-path.js";
 import { saveMediaBuffer } from "../../media/store.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -33,6 +41,9 @@ import { sourceTurnMediaRequestHash } from "./session-accessor.pending-input-req
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
+
+// mock-isolation: Record the prompts handed to the model with real queue and input custody, without loading model execution.
+vi.mock("../../auto-reply/reply/agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
 
 const transcriptFault = useSqliteWorkerFault([
   {
@@ -507,4 +518,125 @@ it("collects a reclaimed first photo and a second queued attachment in source or
   } finally {
     await settleUserTurnPendingInput(aggregate);
   }
+});
+
+it.each(["unchanged", "replaced bytes", "different path"])(
+  "rechecks a reclaimed attachment when queued work resumes: %s",
+  async (variant) => {
+    const original = await download();
+    const accepted = await failFirstAppend([original.fact]);
+    await original.remove();
+    const retry = await download();
+    const { recorder } = await answer([retry.fact]);
+    const message = recorder.getPendingInputMessage!()!;
+    expect(message["__openclaw"]?.media).toMatchObject([{ path: retry.fact.path }]);
+    recorder.relinquishPendingInput!();
+    await recorder.waitForPendingInputSettlement!();
+    const queued = { ...accepted, run_id: "ingress-attempt-2", state: "queued" };
+    expect(storedRow()).toEqual(queued);
+    if (variant === "replaced bytes") {
+      await writeFile(retry.fact.path!, "abcd");
+    } else if (variant === "different path") {
+      const media = message["__openclaw"]?.media;
+      assert(Array.isArray(media) && isRecord(media[0]));
+      const other = await download();
+      Object.assign(media[0], {
+        path: other.fact.path,
+        url: other.fact.url,
+        workspaceDir: other.fact.workspaceDir,
+      });
+    }
+    const resume = recorder.stageApproved!({
+      runId: "new-queue-operation",
+      assertCurrent: () => {},
+    });
+    if (variant !== "unchanged") {
+      await expect(resume).rejects.toThrow("idempotency key conflicts");
+      expect(storedRow()).toEqual(queued);
+      return;
+    }
+    expect(await resume).toBe(true);
+    expect(storedRow()).toEqual(queued);
+    try {
+      const result = await recorder.persistApproved();
+      expect(result).toMatchObject({
+        appended: true,
+        message: {
+          __openclaw: {
+            media: [
+              { path: retry.fact.path, url: retry.fact.url, workspaceDir: retry.fact.workspaceDir },
+            ],
+          },
+        },
+      });
+      expect(await readFile(retry.fact.path!, "utf8")).toBe("jpeg");
+    } finally {
+      await settleUserTurnPendingInput(recorder);
+    }
+  },
+);
+
+it("sends and saves the accepted voice wording when a restart interrupts its redelivery", async ({
+  signal,
+}) => {
+  const accepted = "Check the booking";
+  const redelivered = "Cancel the booking";
+  const original = await voice();
+  await failFirstAppend(
+    [original],
+    undefined,
+    true,
+    formatAudioTranscriptForDisplay({ transcript: accepted }),
+  );
+  await unlink(original.path);
+  const fresh = await voice();
+  const transcriptPrompt = formatAudioTranscriptForDisplay({ transcript: redelivered });
+  const { recorder } = attempt("retry", [fresh], transcriptPrompt);
+  const { sessionKey, storePath } = scope();
+  const queued: InternalFollowupRun = createQueueTestRun(
+    {
+      prompt: formatAudioTranscriptForAgent(redelivered),
+      transcriptPrompt,
+      messageId: "42",
+      userTurnTranscriptRecorder: recorder,
+    },
+    { agentId: "main", sessionKey, sessionId, config: { session: { store: storePath } } },
+  );
+  queued.voiceTranscript = redelivered;
+  const stage = recorder.stageApproved!;
+  const stageApproved = vi.spyOn(recorder, "stageApproved").mockImplementationOnce(async (opts) => {
+    const staged = await stage(opts);
+    getSessionControllerOperation(sessionKey)!.abortForRestart();
+    return staged;
+  });
+  vi.mocked(executeAgentTurn).mockImplementationOnce(async ({ followupRun }) => {
+    await followupRun.userTurnTranscriptRecorder!.persistApproved();
+    return { runId: "resumed", outcome: { kind: "rejected", payload: { text: "done" } } };
+  });
+  enqueueFollowupRun(
+    sessionKey,
+    queued,
+    { mode: "followup", debounceMs: 0 },
+    "none",
+    createFollowupRunner({ storePath, sessionKey, typingMode: "never", defaultModel: "gpt-test" }),
+  );
+  await withinTest(queued.controllerInput!.settlement.promise, signal);
+  expect(stageApproved).toHaveBeenCalledTimes(2);
+  expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      commandBody: formatAudioTranscriptForAgent(accepted),
+      transcriptCommandBody: formatAudioTranscriptForDisplay({ transcript: accepted }),
+    }),
+  );
+  const events = (await loadTranscriptEvents(scope())).filter(
+    (event) => isRecord(event) && event.type === "message",
+  );
+  expect(events).toMatchObject([
+    {
+      message: {
+        content: formatAudioTranscriptForDisplay({ transcript: accepted }),
+        __openclaw: { media: [{ path: fresh.path }] },
+      },
+    },
+  ]);
 });

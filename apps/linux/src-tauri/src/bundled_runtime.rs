@@ -133,15 +133,140 @@ fn runtime_directory(prefix: &Path, bytes: &str, manifest: &Manifest) -> PathBuf
 
 pub(crate) fn seed(app: &AppHandle) -> Result<BundledRuntime, String> {
     let prefix = crate::cli::openclaw_home().map_err(|error| error.to_string())?;
-    seed_into(app, &prefix)
+    seed_into(app, &prefix, false)
 }
 
-fn seed_into(app: &AppHandle, prefix: &Path) -> Result<BundledRuntime, String> {
+pub(crate) fn seed_for_install(app: &AppHandle) -> Result<BundledRuntime, String> {
+    let prefix = crate::cli::openclaw_home().map_err(|error| error.to_string())?;
+    seed_into(app, &prefix, true)
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_install(prefix: &Path, destination: &Path) -> RuntimeResult<()> {
+    use std::os::unix::ffi::OsStrExt;
+    if [
+        "OPENCLAW_STATE_DIR",
+        "OPENCLAW_HOME",
+        "OPENCLAW_CONFIG_PATH",
+        "OPENCLAW_PROFILE",
+        "OPENCLAW_DESKTOP_CLI",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        return Ok(());
+    }
+    if !prefix.try_exists()? {
+        return Ok(());
+    }
+    let home = prefix.parent().ok_or("Invalid OpenClaw home")?;
+    let uid = unsafe { libc::geteuid() };
+    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buffer = [0; 16384];
+    let mut result = std::ptr::null_mut();
+    let status = unsafe {
+        libc::getpwuid_r(
+            uid,
+            record.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if status != 0 || result.is_null() || unsafe { (*result).pw_dir.is_null() } {
+        return Ok(());
+    }
+    let account_home = unsafe { std::ffi::CStr::from_ptr((*result).pw_dir) };
+    if home.as_os_str().as_bytes() != account_home.to_bytes() {
+        return Ok(());
+    }
+    repair_install_dirs(home, destination).map_err(|error| format!("Could not prepare {}: {error}. Check folder ownership, sharing and symbolic links before retrying.", prefix.display()).into())
+}
+
+#[cfg(target_os = "linux")]
+fn repair_install_dirs(home: &Path, destination: &Path) -> RuntimeResult<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    let parent = options.open(home)?;
+    let uid = unsafe { libc::geteuid() };
+    let account = parent.metadata()?;
+    let mut repairs = Vec::new();
+    let mut private = |parent: &fs::File, name: &str| -> RuntimeResult<Option<fs::File>> {
+        let path = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd())).join(name);
+        let directory = match options.open(path) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(
+                    format!("Cannot open {name} as an unredirected directory: {error}").into(),
+                )
+            }
+        };
+        let stat = directory.metadata()?;
+        if stat.uid() != uid || stat.mode() & 0o700 != 0o700 {
+            return Err(
+                format!("{name} must be owned and accessible by the current account").into(),
+            );
+        }
+        if stat.mode() & 0o077 != 0 {
+            let has_acl = [c"system.posix_acl_access", c"system.posix_acl_default"]
+                .iter()
+                .any(|key| {
+                    let size = unsafe {
+                        libc::fgetxattr(
+                            directory.as_raw_fd(),
+                            key.as_ptr(),
+                            std::ptr::null_mut(),
+                            0,
+                        )
+                    };
+                    size >= 0
+                        || !matches!(
+                            std::io::Error::last_os_error().raw_os_error(),
+                            Some(libc::ENODATA | libc::ENOTSUP)
+                        )
+                });
+            if account.uid() != uid
+                || account.mode() & 0o022 != 0
+                || stat.gid() != unsafe { libc::getegid() }
+                || stat.mode() & 0o7000 != 0
+                || has_acl
+            {
+                return Err(format!("{name} may be intentionally shared").into());
+            }
+            repairs.push(directory.try_clone()?);
+        }
+        Ok(Some(directory))
+    };
+    if let Some(root) = private(&parent, ".openclaw")? {
+        private(&root, "bin")?;
+        if let Some(tools) = private(&root, "tools")? {
+            if let Some(store) = private(&tools, "desktop-runtime")? {
+                let name = destination
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .ok_or("Invalid runtime version")?;
+                private(&store, name)?;
+            }
+        }
+    }
+    for directory in repairs {
+        directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn seed_into(app: &AppHandle, prefix: &Path, installing: bool) -> Result<BundledRuntime, String> {
     let source = app
         .path()
         .resolve("desktop-runtime", BaseDirectory::Resource)
         .map_err(|error| format!("Embedded runtime resources are unavailable: {error}"))?;
-    seed_at(&source, prefix, MANIFEST, &verify_revision).map_err(|error| error.to_string())
+    seed_runtime(&source, prefix, MANIFEST, installing, &verify_revision)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn seed_cli(
@@ -153,7 +278,7 @@ pub(crate) fn seed_cli(
     if manifest.entry().is_none() && manifest.runtime.flavor == RuntimeFlavor::Jit {
         return Ok(None);
     }
-    let runtime = seed_into(app, prefix)?;
+    let runtime = seed_into(app, prefix, false)?;
     let entry = runtime
         .entry
         .clone()
@@ -161,25 +286,30 @@ pub(crate) fn seed_cli(
     Ok(Some((runtime, entry)))
 }
 
-fn seed_at(
+fn seed_runtime(
     source: &Path,
     prefix: &Path,
     manifest_bytes: &str,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] installing: bool,
     probe: &dyn Fn(&Path, &Manifest) -> Result<(), String>,
 ) -> RuntimeResult<BundledRuntime> {
-    let prefix = &resolve_home(prefix)?;
+    let resolved = resolve_home(prefix)?;
     let manifest: Manifest =
         serde_json::from_str(manifest_bytes).map_err(|_| missing_runtime_message().to_string())?;
     validate_manifest(&manifest)?;
     verify_payload(source, manifest_bytes, &manifest, true)?;
-    let store = prefix.join("tools/desktop-runtime");
+    let destination = runtime_directory(&resolved, manifest_bytes, &manifest);
+    #[cfg(target_os = "linux")]
+    if installing {
+        prepare_install(prefix, &destination)?;
+    }
+    let store = resolved.join("tools/desktop-runtime");
     ensure_directory(&store)?;
-    let destination = runtime_directory(prefix, manifest_bytes, &manifest);
     if fs::symlink_metadata(&destination).is_ok() {
         verify_payload(&destination, manifest_bytes, &manifest, false)?;
     } else {
         let staging = store.join(format!(".stage-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&staging)?;
+        create_runtime_dir(&staging, false)?;
         let result: RuntimeResult<()> = (|| {
             for file in manifest.files.keys() {
                 let output = staging.join(file);
@@ -380,6 +510,16 @@ fn resolve_home(prefix: &Path) -> RuntimeResult<PathBuf> {
     Ok(resolved.join(name))
 }
 
+pub(crate) fn create_runtime_dir(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(recursive).create(path)
+}
+
 fn ensure_directory(path: &Path) -> RuntimeResult<()> {
     if let Some(parent) = path.parent().filter(|parent| *parent != path) {
         ensure_directory(parent)?;
@@ -387,7 +527,7 @@ fn ensure_directory(path: &Path) -> RuntimeResult<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(Into::into)
+            create_runtime_dir(path, false).map_err(Into::into)
         }
         _ => Err(format!(
             "Runtime directory is unavailable or redirected: {}",

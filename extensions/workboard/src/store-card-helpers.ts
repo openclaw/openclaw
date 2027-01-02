@@ -18,13 +18,19 @@ import {
   MAX_CARD_ATTEMPTS,
   MAX_CARD_COMMENTS,
   MAX_CARD_EVENTS,
+  MAX_CARD_METADATA_BYTES,
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
   READY_STRANDED_MS,
   RUNNING_HEARTBEAT_STALE_MS,
 } from "./store-constants.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
-import { capText, normalizeTimestamp, removeUndefinedMetadataFields } from "./store-normalizers.js";
+import {
+  capText,
+  metadataIsEmpty,
+  normalizeTimestamp,
+  removeUndefinedMetadataFields,
+} from "./store-normalizers.js";
 
 type CardOrder = Pick<WorkboardCard, "status" | "position" | "createdAt">;
 
@@ -344,21 +350,41 @@ export function retryBudgetExhausted(card: WorkboardCard): boolean {
   return Boolean(maxRetries && (card.metadata?.failureCount ?? 0) > maxRetries);
 }
 
-export function mergeDiagnostics(
-  previous: readonly WorkboardDiagnostic[] | undefined,
-  next: WorkboardDiagnostic[],
-): WorkboardDiagnostic[] {
+export function refreshCardDiagnostics(
+  card: WorkboardCard,
+  now: number,
+): { card: WorkboardCard; diagnostics: WorkboardDiagnostic[] } | undefined {
+  if (card.metadata?.archivedAt) {
+    return undefined;
+  }
+  const previous = card.metadata?.diagnostics;
+  const diagnostics = computeCardDiagnostics(card, now);
+  if (!diagnostics.length && !previous?.length) {
+    return undefined;
+  }
   const byKind = new Map(previous?.map((entry) => [entry.kind, entry]));
-  return next.map((entry) => {
+  for (const entry of diagnostics) {
     const prior = byKind.get(entry.kind);
-    return prior
-      ? {
-          ...entry,
-          firstSeenAt: prior.firstSeenAt,
-          count: prior.count + 1,
-        }
-      : entry;
-  });
+    if (prior) {
+      entry.firstSeenAt = prior.firstSeenAt;
+      entry.count = prior.count + 1;
+    }
+  }
+  const metadata: WorkboardMetadata = { ...card.metadata, diagnostics };
+  while (
+    metadata.diagnostics?.length &&
+    Buffer.byteLength(JSON.stringify(metadata)) > MAX_CARD_METADATA_BYTES
+  ) {
+    metadata.diagnostics = metadata.diagnostics.slice(1);
+  }
+  if (!metadata.diagnostics?.length) {
+    delete metadata.diagnostics;
+  }
+  const refreshed: WorkboardCard = { ...card, metadata };
+  if (metadataIsEmpty(metadata)) {
+    delete refreshed.metadata;
+  }
+  return { card: refreshed, diagnostics };
 }
 
 export function computeCardDiagnostics(card: WorkboardCard, now: number): WorkboardDiagnostic[] {
@@ -588,8 +614,10 @@ export function buildWorkerContext(
       lines.push(`Skills: ${automation.skills.join(", ")}`);
     }
     if (automation.workspace) {
+      const workspacePath =
+        automation.workspace.kind === "scratch" ? undefined : automation.workspace.path;
       lines.push(
-        `Workspace: ${automation.workspace.kind}${automation.workspace.path ? ` ${automation.workspace.path}` : ""}`,
+        `Workspace: ${automation.workspace.kind}${workspacePath ? ` ${workspacePath}` : ""}`,
       );
     }
     if (automation.summary) {

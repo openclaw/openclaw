@@ -101,6 +101,11 @@ describe("exec approval followup", () => {
 
   it.each([
     [
+      "Exec policy unread (node=node-1 id=req-1)\nDetails: Exec policy unavailable",
+      ["approved command did not start", "Do not retry automatically", "Exec policy unavailable"],
+      ["already approved has completed", "continue from this result"],
+    ],
+    [
       "Exec outcome unknown (node=node-1 id=req-1, outcome-unknown)\nThe command may have executed.\nCommand:\nprintf 'one\\ntwo'",
       [
         "The command may have executed.",

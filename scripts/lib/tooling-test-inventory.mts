@@ -114,6 +114,7 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   ["scripts/container-registry-readback.mjs", ["container-registry-readback"]],
   ["scripts/lib/bundled-plugin-build-entries.mjs", ["bundled-plugin-build-entries", releaseCheck]],
   ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
+  ["scripts/docker/install-sh-smoke/archive-reader.go", ["install-smoke-candidate-payload"]],
   ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
   [
     "scripts/lib/release-version.mjs",
@@ -528,7 +529,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     /^\.github\/workflows\/security-review\.yml$/u,
     ["security-review-workflow", "security-review-event", "security-review-script", workflowGuards],
   ],
-  [/^scripts\/github\/security-review\.mjs$/u, ["security-review-script"]],
+  [/^scripts\/github\/(?:security-review|schema-floor-guard)\.mjs$/u, ["security-review-script"]],
   [
     /^scripts\/(?:github\/(?:dependency-manifests|guard-review|security-review-policy)|lib\/release-version)\.mjs$/u,
     [
@@ -661,7 +662,10 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       installDocker,
     ],
   ],
-  [/^scripts\/lib\/plistbuddy\.sh$/u, ["create-dmg", "package-mac-app", "package-mac-dist"]],
+  [
+    /^scripts\/lib\/(?:mac-disk-image|plistbuddy)\.sh$/u,
+    ["create-dmg", "package-mac-app", "package-mac-dist"],
+  ],
   [
     /^scripts\/lib\/swift-toolchain\.sh$/u,
     ["package-mac-app", "package-mac-dist", "xcode-test-logs"],

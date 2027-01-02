@@ -52,6 +52,7 @@ export const runtimePostBuildWatchedPaths = [
   "scripts/lib/local-build-metadata.mts",
   "scripts/lib/local-build-metadata-paths.mts",
   "scripts/npm-runner.mts",
+  "scripts/package-sandbox-runtime.mts",
   "scripts/runtime-postbuild-stamp.mts",
   "scripts/runtime-postbuild-shared.mjs",
   "scripts/runtime-postbuild.mjs",
@@ -63,6 +64,8 @@ export const runtimePostBuildWatchedPaths = [
   "scripts/write-official-channel-catalog.mjs",
   "scripts/write-official-channel-catalog.mts",
   ...cliDiagnosticSources,
+  "skills",
+  "custodian-skills",
   BUNDLED_PLUGIN_ROOT_DIR,
 ];
 const runtimePostBuildScriptPaths = new Set(
@@ -124,6 +127,8 @@ export const hasDirtySourceTree = (deps: RunNodeInputDeps) => {
 export const isRuntimePostBuildRelevantPath = (repoPath: string) => {
   const normalizedPath = normalizePath(repoPath);
   if (
+    normalizedPath.startsWith("skills/") ||
+    normalizedPath.startsWith("custodian-skills/") ||
     runtimePostBuildStaticAssetPaths.has(normalizedPath) ||
     cliDiagnosticSources.has(normalizedPath)
   ) {

@@ -28,6 +28,21 @@ export function hasMissingSkillRequirements(
   return !skill.eligible && !skill.disabled && !skill.blockedByAllowlist;
 }
 
+export function resolveSkillReadEntry<T extends { name: string; disableModelInvocation?: boolean }>(
+  skills: readonly T[],
+  name: string,
+): T | undefined {
+  const exact = skills.find((skill) => skill.name === name && !skill.disableModelInvocation);
+  if (exact) {
+    return exact;
+  }
+  const lower = name.toLowerCase();
+  const matches = skills.filter(
+    (skill) => !skill.disableModelInvocation && skill.name.toLowerCase() === lower,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function resolveSkillStatusEntry<T extends Pick<SkillStatusEntry, "name" | "skillKey">>(
   skills: readonly T[],
   requestedName: string,

@@ -465,7 +465,17 @@ beforeAll(async () => {
         main: sessionOrchestrator
           ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
           : {},
-        research: { tools: { deny: ["message"] } },
+        research: {
+          tools: {
+            deny: ["message"],
+            ...(sessionOrchestrator
+              ? {
+                  alsoAllow: ["exec", "process"],
+                  exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
+                }
+              : {}),
+          },
+        },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
       },
@@ -488,6 +498,7 @@ beforeAll(async () => {
       load: { paths: [sinkPlugin] },
       slots: { memory: "none" },
     },
+    ...(sessionOrchestrator && { commands: { ownerAllowFrom: ["telegram:channel-owner"] } }),
     channels: {
       telegram: {
         enabled: true,

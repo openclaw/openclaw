@@ -157,7 +157,7 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
           } else if (open.attrGet("data-session-href")) {
             token.attrSet("data-session-href", token.content);
           }
-        } else if (linkDepth === 0 && token.type === "text") {
+        } else if (linkDepth === 0 && token.type === "text" && token.content.includes("agent:")) {
           index = replaceMarkdownTextMatches(
             state,
             children,

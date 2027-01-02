@@ -79,10 +79,8 @@ Jobs created from a Discord account can use `channel-edit` only after an authent
 
 A signed-in operator can ask the agent to schedule an `agentTurn` back into the same conversation with `sessionTarget: "session:<same session key>"`, or link a new `isolated` or `current` job to it. The job can then finish authorized work, such as merging that conversation's PR, without another message from you. It never exceeds your original scopes, tool limits, or sandbox.
 
-- Each run checks your access and disables the job if revoked; recreate it from a signed-in turn.
-- In token or password mode, changing the shared secret disables jobs created through it. After signing in with the new one, check and re-enable them. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
-- Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
-- Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
+- Each run checks your current sign-in and role. If either no longer allows it, the run is refused and the job stays on. See [Who a job runs as](/automation/cron-jobs/how-it-works#who-a-job-runs-as).
+- Jobs created by scripts or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
 - Disabling or removing a job cancels its active run, but a turn it started in another session (for example with `sessions_send`) keeps running.
 
@@ -104,7 +102,7 @@ If chat can't renew Gateway access, pause the job under **Automations**. Recreat
 
 ### Inference account continuity
 
-Scheduled runs use the same account order, keys, and fallbacks as an interactive turn of that agent. Main-session system events use the main session's model. Tool and delivery accounts are separate.
+Jobs follow chat settings and fallbacks, but updates keep working saved subscriptions ahead of API keys. Main-session events use that session's model. Tool and delivery accounts stay separate.
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 
@@ -124,7 +122,9 @@ Fast mode for isolated runs resolves from stored session `fastMode`, then `agent
 
 #### Local endpoint preflight
 
-Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+Before an isolated run, OpenClaw checks TCP reachability to local providers' configured host and port. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
+
+The check sends no HTTP requests or provider credentials. A listening port passes even if TLS, HTTP, authentication, or model errors later fail inference.
 
 - The run is marked `skipped` only when every candidate in the fallback chain is unreachable.
 - Results are reused for 5 minutes across scheduled runs; **Run Now** checks again immediately.
@@ -159,7 +159,7 @@ With `payload.skipIfScratchEmpty: true`, scratch containing only blank text, com
 Command payloads run a process on the Gateway host without a model turn, record stdout/stderr in history, and support `announce`, `webhook`, and `none` delivery.
 
 <Note>
-Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
+Command payloads run outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, or delete them. An administrator can [take them over](/gateway/operator-scopes#automations). If your role requires a sandbox, you can save only a disabled draft; use an `agentTurn` job instead.
 
 When an agent-turn automation's exec needs approval, the run waits for a connected approval surface. **Always allow** grants later occurrences; see [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 </Note>
