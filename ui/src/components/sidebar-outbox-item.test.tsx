@@ -70,7 +70,6 @@ it.each([
     basePath: "/team",
     navigate,
     sidebarAttention: {
-      mentions: null,
       ...emptySidebarAttentionStore,
       get entries() {
         return entries;
