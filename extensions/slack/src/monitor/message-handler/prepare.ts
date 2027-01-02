@@ -1227,6 +1227,7 @@ export async function prepareSlackMessage(params: {
           }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
+      GroupPolicyChannel: isRoom && channelName ? `#${channelName}` : undefined,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
       ChannelStructuredContext:
         agentContextEntities.length > 0

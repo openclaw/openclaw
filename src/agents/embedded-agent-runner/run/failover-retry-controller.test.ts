@@ -31,10 +31,15 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import { createQueueTestRun } from "../../../auto-reply/reply/queue.test-helpers.js";
 import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { getSessionControllerEntryForOperation } from "../../../sessions/session-controller.identity.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
+import {
+  attachSessionControllerInputOperation,
+  releaseSessionControllerClaim,
+} from "../../../sessions/session-controller.mailbox-claim.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
@@ -224,16 +229,18 @@ it.each([
     sessionId: randomUUID(),
     resetTriggered: false,
   });
-  const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const reserve = () => reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const earlier = reserve();
+  const later = reserve();
+  const [running, input] = message.older ? [later, earlier] : [earlier, later];
   input.custody.enqueued = true;
   input.phase = "waiting";
   input.writtenByPerson = message.writtenByPerson;
   input.chatAwaitsResult = () => message.held === true;
   input.withdrawalHolds = message.withdrawing ? 1 : 0;
-  const { mailbox } = getSessionControllerEntryForOperation(operation);
-  mailbox!.claim = {
-    inputs: [{ sequence: input.sequence + (message.older ? 1 : -1) }],
-  } as never;
+  const run = createQueueTestRun({ prompt: "running" }, { sessionKey: key });
+  attachSessionControllerInputOperation({ ...run, controllerInput: running }, operation);
+  const claim = getSessionControllerEntryForOperation(operation).mailbox!.claim!;
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
   controller = createRetryController({
@@ -252,7 +259,7 @@ it.each([
     expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
   } finally {
     input.withdrawalHolds = 0;
-    mailbox!.claim = undefined;
+    releaseSessionControllerClaim(claim);
     retireSessionControllerInput(input);
     operation.complete();
   }

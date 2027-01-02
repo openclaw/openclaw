@@ -88,12 +88,14 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
       expect(readiness.hook.snapshot()).toMatchObject({ booted: true, routeReady: false });
     });
     expect(sidebar.isConnected).toBe(false);
+    expect(query(".shell-nav > .status-sidebar")).not.toBeNull();
     resolve();
     await vi.dynamicImportSettled();
     await customElements.whenDefined("openclaw-app-sidebar");
     await waitForSolid(() => {
       expect(customElements.get("openclaw-app-sidebar")).toBeDefined();
       expect(query("openclaw-app-sidebar")).toBe(sidebar);
+      expect(query(".shell-nav > .status-sidebar")).toBeNull();
       expect(readiness.hook.snapshot()).toMatchObject({ routeReady: true });
     });
   } finally {
@@ -658,7 +660,7 @@ it("keeps connection retry in the minimal footer when the Settings renderer is u
   flush();
 
   expect(query(".shell--settings")).not.toBeNull();
-  const footer = query(".shell-nav > .sidebar .sidebar-shell__footer");
+  const footer = query(".settings-sidebar > .settings-sidebar__footer");
   expect(footer?.textContent).toContain("Disconnected");
   const retry = view.getByRole("button", { name: "Disconnected — Retry now" });
   expect(footer?.contains(retry)).toBe(true);

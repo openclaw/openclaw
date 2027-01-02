@@ -123,15 +123,62 @@ extension OpenClawChatViewModel {
                     bufferedText: self.pendingRuns.contains(runID) ? (self.streamingAssistantText ?? "") : "")
             }
         } catch {
-            if self.goalActivity.operation?.operationID == operation.operationID {
-                if error is GatewayNodeSessionRequestError || error is OpenClawChatTransportSendError ||
-                    (error as? GatewayResponseError).map({ $0.code != "UNAVAILABLE" }) == true
-                {
+            var failure = error
+            var wasRefused = error is GatewayNodeSessionRequestError || error is OpenClawChatTransportSendError ||
+                (error as? GatewayResponseError).map { $0.code != "UNAVAILABLE" } == true
+            if !wasRefused, action != .resume,
+               let arrived = try? await self.goalChangeArrived(
+                   operation,
+                   session: session,
+                   socketLost: error is GatewayRequestSocketLost)
+            {
+                if arrived {
                     self.goalActivity.operation = nil
+                    return
                 }
+                failure = OpenClawChatTransportSendError.notDispatched
+                wasRefused = true
+            }
+            if self.goalActivity.operation?.operationID == operation.operationID {
+                if wasRefused { self.goalActivity.operation = nil }
                 if self.isCurrentSession(session) { self.refreshSessions() }
             }
-            throw error
+            throw failure
         }
+    }
+
+    private func goalChangeArrived(
+        _ operation: OpenClawChatGoalMutation,
+        session: SessionSnapshot,
+        socketLost: Bool) async throws -> Bool?
+    {
+        let earlierRead = self.nextSessionsFetchRequestID
+        var reads = 0
+        while !self.hasCurrentSessionMetadata || self.latestAppliedSessionsFetchRequestID <= earlierRead {
+            if await self.transport.hasLiveConnection() == false {
+                try await Task.sleep(for: .milliseconds(500))
+            } else if reads < 5 {
+                if reads > 0 { try await Task.sleep(for: .milliseconds(500)) }
+                reads += 1
+                await self.fetchSessions(
+                    limit: Self.sessionListFetchLimit,
+                    sessionSnapshot: session,
+                    openChatOnly: true)
+            } else {
+                return nil
+            }
+            guard !self.isTransportDetached, self.isCurrentSession(session) else { return nil }
+        }
+        guard self.isCurrentSession(session), self.sessionId == operation.sessionID,
+              let row = self.currentSessionEntry(), row.key == operation.sessionKey,
+              row.sessionId == operation.sessionID else { return nil }
+        let isSameGoal = row.goal?.id == operation.goalID
+        let arrived = switch operation.action {
+        case .pause: isSameGoal && row.goal?.status == .paused
+        case let .edit(objective): isSameGoal && row.goal?.objective == objective
+        case .clear: !isSameGoal
+        case .resume: false
+        }
+        return arrived || socketLost ? arrived : nil
     }
 }

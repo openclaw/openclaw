@@ -253,6 +253,8 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
         { runId, sessionKey, replyOperation, onAgentEvent, messageChannel, messageProvider },
         [abortSignal, runAbortController?.signal],
       );
+      // oxlint-disable-next-line eslint/no-param-reassign -- Bun closures keep async function parameters alive.
+      onAgentEvent = undefined;
     }
     externalAbortController.arm();
     await externalAbortController.throwIfFiredAfterPrepCleanup();

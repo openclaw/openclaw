@@ -642,6 +642,7 @@ export async function handleChatSendWithStorage(
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
       replaceQuestion,
+      replyContext: replyContextFieldsPromise,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&

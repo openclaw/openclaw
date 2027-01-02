@@ -174,6 +174,7 @@ export async function prepareDirectCompactionAttempt(
       failure: failure
         ? {
             reason: failure.reason,
+            provider: failure.provider ?? provider,
             status: failure.status,
             code: failure.code,
             rawError: failure.rawError ?? failure.message,

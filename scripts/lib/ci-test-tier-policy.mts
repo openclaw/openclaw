@@ -156,6 +156,8 @@ const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "test/scripts/pr-merge-recovery.test.ts",
   "test/scripts/pr-merge-rest.test.ts",
   "test/scripts/pr-worktree-interruption.test.ts",
+  "test/scripts/pr-worktree-provision.hooks.test.ts",
+  "test/scripts/pr-worktree-provision.setup.test.ts",
   "test/scripts/pr-worktree-provision.test.ts",
   "test/scripts/run-vitest-bounded.test.ts",
   "test/scripts/run-vitest-state-cleanup.test.ts",

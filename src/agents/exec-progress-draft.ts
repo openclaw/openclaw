@@ -15,16 +15,17 @@ type LiveDraft = {
   members: Set<ProcessSession>;
   runs: Set<string>;
   wakes: number;
-  ending?: "failed" | "unclear";
+  ending?: keyof typeof ENDING_TEXT;
 };
 
 export type ExecWakeProgress = {
   carry: () => boolean;
-  leave: (outcome?: "answered" | "failed" | "unclear") => void;
+  leave: (outcome?: "answered" | keyof typeof ENDING_TEXT) => void;
 };
 
 const ENDING_TEXT = {
-  failed: "Couldn’t answer with this result.",
+  failed: "Couldn’t answer with this result. Send a message to try again.",
+  blocked: "Couldn’t answer with this result.",
   unclear: "The result may not have reached you. Send a message to ask for it again.",
 };
 
@@ -82,7 +83,7 @@ function track(live: LiveDraft, runId: string): boolean {
         live.draft.push(projectCommand(session, "wait ended"));
       }
       if (!quiet && !adopted) {
-        live.ending ??= "failed";
+        live.ending ??= "blocked";
       }
       settle(live);
     });
