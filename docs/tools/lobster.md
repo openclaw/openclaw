@@ -247,7 +247,7 @@ Run a workflow file with args:
 | `cwd`            | gateway cwd | Relative working directory; must resolve inside the gateway working directory (absolute paths are rejected). |
 | `timeoutMs`      | `20000`     | Aborts the run if exceeded.                                                                                  |
 | `maxStdoutBytes` | `512000`    | Aborts if captured stdout, stderr, or the embedded JSON result exceeds this size.                            |
-| `argsJson`       | -           | JSON string of args for a workflow file (ignored for inline pipelines).                                      |
+| `argsJson`       | -           | JSON object of args for a workflow file, as a string (ignored for inline pipelines).                         |
 
 ### `resume`
 
@@ -339,6 +339,7 @@ change the directory.
 | `lobster stdout exceeded maxStdoutBytes` (or `stderr`)        | Captured output exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
 | `lobster runtime result exceeded maxStdoutBytes`              | The JSON result exceeded the cap. Raise `maxStdoutBytes` or reduce output.  |
 | `run --args-json must be valid JSON`                          | `argsJson` (workflow-file runs) failed to parse. Fix the JSON string.       |
+| `argsJson must be a JSON object`                              | `argsJson` is a plain value or an object encoded twice. Pass one object.    |
 | `lobster runtime failed` (or another `runtime_error` message) | The workflow runtime returned an error. Check the Gateway logs for details. |
 
 <a id="learn-more" />

@@ -236,6 +236,10 @@ export function createEmbeddedLobsterRunner() {
                 } catch {
                   throw new Error("run --args-json must be valid JSON");
                 }
+                // Lists stay accepted: Lobster passes their entries on as LOBSTER_ARG_0, LOBSTER_ARG_1, …
+                if (typeof args !== "object") {
+                  throw new Error('argsJson must be a JSON object, for example {"name":"value"}');
+                }
               }
               envelope = await runtime.runToolRequest({ filePath, args, ctx });
             } else {
