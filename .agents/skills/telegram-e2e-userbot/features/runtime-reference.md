@@ -397,7 +397,9 @@ For an interrupted published upgrade, use the original private proof directoryâ€
 `tmp` as the temporary root. Keep the fixture and cleanup receipts beside it.
 Once the receipts confirm deletion of the owned forum or revocation of the runâ€™s
 messages, `cleanup` can finish the broker release without repeating Telegram
-operations. Missing or contradictory evidence keeps the lease for reconciliation.
+operations. The private lease receipt keeps the test user and bot IDs so the same
+owner can resume if local credential removal stops halfway. Missing or
+contradictory evidence keeps the lease for reconciliation.
 
 These commands are conveniences, not the limit of agent recovery. Adapt the
 harness under the revalidated lease when more inspection is needed. For an

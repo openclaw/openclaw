@@ -14,6 +14,7 @@ import {
   telegramDriverResult,
   USER_DRIVER_PATH,
 } from "./telegram-runtime.mjs";
+import { telegramTestIdentity } from "./telegram-test-credential.mjs";
 
 const [directoryArg, command, ...args] = process.argv.slice(2);
 if (!directoryArg || !["status", "cleanup", "release"].includes(command)) {
@@ -54,11 +55,12 @@ function validateRetainedLayout() {
   }
   requireOwnedPath(leaseDir, true);
   requireOwnedPath(receipt, false);
-  if (!fs.existsSync(stateRoot) && !fs.lstatSync(stateRoot, { throwIfNoEntry: false })) {
-    return;
+  const initial = fs.readFileSync(receipt, "utf8");
+  if (!fs.lstatSync(stateRoot, { throwIfNoEntry: false })) {
+    return initial;
   }
   requireOwnedPath(stateRoot, true);
-  requireOwnedPath(path.join(stateRoot, "user-driver"), true);
+  const driverRoot = path.join(stateRoot, "user-driver");
   const runtimeRoot = path.join(stateRoot, "runtime");
   if (fs.lstatSync(runtimeRoot, { throwIfNoEntry: false })) {
     requireOwnedPath(runtimeRoot, true);
@@ -66,7 +68,7 @@ function validateRetainedLayout() {
   const layout = [
     [stateRoot, new Set(["credentials.local.json", "user-driver", "runtime"])],
     [
-      path.join(stateRoot, "user-driver"),
+      driverRoot,
       new Set([
         "config.local.json",
         "owned-test-group.json",
@@ -78,6 +80,16 @@ function validateRetainedLayout() {
     ],
   ];
   for (const [directory, allowed] of layout) {
+    if (directory === driverRoot) {
+      if (
+        command === "cleanup" &&
+        !fs.lstatSync(driverRoot, { throwIfNoEntry: false }) &&
+        upgradeIdentity(JSON.parse(initial))
+      ) {
+        continue;
+      }
+      requireOwnedPath(driverRoot, true);
+    }
     for (const name of fs.readdirSync(directory)) {
       if (!allowed.has(name)) {
         throw new Error("Unknown retained state files must be preserved before recovery cleanup.");
@@ -98,11 +110,11 @@ function validateRetainedLayout() {
       }
     }
   }
+  return initial;
 }
 
 function validateSameReceipt(initial) {
-  validateRetainedLayout();
-  if (fs.readFileSync(receipt, "utf8") !== initial) {
+  if (validateRetainedLayout() !== initial) {
     throw new Error("Retained Telegram lease changed during recovery.");
   }
 }
@@ -130,9 +142,27 @@ function retainedUpgradeRoot(recovery) {
   if (published) {
     return proof;
   }
-  if (recovery.publishedUpgrade !== undefined || recovery.publishedUpgradeRunId !== undefined) {
+  if (
+    recovery.publishedUpgrade !== undefined ||
+    recovery.publishedUpgradeRunId !== undefined ||
+    recovery.publishedUpgradeIdentity !== undefined
+  ) {
     reconcileUpgrade();
   }
+  return undefined;
+}
+
+function upgradeIdentity(recovery) {
+  if (recovery.publishedUpgradeIdentity === undefined) {
+    return undefined;
+  }
+  if (
+    recovery.publishedUpgrade !== true ||
+    !/^upgrade-[0-9a-f]{12}$/u.test(recovery.publishedUpgradeRunId)
+  ) {
+    reconcileUpgrade();
+  }
+  return telegramTestIdentity(recovery.publishedUpgradeIdentity);
 }
 
 function verifyUpgrade(proof, recovery, credential) {
@@ -206,8 +236,7 @@ function reportFailure(error) {
 }
 
 runTelegramCli(async (signal) => {
-  validateRetainedLayout();
-  const initial = fs.readFileSync(receipt, "utf8");
+  const initial = validateRetainedLayout();
   const recovery = JSON.parse(initial);
   if (recovery.identity.kind !== "telegram-test-userbot") {
     throw new Error("Recovery receipt is not a Telegram lease.");
@@ -243,10 +272,20 @@ runTelegramCli(async (signal) => {
           leaseReleased: false,
         };
       }
-      const credential = JSON.parse(
-        fs.readFileSync(path.join(stateRoot, "credentials.local.json"), "utf8"),
-      );
+      const file = path.join(stateRoot, "credentials.local.json");
+      const identity = upgrade && upgradeIdentity(recovery);
+      const credential =
+        identity && !fs.lstatSync(file, { throwIfNoEntry: false })
+          ? identity
+          : JSON.parse(fs.readFileSync(file, "utf8"));
       if (upgrade) {
+        if (
+          identity &&
+          (credential.testerUserId !== identity.testerUserId ||
+            credential.sutBotId !== identity.sutBotId)
+        ) {
+          reconcileUpgrade();
+        }
         verifyUpgrade(upgrade, recovery, credential);
         return await finish({ publishedUpgradeCleanupConfirmed: true });
       }

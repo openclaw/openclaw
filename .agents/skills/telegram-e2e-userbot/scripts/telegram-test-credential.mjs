@@ -44,6 +44,13 @@ function decodeBase64(value) {
   return Buffer.from(value, "base64");
 }
 
+export function telegramTestIdentity(payload) {
+  return {
+    sutBotId: requireIntegerString(payload, "sutBotId", /^\d+$/u),
+    testerUserId: requireIntegerString(payload, "testerUserId", /^\d+$/u),
+  };
+}
+
 export function parseTelegramTestCredential(input) {
   const payload = requireObject(input, "Telegram Test Server credential");
   if (payload.schemaVersion !== 1 || payload.environment !== "test") {
@@ -61,8 +68,7 @@ export function parseTelegramTestCredential(input) {
     groupId: requireIntegerString(payload, "groupId", /^-?\d+$/u),
     sutToken: requireString(payload, "sutToken"),
     sutUsername: requireString(payload, "sutUsername").replace(/^@/u, ""),
-    sutBotId: requireIntegerString(payload, "sutBotId", /^\d+$/u),
-    testerUserId: requireIntegerString(payload, "testerUserId", /^\d+$/u),
+    ...telegramTestIdentity(payload),
     tdlibArchiveBase64,
     tdlibArchiveSha256,
     tdlibVersion: requireString(payload, "tdlibVersion"),
@@ -250,7 +256,13 @@ async function restoreTemporaryCredential(
       path.join(leaseDir, "lease.json"),
       JSON.stringify(
         publishedUpgradeRunId
-          ? { ...lease.recovery, publishedUpgrade: true, publishedUpgradeRunId }
+          ? {
+              ...lease.recovery,
+              publishedUpgrade: true,
+              publishedUpgradeRunId,
+              // Keep identity independent of the removable session so a stopped cleanup can resume.
+              publishedUpgradeIdentity: telegramTestIdentity(payload),
+            }
           : lease.recovery,
       ),
       {

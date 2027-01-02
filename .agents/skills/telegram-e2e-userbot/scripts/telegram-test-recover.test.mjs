@@ -201,7 +201,15 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
     const recovery = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
     fs.writeFileSync(
       f.receipt,
-      JSON.stringify({ ...recovery, publishedUpgrade: true, publishedUpgradeRunId: runId }),
+      JSON.stringify({
+        ...recovery,
+        publishedUpgrade: true,
+        publishedUpgradeRunId: runId,
+        publishedUpgradeIdentity: {
+          testerUserId: credential.testerUserId,
+          sutBotId: credential.sutBotId,
+        },
+      }),
     );
   }
   fs.rmSync(path.join(f.root, "scripts", "telegram-tdlib.mjs"));
@@ -211,7 +219,7 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
     return { cleanup, save, credential };
   }
   const shared = kind === "shared";
-  const fixture = {
+  const spec = {
     owned: !shared,
     runId,
     chatId: "-1001",
@@ -232,7 +240,7 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
     pending: null,
     deletionReceipt: { "@type": "ok" },
   };
-  save("fixture.json", fixture);
+  save("fixture.json", spec);
   if (!shared) {
     save("owned-forum.json", record);
   } else {
@@ -253,7 +261,7 @@ function stageUpgrade(f, kind, { legacy = false } = {}) {
       : { deleted: 0, groupDeleted: true }),
   };
   save("cleanup.json", cleanup);
-  return { fixture, record, cleanup, save, credential };
+  return { spec, record, cleanup, save, credential };
 }
 
 for (const kind of ["owned", "shared", "unstarted"]) {
@@ -280,7 +288,51 @@ for (const kind of ["owned", "shared", "unstarted"]) {
   }
 }
 
+for (const kind of ["owned", "shared", "unstarted"]) {
+  test(`resumes partial state removal after confirmed ${kind} cleanup`, async (context) => {
+    const f = await fixture(context, true);
+    const { credential } = stageUpgrade(f, kind);
+    if (kind !== "shared") {
+      fs.unlinkSync(credential.credentialsPath);
+    }
+    if (kind !== "owned") {
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+    }
+    const result = await f.run(f.directory, "cleanup");
+    assert.equal(result.code, 0, result.stderr);
+    assertHeldLeaseCalls(f.methods, "release");
+    assert.deepEqual(f.stateAtRelease, [false]);
+    assert.equal(fs.existsSync(f.receipt), false);
+  });
+}
+
 for (const [caseName, kind, change] of [
+  [
+    "conflicting retained identity",
+    "shared",
+    ({ credential }) =>
+      fs.writeFileSync(
+        credential.credentialsPath,
+        JSON.stringify({ testerUserId: "43", sutBotId: "100" }),
+      ),
+  ],
+  [
+    "missing cleanup after partial removal",
+    "owned",
+    ({ credential }, f) => {
+      fs.unlinkSync(credential.credentialsPath);
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+      fs.unlinkSync(path.join(f.root, "cleanup.json"));
+    },
+  ],
+  [
+    "unrelated state after partial removal",
+    "unstarted",
+    ({ credential }) => {
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+      fs.writeFileSync(path.join(credential.stateRoot, "unrelated"), "keep");
+    },
+  ],
   ["unexpected recorder", "unstarted", ({ save }) => save("events.ndjson", {})],
   ["unexpected ownership", "unstarted", ({ save }) => save("owned-forum.json", {})],
   [
@@ -291,7 +343,7 @@ for (const [caseName, kind, change] of [
   [
     "prior run",
     "owned",
-    ({ save, fixture }) => save("fixture.json", { ...fixture, runId: "upgrade-000000000000" }),
+    ({ save, spec }) => save("fixture.json", { ...spec, runId: "upgrade-000000000000" }),
   ],
   ["missing proof", "owned", (_, f) => fs.unlinkSync(path.join(f.root, "cleanup.json"))],
   [
@@ -342,7 +394,7 @@ for (const [caseName, kind, change] of [
     ({ save }) => save("summary.json", { recordingComplete: false }),
   ],
 ]) {
-  test(`preserves an interrupted published upgrade with ${caseName}`, async (context) => {
+  test(`preserves an interrupted published upgrade with ${String(caseName)}`, async (context) => {
     const f = await fixture(context, true);
     const data = stageUpgrade(f, kind, { legacy: caseName === "retained failure" });
     change(data, f);
