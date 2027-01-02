@@ -61,7 +61,9 @@ import { SqliteWorkerError } from "./sqlite-worker-contract.js";
 const config = {};
 
 const note = vi.hoisted(() => vi.fn());
-vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
+const noteCommandBlock = vi.hoisted(() => vi.fn());
+// mock-isolation: Capture Doctor notices without writing to the real terminal.
+vi.mock("../../packages/terminal-core/src/note.js", () => ({ note, noteCommandBlock }));
 
 const observed = vi.hoisted(() => ({
   workers: new Set<Worker>(),
