@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
+import { prewarmMemorySearch } from "../../prewarm-api.js";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import * as cpuRuntime from "./manager-cpu-worker-runtime.js";
 import {
@@ -124,6 +126,24 @@ it("sees published replacements through reused search and curated readers", asyn
   await manager.sync({ reason: "replace-after-reader-reuse", force: true });
   await expect(manager.search("violetcompass", { lexicalOnly: true })).resolves.toEqual([]);
   await expectReaders(manager, "ambercompass");
+});
+
+it("serves a lookup from the worker that is still loading after an idle stop", async () => {
+  const filename = path.join(fixture.paths.workspace, "MEMORY.md");
+  await fs.writeFile(filename, "- Remember violetcompass. <!-- trigger: compass -->");
+  const cfg = createConfig();
+  const manager = await indexedManager(cfg);
+  await expectReaders(manager, "violetcompass");
+  channel("openclaw.memory.critical").publish(true);
+  const started = vi.fn();
+  process.on("worker", started);
+  try {
+    await prewarmMemorySearch({ cfg, agentId: "main" });
+    expect((await manager.listTriggerCandidates())[0]?.triggers).toBe("compass");
+    expect(started).toHaveBeenCalledOnce();
+  } finally {
+    process.off("worker", started);
+  }
 });
 
 it("cancels post-probe metadata reads and releases the generation for publication", async () => {

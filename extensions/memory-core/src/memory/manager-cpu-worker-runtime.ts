@@ -147,6 +147,11 @@ export async function prewarmMemorySearchWorker(): Promise<void> {
   await retrieval.run({ kind: "prewarm" }, {});
 }
 
+export function startMemorySearchWorker(): void {
+  ensureSqliteLibrarySelected();
+  retrieval.prewarm();
+}
+
 export async function runMemoryIndexState(
   target: MemoryReadTarget & { checkTriggers?: boolean },
   signal?: AbortSignal,

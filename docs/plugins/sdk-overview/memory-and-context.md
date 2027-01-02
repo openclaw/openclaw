@@ -50,6 +50,7 @@ Embedding providers use `api.registerEmbeddingProvider(...)` and
 | `runtime`                            | Host search support. Optional, for example when the plugin uses its own hooks.                                                                                                         |
 | `runtime.authorizeSearchHits(...)`   | Required to return session-transcript hits; without it they are withheld. Receives the requesting agent, session key, and sandbox state. Return only hits the requester may see.       |
 | `runtime.searchForCli(...)`          | Memory Core's handler for Gateway-routed CLI searches.                                                                                                                                 |
+| `runtime.prewarmSearch(...)`         | Optional. Active Memory calls it when a direct chat turn starts, before recall is allowed. Prepare for a search, but do not read or write memory.                                      |
 | `publicArtifacts.listArtifacts(...)` | Host-managed exports. Companion plugins read them with `listActiveMemoryPublicArtifacts(...)` from `openclaw/plugin-sdk/memory-host-core`, never from another plugin's private layout. |
 
 In `authorizeSearchHits`, when the host sets `trustedAgentScope` (a host or operator

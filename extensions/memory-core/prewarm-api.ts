@@ -11,3 +11,14 @@ export async function prewarmMemorySearchWorker(cfg: OpenClawConfig): Promise<vo
   const runtime = await import("./src/memory/manager-cpu-worker-runtime.js");
   await runtime.prewarmMemorySearchWorker();
 }
+
+export async function prewarmMemorySearch(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+}): Promise<void> {
+  if (!resolveMemorySearchSyncConfig(params.cfg, params.agentId)) {
+    return;
+  }
+  const runtime = await import("./src/memory/manager-cpu-worker-runtime.js");
+  runtime.startMemorySearchWorker();
+}
