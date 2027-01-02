@@ -11,11 +11,17 @@ import {
   emitCoreModelRequestStartedDiagnosticEvent,
 } from "../infra/diagnostic-model-request.js";
 import { resolveRunStaleThresholdMs } from "./diagnostic-run-activity-snapshot.js";
-import { activityByRunId, resolveSessionActivity } from "./diagnostic-run-activity-state.js";
+import {
+  activityByRef,
+  activityByRunId,
+  clearDiagnosticSessionActivity,
+  resolveSessionActivity,
+} from "./diagnostic-run-activity-state.js";
 import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
   getDiagnosticSessionActivitySnapshot,
+  markDiagnosticEmbeddedRunEnded,
   markDiagnosticEmbeddedRunStarted,
   markDiagnosticRunProgress,
   resetDiagnosticRunActivityForTest,
@@ -26,6 +32,88 @@ afterEach(() => {
   vi.useRealTimers();
   resetDiagnosticRunActivityForTest();
   resetDiagnosticEventsForTest();
+});
+
+describe("auxiliary model call run indexes", () => {
+  const ref = { sessionKey: "agent:main:auxiliary" };
+  const foreground = { ...ref, sessionId: "foreground-session", runId: "foreground-run" };
+
+  async function startCall(runId: string) {
+    const call = { ...ref, runId, callId: `call-${runId}`, provider: "mock", model: "auxiliary" };
+    emitCoreModelRequestStartedDiagnosticEvent(call, undefined, undefined, undefined, {
+      auxiliary: true,
+    });
+    await waitForDiagnosticEventsDrained();
+    return call;
+  }
+
+  async function endCall(call: Awaited<ReturnType<typeof startCall>>, error = false) {
+    emitCoreModelRequestEndedDiagnosticEvent(
+      error
+        ? { type: "model.call.error", ...call, durationMs: 1, errorCategory: "test" }
+        : { type: "model.call.completed", ...call, durationMs: 1 },
+      undefined,
+      undefined,
+      { auxiliary: true },
+    );
+    await waitForDiagnosticEventsDrained();
+  }
+
+  function expectNoActivity() {
+    expect(activityByRef.size).toBe(0);
+    expect(activityByRunId.size).toBe(0);
+    expect(getDiagnosticSessionActivitySnapshot(ref)).toEqual({});
+  }
+
+  function expectForegroundActivity() {
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+    expect(getDiagnosticSessionActivitySnapshot(ref)).toMatchObject({
+      activeWorkKind: "embedded_run",
+      lastProgressReason: "embedded_run:started",
+    });
+  }
+
+  it("never registers a session key without a foreground run", async () => {
+    startDiagnosticRunActivityTracking();
+    for (const fails of [false, true]) {
+      const call = await startCall(`auxiliary-${fails}`);
+      expectNoActivity();
+      await endCall(call, fails);
+      expectNoActivity();
+    }
+    clearDiagnosticSessionActivity("retired-session-id");
+    expectNoActivity();
+  });
+
+  it("leaves foreground work and progress unchanged across overlapping calls", async () => {
+    startDiagnosticRunActivityTracking();
+    const earlier = await startCall("earlier-auxiliary");
+    expectNoActivity();
+    const owner = createDiagnosticEmbeddedRunOwner(foreground);
+    markDiagnosticEmbeddedRunStarted({ ...foreground, owner });
+    const later = await startCall("later-auxiliary");
+    expectForegroundActivity();
+    await endCall(earlier);
+    expectForegroundActivity();
+    await endCall(later, true);
+    expectForegroundActivity();
+    closeDiagnosticEmbeddedRunOwner(owner);
+    clearDiagnosticSessionActivity(foreground.sessionId);
+    expectNoActivity();
+  });
+
+  it("preserves a legacy embedded run index when model calls settle", async () => {
+    startDiagnosticRunActivityTracking();
+    markDiagnosticEmbeddedRunStarted(foreground);
+    await endCall(await startCall(foreground.runId));
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+
+    await endCall(await startCall("legacy-auxiliary"), true);
+    expect([...activityByRunId.keys()]).toEqual([foreground.runId]);
+    expect(getDiagnosticSessionActivitySnapshot(ref).activeWorkKind).toBe("embedded_run");
+    markDiagnosticEmbeddedRunEnded(foreground);
+    expect(activityByRunId.size).toBe(0);
+  });
 });
 
 describe("core model owner generations", () => {

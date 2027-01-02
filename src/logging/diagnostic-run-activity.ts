@@ -223,6 +223,9 @@ function recordModelStarted(
   provenance?: CoreModelRequestLifecycleProvenance,
   coreRequestForTest = false,
 ): void {
+  if (provenance?.phase === "auxiliary") {
+    return;
+  }
   const registration = provenance ? activeDiagnosticOwners.get(provenance.generation) : undefined;
   if (
     provenance &&
@@ -273,6 +276,9 @@ function recordModelEnded(
   event: Extract<DiagnosticEventPayload, { type: "model.call.completed" | "model.call.error" }>,
   provenance?: CoreModelRequestLifecycleProvenance,
 ): void {
+  if (provenance?.phase === "auxiliary") {
+    return;
+  }
   const registration = provenance ? activeDiagnosticOwners.get(provenance.generation) : undefined;
   if (provenance && (provenance.phase !== "ended" || !registration)) {
     return;

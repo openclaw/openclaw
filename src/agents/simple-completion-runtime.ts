@@ -731,4 +731,7 @@ async function acquireCommittedSimpleCompletionModel(
   return { ...acquired, selection };
 }
 
-export { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
+export {
+  completeWithHostAttributedSimpleCompletionModel,
+  completeWithPreparedSimpleCompletionModel,
+} from "./simple-completion-execution.js";

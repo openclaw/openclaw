@@ -188,6 +188,16 @@ function formatModelReasoningWarning(subject: string): string {
   return `${subject} emitted reasoning while configured reasoning: false; reasoning was hidden. Set reasoning: true on the model in models.providers.<provider>.models, or choose a non-thinking model.`;
 }
 
+function formatReasoningSuppressedModelLabel(provider: string, model: string): string {
+  return JSON.stringify(`${provider}/${model}`.slice(0, 200));
+}
+
+export function formatReasoningSuppressedDiagnostic(provider: string, model: string): string {
+  return formatModelReasoningWarning(
+    `Model ${formatReasoningSuppressedModelLabel(provider, model)}`,
+  );
+}
+
 export function recordReasoningSuppressedDiagnostic(
   ref: SessionRef,
   provider: string,
@@ -199,7 +209,7 @@ export function recordReasoningSuppressedDiagnostic(
   if (models.has(key) || models.size >= MAX_REASONING_SUPPRESSED_MODELS) {
     return undefined;
   }
-  const label = JSON.stringify(`${provider}/${model}`.slice(0, 200));
+  const label = formatReasoningSuppressedModelLabel(provider, model);
   models.set(key, label);
   return formatModelReasoningWarning(`Model ${label}`);
 }

@@ -20,6 +20,12 @@ import { prepareModelRequestBody } from "../../../../packages/ai/src/transports/
 import { processResponsesStream } from "../../../../packages/ai/src/transports/openai-responses-stream-internal.js";
 import { collect as collectStream } from "../../../../test/helpers/async-iterable.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import * as agentEvents from "../../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import {
   onInternalDiagnosticEvent,
   onTrustedInternalDiagnosticEvent,
@@ -33,11 +39,16 @@ import { registerDiagnosticTracePropagationBridge } from "../../../infra/diagnos
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { getModelTransportContext } from "../../../llm/model-transport-context.js";
 import { createOpenCodeResponsesStreamWrapper } from "../../../llm/providers/stream-wrappers/opencode-responses.js";
+import { activityByRef, activityByRunId } from "../../../logging/diagnostic-run-activity-state.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../../../logging/diagnostic-run-activity.js";
-import { resetDiagnosticSessionStateForTest } from "../../../logging/diagnostic-session-state.js";
+import {
+  diagnosticSessionStates,
+  readModelReasoningWarning,
+  resetDiagnosticSessionStateForTest,
+} from "../../../logging/diagnostic-session-state.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -301,6 +312,7 @@ async function completeSuppressedReasoning(params: {
   model?: string;
   suppressed?: boolean;
   reasoning?: boolean;
+  suppressSessionActivity?: boolean;
 }) {
   const stopReason = params.stopReason ?? "stop";
   const message = makeAssistantMessageFixture({
@@ -335,6 +347,7 @@ async function completeSuppressedReasoning(params: {
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     provider: model.provider,
     model: model.id,
+    suppressSessionActivity: params.suppressSessionActivity,
   })(model, { messages: [] });
   if (params.iterate) {
     for await (const _ of stream) {
@@ -404,6 +417,131 @@ describe("model diagnostic lifecycle", () => {
     resetDiagnosticRunActivityForTest();
     vi.restoreAllMocks();
   });
+
+  it.each(["stop", "error"] as const)(
+    "emits correlated %s diagnostics without registering auxiliary session activity",
+    async (stopReason) => {
+      const sessionKey = "agent:main:auxiliary";
+      const message = makeAssistantMessageFixture({
+        stopReason,
+        content: [{ type: "text", text: "ok" }],
+      });
+      const source = createAssistantMessageEventStream();
+      source.push({ type: "text_delta", contentIndex: 0, delta: "ok", partial: message });
+      const wrapped = wrap(() => source, { sessionKey, suppressSessionActivity: true });
+      const progress = vi.fn();
+      onInternalDiagnosticEvent(progress, { include: ["run.progress"] });
+      const diagnostics = await collect(async () => {
+        const stream = await wrapped(responsesModel(), { messages: [] });
+        const iterator = stream[Symbol.asyncIterator]();
+        expect(await iterator.next()).toMatchObject({ value: { type: "text_delta", delta: "ok" } });
+        await waitForDiagnosticEventsDrained();
+        expect(progress).not.toHaveBeenCalled();
+        expect(activityByRef.size).toBe(0);
+        expect(activityByRunId.size).toBe(0);
+        source.end(message);
+        expect((await iterator.next()).done).toBe(true);
+        expect(await stream.result()).toBe(message);
+      });
+      const identity = { sessionKey, runId: "run-1", callId: "call-1" };
+      expect(diagnostics).toMatchObject([
+        { type: "model.call.started", ...identity },
+        { type: stopReason === "stop" ? "model.call.completed" : "model.call.error", ...identity },
+      ]);
+      expect(progress).not.toHaveBeenCalled();
+      expect(activityByRef.size).toBe(0);
+      expect(activityByRunId.size).toBe(0);
+    },
+  );
+
+  it.each(["stop", "error"] as const)(
+    "suppresses run status for a session request ending in %s while preserving diagnostics",
+    async (stopReason) => {
+      const sessionKey = "agent:main:status-suppressed";
+      const runId = "status-suppressed-run";
+      const requestId = "status-suppressed-request";
+      const onAgentEvent = vi.fn();
+      const emitAgentEvent = vi.spyOn(agentEvents, "emitAgentEvent");
+      const onProviderWait = vi.fn();
+      const signal = new AbortController().signal;
+      const addAbortListener = vi.spyOn(signal, "addEventListener");
+      const message = makeAssistantMessageFixture({ stopReason, content: [] });
+      registerAgentRunContext(runId, { sessionKey });
+      try {
+        const wrapped = wrap(
+          (_model, _context, options) => {
+            const transport = getModelTransportContext();
+            expect(transport).toMatchObject({
+              sessionKey,
+              runId,
+              requestId,
+              priority: "background",
+              maxRetryDelayMs: 500,
+              timeoutMs: 1_000,
+            });
+            expect(transport?.onRateLimitWait).toBeUndefined();
+            expect(options?.onProviderWait).toBe(onProviderWait);
+            options?.onProviderWait?.("response");
+            expect(getAgentRunContext(runId)?.localModelWait).toBeUndefined();
+            const stream = createAssistantMessageEventStream();
+            stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+            stream.end(message);
+            return stream;
+          },
+          {
+            sessionKey,
+            runId,
+            nextCallId: () => requestId,
+            priority: "background",
+            suppressRunStatusEvents: true,
+            onAgentEvent,
+          },
+        );
+        let events: Record<string, unknown>[] = [];
+        const diagnostics = await collect(async () => {
+          events = await timeline(async () => {
+            const stream = await wrapped(
+              responsesModel(),
+              { messages: [] },
+              {
+                onProviderWait,
+                signal,
+                maxRetryDelayMs: 500,
+                timeoutMs: 1_000,
+              },
+            );
+            await drain(stream);
+            expect(await stream.result()).toBe(message);
+          });
+        });
+        expect(addAbortListener).not.toHaveBeenCalled();
+        expect(onProviderWait.mock.calls).toEqual([["response"]]);
+        expect(emitAgentEvent).not.toHaveBeenCalled();
+        expect(onAgentEvent).not.toHaveBeenCalled();
+        const identity = { sessionKey, runId, callId: requestId };
+        expect(diagnostics).toMatchObject([
+          { type: "model.call.started", ...identity },
+          {
+            type: stopReason === "stop" ? "model.call.completed" : "model.call.error",
+            ...identity,
+          },
+        ]);
+        expect(events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: "provider.request.started", runId, spanId: requestId }),
+            expect.objectContaining({
+              name: "provider.request",
+              runId,
+              spanId: requestId,
+              ok: stopReason === "stop",
+            }),
+          ]),
+        );
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
 
   it.each([
     { terminal: "done", responseModel: " routed/model ", expected: "routed/model" },
@@ -2729,6 +2867,34 @@ describe("suppressed reasoning diagnostics", () => {
     await completeSuppressedReasoning({ model: "fixture-0" });
     expect(warning).toHaveBeenCalledTimes(16);
   });
+
+  it.each([true, false])(
+    "warns once per auxiliary call while preserving foreground deduplication (iterate=%s)",
+    async (iterate) => {
+      const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const params = { iterate, sessionId: null, sessionKey: "agent:main:reasoning-fixture" };
+      for (const count of [1, 2]) {
+        await completeSuppressedReasoning({ ...params, suppressSessionActivity: true });
+        expect(warning).toHaveBeenCalledTimes(count);
+        expect(warning).toHaveBeenLastCalledWith(
+          expect.stringContaining(
+            '"ollama/qwen3:4b" emitted reasoning while configured reasoning: false',
+          ),
+        );
+        expect(diagnosticSessionStates.size).toBe(0);
+        expect(readModelReasoningWarning()).toBeUndefined();
+      }
+
+      await completeSuppressedReasoning(params);
+      expect(warning).toHaveBeenCalledTimes(3);
+      expect(warning).toHaveBeenLastCalledWith(warning.mock.calls[0]?.[0]);
+      expect(diagnosticSessionStates.size).toBe(1);
+      expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
+      await completeSuppressedReasoning(params);
+      expect(warning).toHaveBeenCalledTimes(3);
+      expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
+    },
+  );
 });
 
 it.each(["finished", "broken off", "stopped"] as const)(

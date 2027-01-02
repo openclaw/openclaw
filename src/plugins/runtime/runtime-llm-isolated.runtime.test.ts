@@ -19,7 +19,7 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
-  completeWithPreparedSimpleCompletionModel: vi.fn(),
+  completeWithHostAttributedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
   runIsolatedCompletion: vi.fn(),
 }));
@@ -28,9 +28,11 @@ vi.mock("../../agents/isolated-completion.js", () => ({
   runIsolatedCompletion: hoisted.runIsolatedCompletion,
 }));
 
+// mock-isolation: Keep real model acquisition and provider initialization outside isolated completion tests.
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
-  completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
+  completeWithHostAttributedSimpleCompletionModel:
+    hoisted.completeWithHostAttributedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
 
@@ -101,7 +103,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
   beforeEach(() => {
     resetDiagnosticEventsForTest();
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
-    hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     hoisted.runIsolatedCompletion.mockReset();
     primeCompletionMocks();
@@ -238,7 +240,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
         },
       },
     ]);
-    expect(hoisted.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -333,7 +335,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
       model,
       auth: { mode: "api-key", source: "fixture" },
     });
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+    hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce({
       content: [{ type: "text", text: "direct" }],
       stopReason: "stop",
       usage,
@@ -354,6 +356,16 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     const result = await llm.complete(request);
 
     expect(result.usage.costUsd).toBe(expected);
+    if (isolated) {
+      expect(hoisted.completeWithHostAttributedSimpleCompletionModel).not.toHaveBeenCalled();
+    } else {
+      expect(
+        hoisted.completeWithHostAttributedSimpleCompletionModel,
+      ).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model }), {
+        runId: expect.any(String),
+        requestId: expect.stringMatching(/:1$/u),
+      });
+    }
     if (total !== undefined) {
       expect(pricing).not.toHaveBeenCalled();
     }
@@ -532,7 +544,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     });
     expect(hoisted.runIsolatedCompletion).not.toHaveBeenCalled();
     expect(hoisted.acquireSimpleCompletionModelForAgent).not.toHaveBeenCalled();
-    expect(hoisted.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
+    expect(hoisted.completeWithHostAttributedSimpleCompletionModel).not.toHaveBeenCalled();
   });
 
   it.each([

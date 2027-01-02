@@ -54,7 +54,10 @@ import { withModelTransportContext } from "../../../llm/model-transport-context.
 import type { HistoryUsage, ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
-import { recordReasoningSuppressedDiagnostic } from "../../../logging/diagnostic-session-state.js";
+import {
+  formatReasoningSuppressedDiagnostic,
+  recordReasoningSuppressedDiagnostic,
+} from "../../../logging/diagnostic-session-state.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type {
   PluginHookAgentContext,
@@ -89,6 +92,8 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onSucceeded?: (startedAt: number) => void;
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
+  suppressRunStatusEvents?: boolean;
+  suppressSessionActivity?: boolean;
   requestTimeoutMs?: number;
   headersTimeoutMs?: number;
   providerRetryMaxRetries?: number;
@@ -232,6 +237,7 @@ export function createModelLifecycle(params: {
   createObserver: (capturePromptStats: boolean, captureByteStats: boolean) => ModelCallObserver;
 }) {
   const callId = params.ctx.nextCallId();
+  const { suppressRunStatusEvents, suppressSessionActivity } = params.ctx;
   const runContext = getAgentRunContext(params.ctx.runId);
   let retryEvents: DiagnosticModelRetryEvent[] | undefined;
   let rejectedStatus: number | undefined;
@@ -258,7 +264,9 @@ export function createModelLifecycle(params: {
       ].includes(params.ctx.api ?? "")
         ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
         : undefined,
-    onRateLimitWait: (retryAt: number) => {
+  };
+  if (!suppressRunStatusEvents) {
+    transportContext.onRateLimitWait = (retryAt: number) => {
       const timestamp = Date.now();
       const delayMs = Math.max(0, retryAt - timestamp);
       recordRetry({ kind: "backoff", timestamp, delayMs });
@@ -270,8 +278,8 @@ export function createModelLifecycle(params: {
         retryAt,
       });
       return () => reportStatus({ phase: "starting_model" });
-    },
-  };
+    };
+  }
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
   const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
   const observeOutputTiming =
@@ -297,18 +305,26 @@ export function createModelLifecycle(params: {
     trace,
   };
   const watchdogAttempt = params.ctx.diagnosticOwner?.watchdogAttempt;
-  const reportStreamProgress = createModelCallStreamProgressReporter({
-    config: params.ctx.config,
-    target: eventBase,
-    recordProgress: watchdogAttempt
-      ? () => watchdogAttempt.progress("transport", "model_call:stream_progress")
-      : undefined,
-  });
+  const reportStreamProgress =
+    suppressSessionActivity === true
+      ? undefined
+      : createModelCallStreamProgressReporter({
+          config: params.ctx.config,
+          target: eventBase,
+          recordProgress: watchdogAttempt
+            ? () => watchdogAttempt.progress("transport", "model_call:stream_progress")
+            : undefined,
+        });
+  const lifecycleOptions =
+    !params.ctx.ownerGeneration && suppressSessionActivity === true
+      ? { auxiliary: true }
+      : undefined;
   emitCoreModelRequestStartedDiagnosticEvent(
     eventBase,
     params.ctx.ownerGeneration,
     params.requestTimeoutMs,
     modelContentPrivateData(observer.modelContent),
+    lifecycleOptions,
   );
   if (params.ctx.suppressPluginHooks !== true) {
     dispatchModelCallHook(eventBase);
@@ -449,9 +465,13 @@ export function createModelLifecycle(params: {
   let waitReason: "response" | "slot" | null = null;
   let firstEventObserved = false;
   let reportedToolPreparation = false;
+  let auxiliaryReasoningWarned = false;
   const trackStatusDelivery = captureAsyncWorkTracker();
   const signal = params.options?.signal;
   function reportStatus(data: Record<string, unknown>) {
+    if (suppressRunStatusEvents) {
+      return;
+    }
     const event = { stream: "run_status" as const, data };
     emitAgentEvent({ runId: params.ctx.runId, sessionKey: params.ctx.sessionKey, ...event });
     if (params.ctx.onAgentEvent) {
@@ -485,29 +505,40 @@ export function createModelLifecycle(params: {
     reportStatus(reason ? { phase: "waiting_for_model", reason } : { phase: "starting_model" });
     params.options?.onProviderWait?.(reason);
   };
-  const clearWait = () => reportWait(null);
-  propagatedOptions.onProviderWait = reportWait;
-  signal?.addEventListener("abort", clearWait, { once: true });
+  const clearWait = suppressRunStatusEvents ? undefined : () => reportWait(null);
+  if (clearWait) {
+    propagatedOptions.onProviderWait = reportWait;
+    signal?.addEventListener("abort", clearWait, { once: true });
+  }
   function emitModelCallEnded(failure: { error: unknown } | undefined): void {
     const { ownerGeneration, config } = params.ctx;
     if (observer.state.reasoningSuppressed && !params.model.reasoning) {
-      const warning = recordReasoningSuppressedDiagnostic(
-        {
-          sessionKey: eventBase.sessionKey,
-          sessionId: eventBase.sessionId ?? (eventBase.sessionKey ? undefined : eventBase.runId),
-        },
-        eventBase.provider,
-        eventBase.model,
-      );
-      if (warning) {
-        log.warn(warning);
+      if (suppressSessionActivity === true) {
+        if (!auxiliaryReasoningWarned) {
+          auxiliaryReasoningWarned = true;
+          log.warn(formatReasoningSuppressedDiagnostic(eventBase.provider, eventBase.model));
+        }
+      } else {
+        const warning = recordReasoningSuppressedDiagnostic(
+          {
+            sessionKey: eventBase.sessionKey,
+            sessionId: eventBase.sessionId ?? (eventBase.sessionKey ? undefined : eventBase.runId),
+          },
+          eventBase.provider,
+          eventBase.model,
+        );
+        if (warning) {
+          log.warn(warning);
+        }
       }
     }
     if (observer.state.terminalEventEmitted) {
       return;
     }
-    clearWait();
-    signal?.removeEventListener("abort", clearWait);
+    if (clearWait) {
+      clearWait();
+      signal?.removeEventListener("abort", clearWait);
+    }
     observer.state.terminalEventEmitted = true;
     const terminalAtMs = Date.now();
     const durationMs = terminalAtMs - startedAt;
@@ -588,6 +619,7 @@ export function createModelLifecycle(params: {
             ? serverAddress
             : undefined),
       ),
+      lifecycleOptions,
     );
     if (!observer.state.suppressPluginHooks) {
       dispatchModelCallHook(eventBase, {
@@ -610,8 +642,10 @@ export function createModelLifecycle(params: {
       observer.request.onEndpoint = undefined;
       observer.request.onDispatch = undefined;
       observer.request.onCompletionChunk = undefined;
-      clearWait();
-      signal?.removeEventListener("abort", clearWait);
+      if (clearWait) {
+        clearWait();
+        signal?.removeEventListener("abort", clearWait);
+      }
       params.ctx.onFinished?.(callId);
       if (replyUsage) {
         params.ctx.onReplyUsage?.(replyUsage);
@@ -641,7 +675,7 @@ export function createModelLifecycle(params: {
       const output = isModelOutputDelta(chunk);
       observer.observeResponseChunk(startedAt, chunk, output, observeOutputTiming);
       firstEventObserved = true;
-      clearWait();
+      clearWait?.();
       if (
         !reportedToolPreparation &&
         !signal?.aborted &&
@@ -655,7 +689,7 @@ export function createModelLifecycle(params: {
       if (params.ctx.onReplyUsage) {
         replyUsage = reportedReplyUsage(chunk) ?? replyUsage;
       }
-      reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
+      reportStreamProgress?.(observer.state.terminalEventEmitted ? undefined : callId);
       if (params.ctx.onOutputDelta && output) {
         params.ctx.onOutputDelta(chunk.type);
       }
