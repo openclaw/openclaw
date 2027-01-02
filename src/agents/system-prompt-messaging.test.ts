@@ -1,3 +1,5 @@
+import { splitSystemPromptRelocatableBoundary } from "@openclaw/ai/internal/shared";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
@@ -80,5 +82,49 @@ describe("system prompt messaging routing", () => {
     });
     expect(prompt).not.toContain("NO_REPLY");
     expect(prompt).not.toContain("## Silent Replies");
+  });
+
+  it("confines silence guidance to the relocatable runtime facts when requested", () => {
+    const split = (silentReplyPromptMode: "generic" | "none", toolNames = ["message"]) =>
+      expectDefined(
+        splitSystemPromptRelocatableBoundary(
+          buildAgentSystemPrompt({
+            workspaceDir: "/tmp/openclaw",
+            silentReplyPromptMode,
+            silentRepliesInRuntimeFacts: true,
+            toolNames,
+            runtimeInfo: { channel: "telegram", chatType: "direct" },
+          }),
+        ),
+        "relocatable runtime facts",
+      );
+    const generic = split("generic");
+    const none = split("none");
+    const messagingLines = (silentReplyPromptMode: "generic" | "none") =>
+      buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        silentReplyPromptMode,
+        toolNames: ["message"],
+        runtimeInfo: { channel: "telegram", chatType: "direct" },
+      }).split("\n");
+
+    expect(generic.remainingPrompt).toBe(none.remainingPrompt);
+    expect(generic.remainingPrompt).not.toContain("NO_REPLY");
+    expect(none.relocatable).not.toContain("NO_REPLY");
+    expect(generic.relocatable).toContain("## Silent Replies");
+    for (const [mode, facts] of [
+      ["generic", generic.relocatable],
+      ["none", none.relocatable],
+    ] as const) {
+      const inPlace = messagingLines(mode).filter((line) =>
+        /completion event|After a visible/u.test(line),
+      );
+      expect(inPlace).toHaveLength(mode === "generic" ? 2 : 1);
+      for (const line of inPlace) {
+        expect(facts.split("\n")).toContain(line);
+        expect(generic.remainingPrompt).not.toContain(line);
+      }
+    }
+    expect(split("generic", ["read"]).relocatable).not.toContain("message(send)");
   });
 });

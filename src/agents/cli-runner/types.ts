@@ -259,6 +259,7 @@ export type PreparedCliRunContext = {
   providerThinkingLevel?: import("../../plugins/cli-backend.types.js").CliBackendThinkingLevel;
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
+  silenceGuidance?: string;
   systemPromptReport: SessionSystemPromptReport;
   toolNames?: readonly string[];
   cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };

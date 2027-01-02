@@ -4,7 +4,9 @@ import { findCliModelAlias, isClaudeCliBackendId, normalizeCliModel } from "./he
 import type { PreparedCliRunContext } from "./types.js";
 
 const sessionPrompts = new LruCache<string>(256);
-const replyPrompts = new LruCache<{ systemPrompt: string; contextWindow?: string }>(256);
+const replyPrompts = new LruCache<
+  Pick<PreparedCliRunContext, "systemPrompt" | "silenceGuidance"> & { contextWindow?: string }
+>(256);
 
 const sessionKey = (backendId: string, sessionId: string) => `${backendId}\0${sessionId}`;
 function withoutWindowSuffix(model: string, backend: ResolvedCliBackend): string {
@@ -60,6 +62,7 @@ export function rememberNativeReplyPrompt(
     resolveCliModelSelection(context.modelId, context.backendResolved).modelId;
   replyPrompts.set(replyKey(context.backendResolved, sessionId, model, replyId), {
     systemPrompt: context.systemPrompt,
+    silenceGuidance: context.silenceGuidance,
     contextWindow: context.params.contextWindow,
   });
 }

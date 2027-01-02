@@ -263,7 +263,7 @@ For `gemini-2.5*` and `gemini-3*`, `cacheRetention` overrides the selected model
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 
-The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. The first compaction after a Gateway restart can miss the cache once.
+The CLI controls caching, not `cacheRetention`. OpenClaw reports cached tokens. The bundled Claude CLI plugin sends [silent-reply](/concepts/messages#silent-replies) guidance per chat turn, except on paired nodes. After Gateway restarts, the first compaction can miss the cache.
 
 ### vLLM and SGLang
 
