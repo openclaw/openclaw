@@ -50,6 +50,7 @@ async function admit(
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     setRuntimeConfigSnapshot({});
     writeChannelPairingStateSnapshot("telegram", {
+      version: 1,
       requests: [],
       allowFrom: Object.fromEntries(
         Object.entries(accounts).map(([id, { paired = [] }]) => [id, paired]),
