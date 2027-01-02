@@ -23,6 +23,10 @@ inputs:
     description: Whether to run pnpm install after environment setup.
     required: false
     default: "true"
+  verify-install-head:
+    description: Full commit SHA to require after a Linux install. Use a full-SHA-pinned action for an independently delivered verifier.
+    required: false
+    default: "false"
   frozen-lockfile:
     description: Whether to use --frozen-lockfile for install.
     required: false
@@ -118,11 +122,17 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Validate cache mode
+    - name: Validate setup inputs
       shell: bash
       env:
         CACHE_MODE: ${{ inputs.cache-mode }}
+        EXPECTED_HEAD: ${{ inputs.verify-install-head }}
+        INSTALL_DEPS: ${{ inputs.install-deps }}
       run: |
+        if [[ "$EXPECTED_HEAD" != false && ( "$RUNNER_OS" != Linux || "$INSTALL_DEPS" != true || ! "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ) ]]; then
+          echo "::error::verify-install-head requires a full commit SHA and an enabled Linux install."
+          exit 2
+        fi
         case "$CACHE_MODE" in
           off|restore|read-write) ;;
           *)
@@ -468,7 +478,8 @@ runs:
         DEPENDENCY_CACHE: ${{ inputs.cache-mode != 'off' && inputs.dependency-cache == 'true' && 'true' || 'false' }}
         DEPENDENCY_CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
         FROZEN_LOCKFILE: ${{ inputs.frozen-lockfile }}
-      run: bash "$GITHUB_ACTION_PATH/install-dependencies.sh"
+        EXPECTED_HEAD: ${{ inputs.verify-install-head }}
+      run: exec bash "$GITHUB_ACTION_PATH/install-dependencies.sh" "$EXPECTED_HEAD"
 
     - name: Restore shared full workers
       id: vitest-worker-seed
