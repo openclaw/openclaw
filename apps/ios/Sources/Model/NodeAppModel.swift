@@ -945,6 +945,7 @@ final class NodeAppModel {
     @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
     var cachedSidebarOwner: IOSSidebarOwner?
     @ObservationIgnored var cachedSidebarCredentialBinding: String?
+    @ObservationIgnored var knownMediaBinding: (authority: UInt64, revision: UInt64, gatewayID: String, value: String)?
     private(set) var personalPinsOwner: IOSSidebarOwner?
     var personalSidebarPins = IOSSidebarPins() {
         didSet { self.personalPinsOwner = self.sidebarOwner }
@@ -1025,10 +1026,10 @@ final class NodeAppModel {
             return LocalFixtureChatTransport(fixture: fixture)
         }
         let connectionProvider = self.chatMediaConnection
-        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] in
+        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] fresh in
             guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
                   let gatewayID = self.chatTranscriptCacheGatewayID,
-                  let binding = self.sidebarCredentialBinding else { return nil }
+                  let binding = self.mediaCredentialBinding(for: gatewayID, fresh: fresh) else { return nil }
             return (cache, gatewayID, binding)
         }
         let privateImages = incognito ? OpenClawChatImageMemory() : nil
@@ -1043,7 +1044,7 @@ final class NodeAppModel {
                 guard let self, !self.isResettingClientDatabases,
                       let memory = privateImages ?? self.clientDatabases?.mediaCache?.decodedImages,
                       let gatewayID = self.chatTranscriptCacheGatewayID,
-                      let binding = self.sidebarCredentialBinding else { return nil }
+                      let binding = self.mediaCredentialBinding(for: gatewayID) else { return nil }
                 return OpenClawChatImageScope(memory: memory) { id in
                     OpenClawChatMediaCacheKey(
                         gatewayID: gatewayID,
