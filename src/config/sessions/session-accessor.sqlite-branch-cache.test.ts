@@ -163,3 +163,110 @@ it("releases the listener when a background revision outgrows the budget", async
   expect(state.listeners.size).toBe(0);
   expect(state.stopped).toHaveBeenCalledOnce();
 });
+
+async function openScanCache() {
+  const cache = await import("./session-accessor.sqlite-branches.js");
+  type Scan = NonNullable<ReturnType<typeof cache.readSessionBranchScan>>;
+  type Position = Omit<Scan, "parts">;
+  return {
+    advance: (sent: Position | undefined, scan: Scan) =>
+      cache.advanceSessionBranchScan(databasePath, "key", sent, scan),
+    keptScan: () => cache.readSessionBranchScan(databasePath, "key"),
+    list: (key = "key") => cache.readCachedSessionBranchSummaries(databasePath, key),
+    store: (list: SessionBranchSummarySnapshot, sent?: Position, key = "key") =>
+      cache.cacheSessionBranchSummaries(databasePath, key, "write", list, sent),
+  };
+}
+
+function progress(maxSeq: number, generation = "generation", bytes = 1) {
+  return {
+    generation,
+    maxSeq,
+    source: { sessionId: "key", databaseIdentity: "database" },
+    parts: [Buffer.alloc(bytes)],
+  };
+}
+
+const oversizedHeadline = "x".repeat(4 * 1024 * 1024);
+
+it("keeps the furthest scan progress of the current transcript", async () => {
+  const { advance, keptScan, store } = await openScanCache();
+  const first = advance(undefined, progress(0));
+  const second = advance(first, progress(1));
+  expect(advance(first, progress(0))).toEqual(second);
+  expect(advance(undefined, progress(9, "before-rewrite"))).toEqual(second);
+  const oversized = progress(2, "generation", 9 * 1024 * 1024);
+  expect(advance(second, oversized)).toBe(oversized);
+  store(snapshot("key", oversizedHeadline));
+  store({ ...snapshot("key"), maxSeq: 0 }, first);
+  store({ ...snapshot("key"), generation: "before-rewrite", maxSeq: 9 });
+  expect(keptScan()).toEqual(second);
+
+  for (const listener of state.listeners) {
+    listener({ storePath: databasePath, sessionKey: "key", scope: "transcript" });
+  }
+  expect(keptScan()).toEqual({ ...second, generation: "next" });
+  const rewritten = [0, 1].map((seq) => progress(seq, "rewritten", oversized.parts[0]!.length));
+  expect(advance(advance(keptScan(), rewritten[0]!), rewritten[1]!)).toBe(rewritten[1]);
+  expect(keptScan()).toBeUndefined();
+});
+
+it("shares one byte limit between kept scan parts and lists", async () => {
+  const { advance, keptScan, list, store } = await openScanCache();
+  const first = advance(undefined, progress(0));
+  const part = Buffer.alloc(8 * 1024);
+  const bytesJustUnderLimit = Array.from({ length: 1023 }, () => part);
+  const crowded = { ...progress(1), parts: bytesJustUnderLimit };
+  expect(advance(first, crowded)).toBe(crowded);
+  expect(keptScan()).toEqual(first);
+
+  const other = snapshot("other", "x".repeat(1_600_000));
+  store(other, undefined, "other");
+  advance(first, progress(1, "generation", 9 * 1024 * 1024));
+  expect(keptScan()).toEqual(first);
+  expect(list("other")).toBeDefined();
+
+  const large = progress(1, "generation", 5 * 1024 * 1024);
+  advance(first, large);
+  expect(list("other")).toBeUndefined();
+  expect(keptScan()).toBeDefined();
+  store(other, undefined, "other");
+  expect(keptScan()).toBeUndefined();
+  expect(list("other")).toBeDefined();
+});
+
+it("replaces scan progress with the list that was read from it", async () => {
+  const { advance, keptScan, list, store } = await openScanCache();
+  store(
+    { ...snapshot("key"), generation: "rewritten", maxSeq: 0 },
+    advance(undefined, progress(5)),
+  );
+  expect(keptScan()).toBeUndefined();
+  expect(list()).toMatchObject({ generation: "rewritten" });
+});
+
+it("keeps one cache entry for a chat through a rescan", async () => {
+  const { advance, keptScan, list, store } = await openScanCache();
+  const others = Array.from({ length: 63 }, (_, index) => `other-${index}`);
+  store(snapshot("key"));
+  for (const key of others) {
+    store(snapshot(key), undefined, key);
+  }
+  const stale = list()!;
+  const newer = { ...snapshot("key", "newer"), maxSeq: 2 };
+  const scan = progress(1);
+
+  store(newer);
+  expect(advance({ ...scan, maxSeq: stale.maxSeq }, scan)).toBe(scan);
+  expect(list()?.branches).toEqual(newer.branches);
+  expect(keptScan()).toBeUndefined();
+
+  expect(advance(progress(2), scan)).toBe(scan);
+  expect(keptScan()).toEqual(scan);
+  expect(list()).toBeUndefined();
+  store(newer, scan);
+  expect(keptScan()).toBeUndefined();
+  for (const key of [...others, "key"]) {
+    expect(list(key)).toBeDefined();
+  }
+});

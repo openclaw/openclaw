@@ -41,7 +41,7 @@ import type {
 } from "./session-accessor.sqlite-archive-types.js";
 import type {
   SessionBranchSummaryReadRequest,
-  SessionBranchSummaryReadResult,
+  SessionBranchSummaryWorkerResult,
 } from "./session-accessor.sqlite-branches.js";
 import type {
   LatestTranscriptAssistantText,
@@ -547,7 +547,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       diskBytes?: number;
     };
     "sqlite-target": { target: ResolvedSqliteStoreTarget };
-    "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryReadResult };
+    "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryWorkerResult };
     "history-page": SessionHistoryWorkerResult;
     "session-preview": { kind: "session-preview"; items: SessionPreviewItem[] };
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };

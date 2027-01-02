@@ -1,8 +1,10 @@
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { iterateSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
+import type { SessionBranchPosition } from "./session-history-read.types.js";
 import {
   extractSessionBranchHeadline,
   projectSessionBranchEntry,
@@ -16,38 +18,69 @@ import {
   type SessionTranscriptTree,
 } from "./transcript-tree.js";
 
-type BranchTree = SessionTranscriptTree<SessionBranchTranscriptEntry | undefined>;
+type BranchTree = SessionTranscriptTree<BranchEntry>;
 type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined };
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
 type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
+type ScanProgress = Pick<SessionBranchPosition, "maxSeq"> & { parts?: readonly string[] };
+type ScanPart = Pick<SessionBranchPosition, "maxSeq"> & { part?: string; resumed: boolean };
+type ScanStop = Int32Array<SharedArrayBuffer>;
+type BranchEntry = SessionBranchTranscriptEntry | undefined;
+
+function assertScanWanted(stop: ScanStop | undefined): void {
+  if (stop && Atomics.load(stop, 0) !== 0) {
+    throw new Error("branch list request ended");
+  }
+}
+
+function packScanPart(entries: readonly BranchEntry[]): string {
+  return zstdCompressSync(JSON.stringify(entries)).toString("base64");
+}
+
+function unpackScanPart(part: string): Array<SessionBranchTranscriptEntry | null> {
+  return JSON.parse(zstdDecompressSync(Buffer.from(part, "base64")).toString("utf8"));
+}
 
 export function scanSessionTranscriptNavigationTree(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   pending: readonly TranscriptEvent[] = [],
+  scanned?: ScanProgress,
+  stop?: ScanStop,
 ): { tree: BranchTree; appendSafe: boolean } {
   const db = getSessionKysely(database.db);
   let navigationCount = 0;
   let identityCount: number | null = 0;
   let appendSafe = true;
+  const readEntries = function* (): Generator<BranchEntry> {
+    for (const part of scanned?.parts ?? []) {
+      for (const entry of unpackScanPart(part)) {
+        yield entry ?? undefined;
+      }
+    }
+    const query = db
+      .selectFrom("transcript_events")
+      .select(["seq", transcriptEventNavigationSql(database.db).as("event_json")])
+      .where("session_id", "=", sessionId)
+      .where("seq", ">", scanned?.maxSeq ?? -1)
+      .orderBy("seq", "asc")
+      .select((eb) =>
+        eb
+          .selectFrom("transcript_event_identities")
+          .select((identity) => identity.fn.countAll<number>().as("count"))
+          .where("session_id", "=", sessionId)
+          .as("identity_count"),
+      );
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      identityCount = row.identity_count;
+      yield projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
+    }
+  };
   const tree = scanSessionTranscriptTree(
     (function* () {
-      const query = db
-        .selectFrom("transcript_events")
-        .select(["seq", transcriptEventNavigationSql(database.db).as("event_json")])
-        .where("session_id", "=", sessionId)
-        .orderBy("seq", "asc")
-        .select((eb) =>
-          eb
-            .selectFrom("transcript_event_identities")
-            .select((identity) => identity.fn.countAll<number>().as("count"))
-            .where("session_id", "=", sessionId)
-            .as("identity_count"),
-        );
-      for (const row of iterateSqliteQuerySync(database.db, query)) {
+      for (const entry of readEntries()) {
+        assertScanWanted(stop);
         navigationCount++;
-        identityCount = row.identity_count;
-        const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
         appendSafe &&=
           typeof entry?.id === "string" && entry.id.length > 0 && entry.id.trim() === entry.id;
         yield entry;
@@ -74,7 +107,13 @@ export function readSessionBranchSummaries(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   previous?: { branches: SessionBranchSummary[]; appendSafe?: boolean; maxSeq: number | null },
-): SessionBranchSummaries {
+  scan?: {
+    position?: ScanProgress;
+    maxRows?: number;
+    lastSeq: number | null;
+    stop?: ScanStop;
+  },
+): SessionBranchSummaries | ScanPart {
   const db = getSessionKysely(database.db);
   const navigationQuery = db
     .selectFrom("transcript_events")
@@ -96,6 +135,7 @@ export function readSessionBranchSummaries(
         .limit(1),
   );
   const readHeadline = (seq: number) => {
+    assertScanWanted(scan?.stop);
     const row = readCandidate(seq).rows[0];
     if (!row) {
       throw new Error("Branch headline row is missing from the transcript snapshot");
@@ -121,6 +161,7 @@ export function readSessionBranchSummaries(
             .as("identity_id"),
         ),
     )) {
+      assertScanWanted(scan?.stop);
       const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
       if (
         !isCanonicalSessionTranscriptEntry(entry) ||
@@ -152,7 +193,29 @@ export function readSessionBranchSummaries(
       };
     }
   }
-  const { tree, appendSafe } = scanSessionTranscriptNavigationTree(database, sessionId);
+  const position = scan?.position;
+  const scannedSeq = position?.maxSeq ?? -1;
+  const partEnd = scannedSeq + (scan?.maxRows ?? Infinity);
+  if (partEnd < (scan?.lastSeq ?? -1)) {
+    const entries = Array.from(
+      iterateSqliteQuerySync(
+        database.db,
+        navigationQuery.where("seq", ">", scannedSeq).where("seq", "<=", partEnd),
+      ),
+      (row) => projectSessionBranchEntry(JSON.parse(row.event_json), row.seq),
+    );
+    return { maxSeq: partEnd, part: packScanPart(entries), resumed: position !== undefined };
+  }
+  if (position && !position.parts) {
+    return { maxSeq: scannedSeq, resumed: true };
+  }
+  const { tree, appendSafe } = scanSessionTranscriptNavigationTree(
+    database,
+    sessionId,
+    [],
+    position,
+    scan?.stop,
+  );
   const paths = new Map<string, BranchPathSummary>();
   const headlines = new Map<HeadlineCandidate, string | undefined>();
   const branches: SessionBranchSummary[] = [];
@@ -163,7 +226,7 @@ export function readSessionBranchSummaries(
   )) {
     // SAFETY: The scanner inserts every returned node into its final byId map.
     const leaf = tree.byId.get(node.id)!;
-    const summary = summarizeBranchPath(tree, leaf, paths);
+    const summary = summarizeBranchPath(tree, leaf, paths, scan?.stop);
     const timestamp = leaf.entry?.timestamp;
     branches.push({
       leafEntryId: leaf.id,
@@ -180,11 +243,13 @@ function summarizeBranchPath(
   tree: BranchTree,
   leaf: BranchTree["nodes"][number],
   summaries: Map<string, BranchPathSummary>,
+  stop: ScanStop | undefined,
 ): BranchPathSummary | undefined {
   const uncachedPath: typeof tree.nodes = [];
   const seen = new Set<string>();
   let current = leaf;
   while (!summaries.has(current.id)) {
+    assertScanWanted(stop);
     if (seen.has(current.id)) {
       uncachedPath.length = 0;
       break;

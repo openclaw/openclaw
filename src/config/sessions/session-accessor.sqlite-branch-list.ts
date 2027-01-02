@@ -1,10 +1,13 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
+  advanceSessionBranchScan,
   cacheSessionBranchSummaries,
   cloneSessionBranchSummaries,
   readCachedSessionBranchSummaries,
+  readSessionBranchScan,
   type SessionBranchSummaryReadResult,
 } from "./session-accessor.sqlite-branches.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
@@ -14,7 +17,12 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
-const pendingBranchReads = new Map<string, Promise<SessionBranchSummaryReadResult>>();
+const BRANCH_SCAN_PART_ROWS = 5_000;
+type BranchListRead = {
+  result: SessionBranchSummaryReadResult;
+  scan: ReturnType<typeof readSessionBranchScan>;
+};
+const pendingBranchReads = new Map<string, Promise<BranchListRead>>();
 
 export async function listSessionBranches(
   params: SessionBranchListParams,
@@ -64,18 +72,45 @@ export async function listSessionBranches(
       return { status: "ok", branches: cached.branches };
     }
     const key = JSON.stringify([database.path, sourceKey, writeToken]);
-    const load = async () => {
+    const load = async (): Promise<BranchListRead> => {
       const { runSessionBranchSummaryWorkerRequest } =
         await import("./session-transcript-worker-runtime.js");
-      const read = () =>
-        runSessionBranchSummaryWorkerRequest(
-          {
-            database,
-            sessionKey: sourceKey,
-            previous: cached,
-          },
-          params.signal,
-        );
+      let scan = readSessionBranchScan(database.path, sourceKey);
+      let previous: typeof cached = cached;
+      let sendParts = !params.signal;
+      const read = async () => {
+        for (;;) {
+          params.signal?.throwIfAborted();
+          const result = await runSessionBranchSummaryWorkerRequest(
+            {
+              database,
+              sessionKey: sourceKey,
+              previous,
+              scan: scan && {
+                ...scan,
+                parts: sendParts ? scan.parts.map((part) => part.toString("base64")) : undefined,
+              },
+              ...(params.signal ? { maxRows: BRANCH_SCAN_PART_ROWS } : {}),
+            },
+            params.signal,
+          );
+          if (result.status !== "partial") {
+            return { result, scan };
+          }
+          sendParts = result.part === undefined;
+          if (result.part !== undefined) {
+            const parts = [
+              ...((result.resumed && scan?.parts) || []),
+              Buffer.from(result.part, "base64"),
+            ];
+            scan = advanceSessionBranchScan(database.path, sourceKey, scan ?? previous, {
+              ...result.position,
+              parts,
+            });
+            previous = undefined;
+          }
+        }
+      };
       try {
         return await read();
       } catch (error) {
@@ -93,13 +128,13 @@ export async function listSessionBranches(
         return read();
       }
     };
-    const snapshot = await (params.signal
-      ? load()
+    const { result: snapshot, scan } = await (params.signal
+      ? racePromiseWithAbortSignal(load(), params.signal)
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
     }
-    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
+    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot, scan);
     return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
     return { status: "failed" };

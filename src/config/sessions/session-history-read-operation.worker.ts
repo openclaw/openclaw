@@ -301,10 +301,7 @@ async function prepareHistoryRead(
       if (retainedDatabase) {
         return () => ({
           kind: request.kind,
-          result: readSessionBranchSnapshot(retainedDatabase, {
-            sessionKey: request.request.sessionKey,
-            previous: request.request.previous,
-          }),
+          result: readSessionBranchSnapshot(retainedDatabase, request.request),
         });
       }
       return () => ({

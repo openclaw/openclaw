@@ -1,3 +1,5 @@
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForPath,
@@ -93,11 +95,27 @@ export function runSessionBranchSummaryWorkerRequest(
   signal?: AbortSignal,
 ) {
   const { database, ...read } = request;
+  const queued = new AbortController();
+  const stop = signal && new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const abort = () => {
+    if (stop) {
+      Atomics.store(stop, 0, 1);
+    }
+    queued.abort(
+      new WorkerTaskQueueAbortError("branch list request ended", { cause: signal?.reason }),
+    );
+  };
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", abort, { once: true });
   return withSessionHistoryWorkerDatabase(
     database,
-    (owner) => owner.readBranchSummaries({ request: read }, signal),
+    (owner) =>
+      owner.readBranchSummaries(
+        { request: { ...read, stop } },
+        getDatabaseEngineInput("agent") ? signal : queued.signal,
+      ),
     sessionStoreLane,
-  );
+  ).finally(() => signal?.removeEventListener("abort", abort));
 }
 
 export async function prewarmSessionHistoryWorker(

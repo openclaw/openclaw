@@ -43,6 +43,7 @@ import {
 import {
   invalidateSessionBranchCache,
   readCachedSessionBranchSummaries,
+  readSessionBranchScan,
   type SessionBranchSummaryReadRequest,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionBranchSummariesInWorker } from "./session-accessor.sqlite-branches.worker.js";
@@ -81,8 +82,12 @@ import { messageEvent, timedMessageEvent } from "./transcript-message.test-suppo
 const { tempDirs, createSession, createSiblingSession } = useSessionMessageCutFixtures();
 afterEach(() => vi.restoreAllMocks());
 
+type BranchListReply =
+  | Awaited<ReturnType<typeof listSessionBranches>>
+  | ReturnType<typeof readSessionBranchSummariesInWorker>;
+
 function expectActiveBranch(
-  result: Awaited<ReturnType<typeof listSessionBranches>>,
+  result: BranchListReply,
   leafEntryId: string,
   headline: string,
   messageCount?: number,
@@ -94,7 +99,7 @@ function expectActiveBranch(
   });
 }
 
-function requireBranches(result: Awaited<ReturnType<typeof listSessionBranches>>) {
+function requireBranches(result: BranchListReply) {
   assert(result.status === "ok", "expected branch list result");
   return result.branches;
 }
@@ -117,6 +122,116 @@ async function seedWideBranchSession(
 }
 
 describe("SQLite session branches", () => {
+  it.each(["unchanged", "extended", "rewritten", "copied"] as const)(
+    "finishes a long branch list from where a timed-out request stopped (chat %s)",
+    async (chat) => {
+      const { scope } = await createSession();
+      const events = (text: string, fork: number) => [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...Array.from({ length: 11_000 }, (_, index) =>
+          branchMessage(
+            `event-${index}`,
+            index === 0 ? null : `event-${index === 5_500 ? fork : index - 1}`,
+            `${text} ${index}`,
+          ),
+        ),
+      ];
+      await replaceTranscriptEvents(scope, events("text", 4_000));
+      const databasePath = openOpenClawAgentDatabase(scope).path;
+      const { pool } = sessionStoreLane;
+      const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+      const sent: Array<[position?: number | null, parts?: number]> = [];
+      const retired: boolean[] = [];
+      const abortAt: Array<AbortController | undefined> = [];
+      const dispatches = vi.spyOn(pool, "runDatabaseRead");
+      dispatches.mockImplementation((prepare, options) =>
+        runDatabaseRead(
+          () => {
+            const input = prepare();
+            if (input.kind === "branch-summaries") {
+              const { scan } = input.request;
+              sent.push(scan ? [scan.maxSeq, scan.parts?.length ?? 0] : []);
+              const controller = abortAt.shift();
+              setImmediate(() => controller?.abort());
+            }
+            return input;
+          },
+          {
+            ...options,
+            onExecutionSettled: (settlement) => {
+              retired.push(settlement.retired);
+              options.onExecutionSettled?.(settlement);
+            },
+          },
+        ),
+      );
+      for (let request = 0; request < 2; request++) {
+        const controller = new AbortController();
+        abortAt.push(undefined, controller);
+        await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual(
+          { status: "failed" },
+        );
+        await vi.waitFor(() =>
+          expect(readSessionBranchScan(databasePath, scope.sessionKey)?.maxSeq).toBe(9_999),
+        );
+      }
+      await expect(dispatches.mock.results.at(-1)?.value).resolves.toMatchObject({
+        ok: false,
+        error: { message: "branch list request ended" },
+      });
+      const lastStep = [
+        [9_999, 0],
+        [9_999, 2],
+      ];
+      const fullScan = [[], [4_999, 0], ...lastStep];
+      expect(sent).toEqual(fullScan);
+      expect(retired).toEqual([false, false, false, false]);
+
+      if (chat === "extended") {
+        await appendTranscriptMessage(scope, {
+          eventId: "event-new",
+          parentId: "event-10999",
+          message: { role: "user", content: "text new" },
+        });
+      } else if (chat === "rewritten") {
+        await replaceTranscriptEvents(scope, events("other", 3_000));
+      } else if (chat === "copied") {
+        await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
+        fs.copyFileSync(databasePath, `${databasePath}.copy`);
+        fs.renameSync(`${databasePath}.copy`, databasePath);
+      }
+      const { signal } = new AbortController();
+      const listed = requireBranches(await listSessionBranches({ ...scope, signal }));
+      expect(listed).toMatchObject(
+        {
+          unchanged: [summary("event-10999", "text 10999", 9_501, true)],
+          copied: [summary("event-10999", "text 10999", 9_501, true)],
+          extended: [summary("event-new", "text new", 9_502, true)],
+          rewritten: [summary("event-10999", "other 10999", 8_501, true)],
+        }[chat].concat(
+          summary("event-5499", `${chat === "rewritten" ? "other" : "text"} 5499`, 5_500),
+        ),
+      );
+      expect(sent.slice(4)).toEqual(
+        chat === "unchanged" || chat === "extended" ? lastStep : [[9_999, 0], ...fullScan.slice(1)],
+      );
+      expect(readSessionBranchScan(databasePath, scope.sessionKey)).toBeUndefined();
+
+      await appendTranscriptMessage(scope, {
+        eventId: "event-side",
+        parentId: "event-9",
+        message: { role: "user", content: "side text" },
+      });
+      sent.length = 0;
+      expect(requireBranches(await listSessionBranches({ ...scope, signal }))).toMatchObject([
+        summary("event-side", "side text", 11, true),
+        ...listed.map((branch) => Object.assign({}, branch, { active: false })),
+      ]);
+      expect(sent).toEqual(fullScan);
+    },
+    30_000,
+  );
+
   it.each([false, true])(
     "keeps unrelated branches cached throughout projection rebuilds (worker=%s)",
     async (worker) => {
@@ -459,6 +574,10 @@ describe("SQLite session branches", () => {
       parentId,
       message: { role: "assistant", content: "third answer" },
     });
+    const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)).fill(1);
+    expect(() => readSessionBranchSummariesInWorker({ ...request, stop })).toThrow(
+      "branch list request ended",
+    );
     expectActiveBranch(
       readSessionBranchSummariesInWorker(request),
       "assistant-3",

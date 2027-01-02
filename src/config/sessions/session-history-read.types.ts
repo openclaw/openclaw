@@ -33,9 +33,19 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   source?: { sessionId: string; databaseIdentity: string };
 };
 
+export type SessionBranchPosition = SessionTranscriptWatermark & {
+  source: { sessionId: string; databaseIdentity: string };
+};
+
+export type SessionBranchScan = SessionBranchPosition & { parts: readonly Buffer[] };
+
 export type SessionBranchSummaryReadResult =
   | ({ status: "ok" } & SessionBranchSummarySnapshot)
   | { status: "missing-session" | "failed" };
+
+export type SessionBranchSummaryWorkerResult =
+  | SessionBranchSummaryReadResult
+  | { status: "partial"; position: SessionBranchPosition; part?: string; resumed: boolean };
 
 export type SessionModelContextLimits = {
   maxBytes: number;
