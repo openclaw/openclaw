@@ -157,6 +157,7 @@ function gatewayNodeCommandFindings(
         { source: "oc://openclaw.config/gateway/nodes/commands/deny" },
         {
           checkId: CHECK_IDS.policyGatewayNodeCommandDenied,
+          details: { command },
           message: `Gateway node command '${command}' is denied by policy but not denied by OpenClaw config.`,
           requirement: `oc://${policyDocName}/gateway/nodes/denyCommands`,
           fixHint: `Add '${command}' to gateway.nodes.commands.deny or update policy after review.`,

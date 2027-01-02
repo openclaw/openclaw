@@ -85,9 +85,9 @@ function previewForFinding(
       target = "gateway.bind=loopback";
       break;
     case CHECK_IDS.policyGatewayNodeCommandDenied: {
-      const command = finding.message.match(/Gateway node command '([^']+)'/)?.[1]?.trim();
+      const command = finding.details?.command;
       if (
-        command === undefined ||
+        typeof command !== "string" ||
         command === "" ||
         finding.ocPath !== "oc://openclaw.config/gateway/nodes/commands/deny"
       ) {
