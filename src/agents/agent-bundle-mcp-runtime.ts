@@ -22,6 +22,7 @@ import type { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js"
 import { loadBundleMcpRuntimeModules } from "./agent-bundle-mcp-runtime-modules.js";
 import { createSessionMcpRuntimeParts } from "./agent-bundle-mcp-runtime-parts.js";
 import {
+  markMcpServerUnavailable,
   projectServerCatalogFailure,
   projectBundleMcpCatalogRetry,
   type BundleMcpSession,
@@ -355,7 +356,12 @@ function createServerMcpRuntime(
         client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, getMcpStdioLaunchHint, isMcpHttpSessionExpired },
+        lifecycle: {
+          ensureMcpSessionConnected,
+          getMcpStdioLaunchHint,
+          isMcpHttpSessionExpired,
+          isMcpServerUnavailable,
+        },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -450,6 +456,7 @@ function createServerMcpRuntime(
             : { withElicitation: bindMcpClientElicitation(client, mcpAppsEnabled) }),
           transport: transport.transport,
           transportType: transport.transportType,
+          answers: transport.answers,
           requestTimeoutMs: transport.requestTimeoutMs,
           connected: false,
           retiring: false,
@@ -522,12 +529,13 @@ function createServerMcpRuntime(
         currentSession = session;
       }
 
+      let unavailable = false;
       try {
         failIfDisposed();
         if (!session.connected) {
           // The connection outlives the requesting run, and its open transport streams keep the
           // async context they started in, so connect outside the run's work and plugin scopes.
-          const connect = (connectingSession: BundleMcpSession) =>
+          const connect = (connectingSession: BundleMcpSession, unanswered = true) =>
             traceMcpHandshake(
               {
                 serverName: safeServerName,
@@ -540,7 +548,10 @@ function createServerMcpRuntime(
                     ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
                   ),
                 ),
-            );
+            ).catch((error: unknown) => {
+              unavailable = unanswered && isMcpServerUnavailable(connectingSession.answers, error);
+              throw error;
+            });
           const probe = observeNativeMcpProbe(session.transport);
           try {
             const handshake = async () => {
@@ -551,6 +562,8 @@ function createServerMcpRuntime(
                   throw error;
                 }
                 probe.detach();
+                const unanswered = unavailable;
+                unavailable = false;
                 await retireSessionIfCurrent(session!);
                 if (disposals.failed) {
                   throw new Error("MCP probe cleanup could not confirm closure", {
@@ -566,7 +579,7 @@ function createServerMcpRuntime(
                 }
                 session = createSession(replacement, true);
                 currentSession = session;
-                await connect(session);
+                await connect(session, unanswered);
               }
             };
             await startup.connect(handshake, (error, diagnostic) =>
@@ -666,7 +679,11 @@ function createServerMcpRuntime(
           await retireSessionIfCurrent(session);
         }
         failIfDisposed();
-        return projectFailure(lastListedCatalog, launchDescription, message, error);
+        const failed = projectFailure(lastListedCatalog, launchDescription, message, error);
+        if (unavailable) {
+          markMcpServerUnavailable(failed);
+        }
+        return failed;
       }
     })();
     catalogInFlight = inFlight;

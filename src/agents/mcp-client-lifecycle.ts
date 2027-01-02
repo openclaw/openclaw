@@ -2,6 +2,7 @@ import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import type { McpServerAnswers } from "./mcp-http-fetch.js";
 import {
   McpSseSessionExpiredError,
   OpenClawSSEClientTransport,
@@ -25,6 +26,13 @@ export function isMcpConnectTimeout(error: unknown): boolean {
     error instanceof McpClientConnectTimeoutError ||
     (error instanceof Error && error.cause instanceof McpClientConnectTimeoutError)
   );
+}
+
+export function isMcpServerUnavailable(
+  answers: McpServerAnswers | undefined,
+  error: unknown,
+): boolean {
+  return answers !== undefined && (answers.unavailable ?? isMcpConnectTimeout(error));
 }
 
 export function isMcpHttpSessionExpired(
@@ -55,6 +63,7 @@ export async function connectMcpClient(params: {
   transport: Transport;
   timeoutMs: number;
   signal?: AbortSignal;
+  answers?: McpServerAnswers;
 }): Promise<void> {
   const deadline = AbortSignal.timeout(params.timeoutMs);
   const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
@@ -82,6 +91,9 @@ export async function connectMcpClient(params: {
       () => (signal.reason instanceof Error ? signal.reason : new Error("MCP startup aborted")),
     );
   } catch (error) {
+    if (params.answers) {
+      params.answers.final = true;
+    }
     const { isMcpRequestTimeoutError } = await import("./mcp-error.js");
     if (deadline.aborted || isMcpRequestTimeoutError(error)) {
       await disposeMcpClient(
@@ -120,6 +132,7 @@ export async function ensureMcpSessionConnected(
   session: {
     client: Pick<Client, "connect" | "close">;
     transport: Transport;
+    answers?: McpServerAnswers;
     serverName: string;
     retiring: boolean;
     connected: boolean;
@@ -136,6 +149,7 @@ export async function ensureMcpSessionConnected(
   session.connectPromise ??= connectMcpClient({
     client: session.client,
     transport: session.transport,
+    answers: session.answers,
     timeoutMs: connectionTimeoutMs,
   })
     .catch((error: unknown) => {

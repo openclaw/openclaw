@@ -18,6 +18,7 @@ This page lists what `openclaw doctor` checks. For the details of each check, op
     - Reports missing native filesystem (`fs-safe`) and process (`proc-safe`) helpers, with the fix.
     - On Windows, reports when child commands cannot run inside an AppContainer. Run OpenClaw outside the AppContainer, or use a Node build with libuv 1.53.0 or newer.
     - Reports skills, plugins, and MCP servers with problems. If it cannot confirm that an MCP process stopped, stop that process before you rerun Doctor.
+    - Reports a remote MCP server as a warning (`mcp-service-unavailable`) if it does not answer when Doctor connects, or answers only with HTTP 401, 403, or 5xx. Every other MCP failure is an error, for example a local server that does not start, HTTP 429, or a server that connects but does not list its tools. A gate that uses `--severity-min error` can therefore pass while a remote MCP server is down. A gate that uses `--severity-min warning` still reports it and fails.
     - Skips MCP connections during an update. Afterward, run `openclaw doctor --lint --only core/doctor/runtime-tool-schemas` to check MCP tools.
 
   </Accordion>
