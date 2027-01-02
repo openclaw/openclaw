@@ -1109,12 +1109,15 @@ class NodeRuntime internal constructor(
       voiceWakeAvailable = ::isVoiceWakeCapabilityEnabled,
     )
 
+  private val inlineWidgetsAvailable =
+    lazy(LazyThreadSafetyMode.PUBLICATION) { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
+
   private val connectionManager: ConnectionManager =
     ConnectionManager(
       prefs = prefs,
       advertisedCapabilities = invokeDispatcher::buildCapabilities,
       advertisedCommands = invokeDispatcher::buildInvokeCommands,
-      inlineWidgetsAvailable = { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) },
+      inlineWidgetsAvailable = inlineWidgetsAvailable::value,
       permissionSnapshot = permissionSnapshot,
       credentials = { stableId -> browserSessions?.pending(stableId)?.replacement ?: prefs.loadGatewayCredentials(stableId) },
       manualTls = { endpoint ->
@@ -3719,6 +3722,8 @@ class NodeRuntime internal constructor(
     try {
       if (!drainGatewayConnectionsForConnect(endpoint, intent)) return false
       if (!prepare()) return false
+      // The first WebView query can wait for the main thread, which can itself be waiting for this lock.
+      inlineWidgetsAvailable.value
       synchronized(gatewayLifecycleIntentLock) {
         if (!intent()) return false
         if (prefs.gatewayRegistry.entries.value
