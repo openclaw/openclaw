@@ -25,7 +25,8 @@ run already ended, the correction is dropped. Reviews run when a trigger is due:
 
 - `everyMinutes` (default `20`): review after this many minutes of a task, the
   work since the user's last message. `0` turns it off.
-- `everyToolCalls` (default `0`, off): also review after this many tool calls.
+- `everyToolCalls` (default `0`, off): also review after this many top-level tool
+  calls. A Code Mode `exec` counts once, even if it calls several tools.
 - `reviewInstructions`: optional guidance that replaces the built-in definition
   of "off course". Changes apply to the next review.
 
