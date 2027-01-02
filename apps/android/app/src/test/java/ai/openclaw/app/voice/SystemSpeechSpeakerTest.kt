@@ -318,7 +318,7 @@ class SystemSpeechSpeakerTest {
 
         repeat(text.length) { if (!speech.isCompleted) drainCallbacks() }
         assertTrue(speech.isCompleted && !speech.isCancelled)
-        assertTrue(shadow.submitted.all { it.length <= UNTIMED_SPEECH_MAX_LENGTH })
+        assertTrue(shadow.submitted.all { it.length <= PAUSABLE_SPEECH_MAX_LENGTH })
         assertTrue(shadow.submitted.take(3).all { it.endsWith("now. ") })
         assertTrue(shadow.submitted.none { it.first().isLowSurrogate() || it.last().isHighSurrogate() })
         assertEquals(text, shadow.submitted.filterIndexed { index, _ -> index != 2 }.joinToString(""))
@@ -327,9 +327,10 @@ class SystemSpeechSpeakerTest {
 
   @Test
   @Config(shadows = [FailingTextToSpeechShadow::class])
-  fun speechUsesLongSectionsOnlyWhileTheEngineReportsWordPositions() =
+  fun pausedSpeechRepeatsOnlyAShortSectionWhenWordPositionsStopArriving() =
     runTest {
-      withSpeaker(MutableStateFlow(false)) { speaker ->
+      val paused = MutableStateFlow(false)
+      withSpeaker(paused) { speaker ->
         val text = "The kitchen lights are off now. ".repeat(200)
         val speech = launch { speaker.speak(text) }
         runCurrent()
@@ -338,12 +339,17 @@ class SystemSpeechSpeakerTest {
         runCurrent()
         shadow.reachWord(4)
         drainCallbacks()
-        drainCallbacks()
+        assertEquals(2, shadow.submitted.size)
+
+        paused.value = true
+        runCurrent()
+        assertTrue(shadow.isStopped)
+        paused.value = false
+        runCurrent()
 
         assertEquals(3, shadow.submitted.size)
-        assertTrue(shadow.submitted[0].length <= UNTIMED_SPEECH_MAX_LENGTH)
-        assertTrue(shadow.submitted[1].length > UNTIMED_SPEECH_MAX_LENGTH)
-        assertTrue(shadow.submitted[2].length <= UNTIMED_SPEECH_MAX_LENGTH)
+        assertEquals(shadow.submitted[1], shadow.submitted[2])
+        assertTrue(shadow.submitted[2].length <= PAUSABLE_SPEECH_MAX_LENGTH)
         speech.cancel()
       }
     }

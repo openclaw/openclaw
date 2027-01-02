@@ -26,20 +26,20 @@ internal interface LocalSpeechSpeaking {
   fun stop()
 }
 
-/** Most that speech without word positions repeats after a pause, roughly 20 seconds. */
-internal const val UNTIMED_SPEECH_MAX_LENGTH = 300
+/** Longest utterance that can be paused, and so the most a pause can repeat: roughly 20 seconds. */
+internal const val PAUSABLE_SPEECH_MAX_LENGTH = 300
 
 /** Shortens an utterance to whole sentences where possible, so the extra breaks fall on natural pauses. */
-private fun untimedSpeechEnd(
+private fun pausableSpeechEnd(
   text: String,
   start: Int,
   end: Int,
 ): Int {
-  if (end - start <= UNTIMED_SPEECH_MAX_LENGTH) return end
+  if (end - start <= PAUSABLE_SPEECH_MAX_LENGTH) return end
   val sentences = BreakIterator.getSentenceInstance().apply { setText(text.substring(start, end)) }
-  val sentenceEnd = sentences.preceding(UNTIMED_SPEECH_MAX_LENGTH + 1)
+  val sentenceEnd = sentences.preceding(PAUSABLE_SPEECH_MAX_LENGTH + 1)
   if (sentenceEnd > 0) return start + sentenceEnd
-  return wordEnd(text, start, start + UNTIMED_SPEECH_MAX_LENGTH)
+  return wordEnd(text, start, start + PAUSABLE_SPEECH_MAX_LENGTH)
 }
 
 /** Moves a cut inside [text] back to the last whitespace, and never splits a surrogate pair. */
@@ -84,15 +84,14 @@ internal class SystemSpeechSpeaker(
       }
       val speechEngine = ensureEngine(request)
       var start = 0
-      var reportsWords = false
       while (start < text.length) {
         paused.first { !it }
         // Android caps each utterance in UTF-16 units. Keep every character, including
         // boundary whitespace, and never split a surrogate pair or flush an unfinished chunk.
         var end = start + minOf(TextToSpeech.getMaxSpeechInputLength(), text.length - start)
         if (end < text.length) end = wordEnd(text, start, end)
-        // Engines may omit word positions. Until one arrives, a pause can only go back to the start of the utterance.
-        if (pauses != null && !reportsWords) end = untimedSpeechEnd(text, start, end)
+        // Engines may omit word positions at any time. A pause then goes back to the start of the utterance.
+        if (pauses != null) end = pausableSpeechEnd(text, start, end)
         val utteranceId = UUID.randomUUID().toString()
         val wordStart = AtomicInteger(-1)
         val finished = CompletableDeferred<Int>()
@@ -165,7 +164,6 @@ internal class SystemSpeechSpeaker(
             }
           start = finished.await()
           pausing.cancel()
-          reportsWords = wordStart.get() >= 0
         } finally {
           finished.cancel()
         }
