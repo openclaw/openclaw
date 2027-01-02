@@ -87,13 +87,38 @@ const { readFileSync, writeSync } = require("node:fs");
 const payload = JSON.parse(readFileSync(0, "utf8"));
 const writeControl = (prefix, value) =>
   writeSync(payload.controlFd, payload.controlPrefix + prefix + value + "\n");
-const child = spawn(payload.command, payload.args, {
-  cwd: payload.cwd,
-  detached: true,
-  env: payload.env,
-  shell: payload.shell,
-  stdio: ["pipe", "pipe", "pipe"],
-});
+const deadline = payload.monotonicDeadlineNs === undefined
+  ? undefined : BigInt(payload.monotonicDeadlineNs);
+const remaining = () => deadline === undefined ? payload.timeoutMs
+  : Math.min(payload.timeoutMs, Number((deadline - process.hrtime.bigint() + 999999n) / 1000000n));
+// An absolute cap includes this supervisor's startup. Refuse before spawning,
+// then charge spawn time to that same cap instead of starting a fresh budget.
+if (remaining() <= 0) {
+  writeControl(${JSON.stringify(HOST_COMMAND_TIMEOUT_PREFIX)}, "{}");
+  process.exit(124);
+}
+function reportSpawnError(error) {
+  writeControl(
+    ${JSON.stringify(HOST_COMMAND_SPAWN_ERROR_PREFIX)},
+    JSON.stringify({ code: error.code || null, message: error.message }),
+  );
+  process.stderr.write(error.message + "\n");
+  process.exit(127);
+}
+let child;
+try {
+  child = spawn(payload.command, payload.args, {
+    cwd: payload.cwd,
+    detached: true,
+    env: payload.env,
+    shell: payload.shell,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+} catch (error) {
+  // Some host launch errors are synchronous (for example Darwin ENOEXEC).
+  // Keep their structured outcome identical to the asynchronous error event.
+  reportSpawnError(error);
+}
 writeControl(
   ${JSON.stringify(HOST_COMMAND_CHILD_PID_PREFIX)},
   JSON.stringify({
@@ -276,13 +301,17 @@ for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
   });
 }
 
-const timeout = setTimeout(() => {
+const expire = () => {
   timedOut = true;
   signalGroup("SIGTERM");
   killDeadlineAt = Date.now() + payload.timeoutKillGraceMs;
   finishTimedOutAfterCleanup();
-}, payload.timeoutMs);
-timeout.unref();
+};
+const afterSpawnMs = remaining();
+const timeout = afterSpawnMs > 0 ? setTimeout(expire, afterSpawnMs) : undefined;
+timeout?.unref();
+// A queued close event must not win against a budget already exhausted by spawn.
+if (afterSpawnMs <= 0) expire();
 
 child.stdout.on("data", (chunk) => forwardBounded("stdout", chunk));
 child.stderr.on("data", (chunk) => forwardBounded("stderr", chunk));
@@ -293,15 +322,7 @@ child.stdin.on("error", (error) => {
 });
 child.on("error", (error) => {
   clearTimeout(timeout);
-  writeControl(
-    ${JSON.stringify(HOST_COMMAND_SPAWN_ERROR_PREFIX)},
-    JSON.stringify({
-      code: error.code || null,
-      message: error.message,
-    }),
-  );
-  process.stderr.write(error.message + "\n");
-  process.exit(127);
+  reportSpawnError(error);
 });
 child.on("close", (code, signal) => {
   clearTimeout(timeout);
@@ -541,6 +562,7 @@ function runPosixTimedCommandSync(
     shell: invocation.shell,
     timeoutKillGraceMs: HOST_COMMAND_TIMEOUT_KILL_GRACE_MS,
     timeoutMs,
+    monotonicDeadlineNs: options.monotonicDeadlineNs?.toString(),
   });
   const wrapperExecPath = process.versions.bun ? "node" : process.execPath;
   const result = spawnSync(wrapperExecPath, ["-e", POSIX_TIMEOUT_WRAPPER], {

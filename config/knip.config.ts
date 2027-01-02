@@ -169,6 +169,7 @@ const repositoryScriptEntries = [
   "scripts/find-reusable-release-child.mjs!",
   // The release candidate checklist spawns its Parallels preflight by exact path.
   "scripts/e2e/parallels/candidate-preflight.ts!",
+  "scripts/e2e/parallels/parallels-exec.ts!",
   // CI security-fast runs this from its trusted harness checkout.
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.

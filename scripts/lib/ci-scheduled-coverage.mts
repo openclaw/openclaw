@@ -323,7 +323,9 @@ export function listScheduledTestFiles(): string[] {
     ],
     [
       "test/scripts/parallels-exec.test.ts",
-      (file) => file === "test/scripts/parallels-exec.test.py",
+      (file) =>
+        file === "test/scripts/parallels-exec.test.cpp" ||
+        file === "test/scripts/parallels-exec-process.test.mjs",
     ],
   ];
   for (const [wrapper, owns] of delegated) {
