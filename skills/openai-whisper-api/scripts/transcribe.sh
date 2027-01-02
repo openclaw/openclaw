@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  transcribe.sh <audio-file> [--model gpt-4o-transcribe] [--out /path/to/out.txt] [--language en] [--prompt "hint"] [--json]
+  transcribe.sh <audio-file> [--model gpt-transcribe] [--out /path/to/out.txt] [--language en] [--prompt "hint"] [--json]
 EOF
   exit 2
 }
@@ -16,7 +16,16 @@ fi
 in="${1:-}"
 shift || true
 
-model="gpt-4o-transcribe"
+api_base="${OPENAI_BASE_URL:-https://api.openai.com/v1}"
+api_base="${api_base%/}"
+case "$(printf '%s' "$api_base" | tr '[:upper:]' '[:lower:]')" in
+  https://api.openai.com/v1 | https://api.openai.com:443/v1)
+    model="gpt-transcribe"
+    ;;
+  *)
+    model="gpt-4o-transcribe"
+    ;;
+esac
 out=""
 language=""
 prompt=""
@@ -88,15 +97,13 @@ if [[ -d "$out" || ( -e "$out" && ! -w "$out" ) || ( ! -e "$out" && ! -w "$(dirn
   exit 1
 fi
 
-api_base="${OPENAI_BASE_URL:-https://api.openai.com/v1}"
-api_base="${api_base%/}"
-
 request_format="text"
 if [[ "$json_output" == "1" ]]; then
   request_format="json"
 fi
 
 diarize=0
+language_field="language"
 case "$model" in
   gpt-4o-transcribe | gpt-4o-mini-transcribe | gpt-4o-mini-transcribe-*)
     request_format="json"
@@ -104,6 +111,14 @@ case "$model" in
   gpt-4o-transcribe-diarize)
     diarize=1
     request_format="diarized_json"
+    ;;
+  *)
+    case "${model##*/}" in
+      gpt-transcribe | gpt-transcribe-*)
+        request_format="json"
+        language_field="languages[]"
+        ;;
+    esac
     ;;
 esac
 
@@ -128,7 +143,7 @@ curl_args=(
   --form-string "response_format=${request_format}"
 )
 if [[ "$language" != "" ]]; then
-  curl_args+=(--form-string "language=${language}")
+  curl_args+=(--form-string "${language_field}=${language}")
 fi
 if [[ "$prompt" != "" ]]; then
   curl_args+=(--form-string "prompt=${prompt}")
