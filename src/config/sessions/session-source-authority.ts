@@ -169,7 +169,7 @@ export function sessionSourcePredicateKeys(
   databaseKey: string,
   source?: SessionSourceAssertion,
 ): readonly string[] | undefined {
-  if (!source?.prepareSessionSource) {
+  if (!source) {
     return [];
   }
   const sources = composedSources.get(source);

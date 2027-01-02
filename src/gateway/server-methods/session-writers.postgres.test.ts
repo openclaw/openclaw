@@ -561,6 +561,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     "dynamic session ID",
     "cross-store",
     "conversation guard",
+    "mixed native source",
   ])("keeps the %s lookup exclusive across chats", async (lookup) => {
     const [a, b] = pair();
     const address = {
@@ -595,12 +596,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
       using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
       let selected: SessionSourceAssertion | undefined;
-      const source = earlier
+      let source: SessionSourceAssertion = earlier
         ? createDynamicSessionSourceAssertion(
             () => selected,
             () => expect.fail("Source changed during preparation"),
           )
         : check.source;
+      if (lookup === "mixed native source") {
+        source = composeSessionSourceAssertion([
+          source,
+          Object.assign(() => {}, { nativeSource: true }),
+        ]);
+      }
       const patch = track(
         applySessionEntryOperation(
           b.scope,
