@@ -425,11 +425,17 @@ async function patchSqliteSessionEntrySnapshot(
     useWorker && getDatabaseEngineInput("agent") && !options.workerGuard?.conversation
       ? sessionSourcePredicateKeys(targetIdentity.key, sourceAssertion)
       : undefined;
+  const additionalGuard =
+    options.assertCommitAllowed ||
+    options.shouldCommit ||
+    options.workerGuard?.assertCurrent ||
+    options.workerGuard?.assertMutationAllowed;
   const chatKeys =
-    sourceKeys &&
-    (params.selection.kind === "target"
-      ? [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]
-      : [sessionKey, ...sourceKeys]);
+    !sourceKeys || (sourceKeys.length && additionalGuard)
+      ? undefined
+      : params.selection.kind === "target"
+        ? [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]
+        : [sessionKey, ...sourceKeys];
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&

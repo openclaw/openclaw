@@ -603,7 +603,9 @@ export function composeSessionSourceAssertion(
       },
     },
   );
-  composedSources.set(assertion, options?.hasOpaqueCheck ? undefined : sources);
+  const declared =
+    check === forwardSessionSources && !options?.preparedCheck && !options?.hasOpaqueCheck;
+  composedSources.set(assertion, declared ? sources : undefined);
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);
   }

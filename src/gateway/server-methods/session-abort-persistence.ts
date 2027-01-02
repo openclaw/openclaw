@@ -18,14 +18,6 @@ export function createSessionAbortPersistence(params: {
   stopReason?: string;
   assertCurrent?: () => void;
 }) {
-  const { assertCurrent, lifecycleGeneration } = params;
-  const assertCommitAllowed = Object.assign(
-    () => {
-      assertCurrent?.();
-      assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-    },
-    { sessionSourceKeys: () => (assertCurrent ? undefined : []) },
-  );
   return async (
     owner: Pick<ActiveEmbeddedRunOwner, "runId" | "sessionId" | "startedAtMs">,
     yielded?: { chat: ChatRef; lifecycleRevision?: string; publish: () => void },
@@ -34,7 +26,7 @@ export function createSessionAbortPersistence(params: {
     const event = {
       runId: owner.runId,
       sessionId: owner.sessionId,
-      lifecycleGeneration,
+      lifecycleGeneration: params.lifecycleGeneration,
       ts: endedAt,
       data: {
         phase: "end",
@@ -46,7 +38,7 @@ export function createSessionAbortPersistence(params: {
       },
     };
     if (yielded) {
-      assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+      assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       recordYieldedAgentJobStop(yielded.chat, event);
       let lease: TranscriptLease | undefined;
       try {
@@ -69,7 +61,13 @@ export function createSessionAbortPersistence(params: {
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
       event,
-      assertCommitAllowed,
+      assertCommitAllowed: Object.assign(
+        () => {
+          params.assertCurrent?.();
+          assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+        },
+        { sessionSourceKeys: () => (params.assertCurrent ? undefined : []) },
+      ),
       expectedWriter: {
         ...(yielded ? { requireYielded: true } : {}),
         runId: owner.runId,

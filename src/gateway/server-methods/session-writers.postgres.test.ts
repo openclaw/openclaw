@@ -569,6 +569,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     "conversation guard",
     "mixed native source",
     "opaque source",
+    "custom source check",
+    "separate mutation guard",
   ])("keeps the %s lookup exclusive across chats", async (lookup) => {
     const [a, b] = pair();
     const address = {
@@ -620,11 +622,15 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           hasOpaqueCheck: true,
         });
       }
+      if (lookup === "custom source check") {
+        source = composeSessionSourceAssertion([source], (checkSource) => checkSource());
+      }
+      const assertMutationAllowed = lookup === "separate mutation guard" ? checkCurrent : undefined;
       const patch = track(
         applySessionEntryOperation(
           b.scope,
           { kind: "fields", patch: { label: "unbound" } },
-          { workerGuard: { source, conversation }, skipMaintenance: true },
+          { workerGuard: { source, conversation, assertMutationAllowed }, skipMaintenance: true },
         ),
       );
       if (earlier) {
