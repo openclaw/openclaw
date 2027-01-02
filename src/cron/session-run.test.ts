@@ -377,7 +377,7 @@ describe("scheduled session prompts", () => {
             terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
             await run;
             clearCronJobActive(job.id, marker);
-            await cron.stop();
+            cron.stop();
           }
         },
       );
