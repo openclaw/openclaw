@@ -63,7 +63,12 @@ export async function rawPathExists(target: string | Buffer): Promise<boolean> {
 
 type GitPath = { path: Buffer; mode: string };
 export type GitTreePath = GitPath & { oid: string };
-export type GitIndexPath = GitPath & { skipWorktree: boolean; assumeUnchanged: boolean };
+export type GitIndexPath = GitPath & {
+  oid: string;
+  stage: number;
+  skipWorktree: boolean;
+  assumeUnchanged: boolean;
+};
 
 export function parseGitTreePaths(output: Uint8Array): GitTreePath[] {
   return splitNullBuffer(output).map((entry) => {
@@ -85,10 +90,18 @@ export function parseGitIndexPaths(output: Uint8Array): GitIndexPath[] {
     if (separator < 0 || entry[1] !== 32) {
       throw new Error("Git index inventory contains an invalid entry");
     }
+    const oidAndStage = entry.subarray(9, separator);
+    const stageSeparator = oidAndStage.lastIndexOf(32);
+    const stageText = oidAndStage.subarray(stageSeparator + 1).toString("ascii");
+    if (stageSeparator < 0 || !/^[0-3]$/u.test(stageText)) {
+      throw new Error("Git index inventory contains an invalid stage");
+    }
     const tag = String.fromCharCode(entry[0] ?? 0);
     return {
       path: entry.subarray(separator + 1),
       mode: entry.subarray(2, 8).toString("ascii"),
+      oid: oidAndStage.subarray(0, stageSeparator).toString("ascii"),
+      stage: Number(stageText),
       skipWorktree: tag.toUpperCase() === "S",
       assumeUnchanged: tag !== tag.toUpperCase(),
     };

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { repository } from "../../infra/git-worker-lifecycle.test-support.js";
+import { git, repository } from "../../infra/git-worker-lifecycle.test-support.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { inspectNestedRepository } from "./snapshot-inventory.js";
 
@@ -11,6 +11,58 @@ it("ignores owned scratch clones while protecting user repositories beside scrat
   await fs.mkdir(path.join(repo, ".openclaw/tmp/landing/native/.git"), { recursive: true });
   expect(await inspectNestedRepository(repo)).toBe(false);
   await fs.mkdir(path.join(repo, ".openclaw/tmp-user/native/.git"), { recursive: true });
+  expect(await inspectNestedRepository(repo)).toBe(true);
+});
+
+it("protects retained submodule history after its .gitmodules name changes", async () => {
+  const repo = await repository(tempDirs.make("openclaw-renamed-submodule-parent-"));
+  const submodule = await repository(tempDirs.make("openclaw-renamed-submodule-source-"));
+  const gitlink = "projects/horizon-base";
+  const originalName = "horizon-base";
+  const renamedName = "renamed-horizon-base";
+  const checkout = path.join(repo, gitlink);
+
+  await git(
+    repo,
+    "-c",
+    "protocol.file.allow=always",
+    "submodule",
+    "add",
+    "--name",
+    originalName,
+    submodule,
+    gitlink,
+  );
+  await git(repo, "add", ".gitmodules", gitlink);
+  await git(repo, "commit", "-m", "add nested submodule");
+
+  const privateGitDir = await git(
+    repo,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    `modules/${originalName}`,
+  );
+  await git(checkout, "checkout", "-b", "private");
+  await fs.writeFile(path.join(checkout, "private-note.txt"), "keep this commit\n");
+  await git(checkout, "add", "private-note.txt");
+  await git(checkout, "commit", "-m", "create private submodule history");
+  const privateHead = await git(checkout, "rev-parse", "HEAD");
+
+  await git(repo, "submodule", "deinit", "-f", "--", gitlink);
+  await git(
+    repo,
+    "config",
+    "--file",
+    ".gitmodules",
+    "--rename-section",
+    `submodule.${originalName}`,
+    `submodule.${renamedName}`,
+  );
+  await git(repo, "add", ".gitmodules");
+  await git(repo, "commit", "-m", "rename submodule mapping");
+
+  expect(await git(privateGitDir, "rev-parse", "refs/heads/private")).toBe(privateHead);
   expect(await inspectNestedRepository(repo)).toBe(true);
 });
 

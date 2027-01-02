@@ -46,15 +46,21 @@ export async function createRemovalRecoveryInventory(params: {
       filename
         .split("/")
         .some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git") ||
-      !["100644", "100755", "120000"].includes(fields[0]!)
+      (!(fields[1] === "blob" && ["100644", "100755", "120000"].includes(fields[0]!)) &&
+        !(fields[0] === "160000" && fields[1] === "commit"))
     ) {
+      throw preserved("Unsupported snapshot path or file type");
+    }
+    const mode = fields[0]!;
+    const size = mode === "160000" ? 0 : Number(fields[3]);
+    if (!Number.isSafeInteger(size) || size < 0) {
       throw preserved("Unsupported snapshot path or file type");
     }
     const key = pathKey(filename);
     if (entries.has(key)) {
       throw preserved("Snapshot paths alias under the checkout filename policy");
     }
-    entries.set(key, { filename, mode: fields[0]!, oid: fields[2]!, size: Number(fields[3]) });
+    entries.set(key, { filename, mode, oid: fields[2]!, size });
   }
   const materializedSymlinks =
     [...entries.values()].some((entry) => entry.mode === "120000") &&
@@ -64,7 +70,8 @@ export async function createRemovalRecoveryInventory(params: {
       .update(`blob ${bytes.length}\0`)
       .update(bytes)
       .digest("hex");
-  const checkoutBytes = (entry: Entry) => entry.size * (snapshot.length + 8) + 65536;
+  const checkoutBytes = (entry: Entry) =>
+    entry.mode === "160000" ? 0 : entry.size * (snapshot.length + 8) + 65536;
   const inventory = (conversionCandidates?: string[]) => {
     const found = new Set<string>();
     const visit = (relative: string) => {
@@ -81,7 +88,15 @@ export async function createRemovalRecoveryInventory(params: {
         const key = pathKey(child);
         const target = path.join(record.path, child);
         const info = fsSync.lstatSync(target);
+        const expected = entries.get(key);
         if (info.isDirectory()) {
+          if (expected?.mode === "160000") {
+            if (fsSync.readdirSync(target, { encoding: "buffer" }).length > 0) {
+              throw preserved(`Foreign directory: ${child}`);
+            }
+            found.add(key);
+            continue;
+          }
           if (![...entries.keys()].some((entry) => entry.startsWith(`${key}/`))) {
             throw preserved(`Foreign directory: ${child}`);
           }
@@ -91,7 +106,6 @@ export async function createRemovalRecoveryInventory(params: {
         if (found.has(key)) {
           throw preserved(`Aliased remaining path: ${child}`);
         }
-        const expected = entries.get(key);
         const mode = info.isSymbolicLink()
           ? "120000"
           : info.isFile()
