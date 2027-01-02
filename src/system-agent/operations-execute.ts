@@ -370,19 +370,22 @@ export async function executeSystemAgentOperation(
       return await apply(
         operation.kind === "config-set" ? "config.set" : "config.setRef",
         async (ctx) => {
-          const { storeEntry, storeProvider, runtimeApplication } = await runConfigSetOperation({
-            operation,
-            ctx,
-          });
+          const { storeEntry, storeProvider, runtimeApplication, configAudit } =
+            await runConfigSetOperation({
+              operation,
+              ctx,
+            });
           if (operation.kind === "config-set") {
             return {
               summary: `Set config ${operation.path}`,
               runtimeApplication,
+              configAudit,
               details: { path: operation.path, runtimeApplication },
             };
           }
           return {
             runtimeApplication,
+            configAudit,
             summary: storeEntry
               ? `Saved the secret as ${storeEntry} and set config ${operation.path} SecretRef`
               : `Set config ${operation.path} SecretRef`,

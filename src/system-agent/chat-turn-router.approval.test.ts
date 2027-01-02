@@ -549,6 +549,7 @@ describe("SystemAgentChatEngine approval", () => {
           value: "19001",
           cliOptions: {},
           onRuntimeApplication: expect.any(Function),
+          onConfigWritten: expect.any(Function),
           runtime: expect.objectContaining({ exit: expect.any(Function) }),
           throwOnError: false,
         });

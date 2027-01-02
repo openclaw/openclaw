@@ -4,7 +4,12 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeLease } from "../agents/prepared-model-runtime.types.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  getRuntimeConfigSnapshot,
+  registerRuntimeConfigWriteListener,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { startGatewayConfigReloader } from "../gateway/config-reload.js";
 import { ownedConfigReloadOptions } from "../gateway/config-reload.test-support.js";
@@ -312,6 +317,10 @@ it("acknowledges a saved Setup write while the Gateway waits for its plugin life
       },
     };
     let operation: ReturnType<typeof executeSystemAgentOperation> | undefined;
+    let receipt: ReturnType<typeof getRuntimeConfigWriteApplication>;
+    const unsubscribe = registerRuntimeConfigWriteListener((event) => {
+      receipt = getRuntimeConfigWriteApplication(event);
+    });
     try {
       await reloader.ready;
       const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
@@ -334,10 +343,16 @@ it("acknowledges a saved Setup write while the Gateway waits for its plugin life
       const settled = vi.fn();
       void operation.then(settled, () => {});
       const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
+      assert(receipt);
+      const receiptSettled = vi.fn();
+      void receipt.result.then(receiptSettled);
       onHeld(4_999);
       await Promise.resolve();
-      expect(settled).not.toHaveBeenCalled();
+      expect(receiptSettled).not.toHaveBeenCalled();
       onHeld(5_000);
+      expect(await racePromiseWithAbortSignal(receipt.result, signal)).toMatchObject({
+        status: "deferred",
+      });
       const result = await racePromiseWithAbortSignal(operation, signal);
       expect(result).toMatchObject({
         applied: true,
@@ -354,7 +369,9 @@ it("acknowledges a saved Setup write while the Gateway waits for its plugin life
       await racePromiseWithAbortSignal(applied.promise, signal);
       expect(getRuntimeConfigSnapshot()?.logging?.level).toBe("debug");
       expect(settled).toHaveBeenCalledExactlyOnceWith(result);
+      expect(receiptSettled).toHaveBeenCalledTimes(1);
     } finally {
+      unsubscribe();
       release.resolve();
       await reloader.stop();
       await scheduler.stop();

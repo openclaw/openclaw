@@ -201,7 +201,10 @@ type PersistentApplyContext = {
   commit<T>(effect: () => Promise<T> | T): Promise<T>;
 };
 
+type ConfigAudit = { configPath: string; configHashBefore: string; configHashAfter: string };
+
 type PersistentApplyOutcome = {
+  configAudit?: ConfigAudit;
   summary: string;
   runtimeApplication?: RuntimeConfigWriteApplicationStatus;
   bootstrapPending?: boolean;
@@ -237,14 +240,16 @@ export async function applyPersistentOperation(params: {
     ...(assertPersistentApply ? { assertPersistentApply } : {}),
     commit,
   });
-  const after = await readConfigFileSnapshot();
+  const after = outcome.configAudit ? undefined : await readConfigFileSnapshot();
   try {
     await appendSystemAgentAuditEntry({
       operation: auditOperation,
       summary: outcome.summary,
-      configPath: outcome.configPath ?? after.path ?? before.path ?? undefined,
-      configHashBefore: hashConfigRaw(before.raw),
-      configHashAfter: hashConfigRaw(after.raw),
+      ...(outcome.configAudit ?? {
+        configPath: outcome.configPath ?? after?.path ?? before.path ?? undefined,
+        configHashBefore: hashConfigRaw(before.raw),
+        configHashAfter: hashConfigRaw(after?.raw ?? null),
+      }),
       details: { ...opts.auditDetails, ...outcome.details },
     });
   } catch (error) {
@@ -272,11 +277,22 @@ export async function runConfigSetOperation(params: {
 }): Promise<{
   storeEntry?: string;
   storeProvider?: string;
+  configAudit?: ConfigAudit;
   runtimeApplication?: RuntimeConfigWriteApplicationStatus;
 }> {
   const { operation, ctx } = params;
   const { runConfigSet } = await import("../cli/config-cli.js");
   let runtimeApplication: RuntimeConfigWriteApplicationStatus | undefined;
+  let configAudit: ConfigAudit | undefined;
+  const onConfigWritten = (result: import("../config/config.js").ConfigReplaceResult) => {
+    if (result?.persistedRootHash !== undefined) {
+      configAudit = {
+        configPath: result.path,
+        configHashBefore: hashConfigRaw(result.snapshot.raw),
+        configHashAfter: result.persistedRootHash,
+      };
+    }
+  };
   const onRuntimeApplication = (status: RuntimeConfigWriteApplicationStatus) => {
     runtimeApplication = status;
   };
@@ -288,6 +304,7 @@ export async function runConfigSetOperation(params: {
       runConfigSet({
         runtime: createNoExitRuntime(ctx.runtime),
         onRuntimeApplication,
+        onConfigWritten,
         throwOnError: operation.kind === "config-set-ref" && operation.secret !== undefined,
         path: operation.path,
         ...(operation.kind === "config-set"
@@ -302,7 +319,7 @@ export async function runConfigSetOperation(params: {
         ...beforePersistentApply,
       }),
     );
-    return { runtimeApplication };
+    return { runtimeApplication, configAudit };
   }
   const secret = operation.secret;
   const snapshot = await readConfigFileSnapshotLazy();
@@ -334,6 +351,7 @@ export async function runConfigSetOperation(params: {
     await runConfigSet({
       runtime: createNoExitRuntime(ctx.runtime),
       onRuntimeApplication,
+      onConfigWritten,
       throwOnError: true,
       path: operation.path,
       cliOptions: { refProvider, refSource: "store", refId: storeEntry },
@@ -368,7 +386,7 @@ export async function runConfigSetOperation(params: {
       { cause: error },
     );
   }
-  return { storeEntry, storeProvider: refProvider, runtimeApplication };
+  return { storeEntry, storeProvider: refProvider, runtimeApplication, configAudit };
 }
 
 async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{

@@ -3,7 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveManagedUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
-import { replaceConfigFile } from "../config/config.js";
+import { replaceConfigFile, type ConfigReplaceResult } from "../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
@@ -127,6 +127,7 @@ export async function runConfigOperations(params: {
   beforePersistentApply?: () => void;
   databaseOnly?: true;
   onRuntimeApplication?: (status: RuntimeConfigWriteApplicationStatus) => void;
+  onConfigWritten?: (result: ConfigReplaceResult) => void;
   commit?: (
     change: { previous: OpenClawConfig; next: OpenClawConfig },
     replaceObjectPaths: PathSegment[][],
@@ -549,7 +550,7 @@ export async function runConfigOperations(params: {
           },
         )
       : undefined;
-    await replaceConfigFile({
+    const committed = await replaceConfigFile({
       sourceConfig: authoredNextConfig,
       snapshot,
       ...(snapshot.hash !== undefined ? { baseHash: snapshot.hash } : {}),
@@ -575,6 +576,7 @@ export async function runConfigOperations(params: {
         application,
       ),
     });
+    params.onConfigWritten?.(committed);
     if (application) {
       const outcome = application.claimed ? await application.result : "unclaimed";
       const status =
@@ -596,6 +598,12 @@ export async function runConfigOperations(params: {
               : status === "applied-restart-required"
                 ? "Saved and applied, but a recovery restart is required."
                 : `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
+      if (
+        (status === "failed" || status === "unclaimed") &&
+        resolveGatewayReloadSettings(nextConfig).mode === "off"
+      ) {
+        committedHint += " Automatic reload is off. Restart the gateway to apply.";
+      }
     }
   }
   if (removedGatewayAuthPaths.length > 0) {
@@ -628,27 +636,27 @@ export async function runConfigOperations(params: {
   }
   const paths = [...expanded];
   let hint = committedHint ?? "No gateway restart needed.";
+  const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
   if (!committedHint && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
     const reloadOff = resolveGatewayReloadSettings(nextConfig).mode === "off";
-    const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
     if (portChanged || plan.restartGateway || (plan.hotReasons.length > 0 && reloadOff)) {
       hint = "Restart the gateway to apply.";
-      if (portChanged) {
-        const port = resolveGatewayPort(nextConfig, {
-          OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
-        });
-        const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
-        hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
-        const activePort = resolveGatewayPort(nextConfig);
-        if (activePort !== port) {
-          hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
-        }
-      }
     } else if (plan.hotReasons.length > 0) {
       hint = "Change will apply without restarting the gateway.";
     } else if (reloadOff && paths.some((path) => path !== "gateway.reload.mode")) {
       hint = "Automatic reload is off. Restart the gateway if it uses the changed settings.";
+    }
+  }
+  if (portChanged) {
+    const port = resolveGatewayPort(nextConfig, {
+      OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+    });
+    const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
+    hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
+    const activePort = resolveGatewayPort(nextConfig);
+    if (activePort !== port) {
+      hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
     }
   }
   if (params.successMode === "set" && operations.length === 1) {

@@ -119,6 +119,7 @@ export type ConfigReplaceResult = {
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
   persistedHash: string | null;
+  persistedRootHash?: string;
   persistedSourceConfig?: OpenClawConfig;
   afterWrite: ConfigWriteAfterWrite;
   followUp: ConfigWriteFollowUp;
@@ -127,6 +128,7 @@ export type ConfigReplaceResult = {
 
 type ConfigMutationWriteResult = Omit<ConfigWriteResult, "persistedHash"> & {
   persistedHash: string | null;
+  persistedRootHash?: string;
 };
 
 export type ConfigMutationContext = {
@@ -628,6 +630,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             ) {
               return {
                 persistedHash: null,
+                persistedRootHash: hashConfigRaw(params.snapshot.raw),
                 persistedConfig: runtimeConfigToWrite,
                 persistedSourceConfig: runtimeConfigToWrite,
               };
@@ -699,6 +702,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             assertPostCommitCurrent();
             return {
               persistedHash,
+              persistedRootHash: hashConfigRaw(params.snapshot.raw),
               persistedConfig: refreshedSnapshot.sourceConfig,
               persistedSourceConfig: runtimeConfigToWrite,
             };
@@ -832,6 +836,7 @@ async function replaceConfigFileUnlocked(
       snapshot,
       nextConfig: snapshot.sourceConfig,
       persistedHash: previousHash,
+      persistedRootHash: hashConfigRaw(snapshot.raw),
       persistedSourceConfig: snapshot.sourceConfig,
       afterWrite,
       followUp: resolveConfigWriteFollowUp(afterWrite),
@@ -885,6 +890,7 @@ async function replaceConfigFileUnlocked(
         (written && !containsConfigIncludeDirective(written.persistedConfig)
           ? written.persistedHash
           : null),
+      persistedRootHash: written?.persistedHash,
       persistedConfig: committed?.sourceConfig ?? written?.persistedConfig ?? nextConfig,
       persistedSourceConfig: written?.persistedSourceConfig,
     };
@@ -902,6 +908,7 @@ async function replaceConfigFileUnlocked(
     snapshot,
     nextConfig: writeResult.persistedConfig,
     persistedHash: writeResult.persistedHash,
+    persistedRootHash: writeResult.persistedRootHash,
     persistedSourceConfig: writeResult.persistedSourceConfig,
     afterWrite,
     followUp: resolveConfigWriteFollowUp(afterWrite),

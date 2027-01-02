@@ -737,6 +737,7 @@ describe("Full Access delegated chat", () => {
           cliOptions: {},
           beforePersistentApply: expect.any(Function),
           onRuntimeApplication: expect.any(Function),
+          onConfigWritten: expect.any(Function),
           runtime: expect.objectContaining({ log: expect.any(Function) }),
           throwOnError: false,
         });
