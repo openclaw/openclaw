@@ -502,12 +502,10 @@ internal fun addAnswer(
   draft: String,
   question: String,
   answer: String,
-): String {
-  val title = question.replace(Regex("[\\r\\n]"), " ")
-  val label = if (title.length > 512) title.replaceRange(256, title.length - 255, "…") else title
-  val quote = "> $label"
+): String? {
+  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ")}"
   val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
-  return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft)
+  return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft).takeIf { it.length <= CHAT_COMPOSER_MAX_SEND_CHARS }
 }
 
 /** Appends system shares so existing drafts stay first and queued shares remain FIFO. */

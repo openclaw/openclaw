@@ -1135,7 +1135,11 @@ internal fun ChatScreen(
         !historyPaging.hasNewer &&
         (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send)
       ) {
-        { target, answer -> if (viewModel.setChatReply(target, composerOwner)) inputDrafts[composerOwner] = addAnswer(inputDrafts[composerOwner], target.text, answer) }
+        { target, answer ->
+          val answered = addAnswer(inputDrafts[composerOwner], target.text, answer)
+          sendMessageTooLong = answered == null
+          if (answered != null && viewModel.setChatReply(target, composerOwner)) inputDrafts[composerOwner] = answered
+        }
       } else {
         null
       },

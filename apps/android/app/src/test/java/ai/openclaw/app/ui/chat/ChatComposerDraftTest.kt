@@ -716,21 +716,23 @@ class ChatComposerDraftTest {
   fun tappedAnswersNameTheirQuestionOnce() {
     val first = addAnswer("Only today", "Which\nbutton?", "Stop")
     assertEquals("Only today\n\n> Which button?\n\nStop", first)
-    val second = addAnswer(first, "Which\nbutton?", "Start")
+    val second = addAnswer(first!!, "Which\nbutton?", "Start")
     assertEquals("$first\n\nStart", second)
-    assertEquals("$second\n\n> When?\n\nFriday", addAnswer(second, "When?", "Friday"))
+    assertEquals("$second\n\n> When?\n\nFriday", addAnswer(second!!, "When?", "Friday"))
   }
 
   @Test
-  fun tappedAnswersStayUnderTheirOwnQuestionWhenLongTitlesStartAlike() {
-    val draft = "d".repeat(18_000)
-    val shared = "Before the release. ".repeat(150)
-    val (staging, production) = listOf("Deploy to staging?", "Deploy to production?").map { shared + it }
-    val (stagingQuote, productionQuote) = listOf(staging, production).map { "> ${it.take(256)}…${it.takeLast(255)}" }
-    val stagingFirst = addAnswer(addAnswer(draft, staging, "Yes"), production, "No")
-    assertEquals("$draft\n\n$stagingQuote\n\nYes\n\n$productionQuote\n\nNo", stagingFirst)
-    assertTrue(stagingFirst.length <= CHAT_COMPOSER_MAX_SEND_CHARS)
-    assertEquals("$productionQuote\n\nNo\n\n$stagingQuote\n\nYes", addAnswer(addAnswer("", production, "No"), staging, "Yes"))
+  fun tappedAnswersStayUnderTheirOwnQuestionWhenLongTitlesDifferInTheMiddle() {
+    val (staging, production) = listOf("staging", "production").map { "a".repeat(1_500) + it + "z".repeat(1_500) }
+    assertEquals("> $staging\n\nYes\n\n> $production\n\nNo", addAnswer(addAnswer("", staging, "Yes")!!, production, "No"))
+    assertEquals("> $production\n\nNo\n\n> $staging\n\nYes", addAnswer(addAnswer("", production, "No")!!, staging, "Yes"))
+  }
+
+  @Test
+  fun tappedAnswerThatNoLongerFitsIsNotAdded() {
+    val added = "\n\n> Where?\n\nYes".length
+    assertEquals(CHAT_COMPOSER_MAX_SEND_CHARS, addAnswer("d".repeat(CHAT_COMPOSER_MAX_SEND_CHARS - added), "Where?", "Yes")?.length)
+    assertNull(addAnswer("d".repeat(CHAT_COMPOSER_MAX_SEND_CHARS - added + 1), "Where?", "Yes"))
   }
 
   @Test
