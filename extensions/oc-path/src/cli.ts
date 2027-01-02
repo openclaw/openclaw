@@ -47,10 +47,10 @@ function detectMode(options: PathCommandOptions): OutputMode {
 
 function emit(mode: OutputMode, value: unknown, humanFallback: () => string): void {
   if (mode === "json") {
-    process.stdout.write(scrubSentinel(JSON.stringify(value, null, 2)));
+    process.stdout.write(`${scrubSentinel(JSON.stringify(value, null, 2))}\n`);
     return;
   }
-  process.stdout.write(scrubSentinel(humanFallback()));
+  process.stdout.write(`${scrubSentinel(humanFallback())}\n`);
 }
 
 function emitError(mode: OutputMode, message: string, code = "ERR"): void {
@@ -395,13 +395,19 @@ export function registerPathCli(program: Command): void {
 
     if (options.dryRun === true) {
       const diff = options.diff === true ? formatUnifiedDiff(ast.raw, newBytes, fsPath) : undefined;
+      if (mode === "human" && diff !== "") {
+        process.stdout.write(
+          scrubSentinel(
+            diff ??
+              `${terminalText`--dry-run: would write ${byteLength} bytes to ${fsPath}`}\n${newBytes}`,
+          ),
+        );
+        return;
+      }
       emit(
         mode,
         { ok: true, dryRun: true, bytes: newBytes, ...(diff !== undefined ? { diff } : {}) },
-        () =>
-          diff !== undefined
-            ? diff || terminalText`--dry-run: no byte changes for ${fsPath}`
-            : `${terminalText`--dry-run: would write ${byteLength} bytes to ${fsPath}`}\n${newBytes}`,
+        () => terminalText`--dry-run: no byte changes for ${fsPath}`,
       );
       return;
     }
@@ -502,7 +508,9 @@ export function registerPathCli(program: Command): void {
     }
     const bytes = ast.raw;
     if (mode === "json") {
-      process.stdout.write(scrubSentinel(JSON.stringify({ ok: true, kind: ast.kind, bytes })));
+      process.stdout.write(
+        `${scrubSentinel(JSON.stringify({ ok: true, kind: ast.kind, bytes }))}\n`,
+      );
       return;
     }
     process.stdout.write(bytes);

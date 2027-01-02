@@ -80,6 +80,15 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
   }
 }
 
+export class PluginSelfTurnReloadDeferredError extends PluginAdmittedWorkDeferredError {
+  constructor(instance: PluginInstanceHandle) {
+    super(
+      `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
+      [instance],
+    );
+  }
+}
+
 export function createPluginReloadCleanup({
   previousRegistry,
   changedPluginIds,
@@ -589,9 +598,7 @@ export function createPluginReloadCleanup({
             caller?.canYieldPreparedWork?.(instance) && pluginHandsOverTurns(instance.owner?.record)
           )
         ) {
-          throw new Error(
-            `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
-          );
+          throw new PluginSelfTurnReloadDeferredError(instance);
         }
       }
       const waitForTurns =

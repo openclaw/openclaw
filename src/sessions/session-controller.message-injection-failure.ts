@@ -54,7 +54,12 @@ export function resolveReplyBackendQueueMessageMismatch(
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
     if (
-      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.replyOwnedByPeerSession === true &&
+        !(
+          runContext.peerRunJoinable &&
+          options.mayJoinPeerRun &&
+          backend.supportsUserReplyPromotion
+        )) ||
       (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
     ) {
       return "input_visibility_mismatch";

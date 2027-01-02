@@ -14,6 +14,7 @@ import {
   isCodeModeEngagedForModel,
   resolveCodeModeConfig,
 } from "./code-mode-runtime.js";
+import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveModelProfileSelection } from "./model-profile-selection.js";
 import { profileCodeModeDefaultsSchema, profileToolSearchDefaultsSchema } from "./model-profile.js";
 import {
@@ -162,8 +163,15 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
+  const editor = modelProfile?.editor;
+  const patch = editor && resolveExecToolConfig({ cfg: runtimeConfig, agentId: owner }).applyPatch;
+  const editorPreference =
+    editor && patch?.enabled === undefined && !patch?.allowModels?.length
+      ? editor.preference
+      : undefined;
   return {
     agentScope,
+    editorPreference,
     codeModeConfig: Object.freeze(codeModeConfig),
     codeModeOrigins,
     codeModeLimitAdjustments,

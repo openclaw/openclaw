@@ -84,7 +84,26 @@ export type ProfileSource = readonly [
       },
 ];
 
+type OpenAIProfileRoute = Readonly<{
+  profileName: `openai-gpt-${string}`;
+  parentProfileId: `openclaw/${string}`;
+  classId: `openclaw:${string}`;
+}>;
+
+export type ProfileRegistration =
+  | ProfileSource
+  | readonly [
+      exportStem: string,
+      source: OpenAIProfileRoute & { wireModelIds?: never },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "OPENAI_GPT6_ASTRA",
+      source: OpenAIProfileRoute & { readonly wireModelIds?: readonly string[] },
+      binding?: never,
+    ];
+
 export function generateModelProfileModules(
-  sources?: readonly ProfileSource[],
+  sources?: readonly ProfileRegistration[],
   options?: { compileHostRegistry?: boolean },
 ): Promise<Map<string, string>>;

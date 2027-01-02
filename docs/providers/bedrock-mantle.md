@@ -119,7 +119,7 @@ If you prefer explicit config instead of auto-discovery:
         apiKey: "${AWS_BEARER_TOKEN_BEDROCK}",
         models: [
           {
-            id: "gpt-oss-120b",
+            id: "openai.gpt-oss-120b",
             name: "GPT-OSS 120B",
             reasoning: true,
             input: ["text"],

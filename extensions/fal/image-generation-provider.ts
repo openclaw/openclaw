@@ -214,7 +214,16 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       ...editDefaults,
       geometry: "image_size",
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
-      aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS, "1:3"],
+      aspectRatios: [
+        ...FAL_SUPPORTED_ASPECT_RATIOS.filter((aspectRatio) => {
+          const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
+          return (
+            Math.max(widthRatio, heightRatio) <=
+            Math.min(widthRatio, heightRatio) * GPT_IMAGE_MAX_ASPECT_RATIO
+          );
+        }),
+        "1:3",
+      ],
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
   }
