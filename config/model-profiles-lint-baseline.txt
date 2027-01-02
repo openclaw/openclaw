@@ -128,14 +128,6 @@ no-self-blob-url extensions/microsoft/model-profiles/speech.yml	2
 no-self-blob-url extensions/minimax/model-profiles/m3.yml	2
 no-self-blob-url extensions/minimax/model-profiles/m31-flash.yml	2
 no-self-blob-url extensions/minimax/model-profiles/speech.yml	6
-no-self-blob-url extensions/mistral/model-profiles/api-reasoning.yml	2
-no-self-blob-url extensions/mistral/model-profiles/large-4.yml	2
-no-self-blob-url extensions/mistral/model-profiles/medium-3-5.yml	2
-no-self-blob-url extensions/mistral/model-profiles/mistral-5.yml	2
-no-self-blob-url extensions/mistral/model-profiles/realtime-transcription.yml	2
-no-self-blob-url extensions/mistral/model-profiles/small-4.yml	2
-no-self-blob-url extensions/mistral/model-profiles/zai-glm-5-3.yml	2
-no-self-blob-url extensions/ollama/model-profiles/cloud-thinking.yml	2
 no-self-blob-url extensions/openai/model-profiles/azure-realtime-conversation.yml	4
 no-self-blob-url extensions/openai/model-profiles/batch-transcription.yml	2
 no-self-blob-url extensions/openai/model-profiles/gpt-5-6-sol.yml	2
