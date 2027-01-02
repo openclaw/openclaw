@@ -377,6 +377,18 @@ export const statePostgresRuntime = {
   get fragments() {
     const value = [
       {
+        id: "plugin_notifications",
+        tables: [
+          "plugin_notifications",
+          "plugin_notification_dismissals",
+          "plugin_notification_mutes",
+        ],
+        indexes: [],
+        dependencies: [],
+        activation: "first-use",
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "plugin_notification_dismissals" (\n  "plugin_id" text COLLATE "C" NOT NULL,\n  "entry_key" text COLLATE "C" NOT NULL,\n  "profile_id" text COLLATE "C" NOT NULL,\n  "dismissed_alert_at_ms" bigint NOT NULL,\n  PRIMARY KEY ("plugin_id", "entry_key", "profile_id")\n);\n\nCREATE TABLE "plugin_notification_mutes" (\n  "profile_id" text COLLATE "C" NOT NULL,\n  "plugin_id" text COLLATE "C" NOT NULL,\n  "muted_at_ms" bigint NOT NULL,\n  PRIMARY KEY ("profile_id", "plugin_id")\n);\n\nCREATE TABLE "plugin_notifications" (\n  "plugin_id" text COLLATE "C" NOT NULL,\n  "entry_key" text COLLATE "C" NOT NULL,\n  "kind" text COLLATE "C" NOT NULL,\n  "audience_json" text COLLATE "C" NOT NULL,\n  "title" text COLLATE "C" NOT NULL,\n  "body" text COLLATE "C",\n  "page_json" text COLLATE "C" NOT NULL,\n  "alerted_at_ms" bigint NOT NULL,\n  "updated_at_ms" bigint NOT NULL,\n  "expires_at_ms" bigint,\n  PRIMARY KEY ("plugin_id", "entry_key")\n);\n\nALTER TABLE "plugin_notification_dismissals" ADD FOREIGN KEY ("plugin_id", "entry_key") REFERENCES "plugin_notifications" ("plugin_id", "entry_key") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n',
+      },
+      {
         id: "local_workspace_projections",
         tables: [
           "local_workspace_projections",
@@ -2836,6 +2848,63 @@ export const statePostgresRuntime = {
         unique: [],
         foreignKeys: [],
         indexes: 3,
+        checks: 0,
+      },
+      {
+        name: "plugin_notification_dismissals",
+        columns: [
+          requiredColumn("plugin_id", "text"),
+          requiredColumn("entry_key", "text"),
+          requiredColumn("profile_id", "text"),
+          requiredColumn("dismissed_alert_at_ms", "bigint"),
+        ],
+        pk: ["plugin_id", "entry_key", "profile_id"],
+        unique: [],
+        foreignKeys: [
+          {
+            columns: ["plugin_id", "entry_key"],
+            target: "plugin_notifications",
+            targetColumns: ["plugin_id", "entry_key"],
+            onUpdate: "NO ACTION",
+            onDelete: "CASCADE",
+            deferrable: false,
+            deferred: false,
+          },
+        ],
+        indexes: 1,
+        checks: 0,
+      },
+      {
+        name: "plugin_notification_mutes",
+        columns: [
+          requiredColumn("profile_id", "text"),
+          requiredColumn("plugin_id", "text"),
+          requiredColumn("muted_at_ms", "bigint"),
+        ],
+        pk: ["profile_id", "plugin_id"],
+        unique: [],
+        foreignKeys: [],
+        indexes: 1,
+        checks: 0,
+      },
+      {
+        name: "plugin_notifications",
+        columns: [
+          requiredColumn("plugin_id", "text"),
+          requiredColumn("entry_key", "text"),
+          requiredColumn("kind", "text"),
+          requiredColumn("audience_json", "text"),
+          requiredColumn("title", "text"),
+          nullableColumn("body", "text"),
+          requiredColumn("page_json", "text"),
+          requiredColumn("alerted_at_ms", "bigint"),
+          requiredColumn("updated_at_ms", "bigint"),
+          nullableColumn("expires_at_ms", "bigint"),
+        ],
+        pk: ["plugin_id", "entry_key"],
+        unique: [],
+        foreignKeys: [],
+        indexes: 1,
         checks: 0,
       },
       {

@@ -65,6 +65,7 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "users.prefs.changed": [SESSION_READ_SCOPE],
   "mentions.changed": [SESSION_READ_SCOPE],
   "mentions.failed": [SESSION_READ_SCOPE],
+  "pluginNotifications.changed": [SESSION_READ_SCOPE],
   "skills.changed": [READ_SCOPE],
   "plugins.changed": [READ_SCOPE],
   [GATEWAY_EVENT_CATALOG_ROUTES_CHANGED]: [SESSION_READ_SCOPE],

@@ -3,13 +3,19 @@ import {
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
+import { isControlUiPluginAllowed } from "./control-ui-plugin-policy.js";
+import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
+import { isProfileInvolvedInSession } from "./notification-authority.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
+import { createPluginNotifications } from "./plugin-notifications.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { hasEventScope, resolveBroadcastSessionScope } from "./server-broadcast-scopes.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -131,9 +137,13 @@ export function createGatewayConnectionState(params: {
     ],
     createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
   );
-  const canReceiveProjectedSessionEvent: NonNullable<
-    Parameters<typeof createGatewayBroadcaster>[0]["canReceiveSessionEvent"]
-  > = (client, sessionKeys, agentId, event, payload) => {
+  const canReceiveProjectedSessionEvent = (
+    client: GatewayClient,
+    sessionKeys: readonly string[],
+    agentId?: string,
+    event?: string,
+    payload?: unknown,
+  ): boolean => {
     if (
       event === "chat.send_timing" &&
       !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SEND_TIMING)
@@ -251,6 +261,48 @@ export function createGatewayConnectionState(params: {
     broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
     onMentionCreated: notifications.deliverMention,
   });
+  const pluginNotifications = createPluginNotifications({
+    gatewayInstanceId: params.bootId,
+    getClients: () => clients,
+    broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
+    readPluginName: (pluginId) => {
+      const plugin = getActivePluginRegistry()?.plugins.find((entry) => entry.id === pluginId);
+      return plugin?.enabled && plugin.status === "loaded" && isControlUiPluginAllowed(plugin)
+        ? plugin.name || plugin.id
+        : undefined;
+    },
+    hasScopes: (client, scopes) =>
+      scopes.every(
+        (scope) =>
+          authorizeOperatorScopesForRequiredScope(scope, client.connect.scopes ?? []).allowed,
+      ),
+    canSeeSession: (client, sessionKey, agentId) =>
+      canReceiveProjectedSessionEvent(
+        client,
+        [sessionKey],
+        agentId,
+        "pluginNotifications.changed",
+        undefined,
+      ),
+    isInvolved: (profileId, sessionKey, agentId) => {
+      const cfg = loadRuntimeConfig();
+      const scope = resolveSessionEventAgentScope(cfg, sessionKey, agentId);
+      const entry = scope?.[1]
+        ? sessionRowProjection?.sharingTarget({ key: sessionKey, agentId: scope[1] })?.entry
+        : undefined;
+      return Boolean(
+        entry &&
+        isProfileInvolvedInSession(entry, cfg, profileId, (id) => {
+          const profile = resolveCurrentUserProfileDisplay(id);
+          return profile.kind === "resolved" ? profile.profileId : undefined;
+        }),
+      );
+    },
+    canonicalProfileId: (profileId) => {
+      const profile = resolveCurrentUserProfileDisplay(profileId);
+      return profile.kind === "resolved" ? profile.profileId : profileId;
+    },
+  });
   const agentRunSeq = new Map<string, number>();
   const dedupe = new Map<string, import("./server-shared.js").DedupeEntry>();
   const chatRunState = createChatRunState(isConnectionActive);
@@ -332,6 +384,7 @@ export function createGatewayConnectionState(params: {
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),
     mentionInbox,
+    pluginNotifications,
     isConnectionActive,
     ...gatewayBroadcaster,
     agentRunSeq,

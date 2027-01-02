@@ -1,0 +1,189 @@
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
+import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
+
+type PluginNotificationDatabase = Pick<
+  DB,
+  "plugin_notifications" | "plugin_notification_dismissals" | "plugin_notification_mutes"
+>;
+
+export const MAX_NOTIFICATIONS_PER_PLUGIN = 100;
+export const PLUGIN_INFO_RETENTION_MS = 14 * 24 * 60 * 60_000;
+
+export const ensurePluginNotificationSchema = createOpenClawStateSchemaEnsurer({
+  table: "plugin_notifications",
+  additionalTables: ["plugin_notification_dismissals", "plugin_notification_mutes"],
+  endMarker: "  PRIMARY KEY (profile_id, plugin_id)\n) STRICT;\n",
+  operationLabel: "pluginNotifications.schema.ensure",
+});
+
+export type PluginNotificationWrite = {
+  pluginId: string;
+  key: string;
+  kind: "action" | "info";
+  audienceJson: string;
+  title: string;
+  body?: string;
+  pageJson: string;
+  alert: boolean;
+};
+
+export type PluginNotificationPublishResult =
+  | { status: "published"; alerted: boolean; alertedAt: number }
+  | { status: "full" };
+
+const query = (db: EngineConnection) => getNodeSqliteKysely<PluginNotificationDatabase>(db);
+
+export function readPluginNotificationRows(db: EngineConnection, now: number) {
+  if (!tableExists(db, "plugin_notifications")) {
+    return { notifications: [], dismissals: [], mutes: [] };
+  }
+  return {
+    notifications: executeSqliteQuerySync(
+      db,
+      query(db)
+        .selectFrom("plugin_notifications")
+        .selectAll()
+        .where((eb) => eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", now)])),
+    ).rows,
+    dismissals: executeSqliteQuerySync(
+      db,
+      query(db).selectFrom("plugin_notification_dismissals").selectAll(),
+    ).rows,
+    mutes: executeSqliteQuerySync(db, query(db).selectFrom("plugin_notification_mutes").selectAll())
+      .rows,
+  };
+}
+
+export function publishPluginNotification(
+  db: EngineConnection,
+  input: PluginNotificationWrite,
+  now: number,
+): PluginNotificationPublishResult {
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .deleteFrom("plugin_notifications")
+      .where("plugin_id", "=", input.pluginId)
+      .where("expires_at_ms", "<=", now),
+  );
+  const existing = executeSqliteQueryTakeFirstSync(
+    db,
+    query(db)
+      .selectFrom("plugin_notifications")
+      .select("alerted_at_ms")
+      .where("plugin_id", "=", input.pluginId)
+      .where("entry_key", "=", input.key),
+  );
+  if (!existing) {
+    const stored = executeSqliteQueryTakeFirstSync(
+      db,
+      query(db)
+        .selectFrom("plugin_notifications")
+        .select((eb) => eb.fn.countAll<number>().as("count"))
+        .where("plugin_id", "=", input.pluginId),
+    );
+    if (Number(stored?.count ?? 0) >= MAX_NOTIFICATIONS_PER_PLUGIN) {
+      return { status: "full" };
+    }
+  }
+  const alerted = !existing || input.alert;
+  const alertedAt = existing
+    ? alerted
+      ? Math.max(now, Number(existing.alerted_at_ms) + 1)
+      : Number(existing.alerted_at_ms)
+    : now;
+  const values = {
+    kind: input.kind,
+    audience_json: input.audienceJson,
+    title: input.title,
+    body: input.body ?? null,
+    page_json: input.pageJson,
+    alerted_at_ms: alertedAt,
+    updated_at_ms: now,
+    expires_at_ms: input.kind === "info" ? alertedAt + PLUGIN_INFO_RETENTION_MS : null,
+  };
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .insertInto("plugin_notifications")
+      .values({ plugin_id: input.pluginId, entry_key: input.key, ...values })
+      .onConflict((conflict) => conflict.columns(["plugin_id", "entry_key"]).doUpdateSet(values)),
+  );
+  return { status: "published", alerted, alertedAt };
+}
+
+export function clearPluginNotifications(
+  db: EngineConnection,
+  pluginId: string,
+  key?: string,
+): void {
+  if (!tableExists(db, "plugin_notifications")) {
+    return;
+  }
+  const deletion = query(db).deleteFrom("plugin_notifications").where("plugin_id", "=", pluginId);
+  executeSqliteQuerySync(db, key === undefined ? deletion : deletion.where("entry_key", "=", key));
+}
+
+export function dismissPluginNotification(
+  db: EngineConnection,
+  input: { pluginId: string; key: string; profileId: string },
+): void {
+  const existing = executeSqliteQueryTakeFirstSync(
+    db,
+    query(db)
+      .selectFrom("plugin_notifications")
+      .select("alerted_at_ms")
+      .where("plugin_id", "=", input.pluginId)
+      .where("entry_key", "=", input.key),
+  );
+  if (!existing) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .insertInto("plugin_notification_dismissals")
+      .values({
+        plugin_id: input.pluginId,
+        entry_key: input.key,
+        profile_id: input.profileId,
+        dismissed_alert_at_ms: existing.alerted_at_ms,
+      })
+      .onConflict((conflict) =>
+        conflict
+          .columns(["plugin_id", "entry_key", "profile_id"])
+          .doUpdateSet({ dismissed_alert_at_ms: existing.alerted_at_ms }),
+      ),
+  );
+}
+
+export function setPluginNotificationMute(
+  db: EngineConnection,
+  input: { pluginId: string; profileId: string; muted: boolean },
+  now: number,
+): void {
+  if (!input.muted) {
+    executeSqliteQuerySync(
+      db,
+      query(db)
+        .deleteFrom("plugin_notification_mutes")
+        .where("plugin_id", "=", input.pluginId)
+        .where("profile_id", "=", input.profileId),
+    );
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .insertInto("plugin_notification_mutes")
+      .values({ plugin_id: input.pluginId, profile_id: input.profileId, muted_at_ms: now })
+      .onConflict((conflict) => conflict.columns(["profile_id", "plugin_id"]).doNothing()),
+  );
+}

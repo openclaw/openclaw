@@ -52,6 +52,7 @@ type SessionChangeContext = Pick<
   | "getSessionMessageSubscriberConnIds"
   | "workerSessionPlacementService"
   | "mentionInbox"
+  | "pluginNotifications"
 >;
 
 type SessionChange = {
@@ -488,6 +489,7 @@ export function emitSessionsChanged(
   }
   if (!catalogOnly && options.rowScope !== "runtime") {
     void context.mentionInbox?.invalidateAsync(payload.sessionKey);
+    context.pluginNotifications?.refreshViews();
   }
   const connIds = context.getSessionEventSubscriberConnIds();
   if (!hasSessionChangeReceivers(connIds) && !context.getSessionMessageSubscriberConnIds) {
@@ -575,6 +577,7 @@ export function emitSessionTitleChanged(
       { accessChanged: false, rowScope: "runtime" },
     );
     void context.mentionInbox?.invalidateAsync(target.sessionKey);
+    context.pluginNotifications?.refreshViews();
   } catch (error) {
     log.warn("Session title state publication failed", {
       error: formatErrorMessageWithCode(error),

@@ -78,6 +78,7 @@ export async function prepareGatewayLifecycle(params: {
     isConnectionActive,
     clients,
     mentionInbox,
+    pluginNotifications,
     broadcast,
     cfgAtStart,
     cronStorePath,
@@ -443,6 +444,7 @@ export async function prepareGatewayLifecycle(params: {
       step("auth-profile-usage", () => closeAuthProfileUsage(params.sdkResourceHost)),
       step("model-accounts", stopModelAccountsForClose),
       step("mention-inbox", () => mentionInbox.dispose()),
+      step("plugin-notifications", () => pluginNotifications.dispose()),
       step("sandbox-registry", () => sandboxRegistry.drain()),
     ]);
   const beginClosePrelude = async (options?: GatewayCloseOptions) => {
@@ -526,6 +528,7 @@ export async function prepareGatewayLifecycle(params: {
     worktreeRunEnd.beginClose();
     sandboxRegistry.beginClose();
     void mentionInbox.dispose();
+    void pluginNotifications.dispose();
     void stopModelAccountsForClose();
     void closeAuthProfileUsage(params.sdkResourceHost);
     requestEntryLifetime.beginClose();

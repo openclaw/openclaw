@@ -112,6 +112,10 @@ const loaders = {
     ),
   pairing: () => import("../pairing/pairing-store-sqlite.js").then((m) => m.pairingReadOperations),
   mentions: () => import("../gateway/mention-inbox.worker.js").then((m) => m.mentionReadOperations),
+  pluginNotifications: () =>
+    import("../gateway/plugin-notifications.worker.js").then(
+      (m) => m.pluginNotificationReadOperations,
+    ),
   meetingTranscripts: () =>
     import("../transcripts/library-read.read.worker.js").then(
       (m) => m.meetingTranscriptLibraryReadOperations,

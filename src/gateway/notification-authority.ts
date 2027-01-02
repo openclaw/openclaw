@@ -2,6 +2,7 @@ import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { NotificationSessionScope } from "../../packages/gateway-protocol/src/schema/push.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import type { NotificationIntent } from "./notification-intent.js";
@@ -176,28 +177,37 @@ export function isNotificationSessionInScope(params: {
     if (!entry) {
       return false;
     }
-    const identities = new Map<string, SessionActorProfileIdentity | undefined>();
-    for (const id of [
-      entry.owner?.actor.id,
-      sessionCreatorProfileId(entry.createdActor),
-      ...(entry.participants ?? []).flatMap(({ identity }) =>
-        identity.type === "profile" ? [identity.id] : [],
-      ),
-      ...Object.keys(entry.profileInvolvement?.profiles ?? {}),
-    ]) {
-      const current = id ? params.readProfileId(id) : undefined;
-      if (id) {
-        identities.set(
-          id,
-          current ? { kind: "resolved", profileId: current, avatarUrl: "" } : undefined,
-        );
-      }
-    }
-    const owner = projectSessionOwner(entry, identities, snapshot.cfg)?.actor;
-    const states = projectSessionProfileInvolvements(entry, identities);
-    return projectSessionPersonalProfileIds(
-      projectSessionRelatedProfileIds(entry, identities, owner, states),
-      states,
-    ).has(profileId);
+    return isProfileInvolvedInSession(entry, snapshot.cfg, profileId, params.readProfileId);
   });
+}
+
+export function isProfileInvolvedInSession(
+  entry: SessionEntry,
+  cfg: OpenClawConfig,
+  profileId: string,
+  readProfileId: (id: string) => string | undefined,
+): boolean {
+  const identities = new Map<string, SessionActorProfileIdentity | undefined>();
+  for (const id of [
+    entry.owner?.actor.id,
+    sessionCreatorProfileId(entry.createdActor),
+    ...(entry.participants ?? []).flatMap(({ identity }) =>
+      identity.type === "profile" ? [identity.id] : [],
+    ),
+    ...Object.keys(entry.profileInvolvement?.profiles ?? {}),
+  ]) {
+    const current = id ? readProfileId(id) : undefined;
+    if (id) {
+      identities.set(
+        id,
+        current ? { kind: "resolved", profileId: current, avatarUrl: "" } : undefined,
+      );
+    }
+  }
+  const owner = projectSessionOwner(entry, identities, cfg)?.actor;
+  const states = projectSessionProfileInvolvements(entry, identities);
+  return projectSessionPersonalProfileIds(
+    projectSessionRelatedProfileIds(entry, identities, owner, states),
+    states,
+  ).has(profileId);
 }

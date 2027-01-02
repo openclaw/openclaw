@@ -198,6 +198,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "update-handoff-sentinel": () =>
     import("./update-handoff-sentinel.js").then((module) => module.updateHandoffSentinelHandlers),
   usage: () => import("./usage.js").then((module) => module.usageHandlers),
+  "plugin-notifications": () =>
+    import("./plugin-notifications.js").then((module) => module.pluginNotificationHandlers),
   "voicewake-routing": () =>
     import("./voicewake-routing.js").then((module) => module.voicewakeRoutingHandlers),
   voicewake: () => import("./voicewake.js").then((module) => module.voicewakeHandlers),
