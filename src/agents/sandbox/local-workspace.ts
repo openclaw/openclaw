@@ -35,6 +35,11 @@ import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
+import {
+  createSandboxScanSignal,
+  getSandboxSurvivors,
+  sandboxSurvivors,
+} from "./process-survivors.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
@@ -299,6 +304,16 @@ export async function prepareLocalSandboxWorkspace(params: {
           { provision: true, signal },
         );
       },
+      assertOwnerCurrent: () => owner.assertCurrent(),
+      retainCleanup: retainOwner,
+      probeCleanup: async (run: () => Promise<boolean | undefined>, signal: AbortSignal) => {
+        const release = retainOwner();
+        try {
+          return await withLocalWorkspaceProjection(owner, run, { provision: true, signal });
+        } finally {
+          release();
+        }
+      },
       terminate: async (run: () => Promise<void>) => {
         const release = retainOwner();
         try {
@@ -470,8 +485,20 @@ export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
     NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-    "protectRuntimeScope" | "reuseChecked" | "unsaved" | "leftUnsaved"
-  > & { leftUnsaved?: () => Promise<boolean> },
+    | "protectRuntimeScope"
+    | "reuseChecked"
+    | "unsaved"
+    | "leftUnsaved"
+    | "assertOwnerCurrent"
+    | "retainCleanup"
+    | "probeCleanup"
+  > &
+    Partial<
+      Pick<
+        NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
+        "leftUnsaved" | "assertOwnerCurrent" | "retainCleanup" | "probeCleanup"
+      >
+    >,
 ) {
   const backend = sandbox.backend;
   if (!backend) {
@@ -503,8 +530,85 @@ export function bindLocalSandboxWorkspace(
     backend.prepareProcessCleanup = (env) => {
       projection.assertCurrent();
       const cleanup = prepareCleanup(env);
+      const survivors = getSandboxSurvivors(cleanup);
+      const probe = survivors?.probe;
+      let adopted = false;
+      let groupFinished = false;
+      let settlement: Promise<boolean> | undefined;
+      const ownerRetired = () => {
+        if (!adopted) {
+          return false;
+        }
+        try {
+          projection.assertOwnerCurrent?.();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      const settle = (stopGroup: () => Promise<boolean>) =>
+        (settlement ??= projection
+          .terminate(async () => {
+            if (!groupFinished) {
+              groupFinished = await stopGroup();
+            }
+          })
+          .catch(async (error: unknown) => {
+            if (!adopted || !groupFinished) {
+              throw error;
+            }
+            await projection.reportSyncFailure?.(error);
+          })
+          .then(() => {
+            if (!groupFinished) {
+              settlement = undefined;
+            }
+            return groupFinished;
+          })
+          .catch((error: unknown) => {
+            settlement = undefined;
+            throw error;
+          }));
       return {
         env: cleanup.env,
+        ...(survivors && probe
+          ? {
+              [sandboxSurvivors]: {
+                probe: async () => {
+                  if (ownerRetired()) {
+                    groupFinished ||= (await probe()) === false;
+                    return !groupFinished;
+                  }
+                  const signal = createSandboxScanSignal();
+                  const scan = () => probe(signal);
+                  const running =
+                    !groupFinished &&
+                    (await (projection.probeCleanup
+                      ? projection.probeCleanup(scan, signal)
+                      : projection.provision(scan, signal)));
+                  if (adopted && running === false) {
+                    groupFinished = true;
+                  }
+                  if (groupFinished) {
+                    await settle(survivors.terminate);
+                  }
+                  return running;
+                },
+                terminate: async () => {
+                  if (ownerRetired()) {
+                    groupFinished ||= await survivors.terminate();
+                    return groupFinished;
+                  }
+                  return await settle(survivors.terminate);
+                },
+                retain: () => {
+                  const release = (projection.retainCleanup ?? projection.retain)();
+                  adopted = true;
+                  return release;
+                },
+              },
+            }
+          : {}),
         terminate: () => projection.terminate(() => cleanup.terminate()),
         interrupt: (timeoutMs) => {
           const signal = AbortSignal.timeout(timeoutMs);

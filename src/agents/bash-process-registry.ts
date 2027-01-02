@@ -169,6 +169,7 @@ export interface ProcessSession {
   accessLossOwners?: readonly ExecRequestOwner[];
   wakeOwners?: readonly ExecRequestOwner[];
   adopted?: {
+    launcherStartedAt?: number;
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
   cursorKeyMode: "unknown" | "normal" | "application";

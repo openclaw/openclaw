@@ -1,12 +1,19 @@
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
 import * as logger from "../logger.js";
+import {
+  loadSupervisorLogRuntime,
+  registerSandboxStop,
+  stopReleasedProcesses,
+} from "../process/supervisor/released-processes.js";
+import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
+import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -16,6 +23,7 @@ import {
   deleteSession,
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
+  listRunningSessions,
   markBackgrounded,
   waitForExecScope,
 } from "./bash-process-registry.js";
@@ -30,6 +38,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
+import { createContainerProcessCleanup, sandboxSurvivors } from "./sandbox/process-survivors.js";
 import { bindShellProcess } from "./shell-call-receipt.js";
 import {
   getGatewayToolCallerIdentity,
@@ -41,6 +50,9 @@ vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
 }));
 const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
+const createChildAdapter = vi.hoisted(() => vi.fn());
+// mock-isolation: Drive the real supervisor's shutdown without starting a child process.
+vi.mock("../process/supervisor/adapters/child.js", () => ({ createChildAdapter }));
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 // mock-isolation: Control completion receipts while testing process cancellation and cleanup.
 vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
@@ -380,12 +392,526 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
   }
 }
 
+it.each(["stopped", "unconfirmed", "failed"])(
+  "supervisor shutdown joins an in-flight sandbox stop (%s)",
+  async (mode) => {
+    const warn = vi.spyOn(await loadSupervisorLogRuntime(), "warnProcessSupervisorFailure");
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
+    const supervisor = createProcessSupervisor();
+    const adapter = createStubChildAdapter({
+      onKill: (signal, child) => child.settle(null, signal ?? "SIGTERM"),
+    });
+    createChildAdapter.mockResolvedValueOnce({ adapter, ready: Promise.resolve() });
+    supervisorMock.spawn.mockImplementationOnce((input: SpawnInput) => supervisor.spawn(input));
+    const first = createEnteredGate();
+    const probe = vi.fn(async () => true);
+    const terminate = vi.fn(async () => {
+      await first.wait();
+      if (mode === "failed") {
+        throw new Error("sandbox stop failed");
+      }
+      return mode === "stopped";
+    });
+    const run = await runTestExecProcess({
+      scopeKey: "shutdown-pending",
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate: async () => {},
+          [sandboxSurvivors]: { probe, terminate },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    const draining = createDeferred();
+    const unregister = registerSandboxStop(async () => {
+      draining.resolve();
+      return { status: "stopped" };
+    });
+    const done = vi.fn();
+    const shutdown = supervisor.shutdown().then(done);
+    try {
+      await Promise.all([first.entered, draining.promise]);
+      await nextEventLoopTurn();
+      expect(done).not.toHaveBeenCalled();
+      expect(terminate).toHaveBeenCalledOnce();
+      first.release();
+      await shutdown;
+      const outcome = await run.promise;
+      const failed = mode === "failed";
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(probe).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(mode === "stopped" ? 0 : 1);
+      expect(run.session.finalizationFailed === true).toBe(failed);
+      expect(outcome.aggregated.includes("sandbox stop failed")).toBe(failed);
+      expect(
+        listRunningSessions().filter((item) => item.scopeKey === "shutdown-pending"),
+      ).toHaveLength(0);
+    } finally {
+      unregister();
+      first.release();
+      await Promise.allSettled([shutdown, run.promise]);
+      await stopReleasedProcesses();
+    }
+  },
+);
+
+it.each([
+  "empty",
+  "empty during shutdown",
+  "no process",
+  "stop",
+  "shutdown",
+  "cancel during probe",
+  "shutdown during probe",
+  "kill",
+  "overlap",
+])("sandbox launcher exit: %s", async (mode) => {
+  const release = vi.fn();
+  const retainSurvivors = vi.fn(() => release);
+  const survives = ["stop", "shutdown", "kill", "overlap", "no process"].includes(mode);
+  const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
+  const terminate = vi.fn(async () => true);
+  const bestEffortTerminate = vi.fn(async () => {});
+
+  if (mode === "empty during shutdown") {
+    terminate.mockRejectedValueOnce(new Error("temporary cleanup failure"));
+  }
+  await withExecRequestTurn({ identity }, async () => {
+    const stop = captureExecRequestCancellation(identity);
+    const probeGate = createEnteredGate();
+    const probe = vi.fn(async () => {
+      if (mode === "cancel during probe") {
+        stop.cancel();
+      } else if (mode === "shutdown during probe" || mode === "empty during shutdown") {
+        await probeGate.wait();
+      }
+      return mode !== "empty" && mode !== "empty during shutdown";
+    });
+    if (mode === "overlap") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+    queueRun(async () => createRunExit({ exitCode: 0 }));
+    const warnings: string[] = [];
+    const run = await runTestExecProcess({
+      scopeKey: "sandbox-handoff",
+      agentId: "main",
+      processContinuationAvailable: mode !== "no process",
+      requestOwners: captureExecRequestOwners(identity),
+      warnings,
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate: bestEffortTerminate,
+          [sandboxSurvivors]: { probe, terminate, retain: retainSurvivors },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    if (mode === "shutdown during probe" || mode === "empty during shutdown") {
+      await probeGate.waitForEntry(run.promise, "launcher did not probe");
+      const done = vi.fn();
+      const shutdown = stopReleasedProcesses().then(done);
+      try {
+        await nextEventLoopTurn();
+        expect(terminate).toHaveBeenCalledOnce();
+        expect(done).toHaveBeenCalledTimes(mode === "shutdown during probe" ? 1 : 0);
+      } finally {
+        probeGate.release();
+      }
+      await shutdown;
+    }
+    const result = await run.promise;
+    if (mode === "empty during shutdown") {
+      expect(result).toMatchObject({ status: "completed", exitCode: 0 });
+      expect(run.session.finalizationFailed).not.toBe(true);
+      const notice = warnings.join(" ");
+      expect(notice).not.toContain("as session");
+      expect(terminate).toHaveBeenCalledTimes(2);
+      expect(retainSurvivors).not.toHaveBeenCalled();
+      expect(
+        listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff"),
+      ).toHaveLength(0);
+      return;
+    }
+    expect(probe).toHaveBeenCalledOnce();
+    const groups = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
+    expect(groups).toHaveLength(survives ? 1 : 0);
+    expect(retainSurvivors).toHaveBeenCalledTimes(survives ? 1 : 0);
+    expect(release).not.toHaveBeenCalled();
+    if (mode === "cancel during probe" || mode === "shutdown during probe") {
+      await stop.settle();
+      expect(terminate).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(terminate).not.toHaveBeenCalled();
+    if (survives) {
+      const notice = warnings.join(" ");
+      expect(notice).toContain(groups[0]!.id);
+      if (mode === "no process") {
+        expect(notice).toContain("Use Stop on the current request");
+        expect(notice).not.toContain("process kill");
+      } else {
+        expect(notice).toContain("process kill");
+      }
+      const captured = groups[0]!.adopted!.stop;
+      if (mode === "kill") {
+        await createProcessTool({ scopeKey: "sandbox-handoff" }).execute("kill-group", {
+          action: "kill",
+          sessionId: groups[0]!.id,
+        });
+      } else if (mode === "overlap") {
+        const pending = createDeferred<boolean>();
+        const cleanup = createDeferred<boolean>();
+        probe.mockReturnValueOnce(pending.promise);
+        terminate.mockReturnValueOnce(cleanup.promise);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(probe).toHaveBeenCalledTimes(2);
+        const stopping = captured();
+        pending.resolve(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getFinishedSession(groups[0]!.id)).toBeUndefined();
+        cleanup.resolve(true);
+        await stopping;
+      } else if (mode === "shutdown") {
+        await stopReleasedProcesses();
+      } else {
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+      }
+      expect(getFinishedSession(groups[0]!.id)).toBeDefined();
+      expect(release).toHaveBeenCalledOnce();
+      expect(await captured()).toEqual({ status: "stopped" });
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(getFinishedSession(groups[0]!.id)).toBeDefined();
+    }
+  });
+  expect(bestEffortTerminate).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["scan fails", "none"],
+  ["stale workspace", "none"],
+  ["finds a worker", "Stop"],
+  ["finds a worker", "failed Stop"],
+  ["scan fails", "Stop"],
+  ["scan fails", "failed Stop"],
+  ["tools missing", "request Stop"],
+  ["before launcher exit", "failed Stop"],
+  ["timeout", "failed Stop"],
+])("opens no sandbox session without a confirmed worker: %s, %s", async (scan, stop) => {
+  const scopeKey = "sandbox-untracked";
+  const stopFails = stop === "failed Stop";
+  const identity = { runId: "sandbox-untracked", sessionKey: "agent:main:untracked" };
+  const terminate = vi.fn(async () => true);
+  if (stopFails) {
+    terminate.mockRejectedValue(new Error("stop scan failed"));
+  }
+  const finalizeExec = vi.fn(async () => {});
+  const early = scan === "before launcher exit";
+  const timedOut = scan === "timeout";
+  let cancel: SpawnInput["onCancel"];
+  await withExecRequestTurn({ identity }, async () => {
+    const request = captureExecRequestCancellation(identity);
+    const probe = vi.fn(async () => {
+      if (stop === "request Stop") {
+        request.cancel();
+      } else if (stop !== "none") {
+        cancel?.("manual-cancel");
+      }
+      if (scan === "scan fails") {
+        throw new Error("engine disconnected");
+      }
+      return scan === "tools missing" ? undefined : true;
+    });
+    queueRun(
+      async () =>
+        early
+          ? createRunExit({ reason: "manual-cancel", exitCode: null })
+          : timedOut
+            ? createRunExit({ reason: "overall-timeout", exitCode: null, timedOut })
+            : createRunExit(),
+      "",
+      (input) => {
+        cancel = input.onCancel;
+        if (early) {
+          cancel?.("manual-cancel");
+        }
+        return {};
+      },
+    );
+    const warnings: string[] = [];
+    const run = await runTestExecProcess({
+      scopeKey,
+      warnings,
+      requestOwners: captureExecRequestOwners(identity),
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate: async () => {
+            throw new Error("unexpected best-effort Stop");
+          },
+          [sandboxSurvivors]: {
+            probe,
+            terminate,
+            retain: () => {
+              if (scan === "stale workspace") {
+                throw new Error("workspace owner changed");
+              }
+              return () => {};
+            },
+          },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+        finalizeExec,
+      },
+    });
+    const result = await run.promise;
+    expect(result.status).toBe(stopFails ? "failed" : "completed");
+    if (stopFails) {
+      expect(result.aggregated).toContain("stop scan failed");
+    }
+    expect(run.session.finalizationFailed === true).toBe(stopFails);
+    expect(finalizeExec).toHaveBeenCalledOnce();
+    expect(probe).toHaveBeenCalledTimes(early || timedOut ? 0 : 1);
+    expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
+    expect(run.session.cleanupUncertain).not.toBe(true);
+    expect(warnings.join(" ").includes("could not check")).toBe(stop === "none");
+    expect(listRunningSessions().filter((item) => item.scopeKey === scopeKey)).toEqual([]);
+    await stopReleasedProcesses();
+    expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
+  });
+});
+
+it("drains a finished command after a failed sandbox scan while Stop stays unconfirmed", async () => {
+  const identity = { runId: "sandbox-unchecked", sessionKey: "agent:main:unchecked" };
+  const artifacts = createEnteredGate();
+  queueRun(async () => createRunExit());
+  await withExecRequestTurn({ identity }, async () => {
+    const request = captureExecRequestCancellation(identity);
+    const run = await runTestExecProcess({
+      agentId: "unchecked",
+      scopeKey: "sandbox-unchecked",
+      requestOwners: captureExecRequestOwners(identity),
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) =>
+          createContainerProcessCleanup(async () => {
+            throw new Error("engine disconnected");
+          }, env),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+        finalizeExec: () => artifacts.wait(),
+      },
+    });
+    markBackgrounded(run.session);
+    await artifacts.entered;
+    artifacts.release();
+    const result = await run.promise;
+    expect(result.status).toBe("completed");
+    expect(result.aggregated).toContain("could not check");
+    expect(getFinishedSession(run.session.id)).toBe(run.session);
+    await drainAgentExecProcesses("unchecked", () => {});
+    request.cancel();
+    await expect(request.settle()).rejects.toThrow(/command cleanup could not be confirmed/i);
+  });
+});
+
+it("stops a tracked worker when operator access is revoked during finalization", async () => {
+  const scopeKey = "sandbox-revoked";
+  const { controller, authority } = createExecOperatorSource("revoked");
+  const artifacts = createEnteredGate();
+  const terminate = vi.fn(async () => true);
+  queueRun(async () => createRunExit());
+  const run = await withGatewayToolCallerIdentity(
+    { agentId: "main", sessionKey: "agent:main:revoked", operatorAuthority: authority },
+    () =>
+      runTestExecProcess({
+        scopeKey,
+        sandbox: {
+          containerName: "shared-fixture",
+          workspaceDir: "/workspace",
+          containerWorkdir: "/workspace",
+          prepareProcessCleanup: (env) => ({
+            env,
+            terminate: async () => {},
+            [sandboxSurvivors]: { probe: async () => true, terminate },
+            interrupt: async () => false,
+          }),
+          buildExecSpec: async ({ env }) => ({
+            argv: ["sandbox-fixture"],
+            env,
+            stdinMode: "pipe-closed",
+          }),
+          finalizeExec: async () => {
+            await artifacts.wait();
+          },
+        },
+      }),
+  );
+  try {
+    await artifacts.waitForEntry(run.promise, "launcher did not finalize");
+    expect(terminate).not.toHaveBeenCalled();
+    controller.abort(new Error("access revoked"));
+    await nextEventLoopTurn();
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(listRunningSessions().filter((item) => item.adopted)).toEqual([]);
+  } finally {
+    artifacts.release();
+    await run.promise;
+  }
+});
+
+it.each([false, true])(
+  "joins a Stop that overlaps an empty scan through workspace settlement (fails=%s)",
+  async (fails) => {
+    const identity = { runId: "sandbox-empty-stop", sessionKey: "agent:main:empty-stop" };
+    const checkpoint = createDeferred();
+    const scan = createEnteredGate();
+    const terminate = vi.fn(async () => {
+      await checkpoint.promise;
+      if (fails) {
+        throw new Error("checkpoint failed");
+      }
+      return true;
+    });
+    queueRun(async () => createRunExit());
+    await withExecRequestTurn({ identity }, async () => {
+      const request = captureExecRequestCancellation(identity);
+      const run = await runTestExecProcess({
+        requestOwners: captureExecRequestOwners(identity),
+        sandbox: {
+          containerName: "shared-fixture",
+          workspaceDir: "/workspace",
+          containerWorkdir: "/workspace",
+          prepareProcessCleanup: (env) => ({
+            env,
+            terminate: async () => {},
+            [sandboxSurvivors]: {
+              probe: async () => {
+                await scan.wait();
+                return false;
+              },
+              terminate,
+            },
+            interrupt: async () => false,
+          }),
+          buildExecSpec: async ({ env }) => ({
+            argv: ["sandbox-fixture"],
+            env,
+            stdinMode: "pipe-closed",
+          }),
+        },
+      });
+      const settled = vi.fn();
+      try {
+        await scan.waitForEntry(run.promise, "launcher did not probe");
+        request.cancel();
+        const stopped = request.settle();
+        void stopped.then(settled, settled);
+        scan.release();
+        await nextEventLoopTurn();
+        expect(settled).not.toHaveBeenCalled();
+        expect(run.session.exited).toBe(false);
+        checkpoint.resolve();
+        if (fails) {
+          await expect(stopped).rejects.toThrow("command cleanup could not be confirmed");
+        } else {
+          await expect(stopped).resolves.toBeUndefined();
+        }
+        await run.promise;
+        expect(run.session.finalizationFailed === true).toBe(fails);
+      } finally {
+        scan.release();
+        checkpoint.resolve();
+        await run.promise;
+      }
+    });
+  },
+);
+
+it.each([false, true])(
+  "leaves an unscannable image untracked without hiding a failed Stop (%s)",
+  async (stopFails) => {
+    queueRun(
+      async () =>
+        createRunExit(stopFails ? { reason: "manual-cancel", exitCode: null } : { exitCode: 0 }),
+      "",
+      (input) => {
+        if (stopFails) {
+          input.onCancel?.("manual-cancel");
+        }
+        return {};
+      },
+    );
+    const run = await runTestExecProcess({
+      scopeKey: "unscannable",
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) =>
+          createContainerProcessCleanup(async ({ script }) => {
+            if (script.startsWith("command -v tr")) {
+              return { code: 69, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+            }
+            throw new Error("engine disconnected");
+          }, env),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+      },
+    });
+    const outcome = await run.promise;
+    expect(run.session.finalizationFailed === true).toBe(stopFails);
+    expect(outcome.status).toBe(stopFails ? "failed" : "completed");
+    expect(listRunningSessions().filter((item) => item.scopeKey === "unscannable")).toEqual([]);
+  },
+);
+
 it.each([
   ["manual-cancel", false, false, "none"],
   ["overall-timeout", true, false, "none"],
   ["manual-cancel", false, true, "none"],
   ["manual-cancel", false, true, "capture"],
   ["manual-cancel", true, true, "capture"],
+  ["manual-cancel", true, true, "capture after empty probe"],
 ] as const)(
   "starts and joins targeted sandbox cleanup for %s (cleanupFails=%s, duringFinalize=%s, requestStop=%s)",
   async (reason, cleanupFails, duringFinalize, requestStop) => {
@@ -399,6 +925,7 @@ it.each([
       authority,
     } = createExecOperatorSource("guest");
     const cleanupError = new Error("targeted process cleanup failed");
+    const probe = vi.fn(async () => false);
     const makeSandbox = (marker: string) => {
       const terminate = vi.fn(async () => {
         await termination.promise;
@@ -413,6 +940,20 @@ it.each([
         prepareProcessCleanup: (env: Record<string, string>) => ({
           env: { ...env, CODEX_SANDBOX_EXEC_ID: marker },
           terminate,
+          ...(requestStop === "capture after empty probe"
+            ? {
+                terminate: async () => {
+                  throw new Error("unexpected best-effort Stop");
+                },
+                [sandboxSurvivors]: {
+                  probe,
+                  terminate: async () => {
+                    await terminate();
+                    return true;
+                  },
+                },
+              }
+            : {}),
           interrupt: async () => false,
         }),
         buildExecSpec: vi.fn(
@@ -480,6 +1021,9 @@ it.each([
       if (duringFinalize) {
         guestExit.resolve(createRunExit());
         await artifacts.entered;
+        if (requestStop === "capture after empty probe") {
+          expect(probe).toHaveBeenCalledOnce();
+        }
         if (request) {
           expect(request.cancellation.cancel()).toBe(true);
           expect(originalSource.signal.aborted).toBe(false);
@@ -522,7 +1066,9 @@ it.each([
       termination.resolve();
       const outcome = await joined;
       expect(outcome.status).toBe(duringFinalize && !cleanupFails ? "completed" : "failed");
-      expect(sandbox.terminate).toHaveBeenCalledOnce();
+      expect(sandbox.terminate).toHaveBeenCalledTimes(
+        requestStop === "capture after empty probe" ? 2 : 1,
+      );
       expect(sandbox.finalizeExec).toHaveBeenCalledOnce();
       expect(releaseSource).toHaveBeenCalledOnce();
       if (cleanupFails) {

@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local-workspace-store.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as backoff from "../../infra/backoff.js";
 import { runCommandBuffered } from "../../process/exec.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -13,6 +14,7 @@ import { createSandboxFsBridge } from "./fs-bridge.js";
 import { createSandboxInputStager } from "./input-stager.js";
 import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import { bindLocalSandboxWorkspace } from "./local-workspace.js";
+import { getSandboxSurvivors, sandboxSurvivors } from "./process-survivors.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -70,11 +72,235 @@ function createLocalSandbox(
   return { backend, bridge, bind, sandbox };
 }
 
+it("guards managed sandbox survivor checks with the projection lease", async () => {
+  const probe = vi.fn(async () => true);
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  let current = true;
+  bind({
+    provision: async (run) => {
+      if (!current) {
+        throw new Error("stale projection");
+      }
+      return await run();
+    },
+  });
+  const cleanup = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(cleanup.probe()).resolves.toBe(true);
+  current = false;
+  await expect(cleanup.probe()).rejects.toThrow("stale projection");
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it.each(["natural", "forced"])(
+  "closes a worker session after a %s exit when its files cannot be saved",
+  async (exit) => {
+    const probe = vi.fn(async () => false).mockResolvedValueOnce(true);
+    const terminate = vi.fn(async () => true);
+    const conflict = new Error("checkpoint conflict");
+    const checkpoint = vi.fn(async () => {
+      throw conflict;
+    });
+    const reportSyncFailure = vi.fn(async () => {});
+    const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+      prepareProcessCleanup: (env) => ({
+        env,
+        [sandboxSurvivors]: { probe, terminate },
+        terminate: async () => {},
+        interrupt: async () => false,
+      }),
+    });
+    bind({
+      reportSyncFailure,
+      retainCleanup: () => () => {},
+      probeCleanup: async (run) => await run(),
+      terminate: async (run) => {
+        await run();
+        await checkpoint();
+      },
+    });
+    const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+    survivors.retain!();
+    await expect(survivors.probe()).resolves.toBe(true);
+    if (exit === "natural") {
+      await expect(survivors.probe()).resolves.toBe(false);
+    } else {
+      terminate.mockRejectedValueOnce(new Error("container offline"));
+      await expect(survivors.terminate()).rejects.toThrow("container offline");
+      expect(reportSyncFailure).not.toHaveBeenCalled();
+      await expect(survivors.terminate()).resolves.toBe(true);
+    }
+    await expect(survivors.probe()).resolves.toBe(false);
+    await expect(survivors.terminate()).resolves.toBe(true);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(reportSyncFailure).toHaveBeenCalledExactlyOnceWith(conflict);
+  },
+);
+
+it("reports a failed save from the launcher's own Stop", async () => {
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe: async () => false, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({
+    terminate: async (run) => {
+      await run();
+      throw new Error("checkpoint conflict");
+    },
+  });
+  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(survivors.terminate()).rejects.toThrow("checkpoint conflict");
+});
+
 const finalization = (status: "completed" | "failed", token: unknown) => ({
   status,
   exitCode: status === "completed" ? 0 : null,
   timedOut: false,
   token,
+});
+
+it.each(["probe", "failed probe", "Stop", "failed Stop"])(
+  "settles a tracked worker after its workspace owner retires: %s",
+  async (mode) => {
+    const probe = vi.fn(async () => mode === "Stop" || mode === "failed Stop");
+    const terminate = vi.fn(async () => true);
+    if (mode === "failed probe") {
+      probe.mockRejectedValueOnce(new Error("container offline"));
+    } else if (mode === "failed Stop") {
+      terminate.mockRejectedValueOnce(new Error("container offline"));
+    }
+    let current = true;
+    const assertOwner = () => {
+      if (!current) {
+        throw new Error("Local sandbox workspace changed");
+      }
+    };
+    const release = vi.fn();
+    const checkpoint = vi.fn();
+    const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+      prepareProcessCleanup: (env) => ({
+        env,
+        [sandboxSurvivors]: { probe, terminate },
+        terminate: async () => {},
+        interrupt: async () => false,
+      }),
+    });
+    bind({
+      assertOwnerCurrent: assertOwner,
+      retainCleanup: () => {
+        assertOwner();
+        return release;
+      },
+      probeCleanup: async (run) => {
+        assertOwner();
+        return await run();
+      },
+      terminate: async (run) => {
+        assertOwner();
+        await run();
+        checkpoint();
+      },
+    });
+    const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+    survivors.retain!();
+    current = false;
+    const stop = mode.endsWith("Stop");
+    const settle = async () => (stop ? await survivors.terminate() : !(await survivors.probe()));
+    if (mode.startsWith("failed")) {
+      await expect(settle()).rejects.toThrow("container offline");
+    }
+    await expect(settle()).resolves.toBe(true);
+    await expect(survivors.probe()).resolves.toBe(false);
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(stop ? (mode === "Stop" ? 1 : 2) : 0);
+  },
+);
+
+it("applies one scan deadline to the workspace wait and the container check", async () => {
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  onTestFinished(() => timeout.mockRestore());
+  const probe = vi.fn(async (_signal?: AbortSignal) => false);
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  let workspaceWait = Promise.resolve();
+  bind({
+    probeCleanup: async (run, signal) => {
+      await racePromiseWithAbortSignal(workspaceWait, signal, (aborted) => aborted.reason);
+      return await run();
+    },
+  });
+  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(survivors.probe()).resolves.toBe(false);
+  expect(probe).toHaveBeenLastCalledWith(deadline.signal);
+  expect(timeout).toHaveBeenCalledOnce();
+  workspaceWait = new Promise(() => {});
+  const waiting = survivors.probe();
+  deadline.abort(new Error("scan deadline"));
+  await expect(waiting).rejects.toThrow("scan deadline");
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it("keeps scanning after a best-effort Stop that confirmed nothing", async () => {
+  const probe = vi.fn(async () => true);
+  const terminate = vi.fn(async () => true).mockResolvedValueOnce(false);
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe, terminate },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({});
+  const cleanup = backend.prepareProcessCleanup!({});
+  await cleanup.terminate();
+  const survivors = getSandboxSurvivors(cleanup)!;
+  await expect(survivors.probe()).resolves.toBe(true);
+  await expect(survivors.terminate()).resolves.toBe(false);
+  await expect(survivors.probe()).resolves.toBe(true);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it("leaves an empty initial scan to the launcher’s single checkpoint", async () => {
+  const checkpoint = vi.fn(async () => {});
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe: async () => false, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({
+    checkpoint,
+    terminate: async (run) => {
+      await run();
+      await checkpoint();
+    },
+  });
+  const cleanup = backend.prepareProcessCleanup!({});
+  const spec = await backend.buildExecSpec(execParams);
+  await expect(getSandboxSurvivors(cleanup)!.probe()).resolves.toBe(false);
+  expect(checkpoint).not.toHaveBeenCalled();
+  await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+  expect(checkpoint).toHaveBeenCalledOnce();
 });
 
 it("hands a workspace lease to a waiting sandbox call before later checkpoints", async () => {

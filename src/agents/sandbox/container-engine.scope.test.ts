@@ -15,7 +15,7 @@ import {
   writeFakeContainerExecutable,
   writeFakeSystemdScope,
 } from "./container-engine.scope.test-support.js";
-import { bindPodmanSandboxEngine } from "./podman-runtime.js";
+import { bindPodmanSandboxEngine, validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { runSshSandboxCommand } from "./ssh.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
@@ -26,6 +26,23 @@ vi.mock("../../process/linux-exec-cgroup.js", async (importOriginal) => ({
 }));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
+
+it.skipIf(process.platform === "win32")(
+  "honors command cancellation without skipping Docker daemon identity checks",
+  async () => {
+    const directory = tempDirs.make("openclaw-docker-validation-");
+    writeFakeContainerExecutable(directory, "docker", 'console.log("replacement");');
+    vi.stubEnv("PATH", `${directory}${path.delimiter}${process.env.PATH ?? ""}`);
+    const validate = (signal: AbortSignal) =>
+      validateSandboxContainerEngineTarget(
+        DOCKER_SANDBOX_ENGINE,
+        { key: "docker:original", globalArgs: ["--host", "unix:///test/docker.sock"] },
+        signal,
+      );
+    await expect(validate(AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+    await expect(validate(new AbortController().signal)).rejects.toThrow("daemon changed");
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "refuses SSH command launch when custody retires during path preparation",

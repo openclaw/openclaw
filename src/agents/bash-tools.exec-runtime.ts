@@ -27,6 +27,7 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
+import { registerSandboxStop, type StopOutcome } from "../process/supervisor/released-processes.js";
 import type { SpawnInput, TerminationReason } from "../process/supervisor/types.js";
 import type {
   SecretEgressProcessGrant,
@@ -42,6 +43,7 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { adoptSandboxGroup } from "./bash-process-adopted.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -52,7 +54,10 @@ import {
   resolveProcessCleanupMs,
   waitForExecSession,
 } from "./bash-process-registry.js";
-import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
+import {
+  settleHostExecDescendants,
+  settleSandboxDescendants,
+} from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
@@ -85,6 +90,7 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { getSandboxSurvivors, type SandboxSurvivors } from "./sandbox/process-survivors.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 import {
@@ -443,22 +449,53 @@ export async function runExecProcess({
   let assertSandboxCurrent: (() => void) | undefined;
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
-  let terminateSandboxProcess: (() => Promise<void>) | undefined;
-  let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
+  let sandboxSurvivors: SandboxSurvivors | undefined;
+  let sandboxGroup: ProcessSession | undefined;
+  let sandboxProbe: Promise<boolean | undefined> | undefined;
+  let terminateSandboxProcess: (() => Promise<unknown>) | undefined;
+  let sandboxTermination: Promise<{ error: unknown } | "unconfirmed" | undefined> | undefined;
+  let unregisterSandboxStop: (() => void) | undefined;
+  const stopSandboxParent = async (): Promise<StopOutcome> => {
+    session.requestCancelled = true;
+    beginSandboxTermination();
+    const result = await sandboxTermination;
+    if (result === undefined) {
+      return { status: "stopped" };
+    }
+    return {
+      status: "uncertain",
+      reason:
+        result === "unconfirmed" ? "the sandbox image lacks tr or grep" : "sandbox cleanup failed",
+    };
+  };
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
   const beginSandboxTermination = () => {
     const terminate = terminateSandboxProcess;
     if (!terminate || sandboxTermination || session.exited) {
       return;
     }
+    unregisterSandboxStop ??= registerSandboxStop(stopSandboxParent);
     sandboxTermination = runInProcessContext(async () => {
       try {
-        await terminate();
-        return undefined;
+        const confirmed = await terminate().catch(async (error: unknown) => {
+          if ((await sandboxProbe?.catch(() => undefined)) !== false) {
+            throw error;
+          }
+          return await terminate();
+        });
+        return confirmed === false ? "unconfirmed" : undefined;
       } catch (error) {
         return { error };
       }
     });
+  };
+  const adoptSandboxSurvivors = () => {
+    const { probe, terminate, retain } = sandboxSurvivors!;
+    sandboxGroup = adoptSandboxGroup(session, probe, terminate, retain?.());
+    terminateSandboxProcess = undefined;
+    unregisterSandboxStop?.();
+    unregisterSandboxStop = undefined;
+    return sandboxGroup;
   };
   const finalizeSandboxExec = async (params: {
     status: "completed" | "failed";
@@ -501,6 +538,30 @@ export async function runExecProcess({
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
       }
+      const probe = sandboxSurvivors?.probe;
+      if (
+        probe &&
+        outcome.exitReason === "exit" &&
+        !sandboxTermination &&
+        !session.independentService
+      ) {
+        unregisterSandboxStop ??= registerSandboxStop(stopSandboxParent);
+        finalOutcome = await settleSandboxDescendants(
+          session,
+          outcome,
+          opts.warnings,
+          {
+            probe: () => (sandboxProbe = probe()),
+            stopRequested: () =>
+              sandboxTermination !== undefined ||
+              session.requestCancelled === true ||
+              session.cancellationRequested === true,
+            stop: beginSandboxTermination,
+            adopt: adoptSandboxSurvivors,
+          },
+          opts.processContinuationAvailable !== false,
+        );
+      }
       await sandboxTermination;
       const [artifacts] = await Promise.allSettled([
         finalizeSandboxExec({
@@ -509,10 +570,10 @@ export async function runExecProcess({
           timedOut: outcome.timedOut,
         }),
       ]);
-      const termination = sandboxTermination ? await sandboxTermination : undefined;
+      const failedStop = sandboxTermination ? await sandboxTermination : undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        ...(termination ? [termination.error] : []),
+        ...(typeof failedStop === "object" ? [failedStop.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);
@@ -554,7 +615,7 @@ export async function runExecProcess({
             resolveNotificationContext,
           ),
         failureOutcome: runtimeErrorOutcome,
-      });
+      }).finally(() => unregisterSandboxStop?.());
     }
     return finalOutcome;
   };
@@ -568,7 +629,8 @@ export async function runExecProcess({
         await opts.sandbox.ready(startupSignal);
       }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
-      terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
+      sandboxSurvivors = getSandboxSurvivors(cleanup);
+      terminateSandboxProcess = sandboxSurvivors?.terminate ?? cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,
@@ -619,7 +681,10 @@ export async function runExecProcess({
     onRequestCancelled();
   }
   const launchLifecycle = createExecLaunchLifecycle(initialInitiateSpawn, initialReleaseSpawn);
-  const onOperatorRevoked = () => managedRun?.cancel("manual-cancel");
+  const onOperatorRevoked = () => {
+    managedRun?.cancel("manual-cancel");
+    void sandboxGroup?.adopted?.stop();
+  };
   const releaseExecutionContext = () => {
     onSettledBeforeNotify = undefined;
     operatorSignal?.removeEventListener("abort", onOperatorRevoked);

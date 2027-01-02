@@ -4,7 +4,11 @@ import {
   retainExecRequestProcess,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
-import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
+import {
+  adoptReleasedProcess,
+  registerSandboxStop,
+  type StopOutcome,
+} from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createProcessSessionId } from "./bash-process-id.js";
@@ -67,8 +71,9 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 
 function adoptSurvivor(
   parent: ProcessSession,
-  survivor: ReleasedProcess,
-  releaseEgress: () => void,
+  survivor: { pid?: number; command?: string },
+  attach: (onExit: () => void) => { stop: () => Promise<StopOutcome> } | undefined,
+  releaseEgress?: () => void,
 ) {
   const requestOwners = readExecRequestOwners(parent);
   const owners = parent.accessLossOwners ?? requestOwners;
@@ -78,6 +83,7 @@ function adoptSurvivor(
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
+    sandboxContainerName: parent.sandboxContainerName,
     startedByTaskRunId: parent.startedByTaskRunId,
     taskOwnershipChecked: parent.taskOwnershipChecked,
     pendingSubagentTask: parent.pendingSubagentTask,
@@ -111,9 +117,9 @@ function adoptSurvivor(
       session.adopted!.stop().then(() => {}),
     );
   };
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
+  const adopted = attach(() => {
     signal?.removeEventListener("abort", cancel);
-    releaseEgress();
+    releaseEgress?.();
     session.cleanupUncertain = false;
     markExited(
       session,
@@ -124,21 +130,24 @@ function adoptSurvivor(
     );
   });
   if (!adopted) {
-    releaseEgress();
+    releaseEgress?.();
     return undefined;
   }
   let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
+    launcherStartedAt: parent.startedAt,
     stop: () =>
       (stopping ??= (async () => {
-        releaseEgress();
+        releaseEgress?.();
         const outcome = await adopted.stop();
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
           appendOutput(
             session,
             "stderr",
-            `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
+            survivor.pid === undefined
+              ? `\nSandbox processes may still be running: ${outcome.reason}.\n`
+              : `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
           );
         }
         return outcome;
@@ -161,11 +170,16 @@ export function adoptExecSurvivors(
 ): string[] {
   const egressHolders = new Set(survivors);
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor, () => {
-      if (egressHolders.delete(survivor) && egressHolders.size === 0) {
-        revokeEgress?.();
-      }
-    });
+    const session = adoptSurvivor(
+      parent,
+      survivor,
+      (exit) => adoptReleasedProcess(parent.scopeKey ?? "", survivor, exit),
+      () => {
+        if (egressHolders.delete(survivor) && egressHolders.size === 0) {
+          revokeEgress?.();
+        }
+      },
+    );
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
   return adopted.length > 0
@@ -173,4 +187,111 @@ export function adoptExecSurvivors(
         `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
       ]
     : [];
+}
+
+function sandboxStopFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message.startsWith("Sandbox process IDs survived SIGKILL:")) {
+    return "sandbox processes survived SIGKILL";
+  }
+  const code = /^Sandbox process tree cleanup failed with code (\d{1,3})\b/.exec(message);
+  if (code) {
+    return `sandbox cleanup exited with code ${code[1]}`;
+  }
+  if (/permission denied|operation not permitted|EACCES|EPERM/i.test(message)) {
+    return "sandbox cleanup permission denied";
+  }
+  if (
+    (error instanceof Error && error.name === "TimeoutError") ||
+    /timed out|timeout|ETIMEDOUT/i.test(message)
+  ) {
+    return "sandbox cleanup timed out";
+  }
+  return "sandbox backend could not confirm cleanup";
+}
+
+export function adoptSandboxGroup(
+  parent: ProcessSession,
+  probe: () => Promise<boolean | undefined>,
+  terminate: () => Promise<boolean>,
+  release?: () => void,
+) {
+  const group = adoptSurvivor(parent, { command: parent.command }, (onExit) => {
+    let done = false;
+    let stopping = false;
+    let failedScans = 0;
+    let delay = 2000;
+    let timer: NodeJS.Timeout;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        unregister();
+        clearTimeout(timer);
+        try {
+          release?.();
+        } finally {
+          onExit();
+        }
+      }
+    };
+    const check = async () => {
+      let running = true;
+      try {
+        const result = await probe();
+        if (result === undefined) {
+          throw new Error("Sandbox scan tools are unavailable");
+        }
+        running = result;
+        failedScans = 0;
+      } catch {
+        if (done) {
+          return;
+        }
+        if (++failedScans >= 3) {
+          group.cleanupUncertain = true;
+          appendOutput(
+            group,
+            "stderr",
+            "\nAutomatic sandbox checks paused after three failed scans. Processes may still be running. Use Stop in Processes or inspect the sandbox manually.\n",
+          );
+          return;
+        }
+      }
+      if (!running && !stopping) {
+        finish();
+      } else if (!done) {
+        delay = Math.min(30000, delay * 2);
+        timer = setTimeout(() => {
+          void check();
+        }, delay).unref();
+      }
+    };
+    timer = setTimeout(() => {
+      void check();
+    }, delay).unref();
+    return {
+      async stop(): Promise<StopOutcome> {
+        if (done) {
+          return { status: "stopped" };
+        }
+        stopping = true;
+        try {
+          if (!(await terminate())) {
+            throw new Error("Sandbox scan tools are unavailable");
+          }
+          finish();
+          return { status: "stopped" };
+        } catch (error) {
+          return {
+            status: "uncertain",
+            reason: `${sandboxStopFailure(error)}. Retry Stop in the Processes panel. Retry process kill ${group.id} if the process tool is available, or inspect the sandbox and terminate remaining processes manually`,
+          };
+        } finally {
+          stopping = false;
+        }
+      },
+    };
+  })!;
+  const unregister = registerSandboxStop(group.adopted!.stop);
+  return group;
 }

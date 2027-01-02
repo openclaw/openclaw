@@ -395,6 +395,14 @@ it.each(["allocation", "mount inspection", "engine validation"] as const)(
   },
 );
 
+it("forwards the shell command deadline to Docker target validation", async () => {
+  mocks.execContainerRaw.mockResolvedValueOnce(rawResult());
+  const backend = await createDockerExecBackend();
+  const signal = AbortSignal.timeout(4_500);
+  await backend.runShellCommand({ script: "true", signal });
+  expect(mocks.validateSandboxContainerEngineTarget.mock.calls.at(-1)?.[2]).toBe(signal);
+});
+
 it.each(["cleanup", "filesystem"])("pins %s to the allocated generation", async (operation) => {
   const execute = mocks.execContainer.getMockImplementation()!;
   mocks.execContainer.mockImplementation(async (engine, args, options) => {

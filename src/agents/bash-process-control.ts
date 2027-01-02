@@ -141,39 +141,52 @@ async function drainExecSessions(
   sessions: ProcessSession[],
   assertCurrent: () => void,
   label: string,
+  matchesAdoption?: (session: ProcessSession) => boolean,
 ): Promise<void> {
   const accepted: ProcessSession[] = [];
-  const stops: Promise<unknown>[] = [];
   const failures: unknown[] = [];
-  try {
-    for (const session of sessions) {
-      assertCurrent();
-      if (!session.mcpTask || !session.exited) {
-        accepted.push(session);
-      }
-      session.requestCancelled = true;
-      if (!session.exited && !session.finalizing) {
-        markCancellationRequested(session);
-        if (session.adopted) {
-          stops.push(session.adopted.stop());
-        } else if (session.durable) {
-          stops.push(session.durable.cancel(assertCurrent));
-        } else {
-          getProcessSupervisor().cancel(session.id, "manual-cancel");
+  const stop = async (batch: ProcessSession[]) => {
+    const stops: Promise<unknown>[] = [];
+    try {
+      for (const session of batch) {
+        assertCurrent();
+        if (!session.mcpTask || !session.exited) {
+          accepted.push(session);
         }
+        session.requestCancelled = true;
+        if (!session.exited && !session.finalizing) {
+          markCancellationRequested(session);
+          if (session.adopted) {
+            stops.push(session.adopted.stop());
+          } else if (session.durable) {
+            stops.push(session.durable.cancel(assertCurrent));
+          } else {
+            getProcessSupervisor().cancel(session.id, "manual-cancel");
+          }
+        }
+        removeNotifyOnExit(session);
       }
-      removeNotifyOnExit(session);
+    } catch (error) {
+      failures.push(error);
     }
-  } catch (error) {
-    failures.push(error);
-  }
-  await Promise.all(stops);
+    await Promise.all(stops);
+  };
+  await stop(sessions);
   const unconfirmed = accepted.filter((session) => session.durable && session.cleanupUncertain);
   await Promise.all(
     accepted
       .filter((session) => !session.adopted && !unconfirmed.includes(session))
       .map(waitForExecSession),
   );
+  if (matchesAdoption && !failures.length && accepted.some((session) => !session.adopted)) {
+    const captured = new Set(sessions);
+    await stop(
+      listExecSessionsForCancellation().filter(
+        (session) =>
+          session.adopted && !session.exited && !captured.has(session) && matchesAdoption(session),
+      ),
+    );
+  }
   if (
     unconfirmed.length > 0 ||
     accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)
@@ -197,10 +210,12 @@ export async function drainAgentExecProcesses(
   agentId: string,
   assertCurrent: () => void,
 ): Promise<void> {
+  const matches = (session: ProcessSession) => session.agentId === agentId;
   await drainExecSessions(
-    listExecSessionsForCancellation().filter((session) => session.agentId === agentId),
+    listExecSessionsForCancellation().filter(matches),
     assertCurrent,
     `Agent ${agentId}`,
+    matches,
   );
 }
 
@@ -254,15 +269,15 @@ export async function stopSessionExecProcesses(
   startedBy = Number.POSITIVE_INFINITY,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
+  const matches = (session: ProcessSession) =>
+    session.scopeKey !== undefined &&
+    keys.has(session.scopeKey) &&
+    (session.adopted?.launcherStartedAt ?? session.startedAt) <= startedBy &&
+    (!session.exited || session.finalizing === true);
   const selected = new WeakSet<ProcessSession>();
   for (;;) {
     const sessions = listExecSessionsForCancellation().filter(
-      (session) =>
-        !selected.has(session) &&
-        session.scopeKey !== undefined &&
-        keys.has(session.scopeKey) &&
-        session.startedAt <= startedBy &&
-        (!session.exited || session.finalizing),
+      (session) => !selected.has(session) && matches(session),
     );
     if (sessions.length === 0) {
       return;
@@ -270,7 +285,7 @@ export async function stopSessionExecProcesses(
     for (const session of sessions) {
       selected.add(session);
     }
-    await drainExecSessions(sessions, assertCurrent, "Session");
+    await drainExecSessions(sessions, assertCurrent, "Session", matches);
   }
 }
 

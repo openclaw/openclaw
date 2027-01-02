@@ -169,6 +169,11 @@ it.skipIf(process.platform === "win32")(
       leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      assertOwnerCurrent: () => {},
+      retainCleanup: () => {
+        throw new Error("Unexpected cleanup lease");
+      },
+      probeCleanup: async (callback) => callback(),
       retireUnusedRuntime: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
@@ -238,6 +243,9 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      assertOwnerCurrent: () => {},
+      retainCleanup: unexpected,
+      probeCleanup: unexpected,
       retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
@@ -289,6 +297,9 @@ it("restores skill folders that the background workspace check removed", async (
       return true;
     },
     protectRuntimeScope: async () => {},
+    assertOwnerCurrent: () => {},
+    retainCleanup: () => assert.fail("Unexpected cleanup lease"),
+    probeCleanup: async () => assert.fail("Unexpected cleanup probe"),
     retireUnusedRuntime: async () => {},
     retain: () => assert.fail("Unexpected retain"),
     provision: async () => {

@@ -53,7 +53,7 @@ import {
   bindSandboxPersistentExecCapability,
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
-import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { createContainerProcessCleanup } from "./process-survivors.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
@@ -318,7 +318,7 @@ async function createContainerSandboxBackend(
             containerName,
             containerId,
           );
-          return createSandboxProcessCleanup(
+          return createContainerProcessCleanup(
             (command) => run(command, assertCurrent),
             env,
             async (command) => {
