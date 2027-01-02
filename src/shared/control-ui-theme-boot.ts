@@ -38,7 +38,7 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
         if (profile && key !== "openclaw.control.settings.v1:" + location.origin.replace("http", "ws") + script.dataset.base) return;
       }
     }
-    let mode = palette?.fixedMode || saved.themeMode;
+    let mode = palette?.fixedMode || (root.classList.contains("openclaw-native-ios") ? "system" : saved.themeMode);
     if (mode !== "light" && mode !== "dark") {
       mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     }

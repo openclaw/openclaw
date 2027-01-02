@@ -55,30 +55,41 @@ it.each([
     ["dark", dark],
     ["light", light],
   ]) {
-    const page = new JSDOM(html, {
-      url: "https://gateway.example/",
-      runScripts: "dangerously",
-      beforeParse(window) {
-        window.localStorage.setItem(
-          "openclaw.control.settings.v1:wss://gateway.example",
-          JSON.stringify({ theme, themeMode: mode }),
+    for (const native of [false, true]) {
+      const page = new JSDOM(html, {
+        url: "https://gateway.example/",
+        runScripts: "dangerously",
+        beforeParse(window) {
+          if (native) {
+            Object.assign(window, {
+              __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
+              matchMedia: () => ({ matches: mode === "light" }),
+            });
+          }
+          window.localStorage.setItem(
+            "openclaw.control.settings.v1:wss://gateway.example",
+            JSON.stringify({
+              theme,
+              themeMode: native ? (mode === "light" ? "dark" : "light") : mode,
+            }),
+          );
+        },
+      });
+      try {
+        const root = page.window.document.documentElement;
+        expect(root.dataset.theme).toBe(resolved);
+        expect(root.querySelector('script[blocking="render"]')).toBeNull();
+        expect(root.dataset.themeMode).toBe(mode);
+        expect(root.dataset.themeResolved).toBe(mode);
+        const palettes = [
+          ...root.querySelectorAll<HTMLLinkElement>('link[id^="openclaw-theme-palette-"]'),
+        ];
+        expect(palettes.map((link) => new URL(link.href).pathname)).toEqual(
+          theme === "claw" ? (native ? ["/themes/native-ios.css"] : []) : [`/themes/${theme}.css`],
         );
-      },
-    });
-    try {
-      const root = page.window.document.documentElement;
-      expect(root.dataset.theme).toBe(resolved);
-      expect(root.querySelector('script[blocking="render"]')).toBeNull();
-      expect(root.dataset.themeMode).toBe(mode);
-      expect(root.dataset.themeResolved).toBe(mode);
-      const palettes = [
-        ...root.querySelectorAll<HTMLLinkElement>('link[id^="openclaw-theme-palette-"]'),
-      ];
-      expect(palettes.map((link) => new URL(link.href).pathname)).toEqual(
-        theme === "claw" ? [] : [`/themes/${theme}.css`],
-      );
-    } finally {
-      page.window.close();
+      } finally {
+        page.window.close();
+      }
     }
   }
 });

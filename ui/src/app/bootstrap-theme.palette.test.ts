@@ -43,6 +43,64 @@ beforeEach(({ onTestFinished }) => {
 
 const pendingPalette = () => document.getElementById("openclaw-theme-palette-tide")!;
 
+it("matches the iOS theme and fonts while keeping native mode and Claw defaults", ({
+  onTestFinished,
+}) => {
+  theme.dispose();
+  const root = document.documentElement;
+  const previousHost = Object.getOwnPropertyDescriptor(window, "__OPENCLAW_NATIVE_EMBED__");
+  Object.defineProperty(window, "__OPENCLAW_NATIVE_EMBED__", {
+    configurable: true,
+    value: { platform: "ios", formFactor: "phone" },
+  });
+  root.classList.add("openclaw-native-ios");
+  vi.spyOn(window, "matchMedia").mockReturnValue({
+    matches: true,
+    media: "(prefers-color-scheme: light)",
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(() => true),
+  });
+  saveSettings({
+    ...loadSettings(),
+    theme: "claw",
+    themeMode: "dark",
+    fontUi: undefined,
+    fontChat: undefined,
+  });
+  const { gateway } = createGatewayStoreTestStore({ settings: loadSettings() });
+  theme = createApplicationTheme(loadSettings(), gateway);
+  onTestFinished(() => {
+    gateway.stop();
+    root.classList.remove("openclaw-native-ios");
+    if (previousHost) {
+      Object.defineProperty(window, "__OPENCLAW_NATIVE_EMBED__", previousHost);
+    } else {
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+    }
+  });
+  document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+  expect(root.dataset.theme).toBe("light");
+  expect(root.style.getPropertyValue("--font-body")).toContain("-apple-system");
+  expect(theme.settings.themeMode).toBe("dark");
+
+  patchSettings({ theme: "phosphor" });
+  document.getElementById("openclaw-theme-palette-phosphor")!.dispatchEvent(new Event("load"));
+  expect(theme.appliedPalette).toMatchObject({ theme: "phosphor", resolvedMode: "light" });
+  expect(root.dataset.theme).toBe("phosphor-light");
+  expect(document.getElementById("openclaw-typeface-jetbrains-mono")).not.toBeNull();
+  expect(root.style.getPropertyValue("--font-body")).toBe("");
+
+  patchSettings({ theme: "claw", fontUi: "lora" });
+  document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+  expect(root.dataset.theme).toBe("light");
+  expect(root.style.getPropertyValue("--font-body")).toContain("Lora");
+  expect(theme.settings.themeMode).toBe("dark");
+});
+
 it("publishes authored selection without reapplying the previous document appearance", () => {
   const root = document.documentElement;
   const mutations = new MutationObserver(() => {});
