@@ -73,6 +73,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions, QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
@@ -245,6 +246,8 @@ describe("session event target custody", () => {
     "queued-stop",
     "direct",
     "direct-mixed-write",
+    "direct-earlier-send",
+    "queued-earlier-send",
     "queued-write",
     "direct-preparation",
     "queued-preparation",
@@ -255,6 +258,14 @@ describe("session event target custody", () => {
       const cause = new Error("task delivery failed after model completion");
       const preparation = mode.endsWith("-preparation");
       const mixedWrite = mode === "direct-mixed-write";
+      const earlierSend = mode.endsWith("-earlier-send");
+      using earlierRoute = earlierSend
+        ? vi.spyOn(await import("./route-reply.js"), "routePreparedReply").mockResolvedValue({
+            ok: false,
+            delivered: false,
+            error: cause.message,
+          })
+        : undefined;
       const queued = mode === "queued" || mode === "queued-stop";
       const stopped = mode === "queued-stop";
       using transform = preparation
@@ -280,7 +291,11 @@ describe("session event target custody", () => {
             _batch: QueuedFollowupReplyBatch,
             reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
           ) => {
-            if (mixedWrite) {
+            if (mixedWrite || earlierSend) {
+              if (earlierSend) {
+                siblingStarted.resolve();
+                await siblingRelease.promise;
+              }
               reportDelivery?.({ visibleReplySent: true });
             } else if (preparation) {
               siblingStarted.resolve();
@@ -327,7 +342,7 @@ describe("session event target custody", () => {
             Provider: route.channel,
             From: route.to,
           });
-          if (!queued && !preparation) {
+          if (!queued && !preparation && !earlierSend) {
             const sibling = {
               ...incoming,
               queuedFollowupReplyDisposition: {
@@ -372,11 +387,19 @@ describe("session event target custody", () => {
           } else {
             const payloads = preparation
               ? [{ text: "retained answer" }, { text: "failed answer" }]
-              : mixedWrite
-                ? [{ text: "accepted answer" }]
-                : [];
+              : earlierSend
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "earlier answer" },
+                      { precedingInputAnswer: true },
+                    ),
+                    { text: "accepted answer" },
+                  ]
+                : mixedWrite
+                  ? [{ text: "accepted answer" }]
+                  : [];
             const direct =
-              mode === "direct-preparation" || mixedWrite
+              mode === "direct-preparation" || mixedWrite || mode === "direct-earlier-send"
                 ? createReplyDispatcher(dispatcherOptions)
                 : undefined;
             if (direct) {
@@ -398,7 +421,7 @@ describe("session event target custody", () => {
             const observed = Promise.resolve(finished).finally(() => {
               hookSettled = true;
             });
-            if (mode === "direct-preparation") {
+            if (mode === "direct-preparation" || earlierSend) {
               await observed;
             } else {
               await expect(observed).rejects.toBe(cause);
@@ -406,7 +429,12 @@ describe("session event target custody", () => {
             if (mode === "queued-preparation") {
               operation.fail("run_failed", cause);
             }
-            await direct?.waitForIdle();
+            const receipt = await direct?.waitForIdle();
+            if (earlierSend && direct) {
+              expect(receipt).toMatchObject({
+                counts: { final: { delivered: 1, failedAfterSend: 1 } },
+              });
+            }
           }
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         } finally {
@@ -432,7 +460,11 @@ describe("session event target custody", () => {
           error: expect.stringContaining(cause.message),
         });
       }
-      if (mixedWrite) {
+      if (earlierSend) {
+        expect(earlierRoute).toHaveBeenCalledTimes(1);
+        expect(outcome.deliveryError).toBe(cause.message);
+      }
+      if (mixedWrite || earlierSend) {
         expect(outcome).toMatchObject({ answered: true, delivered: true });
         expect(deliver).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({

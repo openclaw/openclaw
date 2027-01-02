@@ -579,7 +579,7 @@ export function enqueueSessionEventForHost(
           return resolveSessionEventTerminalOutcome({
             operation,
             signal,
-            failure: error ?? failure,
+            failure: error ?? failure ?? delivery.precedingDeliveryFailure,
             genericFailure,
             terminalOutcome,
             previouslyCommitted,
@@ -1320,7 +1320,9 @@ export function enqueueSessionEventForHost(
                 if (isRecord(deliveryResult) && deliveryResult.finalization instanceof Promise) {
                   finalizations.push(
                     deliveryResult.finalization.catch((error: unknown) => {
-                      failure ??= error instanceof Error ? error : String(error);
+                      if (!getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
+                        failure ??= error instanceof Error ? error : String(error);
+                      }
                     }),
                   );
                 }

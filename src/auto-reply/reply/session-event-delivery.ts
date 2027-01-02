@@ -100,6 +100,7 @@ export function createSessionEventReplyDelivery(params: {
     answerConfirmed?: boolean;
     answerMayArrive?: boolean;
     deliveryError?: string;
+    precedingDeliveryFailure?: Error;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
@@ -129,6 +130,7 @@ export function createSessionEventReplyDelivery(params: {
       const metadata = getReplyPayloadMetadata(payload);
       const answer =
         kind !== "tool" &&
+        !metadata?.precedingInputAnswer &&
         isReplyPayloadTerminalContent(payload) &&
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
@@ -301,7 +303,14 @@ export function createSessionEventReplyDelivery(params: {
       if (!result.ok) {
         state.deliveryError = result.error ?? "Session event delivery failed";
         if (!params.options.scheduledAutomation) {
-          throw new Error(state.deliveryError);
+          const error = new Error(state.deliveryError);
+          if (metadata?.precedingInputAnswer) {
+            state.precedingDeliveryFailure ??= error;
+            const finalization = Promise.reject(error);
+            void finalization.catch(() => {});
+            return { visibleReplySent: false, finalization };
+          }
+          throw error;
         }
       }
       return undefined;
