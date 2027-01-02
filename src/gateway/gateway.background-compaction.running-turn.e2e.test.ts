@@ -114,6 +114,13 @@ const endBeforeSummary = async (key: string) => {
   expect(held).toHaveLength(1);
   return runId;
 };
+const expireHistory = async (key: string) => {
+  expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
+    idleSummary: entry.idleSummary && { ...entry.idleSummary, expiresAt: Date.now() - 1 },
+  }));
+};
 const reachTrigger = async (key: string, before: string) => {
   await send(key, before, ABOVE_TRIGGER);
   await send(key, "Asked at the trigger", 5_000);
@@ -477,18 +484,11 @@ describe("shared memory gateway", () => {
       await start("memory");
       const key = `agent:main:long-turn-facts-${compacted}`;
       fx.summaries = "write";
-      const expire = async () => {
-        expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
-        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-        await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
-          idleSummary: entry.idleSummary && { ...entry.idleSummary, expiresAt: Date.now() - 1 },
-        }));
-      };
       await runLongTurn(key, [
         { size: ABOVE_TRIGGER },
         { size: ABOVE_TRIGGER + 1_000 },
         ...(compacted === 1
-          ? [{ size: 20_000, before: expire }]
+          ? [{ size: 20_000, before: () => expireHistory(key) }]
           : [{ size: 60_000, calls: 4, reads: true as const }, { size: ABOVE_TRIGGER }]),
         { size: 21_000 },
       ]);
@@ -561,6 +561,37 @@ describe("shared memory gateway", () => {
       await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
       expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
       expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+    },
+    180_000,
+  );
+
+  it.each(["cached", "expired"] as const)(
+    "saves owed notes of a %s history after the chat started over",
+    async (history) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-reset-${history}`;
+      fx.notes = "hold";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(count("notes")).toBe(1));
+      const before = answers[0]!;
+      if (history === "expired") {
+        await expireHistory(key);
+      }
+      await chat.client.request("sessions.reset", { key });
+      fx.notes = "write";
+      await send(key, "A new start", 5_000);
+      await until(() => expect(count("notes")).toBe(2));
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      expectReusedPrefix(before, notesBodies.at(-1)!);
+      expect(notesBodies.at(-1)).not.toContain("A new start");
+      await send(key, "Asked in the new chat", 5_000);
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(2);
+      for (const body of answers.slice(-2)) {
+        expect(body).not.toContain("First question");
+        expect(body).not.toContain("carried-by-checkpoint");
+      }
     },
     180_000,
   );

@@ -196,11 +196,13 @@ async function withLedgerChat(
         { headers: { "content-type": "text/event-stream" } },
       );
     });
-    const scheduled: Array<Promise<void> | undefined> = [];
+    const scheduled: Array<Promise<void>> = [];
     const scheduleOwedNotes = owedNotes.scheduleOwedNotes;
     vi.spyOn(owedNotes, "scheduleOwedNotes").mockImplementation((...args) => {
       const promise = scheduleOwedNotes(...args);
-      scheduled.push(promise);
+      if (promise) {
+        scheduled.push(promise);
+      }
       return promise;
     });
     const maintained = async () => {
@@ -331,6 +333,7 @@ it(
         return undefined;
       });
       const flushes: number[] = [];
+      const compacted: number[] = [];
       for (; turn <= 4; turn += 1) {
         const start = sent.length;
         await send();
@@ -339,8 +342,10 @@ it(
         flushes.push(
           kinds.filter((kind, index) => kind === "flush" && kinds[index - 1] !== "flush").length,
         );
+        compacted.push(compactions());
       }
-      expect(flushes).toEqual([1, 1, 0, 0]);
+      expect({ compacted, flushes }).toEqual({ compacted: [1, 2, 2, 2], flushes: [1, 1, 0, 0] });
+      expect(recordsNeverOfferedToNotes(sent).flat()).toEqual([]);
     }),
 );
 
@@ -349,7 +354,8 @@ it(
   { timeout: 180_000 },
   () =>
     withLedgerChat("flush-after-crash", async (chat) => {
-      const { state, config, storePath, sent, compactions, entry, respondWith, send } = chat;
+      const { state, config, storePath, sent, compactions, entry, maintained, respondWith, send } =
+        chat;
       const crashed = state.path("crashed", "agents", "main", "agent", "openclaw-agent.sqlite");
       await mkdir(path.dirname(crashed), { recursive: true });
       const stop = new AbortController();
@@ -370,6 +376,7 @@ it(
       const survivor = entry(crashed);
       expect(survivor.idleSummary).toMatchObject({ applied: true, notesOwed: true });
       respondWith(async () => undefined);
+      await maintained();
       const before = sent.length;
       const result = await runMemoryFlushIfNeeded({
         cfg: config,
@@ -400,6 +407,9 @@ it(
         outcome: result.outcome,
         requests: sent.slice(before).map(({ kind }) => kind)[0],
       }).toEqual({ outcome: "completed", requests: "flush" });
+      const summarized = sent.filter(({ kind }) => kind === "summary");
+      expect(summarized[0]?.records.size).toBeGreaterThan(0);
+      expect(recordsNeverOfferedToNotes([...summarized, ...sent.slice(before)])).toEqual([[]]);
     }),
 );
 
@@ -407,7 +417,8 @@ it(
   "counts a committed compaction when the turn is stopped right after it",
   { timeout: 180_000 },
   () =>
-    withLedgerChat("flush-stop", async ({ compactions, entry, maintained, respondWith, send }) => {
+    withLedgerChat("flush-stop", async (chat) => {
+      const { sent, compactions, entry, maintained, respondWith, send } = chat;
       const stop = new AbortController();
       let stopped = false;
       respondWith(async (request, signal) => {
@@ -422,8 +433,10 @@ it(
       expect(stopped).toBe(true);
       expect(entry().compactionCount).toBe(1);
       await maintained();
-      expect(entry()).toMatchObject({ compactionCount: 1, memoryFlush: { kind: "succeeded" } });
+      expect(entry().compactionCount).toBe(1);
       expect(entry().idleSummary).toBeUndefined();
+      expect(sent.find(({ kind }) => kind === "summary")?.records.size).toBeGreaterThan(0);
+      expect(recordsNeverOfferedToNotes(sent)).toEqual([[]]);
     }),
 );
 
@@ -459,6 +472,7 @@ it("keeps a flush out of the chat that /new starts during it", { timeout: 180_00
     expect(aborted).toBe(true);
     expect(after.lifecycleRevision).not.toBe(before.lifecycleRevision);
     expect(after.memoryFlush).toBeUndefined();
-    expect(after.idleSummary).toBeUndefined();
+    expect(after.idleSummary?.source).toEqual(before.idleSummary?.source);
+    expect(after.idleSummary).toMatchObject({ applied: true, notesOwed: true });
   }),
 );
