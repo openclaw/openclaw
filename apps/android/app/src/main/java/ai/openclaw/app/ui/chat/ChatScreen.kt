@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -55,6 +56,7 @@ import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.findCommandApproval
@@ -726,7 +728,7 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    focusComposer(ComposerFocus.End)
+    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1121,6 +1123,13 @@ internal fun ChatScreen(
         onEdit = viewModel::editQueuedChatMessage,
         onDiscard = viewModel::discardQueuedChatMessage,
       )
+      if (inputDrafts.isRestored(composerOwner)) {
+        ClawStatusStrip(
+          text = nativeString("Draft restored"),
+          modifier = Modifier.padding(vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_history),
+        )
+      }
       if (!tabletop) conversationStatus()
       if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
       val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }

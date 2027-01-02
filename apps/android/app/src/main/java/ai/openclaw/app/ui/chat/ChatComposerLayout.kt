@@ -251,17 +251,19 @@ internal fun ChatComposer(
   val openSendOptions = onOpenSendOptions?.takeIf { chatMessageCanSteer(value) }
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
   // to the connected one; admission errors keep the draft when the durable queue refuses it.
+  // Writing can start before the destination is known; sending cannot.
   val sendEnabled =
-    chatComposerSendEnabled(
-      voiceNoteState = voiceNoteState,
-      talkActive = talkActive,
-      hasContent = hasContent,
-      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
-      sendInFlight = sendInFlight,
-      dictationActive = dictationActive,
-      modelUnavailable = modelUnavailableMessage != null,
-      workspaceBlocked = workspaceBlocksSend,
-    )
+    owner.routingVerified &&
+      chatComposerSendEnabled(
+        voiceNoteState = voiceNoteState,
+        talkActive = talkActive,
+        hasContent = hasContent,
+        shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+        sendInFlight = sendInFlight,
+        dictationActive = dictationActive,
+        modelUnavailable = modelUnavailableMessage != null,
+        workspaceBlocked = workspaceBlocksSend,
+      )
 
   val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()

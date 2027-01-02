@@ -97,8 +97,7 @@ internal fun ShellDestination(
             onBoardOpenChange = { nav.sessionBoard = it },
             onOpenSession = onOpenSession,
             onNewChat = {
-              viewModel.startNewChat(worktree = false)
-              nav.openDetailTab(Tab.Chat)
+              if (viewModel.startNewChat()) nav.openDetailTab(Tab.Chat)
             },
             onOpenSearch = onOpenCommand,
             onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
