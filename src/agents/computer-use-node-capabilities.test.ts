@@ -144,23 +144,23 @@ it("updates the advertised surface after the local node and pairing owners chang
     context.nodeRegistry.unregister("connection-paired-node");
     await expectPrepared({ actions: [] });
   });
+});
 
-  it("invalidates the retained surface when the same node reconnects", async () => {
-    const reconnectContext = createContext();
-    await withContext(reconnectContext, async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(1_700_000_000_000);
-      connect(reconnectContext, "paired-node", ["screenshot", "left_click"]);
-      const connected = await load();
-      expect(connected?.prepared?.actions).toEqual(["screenshot", "left_click"]);
-      reconnectContext.nodeRegistry.unregister("connection-paired-node");
-      vi.setSystemTime(1_700_000_500_000);
-      connect(reconnectContext, "paired-node", ["screenshot", "left_click"]);
-      const reconnected = await load();
-      expect(reconnected?.prepared?.actions).toEqual(["screenshot", "left_click"]);
-      expect(reconnected?.cacheKey).not.toBe(connected?.cacheKey);
-      expect(reconnected?.targetKey).not.toBe(connected?.targetKey);
-    });
+it("invalidates the retained surface when the same node reconnects", async () => {
+  const reconnectContext = createContext();
+  await withContext(reconnectContext, async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    connect(reconnectContext, "paired-node", ["screenshot", "left_click"]);
+    const connected = await load();
+    expect(connected?.prepared?.actions).toEqual(["screenshot", "left_click"]);
+    reconnectContext.nodeRegistry.unregister("connection-paired-node");
+    vi.setSystemTime(1_700_000_500_000);
+    connect(reconnectContext, "paired-node", ["screenshot", "left_click"]);
+    const reconnected = await load();
+    expect(reconnected?.prepared?.actions).toEqual(["screenshot", "left_click"]);
+    expect(reconnected?.cacheKey).not.toBe(connected?.cacheKey);
+    expect(reconnected?.targetKey).not.toBe(connected?.targetKey);
   });
 });
 
