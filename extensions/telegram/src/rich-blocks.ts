@@ -124,6 +124,13 @@ const TELEGRAM_RICH_LINK_HREF_RE = /^(?:https?:\/\/|tg:\/\/|mailto:|tel:)/i;
 
 type InlineStyleKind = "bold" | "italic" | "strikethrough" | "code" | "spoiler";
 
+type InlineWrapper = {
+  start: number;
+  end: number;
+  name: string;
+  wrap: (text: RichText) => RichText;
+};
+
 type StructuralSegment =
   | { kind: "html"; start: number; end: number; node: Extract<HtmlNode, { kind: "element" }> }
   | { kind: "heading"; start: number; end: number; size: 1 | 2 | 3 | 4 | 5 | 6 }
@@ -186,23 +193,40 @@ function irRangeToRichText(
   ir: MarkdownIR,
   rangeStart: number,
   rangeEnd: number,
-  skipEntityDetection = false,
+  skipEntityDetection: boolean,
+  wrappers: readonly InlineWrapper[],
 ): RichText {
   const slice = sliceMarkdownIR(ir, rangeStart, rangeEnd);
   const text = slice.text;
   if (!text) {
     return "";
   }
+  const split: InlineWrapper[] = [];
+  for (const { start, end, name, wrap } of wrappers) {
+    if (start < rangeEnd && end > rangeStart && (start < rangeStart || end > rangeEnd)) {
+      split.push({ start: start - rangeStart, end: end - rangeStart, name, wrap });
+    }
+  }
+  const splitTags = (slice.htmlTags ?? []).filter((tag) =>
+    split.some((span) => tag.start === span.start || tag.end === span.end),
+  );
+  const inside = (name: string, range: { start: number; end: number }) =>
+    split.some((s) => s.name === name && s.start <= range.start && s.end >= range.end);
+  if (split.length > 0 && slice.htmlTags) {
+    slice.htmlTags = slice.htmlTags.filter(
+      (tag) => !splitTags.includes(tag) && !inside("code", tag),
+    );
+  }
 
   type Active = { start: number; end: number } & (
     | { kind: "style"; style: InlineStyleKind }
     | { kind: "annotation" }
-    | { kind: "html"; wrap: (text: RichText) => RichText }
+    | { kind: "html"; name?: string; wrap: (text: RichText) => RichText }
     | { kind: "link"; target: { kind: "url"; href: string } | { kind: "anchor"; name: string } }
   );
-  const spans: Active[] = [];
+  const spans: Active[] = split.map((span) => ({ ...span, kind: "html" }));
   for (const span of slice.styles) {
-    if (isInlineStyle(span.style)) {
+    if (isInlineStyle(span.style) && !(span.style === "code" && inside("code", span))) {
       spans.push({ start: span.start, end: span.end, kind: "style", style: span.style });
     }
   }
@@ -216,6 +240,9 @@ function irRangeToRichText(
         styleMarkers: {},
         escapeText: (value) => value,
         buildLink: (link, source, context) => {
+          if (context.origin === "linkify" && inside("a", link)) {
+            return null;
+          }
           const action = resolveTelegramLinkAction(link, source, {
             ...context,
             skipEntityDetection,
@@ -268,7 +295,7 @@ function irRangeToRichText(
     (left, right) => left.start - right.start || right.end - left.end || rank(left) - rank(right),
   );
   const points = [
-    ...new Set([...spans, ...leaves].flatMap((span) => [span.start, span.end])),
+    ...new Set([...spans, ...leaves, ...splitTags].flatMap((span) => [span.start, span.end])),
   ].toSorted((left, right) => left - right);
   const stack: Array<{ span: Active; text: RichText[] }> = [];
   const root: RichText[] = [];
@@ -283,7 +310,12 @@ function irRangeToRichText(
       leafIndex += 1;
     }
     const leaf = leaves[leafIndex];
-    if (!leaf || leaf.start > start || (leaf.kind === "atom" && leaf.start !== start)) {
+    if (
+      !leaf ||
+      leaf.start > start ||
+      (leaf.kind === "atom" && leaf.start !== start) ||
+      splitTags.some((tag) => tag.start <= start && start < tag.end)
+    ) {
       continue;
     }
     const end = leaf.kind === "atom" ? leaf.end : (points[i + 1] ?? start);
@@ -291,7 +323,10 @@ function irRangeToRichText(
       pendingSpans.push(spans[nextSpanIndex++]!);
     }
     pendingSpans = pendingSpans.filter((span) => span.end > start);
-    const covering = pendingSpans.filter((span) => span.end >= end);
+    let covering = pendingSpans.filter((span) => span.end >= end);
+    if (split.length && covering.some((span) => span.kind === "link")) {
+      covering = covering.filter((span) => span.kind !== "html" || span.name !== "a");
+    }
     const annotation = covering.find((span) => span.kind === "annotation");
     const active = annotation ? [annotation] : covering;
     let shared = 0;
@@ -332,7 +367,8 @@ function splitParagraphs(
   ir: MarkdownIR,
   start: number,
   end: number,
-  skipEntityDetection = false,
+  skipEntityDetection: boolean,
+  wrappers: readonly InlineWrapper[],
 ): InputRichBlockParagraph[] {
   if (end <= start) {
     return [];
@@ -346,7 +382,7 @@ function splitParagraphs(
     if (absEnd <= absStart) {
       return;
     }
-    const text = irRangeToRichText(ir, absStart, absEnd, skipEntityDetection);
+    const text = irRangeToRichText(ir, absStart, absEnd, skipEntityDetection, wrappers);
     if (text !== "") {
       paragraphs.push({
         type: "paragraph",
@@ -373,7 +409,8 @@ function splitParagraphs(
 function renderTableBlock(
   table: MarkdownTableMeta,
   degradationReasons: Set<TelegramRichBlocksDegradationReason>,
-  skipEntityDetection = false,
+  skipEntityDetection: boolean,
+  wrappers: readonly InlineWrapper[],
 ): InputRichBlock {
   const columnCount = Math.max(table.headers.length, ...table.rows.map((row) => row.length), 0);
   if (columnCount > TELEGRAM_RICH_TEXT_TABLE_COLUMN_LIMIT) {
@@ -383,13 +420,16 @@ function renderTableBlock(
     degradationReasons.add("table-ascii");
     return { type: "pre", text };
   }
+  const cellWrappers = wrappers
+    .filter((span) => span.start < table.placeholderOffset && span.end > table.placeholderOffset)
+    .map(({ name, wrap }) => ({ name, wrap, start: -1, end: Number.POSITIVE_INFINITY }));
   const renderCell = (
     cell: MarkdownTableCell | undefined,
     index: number,
     header = false,
   ): RichBlockTableCell => {
     const text = cell?.text
-      ? irRangeToRichText(cell, 0, cell.text.length, skipEntityDetection)
+      ? irRangeToRichText(cell, 0, cell.text.length, skipEntityDetection, cellWrappers)
       : "";
     return {
       ...(header ? { is_header: true as const } : {}),
@@ -453,11 +493,12 @@ function collectStructuralSegments(
   return segments;
 }
 
-function preserveLiteralHtmlOwners(
+function collectInlineWrappers(
   ir: MarkdownIR,
   segments: readonly StructuralSegment[],
   htmlNodes: readonly HtmlNode[],
-): void {
+): InlineWrapper[] {
+  const wrappers: InlineWrapper[] = [];
   const islands = new Set<HtmlNode>(findTelegramHtmlIslands(htmlNodes));
   const owners: Array<{ start: number; end: number }> = [];
   htmlNodesToRichText(
@@ -468,12 +509,17 @@ function preserveLiteralHtmlOwners(
         owners.push(range);
         return "";
       },
-      wrap: (_range, _wrap, children) => children(),
+      wrap: ({ start, end, name }, wrap, children) => {
+        if (name !== "code" || !/<code[\s>]/iu.test(ir.text.slice(start + 1, end))) {
+          wrappers.push({ start, end, name, wrap });
+        }
+        return children();
+      },
       atom: () => "",
     },
   );
   if (!owners.length) {
-    return;
+    return wrappers;
   }
   ir.htmlTags = ir.htmlTags?.filter(
     (tag) => !owners.some((owner) => tag.start >= owner.start && tag.end <= owner.end),
@@ -493,6 +539,7 @@ function preserveLiteralHtmlOwners(
       }
     }
   }
+  return wrappers;
 }
 
 export function markdownToTelegramRichBlocks(
@@ -528,6 +575,7 @@ export function markdownToTelegramRichBlocks(
     rangeEnd = ir.text.length,
     htmlNodes: readonly HtmlNode[] = rootHtmlNodes,
     depth = 0,
+    inherited: readonly InlineWrapper[] = [],
   ): InputRichBlock[] {
     if (depth >= MAX_RICH_BLOCK_NESTING * 2) {
       degradationReasons.add("nesting-limit");
@@ -540,13 +588,13 @@ export function markdownToTelegramRichBlocks(
         },
       ];
     }
-    preserveLiteralHtmlOwners(ir, segments, htmlNodes);
+    const wrappers = htmlNodes.length ? collectInlineWrappers(ir, segments, htmlNodes) : inherited;
     const renderChildren = (
       children: readonly StructuralSegment[],
       start: number,
       end: number,
       nodes: readonly HtmlNode[] = [],
-    ) => emitSegments(children, degradationReasons, start, end, nodes, depth + 1);
+    ) => emitSegments(children, degradationReasons, start, end, nodes, depth + 1, wrappers);
     const containerRank = (segment: StructuralSegment) =>
       segment.kind === "blockquote" ? 0 : segment.kind === "list" ? 1 : 2;
     const orderedSegments = [
@@ -572,7 +620,7 @@ export function markdownToTelegramRichBlocks(
         break;
       }
       if (segment.start > cursor) {
-        blocks.push(...splitParagraphs(ir, cursor, segment.start, skipEntityDetection));
+        blocks.push(...splitParagraphs(ir, cursor, segment.start, skipEntityDetection, wrappers));
       }
       let next = index + 1;
       while (
@@ -608,13 +656,19 @@ export function markdownToTelegramRichBlocks(
                 }
                 return content;
               },
-              (start, end) => irRangeToRichText(ir, start, end, skipEntityDetection),
+              (start, end) => irRangeToRichText(ir, start, end, skipEntityDetection, wrappers),
             ),
           );
           break;
         }
         case "heading": {
-          const text = irRangeToRichText(ir, segment.start, segment.end, skipEntityDetection);
+          const text = irRangeToRichText(
+            ir,
+            segment.start,
+            segment.end,
+            skipEntityDetection,
+            wrappers,
+          );
           if (text !== "") {
             blocks.push({ type: "heading", text, size: segment.size });
           }
@@ -641,7 +695,9 @@ export function markdownToTelegramRichBlocks(
           break;
         }
         case "table": {
-          blocks.push(renderTableBlock(segment.table, degradationReasons, skipEntityDetection));
+          blocks.push(
+            renderTableBlock(segment.table, degradationReasons, skipEntityDetection, wrappers),
+          );
           break;
         }
       }
@@ -649,7 +705,7 @@ export function markdownToTelegramRichBlocks(
       index = next;
     }
     if (cursor < rangeEnd) {
-      blocks.push(...splitParagraphs(ir, cursor, rangeEnd, skipEntityDetection));
+      blocks.push(...splitParagraphs(ir, cursor, rangeEnd, skipEntityDetection, wrappers));
     }
     return blocks;
   }

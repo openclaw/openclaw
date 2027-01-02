@@ -181,7 +181,7 @@ type HtmlRichTextRenderer = {
   text: (node: Extract<HtmlNode, { kind: "text" }>) => RichText;
   literal: (range: { start: number; end: number }, serialize: () => string) => RichText;
   wrap: (
-    range: { start: number; end: number },
+    node: Extract<HtmlNode, { kind: "element" }>,
     wrap: (text: RichText) => RichText,
     children: () => RichText,
   ) => RichText;
