@@ -604,6 +604,7 @@ export function createDiagnosticsTraceRuntime(
     exportedInternalOrTrustedContext,
     resolvedParentContext,
     exportedSpanContextForDiagnosticTraceContext,
+    captureTurn,
     trackInternalOrTrustedSpan,
     trackReview: (span: ReturnType<typeof tracer.startSpan>, context: DiagnosticTraceContext) =>
       owners.set(span, { kind: "skill-workshop-review", trace: context }),

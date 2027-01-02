@@ -1180,6 +1180,58 @@ test("keeps harness, usage and delivery under the turn or caller after tool chur
   }
 });
 
+test("keeps a queued Claude CLI user run under chat.send after RPC dispatch eviction", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  const dispatch = (method: string) => {
+    const request = createDiagnosticTraceContext();
+    const rpc = {
+      type: "gateway.rpc",
+      method,
+      trace: freezeDiagnosticTraceContext(request),
+    } as const;
+    emit({ ...rpc, phase: "received" });
+    const saved = freezeDiagnosticTraceContext(request);
+    emit({ ...rpc, phase: "dispatch", outcome: "returned", response: "sent", durationMs: 1 });
+    return saved;
+  };
+  const input = dispatch("chat.send");
+  await waitForDiagnosticEventsDrained();
+  for (let i = 0; i < 1025; i++) {
+    dispatch("agent");
+  }
+  await waitForDiagnosticEventsDrained();
+  const harness = {
+    runId: "queued-dashboard",
+    harnessId: "claude-cli",
+    provider: "claude-cli",
+    trigger: "user" as const,
+    channel: "webchat",
+    trace: createChildDiagnosticTraceContext(input),
+  };
+  emit({ type: "harness.run.started", ...harness });
+  emit({ type: "harness.run.completed", ...harness, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const dispatches = receiver.capturedSpans.filter(
+    (span) => span.name === "openclaw.gateway.rpc.dispatch",
+  );
+  expect(dispatches).toHaveLength(1026);
+  const original = dispatches.find(
+    (span) => span.attributes["openclaw.gateway.rpc.method"] === "chat.send",
+  )!;
+  expect(original.spanId).not.toBe(input.spanId);
+  const child = receiver.capturedSpans.find((span) => span.name === "openclaw.harness.run");
+  expect.soft(child).toMatchObject({ traceId: original.traceId, parentSpanId: original.spanId });
+  expect(child?.attributes["openclaw.parent_missing"]).toBeUndefined();
+});
+
 test("keeps the exported turn after eviction without accepting changed copies", async () => {
   await startOtelService({ traces: true });
   const dispatch = (scope: ReturnType<typeof createDiagnosticTraceContext>) => {
@@ -1255,6 +1307,7 @@ test("keeps the exported turn after eviction without accepting changed copies", 
     early,
     changed,
     publicClone,
+    createChildDiagnosticTraceContext(publicCopy!),
   ]) {
     emit({ type: "model.usage", usage: { input: 1 }, trace: scope });
   }
@@ -1268,8 +1321,8 @@ test("keeps the exported turn after eviction without accepting changed copies", 
       .soft(span?.parentSpanContext, name)
       .toMatchObject({ traceId: original.traceId, spanId: original.spanId });
   }
-  expect(children).toHaveLength(5);
-  expect(observed).toHaveLength(5);
+  expect(children).toHaveLength(6);
+  expect(observed).toHaveLength(6);
   expect(JSON.stringify(observed[0])).not.toContain(original.traceId);
   expect(JSON.stringify(observed[0])).not.toContain("traceHandoff");
   for (const child of children.slice(0, 3)) {

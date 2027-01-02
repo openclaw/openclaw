@@ -60,19 +60,14 @@ export function prepareRpcDispatch(
   }
   const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
   if (traceContext?.spanId && !dispatchSpans.has(traceContext)) {
-    dispatchSpans.start(
-      traceContext,
-      runtime.spanWithDuration(
-        "openclaw.gateway.rpc.dispatch",
-        { "openclaw.gateway.rpc.method": evt.method },
-        undefined,
-        {
-          startTimeMs: evt.ts,
-          parentContext,
-        },
-      ),
-      evt.ts,
+    const span = runtime.spanWithDuration(
+      "openclaw.gateway.rpc.dispatch",
+      { "openclaw.gateway.rpc.method": evt.method },
+      undefined,
+      { startTimeMs: evt.ts, parentContext },
     );
+    dispatchSpans.start(traceContext, span, evt.ts);
+    runtime.captureTurn(metadata, span, true);
   }
 }
 
