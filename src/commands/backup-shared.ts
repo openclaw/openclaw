@@ -35,6 +35,7 @@ import {
   resolveActivatedPluginBackupInventory,
   type ActivatedPluginBackupInventory,
 } from "../plugins/manifest-backup-resources.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { loadSingleSkillDirectory } from "../skills/loading/local-loader.js";
 import {
@@ -102,6 +103,14 @@ export async function recordBackupOutcomeBestEffort(
       terminalText`Warning: the ${label} outcome could not be recorded: ${formatErrorMessage(error)}`,
     );
   }
+}
+
+export function resolveBackupAgentId(input: string | undefined): string {
+  const result = normalizeAgentIdStrict(input);
+  if (!result.ok) {
+    throwExpectedCliError("Invalid --agent ID. Run openclaw agents list to see agent IDs.");
+  }
+  return result.value;
 }
 
 export function resolveRequiredBackupPath(

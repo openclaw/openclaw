@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { readBackupEngine } from "../snapshot/database-backup.js";
 import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.js";
@@ -17,6 +16,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { shortenHomePath } from "../utils.js";
 import {
   recordBackupOutcomeBestEffort,
+  resolveBackupAgentId,
   resolveBackupAgentRoot,
   resolveRequiredBackupPath,
 } from "./backup-shared.js";
@@ -189,7 +189,7 @@ async function resolveSnapshotDatabase(
       identity: { role: "global" as const },
     };
   }
-  const agentId = resolveConfiguredAgentId(config, normalizeAgentId(rawAgentId));
+  const agentId = resolveConfiguredAgentId(config, resolveBackupAgentId(rawAgentId));
   const agentRoot = await resolveBackupAgentRoot(config, agentId);
   assertNotUpdateCapturePath(agentRoot.databasePath, resolveStateDir());
   return {

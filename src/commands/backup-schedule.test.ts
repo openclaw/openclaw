@@ -348,6 +348,10 @@ describe("scheduled backups", () => {
 
   it.each([
     { options: { to: "archive", repository: "/backups" }, message: "cannot be combined" },
+    {
+      options: { repository: "/backups", agent: "客服" },
+      message: "Invalid --agent ID. Run openclaw agents list to see agent IDs.",
+    },
     { options: { repository: "/backups", keepDaily: "7" }, message: "require --to" },
     { options: { to: "missing" }, message: 'Storage location "missing" is not configured' },
     {
