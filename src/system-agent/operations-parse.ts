@@ -2,7 +2,7 @@ import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provid
 import { listAgentRoles } from "../agents/agent-roles.js";
 import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
-import type { RuntimeConfigWriteApplicationStatus } from "../config/runtime-write-application.js";
+import type { RuntimeConfigWriteFeedback } from "../config/runtime-write-application.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
@@ -38,7 +38,7 @@ export type { SystemAgentOperatorProposal } from "./operation-types.js";
 export type SystemAgentOperationResult = {
   /** The persistent operation committed; runtime activation is reported separately. */
   applied: boolean;
-  runtimeApplication?: RuntimeConfigWriteApplicationStatus;
+  runtimeApplication?: RuntimeConfigWriteFeedback;
   bootstrapPending?: boolean;
   agentId?: string;
   exitsInteractive?: boolean;

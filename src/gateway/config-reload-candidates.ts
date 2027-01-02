@@ -3,6 +3,7 @@ import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normaliza
 import type {
   RuntimeConfigWriteApplicationClaim,
   RuntimeConfigWriteApplicationStatus,
+  RuntimeConfigWriteInput,
 } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -171,36 +172,22 @@ export function runWithCandidateWaitingRoots<T>(
   return transaction();
 }
 
-export function settleRuntimeClaim(
-  claim: RuntimeConfigWriteApplicationClaim,
-  status: RuntimeConfigWriteApplicationStatus,
-  effectiveConfig?: OpenClawConfig,
-) {
-  const masked =
-    effectiveConfig &&
-    claim.allowSourceAcceptance &&
-    claim.isCarriedBy?.(effectiveConfig) === false;
-  claim.settle(masked ? "failed" : status);
-}
-
 export function settleCandidateApplications(
   candidate: GatewayConfigReloadCandidate | null | undefined,
   status: RuntimeConfigWriteApplicationStatus,
-  effectiveConfig?: OpenClawConfig,
+  input?: RuntimeConfigWriteInput,
 ) {
   for (const application of candidateApplications(candidate)) {
     if (
-      status === "applied" &&
+      (status === "applied" ||
+        status === "applied-restart-required" ||
+        status === "restart-pending") &&
       candidate &&
       application.isCarriedBy?.(candidate.compareConfig) === false
     ) {
       application.settle("superseded");
     } else {
-      settleRuntimeClaim(
-        application,
-        status,
-        effectiveConfig === candidate?.compareConfig ? undefined : effectiveConfig,
-      );
+      application.settle(status, input);
     }
   }
 }

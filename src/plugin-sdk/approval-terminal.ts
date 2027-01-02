@@ -1,4 +1,5 @@
 import type { ResolvedApprovalView } from "../infra/approval-view-model.types.js";
+import { savedConfigApprovalId } from "../infra/system-agent-approvals.js";
 
 type SystemAgentResolvedView = Extract<ResolvedApprovalView, { approvalKind: "system-agent" }>;
 type ApprovalTerminalOutcome =
@@ -54,7 +55,10 @@ export function formatChannelApprovalResolvedLabel(
 export function buildSystemAgentApprovalResolvedText(view: SystemAgentResolvedView): string {
   const outcome = interpretApprovalTerminalOutcome(view, "denial");
   if (outcome === "saved") {
-    return "✅ OpenClaw configuration change approved and saved. See Setup for activation details.";
+    const id = savedConfigApprovalId(view.approvalId);
+    const text =
+      "✅ OpenClaw configuration change approved and saved. See Setup for activation details.";
+    return id ? `${text}\nID: ${id}` : text;
   }
   return outcome === "cancelled"
     ? "⚠️ OpenClaw change was cancelled because its run ended. No change was made. Retry."

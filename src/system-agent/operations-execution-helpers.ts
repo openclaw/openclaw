@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getAtPath, parseConfigSetPath } from "../cli/config-cli-path.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
-import type { RuntimeConfigWriteApplicationStatus } from "../config/runtime-write-application.js";
+import type { RuntimeConfigWriteFeedback } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -206,7 +206,7 @@ type ConfigAudit = { configPath: string; configHashBefore: string; configHashAft
 type PersistentApplyOutcome = {
   configAudit?: ConfigAudit;
   summary: string;
-  runtimeApplication?: RuntimeConfigWriteApplicationStatus;
+  runtimeApplication?: RuntimeConfigWriteFeedback;
   bootstrapPending?: boolean;
   agentId?: string;
   details?: Record<string, unknown>;
@@ -278,11 +278,11 @@ export async function runConfigSetOperation(params: {
   storeEntry?: string;
   storeProvider?: string;
   configAudit?: ConfigAudit;
-  runtimeApplication?: RuntimeConfigWriteApplicationStatus;
+  runtimeApplication?: RuntimeConfigWriteFeedback;
 }> {
   const { operation, ctx } = params;
   const { runConfigSet } = await import("../cli/config-cli.js");
-  let runtimeApplication: RuntimeConfigWriteApplicationStatus | undefined;
+  let runtimeApplication: RuntimeConfigWriteFeedback | undefined;
   let configAudit: ConfigAudit | undefined;
   const onConfigWritten = (result: import("../config/config.js").ConfigReplaceResult) => {
     if (result?.persistedRootHash !== undefined) {
@@ -293,7 +293,7 @@ export async function runConfigSetOperation(params: {
       };
     }
   };
-  const onRuntimeApplication = (status: RuntimeConfigWriteApplicationStatus) => {
+  const onRuntimeApplication = (status: RuntimeConfigWriteFeedback) => {
     runtimeApplication = status;
   };
   const beforePersistentApply = ctx.assertPersistentApply

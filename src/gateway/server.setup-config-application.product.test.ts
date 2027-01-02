@@ -20,6 +20,7 @@ await definePluginReloadProductTest(
       "reload-off-accepted",
       "hot-saved-inactive",
       "hybrid-applied",
+      "startup-override",
       "model-tool-output-held",
       "setup-proposal",
       "setup-approval",
@@ -39,6 +40,7 @@ await definePluginReloadProductTest(
       accepted: stages.includes("reload-off-accepted"),
       waiting: stages.includes("reload-switch-deferred"),
       caughtUp: stages.includes("hybrid-applied"),
+      startupOverride: stages.includes("startup-override"),
     });
     process.stderr.write(`SETUP_PRODUCT_OUTCOME ${summary}\n`);
     expect(code, summary).toBe(0);

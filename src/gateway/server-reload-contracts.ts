@@ -220,7 +220,10 @@ export type ManagedGatewayConfigReloaderParams = Omit<
     reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
   }>;
   applyRuntimeConfigOverrides?: (config: OpenClawConfig) => OpenClawConfig;
-  resolveSharedGatewaySessionGenerationForConfig: (config: OpenClawConfig) => string | undefined;
+  resolveSharedGatewaySessionGenerationForConfig: (
+    config: OpenClawConfig,
+    onSelected?: (key: "token" | "password", startup: boolean) => void,
+  ) => string | undefined;
   sharedGatewaySessionGenerationState: SharedGatewaySessionGenerationState;
   clients: Iterable<SharedGatewayAuthClient>;
   prepareTerminalConfig: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void;

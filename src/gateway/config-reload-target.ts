@@ -8,11 +8,12 @@ import {
   hashRuntimeConfigValue,
   type resolveConfigWriteFollowUp,
 } from "../config/runtime-snapshot.js";
+import type { RuntimeConfigWriteInput } from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { loadGatewayStartupPluginPlan } from "../plugins/gateway-startup-plugin-loader.js";
 import { withPluginInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
-import { candidateApplications, settleRuntimeClaim } from "./config-reload-candidates.js";
+import { candidateApplications } from "./config-reload-candidates.js";
 import {
   buildGatewayReloadPlan,
   isNoopGatewayReloadPlan,
@@ -352,7 +353,7 @@ export function resolveConfigReloadDelta(
 export function settleIndependentConfigApplications(
   candidate: GatewayConfigReloadCandidate | null | undefined,
   nextSourceConfig: OpenClawConfig,
-  nextCompareConfig: OpenClawConfig,
+  input: RuntimeConfigWriteInput,
   applicationStatus: void | GatewayHotReloadApplication,
   reason: string,
 ) {
@@ -360,7 +361,7 @@ export function settleIndependentConfigApplications(
     typeof applicationStatus === "object" ? applicationStatus.status : applicationStatus;
   for (const claim of candidateApplications(candidate)) {
     if (claim.isCarriedBy?.(nextSourceConfig)) {
-      settleRuntimeClaim(claim, status ?? "applied", nextCompareConfig);
+      claim.settle(status ?? "applied", input);
     } else {
       claim.settle({
         status: "deferred",

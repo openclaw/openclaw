@@ -37,5 +37,12 @@ export type SystemAgentApprovalResolved = {
   terminalStatus?: "expired" | "cancelled";
 };
 
+export function savedConfigApprovalId(id: string): string | undefined {
+  return typeof id === "string" &&
+    /^system-agent:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+    ? id
+    : undefined;
+}
+
 export const SYSTEM_AGENT_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 export const SYSTEM_AGENT_APPROVAL_DECISIONS = ["allow-once", "deny"] as const;

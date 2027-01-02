@@ -90,9 +90,9 @@ describe("Setup config application feedback", () => {
                 .join("\n")
                 .includes(
                   status === "applied"
-                    ? "Saved and applied to the active Gateway"
+                    ? "Saved. The Gateway processed the configuration update."
                     : status === "applied-restart-required"
-                      ? "Saved and applied, but a recovery restart is required."
+                      ? "Saved. The Gateway processed the update, but a recovery restart is required."
                       : "runtime application is not confirmed (unclaimed)",
                 ),
             ).toBe(true);
@@ -103,6 +103,68 @@ describe("Setup config application feedback", () => {
             );
             expect(unchanged.runtimeApplication).toBeUndefined();
             expect(logs.join("\n").includes("No change")).toBe(true);
+          } finally {
+            unsubscribe();
+          }
+        },
+      );
+    },
+  );
+
+  it.each([
+    ["applied", true],
+    ["applied-restart-required", true],
+    ["restart-pending", true],
+    ["restart-pending", false],
+  ] as const)(
+    "keeps credential feedback alongside %s guidance with startup selection %s",
+    async (status, startup) => {
+      const restart = status === "restart-pending";
+      const initial: OpenClawConfig = {
+        gateway: { mode: "local", port: 18789, auth: { mode: "token" } },
+      };
+      await withConfigFileHarness(
+        "setup-application-",
+        JSON.stringify(initial),
+        async ({ configPath }) => {
+          setRuntimeConfigSnapshot(initial);
+          const { runtime, logs } = createTestRuntime();
+          const unsubscribe = registerRuntimeConfigWriteListener((event) => {
+            getRuntimeConfigWriteApplication(event)
+              ?.claim()
+              ?.settle(status, {
+                sourceConfig: { gateway: { auth: { mode: "token", token: "fixture-only" } } },
+                auth: startup ? { key: "token", startup: true } : undefined,
+              });
+          });
+          try {
+            const gateway = {
+              ...initial.gateway,
+              port: restart ? 19001 : 18789,
+              auth: {
+                mode: "token",
+                token: { source: "env", provider: "default", id: "SETUP_NEXT_AUTH" },
+              },
+            };
+            const result = await executeSystemAgentOperation(
+              { kind: "config-set", path: "gateway", value: JSON.stringify(gateway) },
+              runtime,
+              { approved: true },
+            );
+            const reply = logs.join("\n");
+            expect(result.applied).toBe(true);
+            expect(result.runtimeApplication).toBe(
+              status === "applied" ? "startup-auth-override" : status,
+            );
+            expect(
+              JSON.parse(fs.readFileSync(configPath, "utf8")).gateway.auth.token.id ===
+                "SETUP_NEXT_AUTH",
+            ).toBe(true);
+            expect(reply.includes("startup override")).toBe(startup);
+            expect(reply.includes("not confirmed")).toBe(!startup);
+            expect(/Saved and applied|retry|fixture-only/.test(reply)).toBe(false);
+            expect(reply.includes("recovery restart")).toBe(status === "applied-restart-required");
+            expect(reply.includes("gateway install --force --port 19001")).toBe(restart);
           } finally {
             unsubscribe();
           }

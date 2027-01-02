@@ -21,6 +21,8 @@ import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationStatus,
+  type RuntimeConfigActivationIssue,
+  type RuntimeConfigWriteFeedback,
 } from "../config/runtime-write-application.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
 import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
@@ -118,13 +120,30 @@ function collectChangedLeafPaths(value: unknown, prefix: string): string[] {
       );
 }
 
-function formatSetupApplication(status: RuntimeConfigWriteApplicationStatus): string {
+function formatSetupApplication(
+  status: RuntimeConfigWriteApplicationStatus,
+  issue?: RuntimeConfigActivationIssue,
+): string {
+  if (issue && status === "restart-pending") {
+    return issue === "startup-auth-override"
+      ? "Saved. A Gateway restart is pending. The saved credential will remain inactive if the startup override stays in place. Verify access before switching clients."
+      : "Saved. A Gateway restart is pending. Activation of the changed settings is not confirmed. Check the active configuration after restart.";
+  }
+  if (issue) {
+    const message =
+      issue === "startup-auth-override"
+        ? "Saved. The Gateway still uses its startup credential instead of the saved credential. Update or remove the startup override and verify access before switching clients."
+        : "Saved. The Gateway processed the update, but activation of the changed settings is not confirmed. Check the active configuration.";
+    return status === "applied-restart-required"
+      ? message + " A recovery restart is also required."
+      : message;
+  }
   if (typeof status === "object") {
     return `Saved; waiting to apply. ${status.reason} ${status.appliesWhen}`;
   }
   switch (status) {
     case "applied":
-      return "Saved and applied to the active Gateway.";
+      return "Saved. The Gateway processed the configuration update.";
     case "source-accepted-reload-off":
       return "Saved. The Gateway accepted the configuration source. Automatic reload is off.";
     case "superseded":
@@ -132,7 +151,7 @@ function formatSetupApplication(status: RuntimeConfigWriteApplicationStatus): st
     case "restart-pending":
       return "Saved; waiting for the Gateway to restart to apply.";
     case "applied-restart-required":
-      return "Saved and applied, but a recovery restart is required.";
+      return "Saved. The Gateway processed the update, but a recovery restart is required.";
     default:
       return `Saved; runtime application is not confirmed (${status}). Inspect the Gateway's active configuration before retrying.`;
   }
@@ -146,7 +165,7 @@ export async function runConfigOperations(params: {
   currentExpectation?: ConfigSetCurrentExpectation;
   beforePersistentApply?: () => void;
   databaseOnly?: true;
-  onRuntimeApplication?: (status: RuntimeConfigWriteApplicationStatus) => void;
+  onRuntimeApplication?: (status: RuntimeConfigWriteFeedback) => void;
   onConfigWritten?: (result: ConfigReplaceResult) => void;
   commit?: (
     change: { previous: OpenClawConfig; next: OpenClawConfig },
@@ -614,8 +633,10 @@ export async function runConfigOperations(params: {
             }
           : outcome;
       runtimeApplication = status;
-      params.onRuntimeApplication?.(status);
-      committedHint = formatSetupApplication(status);
+      params.onRuntimeApplication?.(
+        status === "applied" ? (application.activationIssue ?? status) : status,
+      );
+      committedHint = formatSetupApplication(status, application.activationIssue);
     }
   }
   if (removedGatewayAuthPaths.length > 0) {

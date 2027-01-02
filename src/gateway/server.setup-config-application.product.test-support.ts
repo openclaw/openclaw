@@ -40,7 +40,12 @@ it("distinguishes saved, accepted and active Setup writes on a managed Gateway",
       `SETUP_PRODUCT_STAGE ${name} ${Math.round(performance.now() - started)}ms\n`,
     );
   stage("fixture");
-  const state = await createOpenClawTestState(kernelGatewayTestStateOptions("setup-application"));
+  const stateOptions = kernelGatewayTestStateOptions("setup-application");
+  const replacement = randomUUID();
+  const state = await createOpenClawTestState({
+    ...stateOptions,
+    env: { ...stateOptions.env, SETUP_INITIAL_AUTH: randomUUID(), SETUP_NEXT_AUTH: replacement },
+  });
   const held = createDeferred();
   const release = createDeferred();
   const applied = createDeferred();
@@ -147,7 +152,13 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
         entries: { [PLUGIN]: { enabled: true, config: { value: "old" } } },
       },
       tools: { profile: "full" as const, codeMode: false, toolSearch: false },
-      gateway: { controlUi: { enabled: false, communityInvite: false } },
+      gateway: {
+        auth: {
+          mode: "token" as const,
+          token: { source: "env" as const, provider: "default", id: "SETUP_INITIAL_AUTH" },
+        },
+        controlUi: { enabled: false, communityInvite: false },
+      },
     };
     await state.writeConfig(cfg);
     await seedInstalledPluginIndex(
@@ -196,8 +207,8 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       expect(current.applyFailed === true).toBe(false);
       return current;
     };
-    const propose = async (key: string, value: string) => {
-      const message = await chat(`config set ${key} ${value}`);
+    const propose = async (key: string, value: string, action: "set" | "set-ref" = "set") => {
+      const message = await chat(`config ${action} ${key} ${value}`);
       expect(message.includes(key)).toBe(true);
       const before = await revision();
       const change = createDeferred<string>();
@@ -256,12 +267,29 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
 
     const hybrid = await propose("gateway.reload.mode", "hybrid");
     const hybridReply = await chat("yes");
-    expect(hybridReply.includes("Saved and applied to the active Gateway.")).toBe(true);
+    expect(hybridReply.includes("Saved. The Gateway processed the configuration update.")).toBe(
+      true,
+    );
     await hybrid.accepted(true);
     expect((await saved("gateway.reload.mode")) === "hybrid").toBe(true);
     expect(activeInvite() === true).toBe(true);
     expect(gateway.starts).toBe(1);
     stage("hybrid-applied");
+
+    const identity = getRuntimeConfigSnapshot()?.gateway?.auth?.token;
+    assert(typeof identity === "string" && identity !== replacement);
+    const tokenWrite = await propose("gateway.auth.token", "env SETUP_NEXT_AUTH", "set-ref");
+    const tokenReply = await chat("yes");
+    await tokenWrite.accepted(true);
+    expect((await saved("gateway.auth.token.id")) === "SETUP_NEXT_AUTH").toBe(true);
+    expect(getRuntimeConfigSnapshot()?.gateway?.auth?.token === identity).toBe(true);
+    expect(tokenReply.includes("Saved") && tokenReply.includes("startup override")).toBe(true);
+    expect(
+      [identity, replacement, "Saved and applied", "SETUP_NEXT_AUTH"].some((value) =>
+        tokenReply.includes(value),
+      ),
+    ).toBe(false);
+    stage("startup-override");
 
     const runId = randomUUID();
     await gateway.client.request("chat.send", {
@@ -284,7 +312,7 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
     stage("setup-approval");
     const approved = await chat("yes");
     expect(approved.includes("Saved; waiting to apply.")).toBe(true);
-    expect(approved.includes("Saved and applied to the active Gateway.")).toBe(false);
+    expect(approved.includes("The Gateway processed the configuration update.")).toBe(false);
     expect((await saved(pluginPath)) === "new").toBe(true);
     expect(activeValue() === "old").toBe(true);
     expect(instance.retentionSnapshot().total).toBeGreaterThan(0);

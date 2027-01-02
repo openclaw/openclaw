@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { clearRetiredMcpOAuth } from "../agents/mcp-config-mutation.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import type { RuntimeConfigWriteInput } from "../config/runtime-write-application.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { applyLoggingConfig } from "../logging/logger.js";
@@ -182,6 +183,7 @@ export function startManagedGatewayConfigReloader(
           previousRequired: string | undefined | null;
           previousCurrent: string | undefined;
           nextGeneration: string | undefined;
+          input: RuntimeConfigWriteInput;
           previousRuntimeConfig: OpenClawConfig;
           runtimeConfig: OpenClawConfig;
         }
@@ -210,13 +212,18 @@ export function startManagedGatewayConfigReloader(
         if (!prepared || !isRuntimeSecretsPreparationCurrent(prepared) || generationChanged) {
           continue;
         }
+        const input: RuntimeConfigWriteInput = { sourceConfig: prepared.snapshot.sourceConfig };
         preparation = {
+          input,
           ownership,
           previousRequired,
           previousCurrent: ownership.generation,
           previousRuntimeConfig,
           nextGeneration: params.resolveSharedGatewaySessionGenerationForConfig(
             prepared.snapshot.config,
+            (key, startup) => {
+              input.auth = { key, startup };
+            },
           ),
           runtimeConfig: prepared.snapshot.config,
         };
@@ -274,6 +281,7 @@ export function startManagedGatewayConfigReloader(
       transactionOwnership.commitRuntimeEnv();
       restartLifecycle.settle("committed");
       acceptedRestart = { plan, sourceConfig };
+      return preparation.input;
     } catch (error) {
       restartTransaction?.settle("rejected");
       restartLifecycle.settle("rejected");

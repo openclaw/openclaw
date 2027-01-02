@@ -14,7 +14,10 @@ import { formatConfigIssueLines } from "../config/issue-format.js";
 import { configSourceSnapshotsMatch } from "../config/runtime-config-snapshot-match.js";
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
-import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteInput,
+} from "../config/runtime-write-application.js";
 import { createConfigSource } from "../config/source.js";
 import {
   findSshMachineWithMovedCredential,
@@ -51,7 +54,6 @@ import {
   reportConfigReloadFailure,
   runWithCandidateWaitingRoots,
   settleCandidateApplications,
-  settleRuntimeClaim,
   transferCandidateApplications,
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
@@ -154,6 +156,7 @@ export function startGatewayConfigReloader(
   let lastObservedRawHash = opts.initialSnapshotRawHash;
   let currentFingerprintedAuthoredConfig: unknown;
   let currentRuntimeEnvSourceConfig = initialSourceConfig;
+  let currentAuth: RuntimeConfigWriteInput["auth"];
   let currentReapplyRuntimeOverlays = (config: OpenClawConfig) => config;
   let currentRuntimeRefresh: RuntimeConfigSnapshotRefreshOptions | undefined;
   const resolveSettings = (config: OpenClawConfig) =>
@@ -348,6 +351,7 @@ export function startGatewayConfigReloader(
       ? { ...runtimeRefresh, verifiedSshDestinations: undefined }
       : runtimeRefresh;
     const supersededSshWrites = new Set<VerifiedSshDestinations>();
+    let committedInput: RuntimeConfigWriteInput | undefined;
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
       if (candidate?.carriedApplications && supersededSshWrites.size) {
@@ -365,7 +369,10 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(
         candidate,
         opts.hasOutstandingGatewayRestart?.() ? "applied-restart-required" : status,
-        nextCompareConfig,
+        committedInput ?? {
+          sourceConfig: publishedSource?.sourceConfig ?? nextConfig,
+          auth: currentAuth,
+        },
       );
     };
     let observedInstallRecords: PluginInstallRecords | undefined;
@@ -511,7 +518,9 @@ export function startGatewayConfigReloader(
         publishedRuntimeEnv = undefined;
       },
       commitRuntimeEnv: commitPublishedRuntimeEnv,
-      markRuntimeCommitted: (runtimeConfig, plan) => {
+      markRuntimeCommitted: (runtimeConfig, plan, input) => {
+        committedInput = input;
+        currentAuth = input?.auth;
         commitPublishedRuntimeEnv();
         onRuntimeCommitted?.();
         runAfterPluginLifecycleCommit(() => opts.onRuntimeConfigCommitted?.(plan, runtimeConfig));
@@ -539,7 +548,9 @@ export function startGatewayConfigReloader(
     );
     await appliedRevision.flush(currentConfig);
     await checkpoint();
-    let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
+    let publishedSource:
+      | Awaited<ReturnType<NonNullable<GatewayConfigReloaderOptions["onEffectiveConfigUnchanged"]>>>
+      | undefined;
     const revertsDeferredRestart =
       deferredRestartRuntimeBaseline !== undefined &&
       !pluginLifecycle &&
@@ -717,10 +728,10 @@ export function startGatewayConfigReloader(
           ? deferredRestartRuntimeBaseline
           : undefined
         : { compareConfig: currentCompareConfig, installRecords: currentPluginInstallRecords };
-      await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
+      const restartInput = await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
       deferredRestartRuntimeBaseline = followUp.requiresRestart ? undefined : baseline;
-      settleCandidateApplications(candidate, "restart-pending");
+      settleCandidateApplications(candidate, "restart-pending", restartInput ?? undefined);
       return completeApplication();
     }
 
@@ -734,7 +745,7 @@ export function startGatewayConfigReloader(
       if (deferred.independentApplied) {
         for (const claim of candidateApplications(candidate)) {
           if (claim.isCarriedBy?.(currentRuntimeEnvSourceConfig)) {
-            settleRuntimeClaim(claim, "applied", currentCompareConfig);
+            claim.settle("applied", { sourceConfig: currentConfig, auth: currentAuth });
           }
         }
       }
@@ -788,7 +799,7 @@ export function startGatewayConfigReloader(
       settleIndependentConfigApplications(
         candidate,
         nextSourceConfig,
-        nextCompareConfig,
+        committedInput ?? { sourceConfig: currentConfig, auth: currentAuth },
         applicationStatus,
         deferred.error.message,
       );

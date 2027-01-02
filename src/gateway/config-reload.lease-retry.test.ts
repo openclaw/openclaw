@@ -331,6 +331,74 @@ it.each([
   }
 });
 
+it.each([
+  { name: "fixed startup token", startup: true, input: "fixed", expected: "startup-auth-override" },
+  { name: "startup reference", startup: true, input: "other", expected: "startup-auth-override" },
+  {
+    name: "same id under a different provider",
+    startup: true,
+    input: "provider",
+    expected: "startup-auth-override",
+  },
+  { name: "same reference selected", startup: true, input: "same", expected: undefined },
+  { name: "ordinary rotation", startup: false, input: "same", expected: undefined },
+  { name: "equivalent default alias", startup: true, input: "alias", expected: undefined },
+  { name: "different runtime input", startup: false, input: "other", expected: "unconfirmed" },
+  { name: "inactive credential", startup: false, input: "inactive", expected: "unconfirmed" },
+] as const)(
+  "binds $name to the committed input of each write",
+  async ({ startup, input, expected }) => {
+    const token = { source: "env", provider: "default", id: "TEST_NEXT" } as const;
+    const initial: OpenClawConfig = {
+      gateway: { auth: { mode: "token", token: { ...token, id: "TEST_PREVIOUS" } } },
+    };
+    const written: OpenClawConfig = { gateway: { auth: { mode: "token", token } } };
+    const merged = { ...written, logging: { level: "debug" as const } };
+    const selected =
+      input === "fixed"
+        ? "fixture"
+        : input === "other"
+          ? { ...token, id: "TEST_OTHER" }
+          : input === "provider"
+            ? { ...token, provider: "fixture" }
+            : input === "alias"
+              ? "${TEST_NEXT}"
+              : token;
+    const sourceConfig: OpenClawConfig = {
+      ...merged,
+      gateway: { auth: { mode: "token", token: selected } },
+    };
+    const write = makeWrite(merged, "merged-auth", { revision: 2 });
+    const harness = createReloaderHarness(async () => write.snapshot, {
+      initialConfig: initial,
+      onHotReload: async (plan, _next, owner) => {
+        owner.markRuntimeCommitted(
+          { ...merged, gateway: { auth: { mode: "token", token: "fixture" } } },
+          plan,
+          {
+            sourceConfig,
+            auth: input === "inactive" ? undefined : { key: "token", startup },
+          },
+        );
+        return "applied";
+      },
+    });
+    await harness.reloader.ready;
+    const auth = createRuntimeConfigWriteApplication();
+    const logging = createRuntimeConfigWriteApplication();
+    auth.recordConfigChange(initial, written);
+    logging.recordConfigChange(written, merged);
+    harness.emitWrite(attachRuntimeConfigWriteApplication(makeWrite(written, "first-auth"), auth));
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, logging));
+    await flushReload(harness.reloader);
+    expect(harness.onHotReload).toHaveBeenCalledTimes(1);
+    await expect(logging.result).resolves.toBe("applied");
+    expect(logging.activationIssue).toBeUndefined();
+    await expect(auth.result).resolves.toBe("applied");
+    expect(auth.activationIssue).toBe(expected);
+  },
+);
+
 it.each(["hybrid", "off", "recovery"] as const)(
   "does not confirm a Setup reload switch masked by an override during %s",
   async (scenario) => {
@@ -348,7 +416,7 @@ it.each(["hybrid", "off", "recovery"] as const)(
       initialConfig: initial,
       prepareConfigCandidate: async ({ sourceConfig }) => {
         const effective = { ...sourceConfig, gateway: initial.gateway };
-        return { runtimeConfig: effective, compareConfig: effective };
+        return { runtimeConfig: effective, compareConfig: sourceConfig };
       },
       onHotReload: async () => "applied-restart-required",
     });
@@ -363,7 +431,14 @@ it.each(["hybrid", "off", "recovery"] as const)(
     expect(harness.onReloadEnabledChange).toHaveBeenLastCalledWith(mode === "hybrid");
     expect(harness.onHotReload).toHaveBeenCalledTimes(recovery ? 1 : 0);
     expect(harness.onRestart).not.toHaveBeenCalled();
-    await expect(application.result).resolves.toBe("failed");
+    await expect(application.result).resolves.toBe(
+      mode === "off"
+        ? "source-accepted-reload-off"
+        : recovery
+          ? "applied-restart-required"
+          : "applied",
+    );
+    expect(application.activationIssue).toBe(mode === "off" ? undefined : "unconfirmed");
   },
 );
 
@@ -623,7 +698,8 @@ it.each([
       expect(final).not.toHaveBeenCalled();
       release.resolve();
       await flushReload(harness.reloader);
-      expect(final).toHaveBeenCalledExactlyOnceWith(
+      expect(final).toHaveBeenCalledTimes(1);
+      expect(final.mock.calls[0]?.[0]).toBe(
         mode === "off" ? "source-accepted-reload-off" : "applied",
       );
       expect(issued.value.isCarriedBy?.(write.sourceConfig)).toBe(false);

@@ -22,7 +22,10 @@ import {
 } from "./exec-approvals.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "./plugin-approval-canonical-decisions.js";
 import type { PluginApprovalRequest } from "./plugin-approvals.js";
-import { SYSTEM_AGENT_APPROVAL_DECISIONS } from "./system-agent-approvals.js";
+import {
+  savedConfigApprovalId,
+  SYSTEM_AGENT_APPROVAL_DECISIONS,
+} from "./system-agent-approvals.js";
 
 type ApprovalPhase = "pending" | "resolved" | "expired";
 
@@ -147,6 +150,15 @@ export function buildResolvedApprovalView(
   resolved: ApprovalResolved,
 ): ResolvedApprovalView {
   const view = buildApprovalViewBase(normalizeApprovalRequest(request), "resolved");
+  const configSaved = "configSaved" in resolved && resolved.configSaved;
+  if (view.approvalKind === "system-agent" && configSaved) {
+    const id = savedConfigApprovalId(view.approvalId);
+    const subject = id ? `Configuration change (${id})` : "Configuration change";
+    view.description = subject;
+    view.commandText = subject;
+    view.commandPreview = null;
+    view.operationSummary = subject;
+  }
   return {
     ...view,
     decision: resolved.decision,
@@ -155,9 +167,7 @@ export function buildResolvedApprovalView(
       ? {
           applicationStatus: resolved.applicationStatus,
           terminalStatus: resolved.terminalStatus,
-          ...("configSaved" in resolved && resolved.configSaved
-            ? { configSaved: resolved.configSaved }
-            : {}),
+          ...(configSaved ? { configSaved } : {}),
         }
       : {}),
   };

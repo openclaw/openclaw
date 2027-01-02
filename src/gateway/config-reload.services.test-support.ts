@@ -814,7 +814,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           prepareConfigCandidate: async ({ sourceConfig }) => {
             const effective = { ...sourceConfig };
             delete effective.logging;
-            return { runtimeConfig: effective, compareConfig: effective };
+            return { runtimeConfig: effective, compareConfig: sourceConfig };
           },
           onHotReload: async () => {
             throw drainFailure(
@@ -839,14 +839,15 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             receipt.recordConfigChange(pending, edited);
             harness.emitWrite(attachRuntimeConfigWriteApplication({ ...write, revision }, receipt));
             await flushReload(harness.reloader);
-            results.push(await receipt.result);
+            await receipt.result;
+            results.push(receipt.activationIssue);
           }
           expect(harness.onNoopConfigCommit.mock.lastCall?.[1]).toEqual({
             ...codexConfig("read-only"),
             ui: edited.ui,
           });
           expect(harness.onConfigAccepted).not.toHaveBeenCalled();
-          expect(results).toEqual(["failed", "failed"]);
+          expect(results).toEqual(["unconfirmed", "unconfirmed"]);
         } finally {
           await harness.reloader.stop();
           retirement.resolve();

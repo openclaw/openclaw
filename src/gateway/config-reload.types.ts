@@ -1,6 +1,9 @@
 import type { ConfigWriteNotification } from "../config/io.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
-import type { RuntimeConfigWriteApplicationClaim } from "../config/runtime-write-application.js";
+import type {
+  RuntimeConfigWriteApplicationClaim,
+  RuntimeConfigWriteInput,
+} from "../config/runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -36,7 +39,11 @@ export type GatewayConfigReloadTransactionOwnership = {
     run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,
   ) => Promise<T>;
   assertInvokerOwned?: () => void;
-  markRuntimeCommitted: (runtimeConfig: OpenClawConfig, plan: GatewayReloadPlan) => void;
+  markRuntimeCommitted: (
+    runtimeConfig: OpenClawConfig,
+    plan: GatewayReloadPlan,
+    input?: RuntimeConfigWriteInput,
+  ) => void;
   commitRuntimeEnv: () => void;
   publishRuntimeEnv: () => void;
   rollbackRuntimeEnv: () => void;
@@ -97,6 +104,7 @@ export type GatewayConfigReloaderOptions = {
   ) => Promise<{
     rollback: () => Promise<void>;
     commit?: () => void;
+    sourceConfig?: OpenClawConfig;
   }>;
   onConfigCandidateCommitted?: (info: {
     path: string;
@@ -114,7 +122,7 @@ export type GatewayConfigReloaderOptions = {
   ) => Promise<GatewayHotReloadApplication>;
   onRestart: (
     ...args: Parameters<GatewayConfigReloaderOptions["onHotReload"]>
-  ) => void | Promise<void>;
+  ) => void | Promise<void | RuntimeConfigWriteInput>;
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>;
   promoteSnapshot?: (snapshot: ConfigFileSnapshot, reason: string) => Promise<boolean>;
   initialPluginInstallRecords?: PluginInstallRecords;

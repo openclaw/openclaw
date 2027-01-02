@@ -960,7 +960,7 @@ describe("Full Access delegated chat", () => {
           expect(await fixture.manager.resolve(record.id, "allow-once", "duplicate")).toBe(false);
           expect(fixture.notifications.length).toBe(1);
           const expectedNotice = saved
-            ? "✅ OpenClaw configuration change approved and saved. See Setup for activation details."
+            ? `✅ OpenClaw configuration change approved and saved. See Setup for activation details.\nID: ${record.id}`
             : "❌ OpenClaw change denied. No change was made.";
           expect(fixture.notifications[0] === expectedNotice).toBe(true);
           expect(fixture.publishResolved.mock.calls.length).toBe(1);
