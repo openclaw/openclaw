@@ -6,7 +6,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { acquireQaLease } from "./qa-credential-lease.mjs";
-import { createTelegramRuntimeEnvironment } from "./telegram-runtime.mjs";
+import {
+  createIsolatedTelegramEnvironment,
+  createTelegramRuntimeEnvironment,
+} from "./telegram-runtime.mjs";
 
 const TELEGRAM_TEST_CREDENTIAL_KIND = "telegram-test-userbot";
 
@@ -145,7 +148,19 @@ function verifyArchiveEntries(archivePath) {
   }
 }
 
+// Mantis has already verified the pinned TDLib package. Probing the host for
+// another runtime here can stall an active lease before its first request.
+export function restorePreparedTelegramTestCredential(payloadValue, stateRoot) {
+  return restoreSession(payloadValue, stateRoot, createIsolatedTelegramEnvironment);
+}
+
 export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv = process.env) {
+  return restoreSession(payloadValue, stateRoot, (root) =>
+    createTelegramRuntimeEnvironment(root, hostEnv),
+  );
+}
+
+function restoreSession(payloadValue, stateRoot, environment) {
   const payload = parseTelegramTestCredential(payloadValue);
   const root = path.resolve(stateRoot);
   const userDriverDir = path.join(root, "user-driver");
@@ -192,7 +207,7 @@ export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv =
     credentialsPath,
     userDriverDir,
     driverEnv: {
-      ...createTelegramRuntimeEnvironment(root, hostEnv),
+      ...environment(root),
       TELEGRAM_E2E_STATE_DIR: root,
       TELEGRAM_USER_DRIVER_STATE_DIR: userDriverDir,
       TELEGRAM_USER_DRIVER_SUT_ID: payload.sutBotId,

@@ -25,6 +25,45 @@ function makeCredential(context) {
   return { fixture, ...credentialFixture(fixture) };
 }
 
+test(
+  "the prepared driver restores the lease without discovering a host interpreter",
+  { skip: process.platform === "win32" },
+  (context) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "tg-prepared-"));
+    context.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(fixture, "prepared"));
+    const marker = path.join(fixture, "uv");
+    fs.writeFileSync(marker, '#!/bin/sh\n: > "$0.called"\nexit 1\n', { mode: 0o700 });
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+ import {credentialFixture} from ${JSON.stringify(new URL("./credential.test-support.mjs", import.meta.url))};
+ import {restorePreparedTelegramTestCredential} from ${JSON.stringify(new URL("./telegram-test-credential.mjs", import.meta.url))};
+ const {payload}=credentialFixture(process.argv[1]);
+ const {driverEnv}=restorePreparedTelegramTestCredential(payload,process.argv[2]);
+ console.log(JSON.stringify(driverEnv));
+ `,
+        path.join(fixture, "prepared"),
+        path.join(fixture, "state"),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: fixture + path.delimiter + process.env.PATH },
+      },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(fs.existsSync(marker + ".called"), false);
+    const env = JSON.parse(child.stdout);
+    assert.equal(env.TELEGRAM_USER_DRIVER_SUT_ID, "100");
+    assert.equal(env.TELEGRAM_USER_DRIVER_STATE_DIR, path.join(fixture, "state", "user-driver"));
+    assert.equal(fs.statSync(env.HOME).mode & 0o777, 0o700);
+    assert(!Object.keys(env).some((key) => /^(UV_|PYTHON)/u.test(key)));
+  },
+);
+
 test("validates and restores one isolated Test Server credential", (context) => {
   const { fixture, payload, hostEnv } = makeCredential(context);
   const stateRoot = path.join(fixture, "restored");

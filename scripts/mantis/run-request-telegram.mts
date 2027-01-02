@@ -18,7 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { acquireQaLease } from "../../.agents/skills/telegram-e2e-userbot/scripts/qa-credential-lease.mjs";
-import { restoreTelegramTestCredential } from "../../.agents/skills/telegram-e2e-userbot/scripts/telegram-test-credential.mjs";
+import { restorePreparedTelegramTestCredential } from "../../.agents/skills/telegram-e2e-userbot/scripts/telegram-test-credential.mjs";
 import { createTelegramFailureDiagnostic } from "./request-proof.ts";
 import { normalizeTelegramCapture } from "./telegram-capture.ts";
 import {
@@ -428,7 +428,7 @@ async function run() {
       leaseTtlMs: 2 * 60 * 60_000,
     });
     void lease.whenUnhealthy.then(abort);
-    const credential = restoreTelegramTestCredential(
+    const credential = restorePreparedTelegramTestCredential(
       lease.payload,
       path.join(privateRoot, "credential"),
     );

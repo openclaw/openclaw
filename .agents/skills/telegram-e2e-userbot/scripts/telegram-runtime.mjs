@@ -31,9 +31,18 @@ export function telegramPythonArgs(env, script, ...args) {
   ];
 }
 
-export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.env) {
+function runtimeDirectories(stateRoot, directories) {
   const root = path.join(stateRoot, "runtime");
-  const directories = {
+  const env = {};
+  for (const [key, name] of Object.entries(directories)) {
+    env[key] = path.join(root, name);
+    fs.mkdirSync(env[key], { recursive: true, mode: 0o700 });
+  }
+  return env;
+}
+
+export function createIsolatedTelegramEnvironment(stateRoot) {
+  return runtimeDirectories(stateRoot, {
     HOME: "home",
     OPENCLAW_HOME: "home",
     TMPDIR: "tmp",
@@ -44,20 +53,22 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
     XDG_DATA_HOME: "data",
     XDG_STATE_HOME: "state",
     XDG_RUNTIME_DIR: "run",
-    UV_CACHE_DIR: "uv-cache",
-    UV_PYTHON_INSTALL_DIR: "python",
-    UV_TOOL_DIR: "uv-tools",
-    UV_TOOL_BIN_DIR: "bin",
-    PYTHONPYCACHEPREFIX: "pycache",
     NODE_COMPILE_CACHE: "node-cache",
-    TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: "tdlib",
+  });
+}
+
+export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.env) {
+  const env = {
+    ...createIsolatedTelegramEnvironment(stateRoot),
+    ...runtimeDirectories(stateRoot, {
+      UV_CACHE_DIR: "uv-cache",
+      UV_PYTHON_INSTALL_DIR: "python",
+      UV_TOOL_DIR: "uv-tools",
+      UV_TOOL_BIN_DIR: "bin",
+      PYTHONPYCACHEPREFIX: "pycache",
+      TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: "tdlib",
+    }),
   };
-  const env = {};
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  for (const [key, name] of Object.entries(directories)) {
-    env[key] = path.join(root, name);
-    fs.mkdirSync(env[key], { recursive: true, mode: 0o700 });
-  }
   Object.assign(env, { PYTHONDONTWRITEBYTECODE: "1", UV_PYTHON_DOWNLOADS: "never" });
   // Playwright looks for its browsers under HOME, which is private to this run.
   const browsers = path.join(
