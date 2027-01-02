@@ -39,6 +39,8 @@ class MainViewModelTest {
   fun draftRestoreDoesNotStartTheRuntimeOrRecoverAnotherActivitysLiveSend() =
     runBlocking {
       val app = RuntimeEnvironment.getApplication() as NodeApp
+      val prefs = SecurePrefs(app, app.getSharedPreferences("composer-startup-test", Context.MODE_PRIVATE))
+      ReflectionHelpers.setField(app, "prefs\$delegate", lazyOf(prefs))
       app.prefs.setOnboardingCompleted(false)
       val models = ViewModelStore()
       try {
