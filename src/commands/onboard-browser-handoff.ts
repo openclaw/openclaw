@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
+import { buildControlUiSessionEntryUrl } from "../gateway/control-ui-session-entry-path.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
@@ -97,15 +98,21 @@ export async function resolveOnboardingDashboardTarget(
     url.pathname = `${url.pathname.replace(/\/$/, "")}/custodian`;
     url.searchParams.set("onboarding", "1");
   } else if (sessionKey) {
+    const basePath = url.pathname.replace(/\/$/, "");
     const path = buildControlUiSessionPath({
       namespace: "chat",
       sessionKey,
-      basePath: url.pathname,
+      basePath,
       exactKey: true,
     });
     if (path) {
-      url.pathname = path;
       url.searchParams.set("__openclawComposerFocus", "1");
+      const entryUrl = new URL(
+        buildControlUiSessionEntryUrl(`${path}${url.search}`, basePath),
+        url,
+      );
+      entryUrl.hash = url.hash;
+      return { url: entryUrl, setupOnly };
     }
   } else if (agentId) {
     url.searchParams.set("session", `agent:${agentId}:main`);
@@ -119,6 +126,7 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
+  continuesInTerminal?: boolean;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
@@ -268,10 +276,13 @@ export async function runBrowserHatchHandoff(params: {
     visible.search = issued.search;
     visible.hash = fragment.toString();
     const visibleUrl = visible.toString();
-    await params.prompter.note(
-      `${t("wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
-      t("wizard.guided.browserHandoffTitle"),
-    );
+    const copy = params.continuesInTerminal
+      ? t("wizard.guided.browserHandoffCopyTerminal", {
+          url: visibleUrl,
+          duration: t("common.minutes", { count: HEADLESS_HANDOFF_TIMEOUT_MS / 60_000 }),
+        })
+      : t("wizard.guided.browserHandoffCopy", { url: visibleUrl });
+    await params.prompter.note(`${copy}${sshHint}`, t("wizard.guided.browserHandoffTitle"));
   }
 
   const baselineClientKeys = new Set(baseline);

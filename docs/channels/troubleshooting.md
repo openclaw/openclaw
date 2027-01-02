@@ -136,7 +136,7 @@ Discord attachment and sticker downloads do not inherit `browser.ssrfPolicy.allo
 ### Voice STT drops with DecryptionFailed(...)
 
 - Confirm `channels.discord.voice.daveEncryption=true` (default).
-- Start from `channels.discord.voice.decryptionFailureTolerance=24` (upstream default) and tune only if needed.
+- Start from `channels.discord.voice.decryptionFailureTolerance=36` (upstream default) and tune only if needed.
 - Watch logs for `discord voice: DAVE decrypt failures detected` and `discord voice: repeated decrypt failures; attempting rejoin`.
 - If failures continue after automatic rejoin, collect logs and compare against [discord.js #11419](https://github.com/discordjs/discord.js/issues/11419) and [discord.js #11449](https://github.com/discordjs/discord.js/pull/11449).
 
@@ -159,7 +159,7 @@ Discord attachment and sticker downloads do not inherit `browser.ssrfPolicy.allo
 
 Subscribing to `vc.bot.meeting_invited_v1` only delivers the event. Automatic joins are off by default. Set `channels.feishu.vcAutoJoin: true`, or `channels.feishu.accounts.<id>.vcAutoJoin: true` for one account.
 
-Inviters still pass the normal Feishu DM policy, allowlist or pairing, and routing. Joining needs a Feishu VC join tool configured for app identity with the `vc:meeting.bot.join:write` scope, such as `vc +meeting-join` from the official [`lark-cli` VC agent skill](https://github.com/larksuite/cli/tree/main/skills/lark-vc-agent).
+Inviters still pass the normal Feishu DM policy, allowlist or pairing, and routing. Joining needs a Feishu VC join tool configured for app identity with the `vc:meeting.bot.join:write` scope, such as `vc +meeting-join` from the official [`lark-cli` VC agent skill](https://github.com/larksuite/cli/tree/main/skills/lark-meeting).
 
 <Warning>
 The `lark-cli` VC agent skill marks meeting-bot actions as a limited beta. `ErrNotInGray` or error code `20017` means the app or tenant is not enabled for that beta; follow the early-access guidance in the skill.

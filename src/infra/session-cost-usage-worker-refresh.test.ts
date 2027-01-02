@@ -15,6 +15,7 @@ import {
   planSessionMessageCut,
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+import { timedMessageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { liveForkHeadersQuery } from "./session-cost-usage-fork-recount.worker.js";
@@ -51,13 +52,10 @@ function makeRow(
   };
   return {
     seq,
-    event: {
-      type: "message",
-      id,
-      parentId,
-      timestamp: new Date(timestamp).toISOString(),
-      message: { role: "assistant", usage },
-    },
+    event: timedMessageEvent(id, parentId, new Date(timestamp).toISOString(), {
+      role: "assistant",
+      usage,
+    }),
   };
 }
 const cut = { billsDisplaced: true };
@@ -107,7 +105,9 @@ async function scan(
     readRows: async (_marker, afterSeq, throughSeq, consume) => {
       const page = rows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq).slice(0, 2);
       readSequences?.push(...page.map((row) => row.seq));
-      page.forEach(({ seq, event }) => consume(seq, event));
+      for (const { seq, event } of page) {
+        consume(seq, event, undefined, undefined, Buffer.byteLength(JSON.stringify(event)));
+      }
       return page.at(-1)?.seq ?? afterSeq;
     },
   });
@@ -393,13 +393,11 @@ it.each<[string, Row[], [number, number, string], string?]>([
   }
 });
 
-const userEvent = (id: string, parentId: string | null) => ({
-  type: "message",
-  id,
-  parentId,
-  timestamp: new Date(timestamp).toISOString(),
-  message: { role: "user", content: `${id} question` },
-});
+const userEvent = (id: string, parentId: string | null) =>
+  timedMessageEvent(id, parentId, new Date(timestamp).toISOString(), {
+    role: "user",
+    content: `${id} question`,
+  });
 const answerEvent = (id: string, parentId: string, tokens: number) => {
   const { event } = makeRow(0, id, parentId, tokens);
   const message = { ...(event.message as Record<string, unknown>), stopReason: "stop" };
@@ -750,4 +748,302 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
   expect(latencySamples(exact)).toEqual([2_000]);
   expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
+});
+
+it("replays a rewrite at an unchanged maxSeq and computes exact counts when stats reuse a checkpoint", async () => {
+  const initialRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 20).event, 1) },
+  ];
+  const baseline = await scan(initialRows, undefined, "gen-1");
+  expect(baseline.checkpoint.kind).toBe("sqlite");
+  if (baseline.checkpoint.kind !== "sqlite") {
+    throw new Error("expected sqlite checkpoint");
+  }
+  const rewrittenRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 90).event, 1) },
+  ];
+  const scope = { agentId: "main", storePath: "/tmp/store.json", sessionId: "s-rewrite-same-seq" };
+  const filePath = `sqlite:${scope.agentId}:${scope.storePath}:${scope.sessionId}`;
+  const rewrittenFile = {
+    kind: "sqlite" as const,
+    filePath,
+    sourcePath: filePath,
+    size: baseline.checkpoint.size,
+    mtimeMs: baseline.checkpoint.mtimeMs,
+    eventCount: baseline.checkpoint.eventCount,
+    maxSeq: baseline.checkpoint.maxSeq,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  };
+  const { sameUsageCostSqliteRewrite } =
+    await import("./session-cost-usage-refresh-inputs.worker.js");
+  expect(sameUsageCostSqliteRewrite(baseline.checkpoint, rewrittenFile)).toBe(false);
+  expect(
+    sameUsageCostSqliteRewrite(baseline.checkpoint, {
+      ...rewrittenFile,
+      generation: "gen-1",
+      rewriteUpdatedAtMs: baseline.checkpoint.rewriteUpdatedAtMs,
+    }),
+  ).toBe(true);
+  const replayed = await scanUsageCostRollupInWorker({
+    file: rewrittenFile,
+    previous: baseline,
+    pricingFingerprint: "test",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    sqliteRollup: { kind: "quarters" },
+    readGeneration: async () => "gen-2",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      let last = afterSeq;
+      for (const row of rewrittenRows) {
+        if (row.seq > afterSeq && row.seq <= throughSeq) {
+          const json = JSON.stringify(row.event);
+          consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
+          last = row.seq;
+        }
+      }
+      return last;
+    },
+  });
+  const fromScratch = await scan(rewrittenRows, undefined, "gen-2");
+  expect(billedTokens(replayed)).toBe(100);
+  expect(billedTokens(replayed)).toBe(billedTokens(fromScratch));
+  expect(replayed.checkpoint.kind).toBe("sqlite");
+  if (replayed.checkpoint.kind === "sqlite") {
+    const expectedSize =
+      rewrittenRows.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r.event)), 0) +
+      (rewrittenRows.length - 1);
+    expect(replayed.checkpoint.eventCount).toBe(2);
+    expect(replayed.checkpoint.size).toBe(expectedSize);
+  }
+});
+
+it("defers an over-budget row in createUsageCostTranscriptReader before decoding while preserving pacing", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+    await import("../state/openclaw-agent-db.js");
+  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "replay-budget-reader";
+    const sessionId = "s-replay-budget";
+    const opened = openOpenClawAgentDatabase({ agentId, env: state.env });
+    const row0Json = JSON.stringify(stamp(makeRow(0, "a0", null, 10).event, 0));
+    // Invalid JSON proves the over-budget row is deferred before JSON.parse/decode runs.
+    const row1Json = `{not-valid-json-${"x".repeat(2048)}`;
+    const row0Bytes = Buffer.byteLength(row0Json, "utf8");
+    const row1Bytes = Buffer.byteLength(row1Json, "utf8");
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        const now = Date.now();
+        owner.db
+          .prepare(
+            "INSERT INTO session_nodes (session_key, current_session_id, updated_at, entry_json, entry_valid) VALUES (?, ?, ?, ?, 1)",
+          )
+          .run(
+            `agent:${agentId}:main`,
+            sessionId,
+            now,
+            JSON.stringify({ sessionId, updatedAt: now }),
+          );
+        owner.db
+          .prepare(
+            "INSERT INTO session_windows (session_key, session_id, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+          )
+          .run(`agent:${agentId}:main`, sessionId, now, now, now);
+        const ins = owner.db.prepare(
+          "INSERT INTO transcript_events (session_id, seq, created_at, event_json, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+        );
+        ins.run(sessionId, 0, now, row0Json, row0Bytes);
+        ins.run(sessionId, 1, now, row1Json, row1Bytes);
+      },
+      { agentId, path: opened.path },
+    );
+    const signal = new AbortController().signal;
+    const sleep = vi.mocked(delay);
+    const immediate = vi.mocked(yieldImmediate);
+    sleep.mockClear();
+    immediate.mockClear();
+    const reader = createUsageCostTranscriptReader({
+      target: () => ({ agentId, path: opened.path }),
+      readStore: async (_a, _s, read) => read(),
+      readFacts: () => ({ cold: false }),
+      control: {
+        signal,
+        throwIfCancelled: () => signal.throwIfAborted(),
+        runNativeSection: async (run) => run(),
+      },
+      env: state.env,
+      cooperativePacing: true,
+    });
+    const consumed: number[] = [];
+    await expect(
+      reader.readRows(
+        { agentId, storePath: opened.path, sessionId },
+        -1,
+        1,
+        (seq) => {
+          consumed.push(seq);
+        },
+        { remainingBytes: row0Bytes + 10, allowOversize: false },
+      ),
+    ).rejects.toThrow(UsageReplayBudgetDeferredError);
+    expect(consumed).toEqual([0]);
+    expect(sleep.mock.calls.length + immediate.mock.calls.length).toBeGreaterThan(0);
+  });
+});
+
+it("retries an uncached transcript once after rewrite or truncation and fails on repeat", async () => {
+  const marker = formatSqliteSessionFileMarker({
+    agentId: "main",
+    storePath: "/tmp/openclaw-agent.sqlite",
+    sessionId: "uncached-rewrite",
+  });
+  const makeSizedRow = (seq: number, id: string, parentId: string | null, input: number) => {
+    const event = {
+      type: "message",
+      id,
+      parentId,
+      timestamp: "2026-11-02T00:00:00.000Z",
+      message: { role: "assistant", content: "ok", usage: { input, output: 1 } },
+    };
+    return { seq, event, bytes: Buffer.byteLength(JSON.stringify(event)) };
+  };
+  const oldRows = [makeSizedRow(0, "old-0", null, 100), makeSizedRow(1, "old-1", "old-0", 200)];
+  const rewrittenRows = [makeSizedRow(0, "new-0", null, 40)];
+
+  let attempt = 0;
+  let verifyCalls = 0;
+  let refreshCalls = 0;
+  const recovered = await scanUsageCostRollupInWorker({
+    file: {
+      kind: "sqlite",
+      filePath: marker,
+      sourcePath: marker,
+      size: undefined,
+      maxSeq: 1,
+      mtimeMs: 1_000,
+      rewriteUpdatedAtMs: 1_000,
+    },
+    pricingFingerprint: "test",
+    sqliteRollup: { kind: "quarters" },
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    readGeneration: async () => "gen-1",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      const active = attempt === 0 ? oldRows : rewrittenRows;
+      const page = active.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+      for (const row of page) {
+        consume(row.seq, row.event, undefined, undefined, row.bytes);
+      }
+      return page.at(-1)?.seq ?? afterSeq;
+    },
+    verifyReplay: async (_marker, _maxSeq, rewrite) => {
+      verifyCalls++;
+      return rewrite.generation === "gen-2";
+    },
+    refreshReplay: async () => {
+      refreshCalls++;
+      attempt = 1;
+      return {
+        maxSeq: 0,
+        mtimeMs: 2_000,
+        generation: "gen-2",
+        rewriteUpdatedAtMs: 2_000,
+        empty: false,
+        cold: false,
+      };
+    },
+  });
+  expect(verifyCalls).toBe(2);
+  expect(refreshCalls).toBe(1);
+  expect(recovered.checkpoint).toMatchObject({
+    kind: "sqlite",
+    maxSeq: 0,
+    eventCount: 1,
+    size: rewrittenRows[0]!.bytes,
+    mtimeMs: 2_000,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  });
+  expect(billedTokens(recovered)).toBe(41);
+
+  let truncatedAttempt = 0;
+  const recoveredAfterTruncation = await scanUsageCostRollupInWorker({
+    file: {
+      kind: "sqlite",
+      filePath: marker,
+      sourcePath: marker,
+      size: undefined,
+      maxSeq: 5,
+      mtimeMs: 1_000,
+      rewriteUpdatedAtMs: 1_000,
+    },
+    pricingFingerprint: "test",
+    sqliteRollup: { kind: "quarters" },
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    readGeneration: async () => "gen-1",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      if (truncatedAttempt === 0) {
+        return afterSeq;
+      }
+      const page = rewrittenRows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+      for (const row of page) {
+        consume(row.seq, row.event, undefined, undefined, row.bytes);
+      }
+      return page.at(-1)?.seq ?? afterSeq;
+    },
+    verifyReplay: async () => true,
+    refreshReplay: async () => {
+      truncatedAttempt = 1;
+      return {
+        maxSeq: 0,
+        mtimeMs: 3_000,
+        generation: "gen-3",
+        rewriteUpdatedAtMs: 3_000,
+        empty: false,
+        cold: false,
+      };
+    },
+  });
+  expect(billedTokens(recoveredAfterTruncation)).toBe(41);
+  expect(recoveredAfterTruncation.checkpoint).toMatchObject({
+    maxSeq: 0,
+    eventCount: 1,
+    mtimeMs: 3_000,
+    generation: "gen-3",
+  });
+
+  await expect(
+    scanUsageCostRollupInWorker({
+      file: {
+        kind: "sqlite",
+        filePath: marker,
+        sourcePath: marker,
+        size: undefined,
+        maxSeq: 0,
+        mtimeMs: 1_000,
+        rewriteUpdatedAtMs: 1_000,
+      },
+      pricingFingerprint: "test",
+      sqliteRollup: { kind: "quarters" },
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+      readGeneration: async () => "gen-1",
+      readRows: async (_marker, afterSeq, throughSeq, consume) => {
+        const page = rewrittenRows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq);
+        for (const row of page) {
+          consume(row.seq, row.event, undefined, undefined, row.bytes);
+        }
+        return page.at(-1)?.seq ?? afterSeq;
+      },
+      verifyReplay: async () => false,
+      refreshReplay: async () => ({
+        maxSeq: 0,
+        mtimeMs: 4_000,
+        generation: "gen-4",
+        rewriteUpdatedAtMs: 4_000,
+        empty: false,
+        cold: false,
+      }),
+    }),
+  ).rejects.toThrow("Chat history changed while reading usage statistics");
 });

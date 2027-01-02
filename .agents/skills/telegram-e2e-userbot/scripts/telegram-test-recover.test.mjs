@@ -20,8 +20,13 @@ function restoreCredential(root, directory) {
   }
 }
 
-async function fixture(context) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-recovery-test-"));
+async function fixture(context, upgrade = false) {
+  const root = fs.mkdtempSync(
+    path.join(
+      os.tmpdir(),
+      upgrade ? "openclaw-telegram-published-upgrade-" : "telegram-recovery-test-",
+    ),
+  );
   const temp = path.join(root, "tmp");
   fs.mkdirSync(temp, { mode: 0o700 });
   const directory = fs.mkdtempSync(path.join(temp, "openclaw-tg-test-credential-"));
@@ -43,8 +48,18 @@ async function fixture(context) {
     { mode: 0o600 },
   );
   const methods = [];
+  const stateAtRelease = [];
+  let rejectRelease = false;
   let rejected = false;
   let liveLeaseToken = identity.leaseToken;
+  fs.mkdirSync(path.join(root, "scripts"));
+  fs.writeFileSync(
+    path.join(root, "scripts", "telegram-tdlib.mjs"),
+    `import assert from "node:assert/strict";
+    assert.equal(process.env.OPENCLAW_QA_CONVEX_SECRET_CI, undefined);
+    assert.equal(process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+    console.log(JSON.stringify({ path: process.execPath, version: "1.8.71" }));`,
+  );
   const server = http.createServer(async (request, response) => {
     methods.push(request.url.split("/").at(-1));
     const chunks = [];
@@ -55,7 +70,19 @@ async function fixture(context) {
     const matchingIdentity = Object.entries({ ...identity, leaseToken: liveLeaseToken }).every(
       ([key, value]) => body[key] === value,
     );
-    const code = rejected ? "LEASE_EXPIRED" : matchingIdentity ? undefined : "LEASE_NOT_OWNER";
+    const release = request.url.endsWith("/release");
+    if (release) {
+      stateAtRelease.push(fs.existsSync(path.join(directory, "state")));
+    }
+    const code =
+      rejected || (release && rejectRelease)
+        ? "LEASE_EXPIRED"
+        : matchingIdentity
+          ? undefined
+          : "LEASE_NOT_OWNER";
+    if (release) {
+      rejectRelease = false;
+    }
     response.writeHead(code ? 409 : 200, { "content-type": "application/json" });
     response.end(
       JSON.stringify(code ? { status: "error", code, message: code } : { status: "ok" }),
@@ -76,6 +103,10 @@ async function fixture(context) {
     directory,
     receipt,
     methods,
+    stateAtRelease,
+    rejectNextRelease() {
+      rejectRelease = true;
+    },
     rejectLease() {
       rejected = true;
     },
@@ -88,8 +119,10 @@ async function fixture(context) {
         [fileURLToPath(new URL("./telegram-test-recover.mjs", import.meta.url)), target, command],
         {
           env: {
-            PATH: root + path.delimiter + process.env.PATH,
-            HOME: process.env.HOME,
+            PATH: process.env.PATH,
+            TELEGRAM_E2E_SKILL_DIR: root,
+            TELEGRAM_USER_DRIVER_STATE_DIR: path.join(directory, "state", "user-driver"),
+            HOME: root,
             TMPDIR: temp,
             OPENCLAW_QA_CONVEX_SITE_URL: `http://127.0.0.1:${server.address().port}`,
             OPENCLAW_QA_CONVEX_SECRET_CI: "synthetic",
@@ -135,7 +168,274 @@ test("release removes its receipt but preserves unknown sibling files", async (c
   assertHeldLeaseCalls(f.methods, "release");
 });
 
-test("cleanup recovers a restored archive after TDLib and uv wrote ordinary modes", async (context) => {
+test("published upgrade broker release retries after confirmed fixture cleanup removed credential state", async (context) => {
+  const f = await fixture(context);
+  const original = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
+  fs.writeFileSync(f.receipt, JSON.stringify({ ...original, publishedUpgrade: true }));
+  const result = await f.run(f.directory, "release");
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).leaseReleased, true);
+  assertHeldLeaseCalls(f.methods, "release");
+  assert.equal(fs.existsSync(f.receipt), false);
+});
+
+test("general cleanup cannot release a retained published upgrade lease", async (context) => {
+  const f = await fixture(context);
+  const restored = restoreCredential(f.root, f.directory);
+  const recovery = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
+  fs.writeFileSync(f.receipt, JSON.stringify({ ...recovery, publishedUpgrade: true }));
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /Reconcile the published upgrade/u);
+  assert.deepEqual(f.methods, []);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal(fs.existsSync(restored.userDriverDir), true);
+});
+
+function stageUpgrade(f, kind, { legacy = false } = {}) {
+  const credential = restoreCredential(f.root, f.directory);
+  const save = (name, value) =>
+    fs.writeFileSync(path.join(f.root, name), JSON.stringify(value), { mode: 0o600 });
+  const runId = "upgrade-123456abcdef";
+  if (!legacy) {
+    const recovery = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
+    fs.writeFileSync(
+      f.receipt,
+      JSON.stringify({
+        ...recovery,
+        publishedUpgrade: true,
+        publishedUpgradeRunId: runId,
+        publishedUpgradeIdentity: {
+          testerUserId: credential.testerUserId,
+          sutBotId: credential.sutBotId,
+        },
+      }),
+    );
+  }
+  fs.rmSync(path.join(f.root, "scripts", "telegram-tdlib.mjs"));
+  if (kind === "unstarted") {
+    const cleanup = { ok: true, deleted: 0, reason: "fixture-never-started", runId };
+    save("cleanup.json", cleanup);
+    return { cleanup, save, credential };
+  }
+  const shared = kind === "shared";
+  const spec = {
+    owned: !shared,
+    runId,
+    chatId: "-1001",
+    topicId: 3,
+    eventsPath: path.join(f.root, "events.ndjson"),
+    summaryPath: path.join(f.root, "summary.json"),
+    userTexts: ["fixture"],
+  };
+  const record = {
+    schemaVersion: 1,
+    runId,
+    environment: "test",
+    chatId: -1001,
+    topicId: 3,
+    testerUserId: "42",
+    sutBotId: "100",
+    status: "deleted",
+    pending: null,
+    deletionReceipt: { "@type": "ok" },
+  };
+  save("fixture.json", spec);
+  if (!shared) {
+    save("owned-forum.json", record);
+  } else {
+    save("events.ndjson", {
+      kind: "action",
+      actionType: "send",
+      status: "completed",
+      messageId: 7,
+      text: "fixture",
+    });
+    save("summary.json", { recordingComplete: true });
+  }
+  const cleanup = {
+    ok: true,
+    ...(legacy ? {} : { runId }),
+    ...(shared
+      ? { deleted: 1, permanentDeletionObserved: true, readback404: true }
+      : { deleted: 0, groupDeleted: true }),
+  };
+  save("cleanup.json", cleanup);
+  return { spec, record, cleanup, save, credential };
+}
+
+for (const kind of ["owned", "shared", "unstarted"]) {
+  for (const legacy of kind === "unstarted" ? [false] : [false, true]) {
+    test(`interrupted ${legacy ? "shipped" : "current"} ${kind} cleanup releases only the original upgrade lease`, async (context) => {
+      const f = await fixture(context, true);
+      const { cleanup, credential } = stageUpgrade(f, kind, { legacy });
+      const result = await f.run(f.directory, "cleanup");
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        ok: true,
+        publishedUpgradeCleanupConfirmed: true,
+        leaseReleased: true,
+      });
+      assertHeldLeaseCalls(f.methods, "release");
+      assert.deepEqual(f.stateAtRelease, [false]);
+      assert.equal(fs.existsSync(credential.stateRoot), false);
+      assert.equal(fs.existsSync(f.receipt), false);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(path.join(f.root, "cleanup.json"), "utf8")),
+        cleanup,
+      );
+    });
+  }
+}
+
+for (const kind of ["owned", "shared", "unstarted"]) {
+  test(`resumes partial state removal after confirmed ${kind} cleanup`, async (context) => {
+    const f = await fixture(context, true);
+    const { credential } = stageUpgrade(f, kind);
+    if (kind !== "shared") {
+      fs.unlinkSync(credential.credentialsPath);
+    }
+    if (kind !== "owned") {
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+    }
+    const result = await f.run(f.directory, "cleanup");
+    assert.equal(result.code, 0, result.stderr);
+    assertHeldLeaseCalls(f.methods, "release");
+    assert.deepEqual(f.stateAtRelease, [false]);
+    assert.equal(fs.existsSync(f.receipt), false);
+  });
+}
+
+for (const [caseName, kind, change] of [
+  [
+    "conflicting retained identity",
+    "shared",
+    ({ credential }) =>
+      fs.writeFileSync(
+        credential.credentialsPath,
+        JSON.stringify({ testerUserId: "43", sutBotId: "100" }),
+      ),
+  ],
+  [
+    "missing cleanup after partial removal",
+    "owned",
+    ({ credential }, f) => {
+      fs.unlinkSync(credential.credentialsPath);
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+      fs.unlinkSync(path.join(f.root, "cleanup.json"));
+    },
+  ],
+  [
+    "unrelated state after partial removal",
+    "unstarted",
+    ({ credential }) => {
+      fs.rmSync(credential.userDriverDir, { recursive: true });
+      fs.writeFileSync(path.join(credential.stateRoot, "unrelated"), "keep");
+    },
+  ],
+  ["unexpected recorder", "unstarted", ({ save }) => save("events.ndjson", {})],
+  ["unexpected ownership", "unstarted", ({ save }) => save("owned-forum.json", {})],
+  [
+    "wrong receipt",
+    "unstarted",
+    ({ save, cleanup }) => save("cleanup.json", { ...cleanup, runId: "upgrade-000000000000" }),
+  ],
+  [
+    "prior run",
+    "owned",
+    ({ save, spec }) => save("fixture.json", { ...spec, runId: "upgrade-000000000000" }),
+  ],
+  ["missing proof", "owned", (_, f) => fs.unlinkSync(path.join(f.root, "cleanup.json"))],
+  [
+    "foreign tester",
+    "owned",
+    ({ save, record }) => save("owned-forum.json", { ...record, testerUserId: "43" }),
+  ],
+  [
+    "pending deletion",
+    "owned",
+    ({ save, record }) => save("owned-forum.json", { ...record, pending: "deleteChat" }),
+  ],
+  ["unfinished receipt", "owned", ({ save }) => save("owned-forum.json.next", {})],
+  [
+    "second lease",
+    "owned",
+    (_, f) => fs.mkdtempSync(path.join(f.temp, "openclaw-tg-test-credential-")),
+  ],
+  [
+    "retained failure",
+    "shared",
+    ({ save, cleanup }) => save("cleanup.json", { ...cleanup, retainedLease: true }),
+  ],
+  [
+    "missing readback",
+    "shared",
+    ({ save, cleanup }) => save("cleanup.json", { ...cleanup, readback404: false }),
+  ],
+  [
+    "unmatched count",
+    "shared",
+    ({ save, cleanup }) => save("cleanup.json", { ...cleanup, deleted: 2 }),
+  ],
+  [
+    "uncertain send",
+    "shared",
+    ({ save }) =>
+      save("events.ndjson", {
+        kind: "action",
+        actionType: "send",
+        status: "failed",
+        sendOutcome: "unknown",
+      }),
+  ],
+  [
+    "incomplete recording",
+    "shared",
+    ({ save }) => save("summary.json", { recordingComplete: false }),
+  ],
+]) {
+  test(`preserves an interrupted published upgrade with ${String(caseName)}`, async (context) => {
+    const f = await fixture(context, true);
+    const data = stageUpgrade(f, kind, { legacy: caseName === "retained failure" });
+    change(data, f);
+    const result = await f.run(f.directory, "cleanup");
+    assert.notEqual(result.code, 0);
+    assert.equal(fs.existsSync(data.credential.stateRoot), true);
+    assert.equal(fs.existsSync(f.receipt), true);
+    assert.equal(f.methods.includes("release"), false);
+  });
+}
+
+test("a replaced broker owner keeps confirmed upgrade state untouched", async (context) => {
+  const f = await fixture(context, true);
+  const { credential } = stageUpgrade(f, "owned");
+  f.replaceLease();
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /LEASE_NOT_OWNER/u);
+  assert.equal(fs.existsSync(credential.stateRoot), true);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.deepEqual(f.methods, ["heartbeat"]);
+});
+
+test("broker rejection after upgrade cleanup permits a broker-only retry", async (context) => {
+  const f = await fixture(context, true);
+  const { credential } = stageUpgrade(f, "shared");
+  f.rejectNextRelease();
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.equal(fs.existsSync(credential.stateRoot), false);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assertHeldLeaseCalls(f.methods, "release");
+  f.methods.length = 0;
+  const retry = await f.run();
+  assert.equal(retry.code, 0, retry.stderr);
+  assertHeldLeaseCalls(f.methods, "release");
+  assert.deepEqual(f.stateAtRelease, [false, false]);
+  assert.equal(fs.existsSync(f.receipt), false);
+});
+
+test("cleanup recovers a restored archive after TDLib and Node wrote ordinary modes", async (context) => {
   const f = await fixture(context);
   const restored = restoreCredential(f.root, f.directory);
   fs.writeFileSync(
@@ -145,26 +445,38 @@ test("cleanup recovers a restored archive after TDLib and uv wrote ordinary mode
   );
   assert.equal(fs.statSync(path.join(restored.userDriverDir, "db")).mode & 0o777, 0o755);
   // TDLib 1.8.67 creates its database with the inherited umask (0644 under 022).
+  const configPath = path.join(restored.userDriverDir, "config.local.json");
+  const archived = {
+    ...JSON.parse(fs.readFileSync(configPath, "utf8")),
+    tdlibPath: path.join(f.root, "archived.so"),
+  };
+  fs.writeFileSync(archived.tdlibPath, "legacy-build");
+  fs.writeFileSync(configPath, JSON.stringify(archived));
   const database = path.join(restored.userDriverDir, "db", "db_test.sqlite");
   fs.writeFileSync(database, "tdlib-database");
   fs.chmodSync(database, 0o644);
-  const cache = path.join(restored.stateRoot, "runtime", "uv-cache", "tool-created");
+  const cache = path.join(restored.stateRoot, "runtime", "node-cache", "tool-created");
   fs.mkdirSync(cache);
   fs.chmodSync(cache, 0o755);
   fs.writeFileSync(path.join(cache, "CACHEDIR.TAG"), "ordinary cache metadata", { mode: 0o644 });
   fs.writeFileSync(
-    path.join(f.root, "uv"),
+    path.join(f.root, "scripts", "user-driver.mjs"),
     `#!${process.execPath}
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const command = ["cleanup-dm-topic", "cleanup-forum", "cleanup-group"].find((name) => process.argv.includes(name));
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+assert.equal(process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH, process.execPath);
+const command = ["status", "cleanup-dm-topic", "cleanup-forum", "cleanup-group"].find((name) => process.argv.includes(name));
 assert.ok(command);
 assert.equal(fs.readFileSync(path.join(process.env.TELEGRAM_USER_DRIVER_STATE_DIR, "db", "td_test.binlog"), "utf8"), "tdlib-session");
 console.log(JSON.stringify({ ok: true, command }));
 `,
     { mode: 0o700 },
   );
+  const status = await f.run(f.directory, "status");
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).command, "status");
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath, "utf8")), archived);
   const result = await f.run(f.directory, "cleanup");
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {
@@ -176,6 +488,49 @@ console.log(JSON.stringify({ ok: true, command }));
   });
   assert.equal(fs.existsSync(f.directory), false);
   assertHeldLeaseCalls(f.methods, "release");
+});
+
+test("failed recovery probe preserves the database without starting a driver", async (context) => {
+  const f = await fixture(context);
+  const restored = restoreCredential(f.root, f.directory);
+  fs.writeFileSync(
+    path.join(f.root, "scripts", "telegram-tdlib.mjs"),
+    'console.log(JSON.stringify({ path: "relative", version: "1.8.71" }));',
+  );
+  fs.writeFileSync(
+    path.join(f.root, "scripts", "user-driver.mjs"),
+    'throw new Error("unexpected driver");',
+  );
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /TDLib probe failed/u);
+  assert.equal(fs.existsSync(restored.stateRoot), true);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assertHeldLeaseCalls(f.methods);
+});
+
+test("an unconfirmed cleanup names its cause and keeps the lease", async (context) => {
+  const f = await fixture(context);
+  restoreCredential(f.root, f.directory);
+  fs.writeFileSync(
+    path.join(f.root, "scripts", "user-driver.mjs"),
+    `#!${process.execPath}
+if (process.argv.includes("cleanup-dm-topic")) {
+  console.log(JSON.stringify({ ok: true, status: "not-created" }));
+} else if (process.argv.includes("cleanup-forum")) {
+  console.log(JSON.stringify({ ok: false, status: "uncertain-creation", error: "create failed (500)" }));
+  process.exitCode=1;
+} else {
+  process.exit(1);
+}
+`,
+    { mode: 0o700 },
+  );
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /recovery was not confirmed\. create failed \(500\)/u);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assertHeldLeaseCalls(f.methods);
 });
 
 test("recovery accepts another spelling of the configured temporary root", async (context) => {
@@ -278,8 +633,8 @@ test("failed fixture cleanup preserves both credential state and recovery receip
   const f = await fixture(context);
   const { stateRoot: state } = restoreCredential(f.root, f.directory);
   fs.writeFileSync(
-    path.join(f.root, "uv"),
-    "#!/bin/sh\necho 'unconfirmed group creation' >&2\nexit 1\n",
+    path.join(f.root, "scripts", "user-driver.mjs"),
+    "console.error('unconfirmed group creation');process.exitCode=1;\n",
     { mode: 0o700 },
   );
   const result = await f.run(f.directory, "cleanup");

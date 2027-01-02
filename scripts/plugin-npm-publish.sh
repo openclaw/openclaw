@@ -63,7 +63,6 @@ fi
 cd "${tooling_root}"
 package_name="$(node -e 'const pkg = require(require("node:path").resolve(process.argv[1], "package.json")); console.log(pkg.name)' "${package_dir}")"
 package_version="$(node -e 'const pkg = require(require("node:path").resolve(process.argv[1], "package.json")); console.log(pkg.version)' "${package_dir}")"
-current_beta_version="$(npm view "${package_name}" dist-tags.beta 2>/dev/null || true)"
 log() {
   if [[ "${mode}" == "--pack" || "${mode}" == "--pack-dry-run" ]]; then
     printf '%s\n' "$*" >&2
@@ -72,7 +71,7 @@ log() {
   fi
 }
 publish_plan_output="$(
-  PACKAGE_VERSION="${package_version}" CURRENT_BETA_VERSION="${current_beta_version}" PUBLISH_MODE="${mode}" node --input-type=module <<'EOF'
+  PACKAGE_VERSION="${package_version}" PUBLISH_MODE="${mode}" node --input-type=module <<'EOF'
 import {
   resolveNpmDistTagMirrorAuth,
   resolveNpmPublishPlan,
@@ -81,7 +80,7 @@ import {
 
 const plan = resolveNpmPublishPlan(
   process.env.PACKAGE_VERSION ?? "",
-  process.env.CURRENT_BETA_VERSION,
+  undefined,
   process.env.OPENCLAW_PLUGIN_NPM_PUBLISH_TAG,
 );
 const auth = resolveNpmDistTagMirrorAuth({
@@ -114,7 +113,6 @@ log "Resolved package dir: ${package_dir}"
 log "Resolved repository root: ${repo_root}"
 log "Resolved package name: ${package_name}"
 log "Resolved package version: ${package_version}"
-log "Current beta dist-tag: ${current_beta_version:-<missing>}"
 log "Resolved release channel: ${release_channel}"
 log "Resolved publish tag: ${publish_tag}"
 log "Resolved mirror dist-tags: ${mirror_dist_tags_csv:-<none>}"

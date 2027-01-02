@@ -2,18 +2,30 @@ import type { Writable } from "node:stream";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { settlesWithin } from "../shared/settle-within.js";
 import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
-import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { createChildAdapter, type ChildAdapter } from "./supervisor/adapters/child.js";
 import type {
   AwaitedStdoutConsumer,
   ProcessCleanupResult,
-  SpawnProcessAdapter,
   SpawnSecretInput,
 } from "./supervisor/types.js";
 
-export type OwnedStdioProcess = SpawnProcessAdapter<NodeJS.Signals | null> &
-  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
+export type OwnedStdioProcess = ChildAdapter;
+
+const relayStartupFailures = new WeakSet<Error>();
+
+export function isOwnedStdioRelayFailure(error: unknown): boolean {
+  return error instanceof Error && relayStartupFailures.has(error);
+}
 
 export class OwnedStdioCleanupError extends Error {}
+
+const startupCleanupResults = new WeakMap<OwnedStdioCleanupError, Promise<boolean>>();
+
+export function getOwnedStdioStartupCleanup(
+  error: OwnedStdioCleanupError,
+): Promise<boolean> | undefined {
+  return startupCleanupResults.get(error);
+}
 
 export type OwnedStdioProcessOptions = {
   argv: string[];
@@ -41,6 +53,7 @@ export async function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess> {
   recordUnobservedProcessExecution();
+  let startingRelay = process.platform !== "win32";
   let startupCleanup: Promise<{ failure?: unknown }> | undefined;
   try {
     const { adapter, ready } = await createChildAdapter({
@@ -54,9 +67,13 @@ export async function createOwnedStdioProcess(
         );
       },
     });
+    startingRelay = false;
     await ready;
     return adapter;
   } catch (error) {
+    if (startingRelay && error instanceof Error) {
+      relayStartupFailures.add(error);
+    }
     if (!startupCleanup) {
       throw error;
     }
@@ -66,10 +83,15 @@ export async function createOwnedStdioProcess(
     if (!("failure" in cleanup)) {
       throw error;
     }
-    throw new OwnedStdioCleanupError(
+    const failure = new OwnedStdioCleanupError(
       `${formatErrorMessage(error)}; stdio startup cleanup also did not confirm closure, so restart the Gateway before retrying`,
       { cause: new AggregateError([error, cleanup.failure], formatErrorMessage(error)) },
     );
+    startupCleanupResults.set(
+      failure,
+      startupCleanup.then((result) => !("failure" in result)),
+    );
+    throw failure;
   }
 }
 

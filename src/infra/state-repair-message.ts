@@ -1,5 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { formatCliCommand } from "../cli/command-format.js";
+import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-contract.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   classifyGatewayStorageFailure,
@@ -52,6 +53,29 @@ export function formatStartupStateDatabaseCorruption(
   refusal = "OpenClaw cannot start",
 ): string {
   return `${refusal}: shared state database ${path} is corrupt: ${reason}. Stop OpenClaw processes and preserve the database together with any -wal and -shm files. If only its indexes are damaged, ${formatCliCommand("openclaw doctor --fix")} rebuilds them. Otherwise restore a verified backup: ${formatCliCommand("openclaw backup restore <archive> --target <fresh-directory>")} stages it so you can move the database into place. The database was left unchanged.`;
+}
+
+/** Keeps the original message and adds which file failed, because native SQLite errors carry no path. */
+export class GatewayServiceDatabaseCorruptionError extends Error {
+  constructor(
+    readonly databasePath: string,
+    cause: unknown,
+  ) {
+    super(formatErrorMessage(cause), { cause });
+  }
+}
+
+/** Doctor and Gateway startup share this text; the recovery steps live in the linked docs section. */
+export function formatDamagedServiceDatabase(error: unknown, path: string): string {
+  const reason =
+    error instanceof GatewayServiceDatabaseCorruptionError
+      ? error.message
+      : formatErrorMessage(error);
+  return [
+    'control/services.sqlite is damaged. Before you stop the Gateway or move this file, follow "Damaged service database" in the database layout docs.',
+    `Docs: ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}/layout#damaged-service-database`,
+    `The damaged file was left unchanged (${reason}): ${path}`,
+  ].join("\n");
 }
 
 export async function withUpdateStateCorruptionContext<T>(

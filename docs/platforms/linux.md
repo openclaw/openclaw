@@ -21,6 +21,12 @@ OpenClaw CLI for new terminals and stays in the system tray when its window is
 closed. Importing Claude Code, Codex, or Hermes memories is offered during
 onboarding and under **Settings → Import Memory**.
 
+During local setup, the app makes the default `~/.openclaw` folder and its
+launcher and runtime directories private (`0700`) when it can verify ownership.
+It leaves custom locations and shared folders such as `~/.config` alone. If
+setup names a folder, [check its permissions](/cli/gateway/restart-and-supervision#install-identity)
+before retrying. Reinstalling won't fix a shared folder.
+
 On Windows, use [Windows Hub](/platforms/windows#recommended-windows-hub); stable
 downloads of the [Windows Tauri app](/platforms/windows#backup-tauri-desktop-app)
 are paused. The macOS Tauri build is an opt-in test bundle named
@@ -41,9 +47,23 @@ Or mark the AppImage executable and run it. AppImages need FUSE 2
 (`sudo apt install libfuse2`, or `libfuse2t64` on Ubuntu 24.04+); without it,
 run with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-AppImages update themselves. The `.deb` does not add an APT repository, so
-install new versions yourself. Updating the app does not change an existing
-Gateway service.
+AppImages update themselves. If you chose an AppImage to open `openclaw://`
+links, **run the updated AppImage once at the original path before moving or
+renaming it**. This lets OpenClaw recognize the app you chose. If you already
+moved it and links stopped working, put it back under its original filename,
+run it once, then move it and launch it again. Use a path without spaces if
+`xdg-open` cannot launch it.
+
+If link registration times out on a slow drive, allow more time at launch.
+For example, `OPENCLAW_TIMEOUTS='{"desktop.linux-link-lookup":15000}' openclaw-desktop`
+raises the lookup limit from 5 to 15 seconds. Use whole milliseconds from 1 to 2147000000.
+The desktop app reads this value from its launch environment.
+`xdg-mime` gets 40% of the remaining time and another 20% to exit. The rest
+allows for GIO and file checks. After the limit, the app defers registration
+until the next launch. Writes already underway finish normally.
+
+The `.deb` does not add an APT repository, so install new versions yourself.
+Updating the app does not change an existing Gateway service.
 
 ### Desktop compatibility
 
@@ -225,7 +245,7 @@ The CLI is the simplest option for a headless server or VPS:
 5. Open `http://127.0.0.1:18789/` and authenticate with the configured shared
    secret (token by default; password if `gateway.auth.mode` is `"password"`).
 
-Full guides: [Linux Server](/vps) and the [exe.dev](/install/exe-dev) example.
+See [Linux server](/vps) for hosting options and [Remote access](/gateway/remote) for tunnel setup.
 
 ## Node capabilities
 
@@ -324,19 +344,24 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Host shutdown can cut the Gateway's five-minute drain short, because it also stops
-`user@<uid>.service` (Ubuntu 24.04 allows it five seconds). Doctor and Gateway
-status warn when that timeout is below 90 seconds. Check it with
-`systemctl show user@$(id -u).service -p TimeoutStopUSec`, and raise it in
-`/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`:
+Doctor and Gateway status flag `user@<uid>.service` stop timeouts under 90 seconds.
+On Ubuntu 24.04, the timeout can be 5 seconds. `openclaw update status` also
+warns when it can inspect the local Gateway user service. It skips this check
+in Nix mode.
 
-```ini
-[Service]
-TimeoutStopSec=90
+To check directly, run this on the host as the user who runs the Gateway:
+
+```bash
+systemctl show user@$(id -u).service -p TimeoutStopUSec
 ```
 
-Use `330` for the full drain at the cost of slower shutdowns. Then run
-`sudo systemctl daemon-reload`.
+In `/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`,
+set `TimeoutStopSec=90` under `[Service]`. Use `330` for a 5-minute
+drain (slower shutdown). Run `sudo systemctl daemon-reload`.
+
+WSL 2.6.2+, `/etc/wsl.conf`, `[boot]`: `systemd=true` and
+`initTimeout=90000` (default 10000ms; 330000 for 330s). Restart WSL.
+Windows may stop the VM early.
 
 ### distrobox and Toolbx
 
@@ -353,11 +378,16 @@ On systemd 254+ with cgroup v2, managed services keep agent commands separate fr
 Gateway. No setting is needed. If this is not available, OpenClaw runs without it and
 logs the reason at startup.
 
-| Limit         | `agent-exec` value                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------------------ |
-| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                      |
-| `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection)                          |
-| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM |
+| Limit         | `agent-exec` value                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| CPU weight    | `10` (Gateway: `100`); relative share under contention, not a cap                                                          |
+| `memory.high` | Memory left after the Gateway's reserve, at least the [shared host-exec RAM allowance](/tools/exec#host-memory-protection) |
+| `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM                     |
+
+The Gateway's reserve is one eighth of memory, or 1.5 times the Gateway's own memory
+use if that is larger. Files that commands leave in a tmpfs such as `/tmp` or `/dev/shm`
+count toward `memory.high` until they are deleted. If commands slow down in every
+session without a `memory-limit` result, delete large leftover files there.
 
 Disk IO is not capped when the state directory is on ZFS, tmpfs, overlayfs, or NFS,
 which includes default Proxmox LXC containers. The Gateway then logs an

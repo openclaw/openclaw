@@ -51,6 +51,7 @@ it
     const rootResult = legacyShutdown
       ? "ROOT_RECONCILED_STOPPED_CHILD"
       : "ROOT_RECONCILED_RESUMED_CHILD";
+    const childStopStatus = "interrupted by Gateway restart";
     const mainTool = action === "root-main-tool-resumed" || legacyShutdown;
     const parkedRoot = action === "root-source-resumed" || action === "parked-message";
     const restartRoot = interruptedRoot || parkedRoot || action === "completed-before";
@@ -204,7 +205,7 @@ it
             return;
           }
           if (interruptedRoot) {
-            if (text.includes(legacyShutdown ? "Gateway stopped" : "CHILD_RECONCILED_RESTART")) {
+            if (text.includes(legacyShutdown ? childStopStatus : "CHILD_RECONCILED_RESTART")) {
               rootCompletions++;
               reply(rootResult);
               return;
@@ -573,7 +574,7 @@ it
               expect(JSON.stringify(history.messages)).toContain(rootResult);
               expect(history.sessionInfo.hasActiveRun).toBe(false);
               if (!legacyShutdown) {
-                expect(JSON.stringify(history.messages)).not.toContain("Gateway stopped");
+                expect(JSON.stringify(history.messages)).not.toContain(childStopStatus);
               }
               expect(history.messages).not.toEqual(
                 expect.arrayContaining([

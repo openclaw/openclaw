@@ -69,7 +69,7 @@ class WorkspaceFilesScreenTest {
     model.setForeground(true)
     compose.setContent {
       ClawDesignTheme(dark = false) {
-        if (showScreen) WorkspaceFilesScreen(model, onBack = {})
+        if (showScreen) WorkspaceFilesScreen(model, onBack = {}, onConnectionSettings = {})
       }
     }
     contentInstalled = true
@@ -110,15 +110,15 @@ class WorkspaceFilesScreenTest {
     loadMore()
     compose.waitUntil(15_000) { requests.size == 2 }
     assertFailedPage()
-    loadMore()
+    compose.onNodeWithText("Retry").performClick()
     compose.waitUntil(15_000) { requests.size == 3 }
     assertFailedPage()
 
-    loadMore()
+    compose.onNodeWithText("Retry").performClick()
     compose.waitUntil(15_000) { finalPage.get() != null }
     // A pending retry is not recovery: retain the old error until the request succeeds.
+    compose.onNodeWithText("Couldn’t load the last item").assertIsDisplayed()
     compose.onNode(hasScrollAction()).performScrollToIndex(0)
-    compose.onNodeWithText("Files unavailable").assertIsDisplayed()
     compose.onNodeWithText("file-000.txt").assertIsDisplayed()
     checkNotNull(finalPage.getAndSet(null)).reply(listing(offset = 250, count = 1))
     awaitReady()
@@ -127,8 +127,7 @@ class WorkspaceFilesScreenTest {
     compose.onNodeWithText("Load more").assertDoesNotExist()
     compose.onNode(hasScrollAction()).performScrollToIndex(0)
     compose.onNodeWithText("file-000.txt").assertIsDisplayed()
-    compose.onNodeWithText("Files unavailable").assertDoesNotExist()
-    compose.onNodeWithText("Could not load this folder.").assertDoesNotExist()
+    compose.onNodeWithText("Couldn’t load the last item").assertDoesNotExist()
     assertEquals(listOf(null, "250", "250", "250"), requests.map { it["offset"]?.jsonPrimitive?.content })
     // Exercise the server's default page size instead of reducing it for this fixture.
     requests.forEach { assertEquals(null, it["limit"]) }
@@ -141,18 +140,17 @@ class WorkspaceFilesScreenTest {
 
   private fun awaitReady() {
     compose.waitUntil(15_000) {
-      compose.onAllNodesWithContentDescription("Refresh").fetchSemanticsNodes().isNotEmpty()
+      compose.onAllNodesWithContentDescription("Refresh folder").fetchSemanticsNodes().isNotEmpty()
     }
   }
 
   private fun assertFailedPage() {
-    compose.onNode(hasScrollAction()).performScrollToIndex(0)
     awaitReady()
-    compose.onNodeWithText("Files unavailable").assertIsDisplayed()
-    compose.onNodeWithText("Could not load this folder.").assertIsDisplayed()
+    compose.onNode(hasScrollAction()).performScrollToIndex(0)
+    compose.onNodeWithText("Molty").assertIsDisplayed()
     compose.onNodeWithText("file-000.txt").assertIsDisplayed()
-    compose.onNode(hasScrollAction()).performScrollToNode(hasText("250 of 251"))
-    compose.onNodeWithText("Load more").assertIsDisplayed()
+    compose.onNode(hasScrollAction()).performScrollToNode(hasText("Couldn’t load the last item"))
+    compose.onNodeWithText("Retry").assertIsDisplayed()
   }
 
   private fun response(request: GatewayWireRequest): suspend () -> Unit {
@@ -167,7 +165,7 @@ class WorkspaceFilesScreenTest {
         }
 
         "agents.list" -> {
-          """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+          """{"defaultId":"main","mainKey":"main","agents":[{"id":"main","name":"Molty"}]}"""
         }
 
         "agents.workspace.list" -> {

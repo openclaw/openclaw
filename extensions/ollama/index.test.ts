@@ -511,6 +511,16 @@ describe("ollama plugin", () => {
     expect(pullMock).not.toHaveBeenCalled();
   });
 
+  it("forwards reset to non-interactive setup", async () => {
+    const ctx = resetContext({ reset: true });
+    await registerProvider().auth[0].runNonInteractive(ctx);
+    expect(nonInteractiveMock).toHaveBeenCalledExactlyOnceWith({
+      nextConfig: ctx.config,
+      opts: { customBaseUrl: undefined, customModelId: undefined, reset: true },
+      runtime: ctx.runtime,
+    });
+  });
+
   it("rejects an ollama.com base URL before destructive reset", async () => {
     modelsMock.mockResolvedValue({ reachable: true, models: [{ name: "kimi-k3" }] });
     const ctx = resetContext({ customBaseUrl: "https://ollama.com", customModelId: "kimi-k3" });
@@ -1636,5 +1646,30 @@ describe("Ollama runtime thinking map precedence", () => {
       contextTokens: 32_768,
       thinkingLevelMap: testCase.expected,
     });
+  });
+});
+
+describe("Ollama cache-TTL pruning eligibility", () => {
+  it.each([
+    ["ollama", "qwen-tool"],
+    ["ollama-cloud", "kimi-k2.5:cloud"],
+  ] as const)("arms cache-TTL pruning for native %s models", (providerId, modelId) => {
+    const provider = registerProviders({}).find((entry) => entry.id === providerId);
+    const eligible = provider?.isCacheTtlEligible?.({
+      provider: providerId,
+      modelId,
+      modelApi: "ollama",
+    });
+    expect(eligible).toBe(true);
+  });
+
+  it("leaves other API families to the existing eligibility checks", () => {
+    const provider = registerProvider();
+    const eligible = provider?.isCacheTtlEligible?.({
+      provider: "ollama",
+      modelId: "qwen-tool",
+      modelApi: "openai-completions",
+    });
+    expect(eligible).toBeUndefined();
   });
 });

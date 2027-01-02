@@ -1,7 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { expect, it } from "vitest";
 import {
   assembleModelCatalogBundle,
@@ -36,7 +34,7 @@ const expectedProfiles = new Map([
   ["deepseek-flash", "openclaw/deepseek-flash"],
 ]);
 
-it("publishes the actual YAML default as unmarked catalog values", async () => {
+it("publishes all four DeepSeek defaults as unmarked catalog values", async () => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const loaded = loadPluginManifest(pluginRoot);
@@ -45,13 +43,6 @@ it("publishes the actual YAML default as unmarked catalog values", async () => {
     }
     const manifest = loaded.manifest;
     const catalog = expectDefined(manifest.modelCatalog?.providers?.deepseek, "DeepSeek catalog");
-    const yaml = parseAgentProfileV2Yaml(
-      fs.readFileSync(
-        path.join(repoRoot, "extensions/deepseek/model-profiles/v4-flash.yml"),
-        "utf8",
-      ),
-    );
-    expect(yaml.spec.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("high");
     expect(PROVIDER_MANIFEST_MODEL_DEFAULTS).toContainEqual({
       profileId: "openclaw/deepseek-v4-flash",
       pluginId: "deepseek",

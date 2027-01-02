@@ -535,6 +535,9 @@ export function registerBrowserManageCommands(
     .argument("[targetId]", `${BROWSER_TAB_REFERENCE_HELP} (optional)`)
     .action(async (targetId: string | undefined, _opts, cmd) => {
       const target = targetId?.trim();
+      if (target === "") {
+        throw new Error("Tab reference cannot be blank");
+      }
       await runManagementRequest(cmd, {
         method: target ? "DELETE" : "POST",
         path: target ? `/tabs/${encodeURIComponent(target)}` : "/act",

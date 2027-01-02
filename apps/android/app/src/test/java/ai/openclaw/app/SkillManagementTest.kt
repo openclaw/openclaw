@@ -46,10 +46,39 @@ class SkillManagementTest {
     assertFalse(skill.blockedByAllowlist)
     assertTrue(skill.blockedByAgentFilter)
     assertFalse(skill.bundled)
-    assertEquals(3, skill.missingCount)
-    assertEquals(2, skill.installCount)
-    assertTrue(isClawHubSkillInstalled(skills, "@publisher/registry-skill", "1.2.3"))
-    assertTrue(isClawHubSkillInstalledByReference(skills, "skills-sh:example/skill"))
+    assertEquals(GatewaySkillRequirements(programs = listOf("tool")), skill.missing)
+    assertEquals(skill, skills.clawHubInstall("@publisher/registry-skill", "1.2.3"))
+    assertEquals(skill, skills.clawHubInstall("skills-sh:example/skill", null))
+  }
+
+  @Test
+  fun availabilityNamesTheRestrictionBeforeMissingSetup() {
+    val base = """"name":"Skill","eligible":false,"disabled":true,"missing":{"bins":["gh"],"anyBins":["rg","grep"],"env":["TOKEN"],"config":["tools.web"],"os":["darwin"]}"""
+
+    fun skill(fields: String) = parseSkillSummaries(json.parseToJsonElement("[{$fields}]").jsonArray).single()
+
+    assertEquals(GatewaySkillAvailability.GatewayRestricted, skill("$base,\"blockedByAllowlist\":true,\"blockedByAgentFilter\":true").availability)
+    assertEquals(GatewaySkillAvailability.AgentRestricted, skill("$base,\"blockedByAgentFilter\":true").availability)
+    assertEquals(GatewaySkillAvailability.WrongPlatform, skill(base).availability)
+    assertEquals(GatewaySkillAvailability.Off, skill(base.replace("\"darwin\"", "")).availability)
+    assertEquals(
+      GatewaySkillAvailability.NeedsSetup,
+      skill(base.replace("\"darwin\"", "").replace("\"disabled\":true", "\"disabled\":false")).availability,
+    )
+    assertEquals(GatewaySkillAvailability.Ready, skill(""""name":"Skill","eligible":true""").availability)
+    assertEquals(
+      GatewaySkillRequirements(listOf("gh"), listOf("rg", "grep"), listOf("TOKEN"), listOf("tools.web"), listOf("darwin")),
+      skill(base).missing,
+    )
+  }
+
+  @Test
+  fun hostPlatformComesOnlyFromTheGatewayItself() {
+    val phone = """{"mode":"ui","reason":"connect","platform":"android 16"}"""
+    val gateway = """{"mode":"gateway","reason":"self","platform":"macos 27.2"}"""
+
+    assertEquals("macOS", parseGatewayHostPlatform(json.parseToJsonElement("[$phone,$gateway]").jsonArray))
+    assertNull(parseGatewayHostPlatform(json.parseToJsonElement("[$phone]").jsonArray))
   }
 
   @Test
@@ -80,11 +109,12 @@ class SkillManagementTest {
   fun sameSlugResultsKeepSeparatePublisherReferences() {
     val results =
       parseClawHubSearchResults(
-        """{"results":[{"slug":"email","installRef":"@alice/email","displayName":"Email"},{"slug":"email","installRef":"@bob/email","displayName":"Email"},{"slug":"orphan","displayName":"Orphan"}]}""",
+        """{"results":[{"slug":"email","installRef":"@alice/email","displayName":"Email"},{"slug":"email","installRef":"@bob/email","ownerHandle":"Bob","displayName":"Email"},{"slug":"orphan","displayName":"Orphan"}]}""",
         json,
       )
 
     assertEquals(listOf("@alice/email", "@bob/email", "orphan"), results.map { it.reference })
+    assertEquals(listOf("@alice", "@Bob", "orphan"), results.map { it.publisher })
   }
 
   @Test
@@ -137,8 +167,6 @@ class SkillManagementTest {
           blockedByAllowlist = false,
           blockedByAgentFilter = false,
           bundled = false,
-          missingCount = 0,
-          installCount = 0,
           clawHubSlug = "pdf",
           clawHubValid = true,
           clawHubRequestedReference = "skills-sh:openai/skills/pdf",
@@ -147,74 +175,43 @@ class SkillManagementTest {
 
     // The canonical slug is "pdf", so matching by the sent reference is the only readback that
     // identifies this install without colliding with a registry skill of the same slug.
-    assertTrue(isClawHubSkillInstalledByReference(installed, "skills-sh:openai/skills/pdf"))
-    assertTrue(
-      isClawHubSkillInstalled(
-        installed,
-        GatewayClawHubSkillSummary(
-          slug = "pdf",
-          installRef = "skills-sh:openai/skills/pdf",
-          installOnly = true,
-          trustState = "not-scanned-by-clawhub",
-          displayName = "Pdf",
-          summary = null,
-          version = null,
-        ),
-      ),
-    )
-    assertFalse(isClawHubSkillInstalledByReference(installed, "skills-sh:other/skills/pdf"))
+    assertEquals(installed.single(), installed.clawHubInstall("skills-sh:openai/skills/pdf", null))
+    assertNull(installed.clawHubInstall("skills-sh:other/skills/pdf", null))
   }
 
   @Test
-  fun detailBindsExactVersionAndPublisherIdentity() {
-    val review =
-      parseClawHubInstallReview(
-        """{"skill":{"displayName":"Alpha Skill","summary":"Reviewed metadata"},"latestVersion":{"version":"2.0.0"},"owner":{"displayName":"Alice","handle":"alice"}}""",
-        GatewayClawHubSkillSummary("alpha", null, null, null, "Alpha", null, null),
+  fun reviewBindsTheSelectedReleaseOverAnOlderSearchResult() {
+    val release = alphaRelease(version = "1.9.0")
+
+    val reviewed =
+      release.withDetail(
+        """{"skill":{"displayName":"Alpha Skill","summary":"Reviewed metadata"},"selectedRelease":{"version":"2.1.0"},"latestVersion":{"version":"2.0.0"},"owner":{"displayName":"Alice","handle":"alice"}}""",
         json,
       )
 
-    assertEquals(
-      GatewayClawHubInstallReview(
-        slug = "@alice/alpha",
-        displayName = "Alpha Skill",
-        summary = "Reviewed metadata",
-        version = "2.0.0",
-        author = "Alice",
-      ),
-      review,
-    )
+    assertEquals("@alice/alpha", reviewed.installReference)
+    assertEquals("@alice", reviewed.publisher)
+    assertEquals("Alpha Skill", reviewed.displayName)
+    assertEquals("2.1.0", reviewed.version)
+    assertEquals(GatewayClawHubReleaseStage.Ready, reviewed.stage)
+    assertEquals("2.0.0", release.withDetail("""{"selectedRelease":null,"latestVersion":{"version":"2.0.0"}}""", json).version)
   }
 
   @Test
-  fun detailVersionWinsWhenSearchResultIsStale() {
-    val review =
-      parseClawHubInstallReview(
-        """{"skill":{"displayName":"Alpha"},"latestVersion":{"version":"2.0.0"},"owner":{"handle":"alice"}}""",
-        GatewayClawHubSkillSummary("alpha", null, null, null, "Alpha", null, "1.9.0"),
-        json,
-      )
+  fun reviewSeparatesABlockFromMissingData() {
+    val blocked = """{"latestVersion":{"version":"2.0.0"},"moderation":{"isMalwareBlocked":true,"summary":"Malware found."}}"""
+    assertEquals(GatewayClawHubReleaseStage.Blocked("Malware found."), alphaRelease("2.0.0").withDetail(blocked, json).stage)
 
-    assertEquals("2.0.0", review?.version)
-  }
-
-  @Test
-  fun detailFailsClosedWithoutAnInstallableVersion() {
-    val review =
-      parseClawHubInstallReview(
-        """{"skill":{"displayName":"Alpha"},"owner":{"handle":"alice"}}""",
-        GatewayClawHubSkillSummary("alpha", null, null, null, "Alpha", null, null),
-        json,
-      )
-
-    assertNull(review)
+    assertEquals(GatewayClawHubReleaseStage.Unavailable, alphaRelease(null).withDetail("""{"owner":{"handle":"alice"}}""", json).stage)
+    val withdrawn = """{"latestVersion":{"version":"2.0.0"},"downloadability":{"status":"unavailable","reason":"withdrawn"}}"""
+    assertEquals(GatewayClawHubReleaseStage.Unavailable, alphaRelease("2.0.0").withDetail(withdrawn, json).stage)
   }
 
   @Test
   fun installParamsKeepRegistryAndTrustPolicyOnGateway() {
     for ((reference, version) in listOf("@alice/alpha" to " 1.2.3 ", "skills-sh:openai/skills/pdf" to null)) {
-      val params = json.parseToJsonElement(clawHubInstallParams(reference, version)).jsonObject
-      val expectedKeys = setOf("source", "slug", "timeoutMs") + if (version == null) emptySet() else setOf("version")
+      val params = json.parseToJsonElement(clawHubInstallParams(reference, version, agentId = "beta")).jsonObject
+      val expectedKeys = setOf("agentId", "source", "slug", "timeoutMs") + if (version == null) emptySet() else setOf("version")
 
       assertEquals(expectedKeys, params.keys)
       assertEquals("clawhub", params.getValue("source").jsonPrimitive.content)
@@ -225,53 +222,21 @@ class SkillManagementTest {
   }
 
   @Test
-  fun rejectionKeepsGatewayMessageAndWarning() {
-    for (message in listOf("review required", "download blocked", "security verification unavailable")) {
-      val rejection =
-        clawHubInstallRejection(
-          ErrorShape(
-            code = "UNAVAILABLE",
-            message = message,
-            details =
-              GatewayErrorDetails(
-                code = null,
-                canRetryWithDeviceToken = false,
-                recommendedNextStep = null,
-                clawhubWarning = "  ClawHub audit details.\n ",
-              ),
-          ),
-        )
+  fun rejectionShowsWhatStoppedTheInstall() {
+    fun stage(
+      trustCode: String?,
+      warning: String?,
+    ) = clawHubRejectionStage(
+      ErrorShape(
+        code = "UNAVAILABLE",
+        message = "Install refused",
+        details = GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, clawhubWarning = warning, clawhubTrustCode = trustCode),
+      ),
+    )
 
-      assertEquals(message, rejection.message)
-      assertEquals("ClawHub audit details.", rejection.warning)
-      assertEquals("$message\n\nClawHub audit details.", formatClawHubInstallMessage(rejection.message, rejection.warning))
-    }
-  }
-
-  @Test
-  fun rejectionFallsBackForBlankMessagesAndOmitsEmptyWarnings() {
-    for (warning in listOf(null, "", " \n ")) {
-      val rejection =
-        clawHubInstallRejection(
-          ErrorShape(
-            code = "UNAVAILABLE",
-            message = " \n ",
-            details =
-              warning?.let {
-                GatewayErrorDetails(
-                  code = null,
-                  canRetryWithDeviceToken = false,
-                  recommendedNextStep = null,
-                  clawhubWarning = it,
-                )
-              },
-          ),
-        )
-
-      assertEquals("The Gateway rejected this ClawHub install.", rejection.message)
-      assertNull(rejection.warning)
-      assertEquals(rejection.message, formatClawHubInstallMessage(rejection.message, rejection.warning))
-    }
+    assertEquals(GatewayClawHubReleaseStage.Blocked("Audit details."), stage("clawhub_download_blocked", "  Audit details.\n "))
+    assertEquals(GatewayClawHubReleaseStage.Unverified(null), stage("clawhub_security_unavailable", " "))
+    assertEquals(GatewayClawHubReleaseStage.Failed("Install refused\n\nAudit details."), stage(null, "Audit details."))
   }
 
   @Test
@@ -288,43 +253,23 @@ class SkillManagementTest {
         blockedByAllowlist = false,
         blockedByAgentFilter = false,
         bundled = false,
-        missingCount = 0,
-        installCount = 0,
         clawHubSlug = "registry-slug",
         clawHubValid = true,
         clawHubOwnerHandle = "registry-owner",
         clawHubInstalledVersion = "1.2.3",
       )
 
-    assertTrue(isClawHubSkillInstalled(listOf(skill), "registry-slug", "1.2.3"))
-    assertTrue(isClawHubSkillInstalled(listOf(skill), "registry-slug"))
-    assertTrue(isClawHubSkillInstalled(listOf(skill), "@registry-owner/registry-slug", "1.2.3"))
-    assertFalse(isClawHubSkillInstalled(listOf(skill), "@other-owner/registry-slug", "1.2.3"))
-    assertFalse(isClawHubSkillInstalled(listOf(skill), "registry-slug", "1.2.4"))
-    assertFalse(isClawHubSkillInstalled(listOf(skill.copy(clawHubValid = false)), "registry-slug", "1.2.3"))
-    assertFalse(isClawHubSkillInstalled(listOf(skill), "custom-frontmatter-key", "1.2.3"))
+    val installed = listOf(skill)
+    assertEquals(skill, installed.clawHubInstall("registry-slug", "1.2.3"))
+    assertEquals(skill, installed.clawHubInstall("registry-slug", null))
+    assertEquals(skill, installed.clawHubInstall("@registry-owner/registry-slug", "1.2.3"))
+    assertNull(installed.clawHubInstall("@other-owner/registry-slug", "1.2.3"))
+    assertNull(installed.clawHubInstall("registry-slug", "1.2.4"))
+    assertNull(listOf(skill.copy(clawHubValid = false)).clawHubInstall("registry-slug", "1.2.3"))
+    assertNull(installed.clawHubInstall("custom-frontmatter-key", "1.2.3"))
   }
 
-  @Test
-  fun ownerQualifiedInstallStaysActiveForBrowseSlug() {
-    assertTrue(isClawHubSkillOperationActive(setOf("@registry-owner/registry-slug"), "registry-slug"))
-    assertTrue(
-      isClawHubSkillOperationActive(
-        setOf("@registry-owner/registry-slug"),
-        "@registry-owner/registry-slug",
-      ),
-    )
-    assertFalse(
-      isClawHubSkillOperationActive(
-        setOf("@other-owner/registry-slug"),
-        "@registry-owner/registry-slug",
-      ),
-    )
-  }
-
-  @Test
-  fun clawHubManagementRequiresEveryAdvertisedMethod() {
-    assertTrue(supportsClawHubSkillManagement(CLAWHUB_SKILL_GATEWAY_METHODS))
-    assertFalse(supportsClawHubSkillManagement(CLAWHUB_SKILL_GATEWAY_METHODS - "skills.detail"))
-  }
+  private fun alphaRelease(version: String?) =
+    GatewayClawHubSkillSummary("alpha", "@alice/alpha", null, null, "Alpha", null, version)
+      .toRelease(agentId = null, stage = GatewayClawHubReleaseStage.Loading)
 }

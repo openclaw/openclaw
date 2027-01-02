@@ -26,6 +26,7 @@ import {
 } from "../../infra/heartbeat-summary-snapshot.js";
 import { redactToolPayloadTextWithConfig } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import {
   degradedPluginMatchesRoot,
   listActiveDegradedPlugins,
@@ -34,7 +35,7 @@ import {
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { listPluginServiceHealthFailures } from "../../plugins/service-health.js";
 import { buildChannelAccountBindings } from "../../routing/bindings.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { DEFAULT_ACCOUNT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { createPermitPool } from "../../shared/permit-pool.js";
@@ -290,6 +291,37 @@ function resolveHealthProbeTimeoutMs(deadlineAtMs: number): number {
   return Math.max(1, Math.floor(deadlineAtMs - performance.now()));
 }
 
+function buildRecordedHealthAccount(
+  channelId: string,
+  runtimeAccount: ChannelAccountSnapshot,
+): ChannelAccountHealthSummary {
+  const snapshot = buildChannelAccountSnapshotFromRuntime(runtimeAccount);
+  const healthState = resolveChannelHealthState(snapshot, {
+    channelId,
+    now: Date.now(),
+    staleEventThresholdMs: DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS,
+    channelConnectGraceMs: DEFAULT_CHANNEL_CONNECT_GRACE_MS,
+  });
+  return { ...snapshot, ...(healthState !== undefined ? { healthState } : {}) };
+}
+
+function buildRetiredHealthAccount(
+  channelId: string,
+  account: ChannelAccountSnapshot,
+): ChannelAccountHealthSummary {
+  return buildRecordedHealthAccount(
+    channelId,
+    account.running === false
+      ? account
+      : {
+          ...account,
+          running: false,
+          lifecycle: account.lifecycle === "blocked" ? "blocked" : "stopped",
+          ...(typeof account.connected === "boolean" ? { connected: false } : {}),
+        },
+  );
+}
+
 async function buildHealthAccountRecord(params: {
   plugin: ChannelPlugin;
   cfg: OpenClawConfig;
@@ -310,26 +342,25 @@ async function buildHealthAccountRecord(params: {
     (params.accountId === params.defaultAccountId
       ? params.runtimeSnapshot?.channels[params.plugin.id]
       : undefined);
-  const runtimeOnlySnapshot =
-    params.runtimeOnly && runtimeAccount
-      ? buildChannelAccountSnapshotFromRuntime(runtimeAccount)
+  const recordedAccount =
+    runtimeAccount ??
+    (params.runtimeSnapshot?.reloadingChannels?.has(params.plugin.id)
+      ? { accountId: params.accountId, running: false }
+      : undefined);
+  const recorded =
+    params.runtimeOnly && recordedAccount
+      ? buildRecordedHealthAccount(params.plugin.id, recordedAccount)
       : undefined;
   const unavailable = resolveUnavailableChannelAccountSnapshot(params.cfg, {
     channelId: params.plugin.id,
     accountId: params.accountId,
-    runtime: runtimeOnlySnapshot ?? runtimeSnapshot,
+    runtime: recorded ?? runtimeSnapshot,
   });
   if (unavailable) {
     return unavailable;
   }
-  if (runtimeOnlySnapshot) {
-    const healthState = resolveChannelHealthState(runtimeOnlySnapshot, {
-      channelId: params.plugin.id,
-      now: Date.now(),
-      staleEventThresholdMs: DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS,
-      channelConnectGraceMs: DEFAULT_CHANNEL_CONNECT_GRACE_MS,
-    });
-    return { ...runtimeOnlySnapshot, ...(healthState !== undefined ? { healthState } : {}) };
+  if (recorded) {
+    return recorded;
   }
   const { probeAccount, inspectedAccount, enabled, configured, diagnostics } =
     await resolveHealthAccountContext({
@@ -364,6 +395,9 @@ async function buildHealthAccountRecord(params: {
         cfg: params.cfg,
       });
     } catch (error) {
+      if (error instanceof PluginInstanceUnavailableError) {
+        throw error;
+      }
       probe = { ok: false, error: formatErrorMessage(error) };
     }
     lastProbeAt = Date.now();
@@ -486,6 +520,15 @@ async function runHealthAccountWithinDeadline(
     }
     try {
       return await buildHealthAccountRecord({ ...params, deadlineFallback });
+    } catch (error) {
+      if (!(error instanceof PluginInstanceUnavailableError)) {
+        throw error;
+      }
+      const { plugin, accountId, runtimeSnapshot } = params;
+      return buildRetiredHealthAccount(
+        plugin.id,
+        runtimeSnapshot?.channelAccounts[plugin.id]?.[accountId] ?? { accountId },
+      );
     } finally {
       release();
     }
@@ -524,16 +567,36 @@ export async function collectGatewayHealthSnapshot(params: {
   });
   const channelOrder = plugins.map((plugin) => plugin.id);
   const channelLabels: Record<string, string> = {};
+  const readAccounts = (plugin: ChannelPlugin) => {
+    const runtime = params.runtimeSnapshot;
+    const reloading = runtime?.reloadingChannels?.has(plugin.id) === true;
+    if (!reloading) {
+      try {
+        const accountIds = plugin.config.listAccountIds(cfg);
+        return {
+          accountIds,
+          defaultAccountId: resolveChannelDefaultAccountId({ plugin, cfg, accountIds }),
+        };
+      } catch (error) {
+        if (!(error instanceof PluginInstanceUnavailableError)) {
+          throw error;
+        }
+      }
+    }
+    const defaultAccountId =
+      runtime?.reloadingChannels?.get(plugin.id) ??
+      runtime?.channels[plugin.id]?.accountId ??
+      DEFAULT_ACCOUNT_ID;
+    const recorded = Object.keys(runtime?.channelAccounts[plugin.id] ?? {});
+    const recordedIds = recorded.length > 0 ? recorded : [defaultAccountId];
+    return { accountIds: reloading ? [] : recordedIds, defaultAccountId, recordedIds };
+  };
   const channelPlans: HealthChannelPlan[] = plugins.map((plugin) => {
     channelLabels[plugin.id] = plugin.meta.label ?? plugin.id;
-    const accountIds = plugin.config.listAccountIds(cfg);
-    const defaultAccountId = resolveChannelDefaultAccountId({
-      plugin,
-      cfg,
-      accountIds,
-    });
+    const { accountIds, defaultAccountId, recordedIds } = readAccounts(plugin);
+    const isKnown = (accountId: string) => recordedIds?.includes(accountId) ?? true;
     const boundAccounts = defaultAgentId
-      ? (channelBindings.get(plugin.id)?.get(defaultAgentId) ?? [])
+      ? (channelBindings.get(plugin.id)?.get(defaultAgentId) ?? []).filter(isKnown)
       : [];
     const preferredAccountId = boundAccounts[0] ?? defaultAccountId;
     const boundAccountIdsAll = Array.from(
@@ -547,7 +610,7 @@ export async function collectGatewayHealthSnapshot(params: {
           ...accountIds,
           ...boundAccountIdsAll,
           ...Object.keys(params.runtimeSnapshot?.channelAccounts[plugin.id] ?? {}),
-        ].filter((value) => value && value.trim()),
+        ].filter((value) => value && value.trim() && isKnown(value)),
       ),
     );
     debugHealth(cfg, "channel", {

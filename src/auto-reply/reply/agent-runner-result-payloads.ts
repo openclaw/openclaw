@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -68,11 +67,13 @@ import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { attachMcpAppChannelAction, attachMcpConnectChannelAction } from "./mcp-channel-actions.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
@@ -168,8 +169,9 @@ export async function prepareReplyAgentPayloads(state: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
-  } = resolveAutomationReplyState(context.execution, { opts });
+  } = resolveAutomationReplyState(context.execution, { opts, replyOperation });
   const strandedFinal =
     successfulTerminal &&
     runResult.meta?.terminalReply?.disposition === "empty" &&
@@ -195,12 +197,6 @@ export async function prepareReplyAgentPayloads(state: {
     messagingToolSentTargets: runResult.messagingToolSentTargets,
   });
   const completedSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  const canCompleteFromMessagingToolDuplicate =
-    runResult.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(runResult) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        followupRun.run.sourceReplyDeliveryMode !== "message_tool_only"));
   const hasVisibleMessageDelivery =
     successfulSourceReplyDelivery ||
     hasCommittedSourceReplyDeliveryEvidence(runResult) ||
@@ -215,20 +211,26 @@ export async function prepareReplyAgentPayloads(state: {
   });
   const sourceReplyDelivery = resolveSourceReplyDelivery(runResult, terminalReplyDelivery);
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
-  const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
-  const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
-    ? () => {
-        if (completion.outcome !== "blocked") {
-          completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          if (replyOperationRunState) {
-            replyOperationRunState.replyCompletion = completion;
-          }
-        }
+  const onDeliveredTerminalDuplicate = () => {
+    if (
+      canCompleteMessagingToolDuplicate({
+        result: runResult,
+        completion,
+        successfulTerminal,
+        pendingContinuation,
+        sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode,
+        steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
+      })
+    ) {
+      completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      if (replyOperationRunState) {
+        replyOperationRunState.replyCompletion = completion;
       }
-    : undefined;
+    }
+  };
   const fallbackFailureKnown =
     fallbackAttempts.length > 0 || configuredFallbackModel.persistedAutoFallback;
   const hasSpecificFallbackFailure = fallbackTransition.fallbackActive && fallbackFailureKnown;
@@ -241,6 +243,7 @@ export async function prepareReplyAgentPayloads(state: {
           continuationPending: implicitContinuation,
           mediaContinuation: implicitContinuation && !continuationOwner,
           yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
+          runId: context.runId,
           hasVisibleMessageDelivery,
           steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
         });
@@ -300,7 +303,7 @@ export async function prepareReplyAgentPayloads(state: {
   const currentMessageId =
     isInternalMessageChannel(replyToChannel) && recorder
       ? recorder.getAdmissionReceipt()?.entryId
-      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
+      : resolveSessionReplyMessageId(sessionCtx);
   const applyDeliveredReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
   const isGeneratedToolWarning = (payload: ReplyPayload) =>
     getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
@@ -382,20 +385,24 @@ export async function prepareReplyAgentPayloads(state: {
       opts?.onAgentRunTerminalOutcome?.("failed");
     }
   };
-  const quietContinuation = completion.outcome === "pending" && !waitingStatusPayload;
-  if (explicitSilence || quietContinuation) {
-    await prepareWaitingStatusContinuation({ context, owner: continuationOwner });
-  }
   const finishEmptyReply = async () => {
     recordMissingReply();
     if (completion.outcome === "silent" || completion.outcome === "blocked") {
       opts?.onDeliberateSilentTerminalReply?.();
     }
+    const failure = await returnSilentFallbackFailureIfNeeded();
+    const diagnostic = failure ? undefined : buildStrandedRetryMissingDeliveryDiagnostic();
+    await prepareWaitingStatusContinuation({
+      context,
+      owner: continuationOwner,
+      adoptContinuationProgressDraft:
+        pendingContinuation && !failure && !diagnostic && completion.outcome !== "delivered"
+          ? opts?.adoptContinuationProgressDraft
+          : undefined,
+    });
     return {
       kind: "return" as const,
-      value:
-        (await returnSilentFallbackFailureIfNeeded()) ??
-        returnWithQueuedFollowupDrain(buildStrandedRetryMissingDeliveryDiagnostic()),
+      value: failure ?? returnWithQueuedFollowupDrain(diagnostic),
     };
   };
   const providerPolicyRetry = runResult.meta?.executionTrace?.providerPolicyRetry;
@@ -538,6 +545,7 @@ export async function prepareReplyAgentPayloads(state: {
     payloadArray,
     automationNoChange,
     quietFinal,
+    joinedAnswerOnly,
   );
   if (
     (quietFinal && sourcePayloads.length === 0) ||
@@ -557,7 +565,11 @@ export async function prepareReplyAgentPayloads(state: {
   ).filter(isPayloadLaneEnabled);
   let replyPayloads = await buildFinalPayloads(payloadCandidates);
   if (context.execution.automation) {
-    replyPayloads = retainAutomationReasoningWithFinal(replyPayloads);
+    replyPayloads = retainAutomationReasoningWithFinal(
+      replyPayloads,
+      followupRun.run.reasoningForJobOnly,
+      replyOperation,
+    );
   }
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
@@ -613,7 +625,10 @@ export async function prepareReplyAgentPayloads(state: {
   });
 
   const hasVisibleReplyPayload = replyPayloads.some(
-    (payload) => payload.isError || !isReplyPayloadStatusNotice(payload),
+    (payload) =>
+      payload.isError ||
+      getReplyPayloadMetadata(payload)?.blockReplyTimeout ||
+      !isReplyPayloadStatusNotice(payload),
   );
   if (
     !strandedFinal &&
@@ -655,13 +670,11 @@ export async function prepareReplyAgentPayloads(state: {
   const statusPayload = guardedReplyPayloads.find(
     (payload) => getReplyPayloadMetadata(payload)?.continuationStatus === true,
   );
-  if (!explicitSilence && !quietContinuation) {
-    await prepareWaitingStatusContinuation({
-      context,
-      owner: continuationOwner,
-      payload: statusPayload,
-    });
-  }
+  await prepareWaitingStatusContinuation({
+    context,
+    owner: continuationOwner,
+    payload: statusPayload,
+  });
   await signalTypingIfNeeded(guardedReplyPayloads, typingSignals);
 
   const responseUsageSessionRaw =

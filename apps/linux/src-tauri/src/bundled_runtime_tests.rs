@@ -1,5 +1,14 @@
 use super::*;
 
+fn seed_at(
+    source: &Path,
+    prefix: &Path,
+    manifest: &str,
+    probe: &dyn Fn(&Path, &Manifest) -> Result<(), String>,
+) -> RuntimeResult<BundledRuntime> {
+    super::seed_runtime(source, prefix, manifest, false, probe)
+}
+
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
@@ -77,7 +86,7 @@ fn write_source(source: &Path, bytes: &[u8]) {
 }
 
 #[test]
-fn publishes_nested_package_bytes_and_rejects_modified_or_traversing_resources() {
+fn publishes_private_nested_package_and_rejects_modified_or_traversing_resources() {
     let mut fixture = Fixture::new();
     let mut manifest: serde_json::Value = serde_json::from_str(&fixture.manifest).unwrap();
     manifest["tag"] = serde_json::json!("signed-runtime-".repeat(4));
@@ -111,21 +120,28 @@ fn publishes_nested_package_bytes_and_rejects_modified_or_traversing_resources()
         "package/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
     );
     assert!(codex.to_string_lossy().encode_utf16().count() < 260);
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o775)).unwrap();
     let runtime = fixture.seed().unwrap();
-    let entry = runtime
-        .executable
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(PACKAGE_ENTRY);
+    let version = runtime.executable.parent().unwrap().parent().unwrap();
+    let entry = version.join(PACKAGE_ENTRY);
+    #[cfg(target_os = "linux")]
+    {
+        use crate::runtime_action::{install_launcher, Purpose};
+        install_launcher(&fixture.prefix, &runtime, &entry, Purpose::Gateway).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&fixture.root), 0o775);
+        assert_eq!(mode(version), 0o700);
+        for path in ["", "tools", "tools/desktop-runtime", "bin"] {
+            assert_eq!(mode(&fixture.prefix.join(path)), 0o700, "{path}");
+        }
+    }
     assert_eq!(fs::read(&entry).unwrap(), b"synthetic package bytes");
     assert_eq!(fixture.seed().unwrap().executable, runtime.executable);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(&entry, "modified").unwrap();
     assert!(fixture.seed().unwrap_err().contains("checksum changed"));
     manifest["files"]["package/../../escape"] = serde_json::json!("a".repeat(64));
@@ -156,6 +172,51 @@ fn publishes_a_durable_verified_copy_and_reuses_it() {
         runtime.executable.is_file(),
         "the service must survive an AppImage unmount"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repair_only_tightens_owned_install_folders() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let mut fixture = Fixture::new();
+    fixture.prefix = fixture.root.join(".openclaw");
+    let runtime = fixture.seed().unwrap();
+    let version = runtime.executable.parent().unwrap().parent().unwrap();
+    let bin = fixture.prefix.join("bin");
+    let shared = fixture.root.join(".config");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&shared).unwrap();
+    let chmod =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    chmod(&fixture.root, 0o750);
+    chmod(&shared, 0o775);
+    let folders = [
+        &fixture.prefix,
+        &bin,
+        &fixture.prefix.join("tools"),
+        &fixture.prefix.join("tools/desktop-runtime"),
+        version,
+    ];
+    for folder in folders {
+        chmod(folder, 0o775);
+    }
+    let repair = || repair_install_dirs(&fixture.root, version);
+    repair().unwrap();
+    repair().unwrap();
+    for folder in folders {
+        assert_eq!(mode(folder), 0o700);
+    }
+    assert_eq!(mode(&fixture.root), 0o750);
+    chmod(&fixture.prefix, 0o775);
+    chmod(&bin, 0o2775);
+    assert!(repair().is_err());
+    assert_eq!(mode(&bin), 0o2775);
+    assert_eq!(mode(&fixture.prefix), 0o775);
+    fs::remove_dir(&bin).unwrap();
+    symlink(&shared, &bin).unwrap();
+    assert!(repair().is_err());
+    assert_eq!(mode(&shared), 0o775);
 }
 
 #[cfg(target_os = "macos")]

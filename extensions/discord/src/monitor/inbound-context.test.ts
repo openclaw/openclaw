@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveDiscordChannelConfig } from "./allow-list.js";
 import { createDiscordSupplementalContextAccessChecker } from "./inbound-context.js";
 
 describe("Discord inbound context helpers", () => {
@@ -42,5 +43,22 @@ describe("Discord inbound context helpers", () => {
         tag: "Alice#1234",
       }),
     ).toBe(true);
+  });
+
+  it("checks supplemental context senders against every entry for the channel name", () => {
+    const guildInfo = { channels: { caf: {}, café: { users: ["111"] } } };
+    const isAllowed = createDiscordSupplementalContextAccessChecker({
+      channelConfig: resolveDiscordChannelConfig({
+        guildInfo,
+        channelId: "246",
+        channelName: "café",
+        channelSlug: "caf",
+      }),
+      guildInfo,
+      isGuild: true,
+    });
+
+    expect(isAllowed({ id: "111" })).toBe(true);
+    expect(isAllowed({ id: "222" })).toBe(false);
   });
 });

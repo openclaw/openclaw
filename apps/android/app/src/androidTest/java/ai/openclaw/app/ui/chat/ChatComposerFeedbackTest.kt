@@ -52,9 +52,9 @@ class ChatComposerFeedbackTest {
           .putExtra(extraAndroidScreenshotMode, true)
           .putExtra(extraAndroidScreenshotScene, "branches")
       val entered = CompletableDeferred<Unit>()
-      val release = CompletableDeferred<List<PendingAttachment>>()
+      val release = CompletableDeferred<PendingAttachment>()
       ActivityScenario.launch<MainActivity>(intent).use { scenario ->
-        assertNotNull(device.wait(Until.findObject(By.desc("Add attachment")), 15000))
+        assertNotNull(device.wait(Until.findObject(By.desc("Add")), 15000))
         lateinit var model: MainViewModel
         scenario.onActivity { activity -> model = ViewModelProvider(activity)[MainViewModel::class.java] }
         val owner = model.captureChatShareOwner()
@@ -67,27 +67,33 @@ class ChatComposerFeedbackTest {
           scenario.onActivity {
             model.chatComposerState.textDrafts[owner] = caption
             val authorization = checkNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-            model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
-              entered.complete(Unit)
-              release.await()
-            }
+            val source =
+              ChatAttachmentSource(describe = { ChatAttachmentLabel(photo.fileName, photo.mimeType) }) {
+                entered.complete(Unit)
+                release.await()
+              }
+            model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(source))
           }
           withTimeout(5000) { entered.await() }
           assertNotNull(device.wait(Until.findObject(By.text(caption)), 5000))
-          val send = device.wait(Until.findObject(By.desc("Send")), 5000)
+          val send = device.wait(Until.findObject(By.desc("Send message")), 5000)
           assertNotNull(send)
           assertTrue(model.chatComposerState.hasPendingImport(owner))
           assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
-          if (!before) assertTrue(device.wait(Until.hasObject(By.text("Preparing attachments…")), 5000))
+          if (!before) assertTrue(device.wait(Until.hasObject(By.desc("Preparing ${photo.fileName}")), 5000))
           device.takeScreenshot(File(proofDirectory, "android-$stage-photo-preparing.png"))
-          release.complete(listOf(photo))
-          assertTrue(device.wait(Until.hasObject(By.desc("Remove attachment")), 5000))
-          assertTrue(device.wait(Until.gone(By.text("Preparing attachments…")), 5000))
+          release.complete(photo)
+          assertTrue(device.wait(Until.hasObject(By.desc("Remove ${photo.fileName}")), 5000))
+          assertTrue(device.wait(Until.gone(By.desc("Preparing ${photo.fileName}")), 5000))
           assertEquals(caption, model.chatComposerState.textDrafts[owner])
-          assertEquals(listOf(photo), model.chatComposerState.attachments.value[owner])
+          assertEquals(
+            listOf(photo),
+            model.chatComposerState.attachments.value[owner]
+              ?.map { it.copy(id = photo.id) },
+          )
           device.takeScreenshot(File(proofDirectory, "android-$stage-photo-ready.png"))
         } finally {
-          release.complete(emptyList())
+          release.cancel()
         }
       }
     }

@@ -2,10 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { loadCliDotEnv } from "./dotenv.js";
-import { shouldLoadCliDotEnv } from "./run-main-policy.js";
+import { shouldLoadCliStartupDotEnv } from "./run-main-policy.js";
 
-describe("shouldLoadCliDotEnv gateway.env fallback", () => {
+describe("shouldLoadCliStartupDotEnv gateway.env fallback", () => {
   let root: string;
 
   beforeEach(() => {
@@ -30,8 +31,8 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   it("loads dotenv when gateway.env is the only env file", () => {
     writeHomeFile(".config/openclaw/gateway.env", "OPENCLAW_GATEWAY_PASSWORD=from-fallback\n");
 
-    expect(shouldLoadCliDotEnv(true)).toBe(true);
-    expect(shouldLoadCliDotEnv(false)).toBe(false);
+    expect(shouldLoadForStatus(true)).toBe(true);
+    expect(shouldLoadForStatus(false)).toBe(false);
 
     loadCliDotEnv();
 
@@ -41,14 +42,14 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   it("still loads dotenv for the state .env file", () => {
     writeHomeFile(".openclaw/.env", "OPENCLAW_GATEWAY_PASSWORD=from-state\n");
 
-    expect(shouldLoadCliDotEnv(true)).toBe(true);
+    expect(shouldLoadForStatus(true)).toBe(true);
   });
 
   it("ignores the fallback under an explicit non-default state dir", () => {
     writeHomeFile(".config/openclaw/gateway.env", "OPENCLAW_GATEWAY_PASSWORD=from-fallback\n");
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "custom-state"));
 
-    expect(shouldLoadCliDotEnv(true)).toBe(false);
+    expect(shouldLoadForStatus(true)).toBe(false);
   });
 
   it("ignores the default gateway.env for a profile selected by environment", () => {
@@ -56,7 +57,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.stubEnv("OPENCLAW_PROFILE_PROBE", undefined);
     writeHomeFile(".config/openclaw/gateway.env", "OPENCLAW_PROFILE_PROBE=from-gateway-env\n");
 
-    expect(shouldLoadCliDotEnv(true)).toBe(false);
+    expect(shouldLoadForStatus(true)).toBe(false);
     loadCliDotEnv();
     expect(process.env.OPENCLAW_PROFILE_PROBE).toBeUndefined();
   });
@@ -71,8 +72,15 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
       throw new Error("cwd unavailable");
     });
 
-    expect(shouldLoadCliDotEnv(true)).toBe(false);
+    expect(shouldLoadForStatus(true)).toBe(false);
   });
+
+  function shouldLoadForStatus(loadGlobalEnv: boolean) {
+    return shouldLoadCliStartupDotEnv(resolveCliArgvInvocation(["node", "openclaw", "status"]), {
+      loadGlobalEnv,
+      offlineSetup: false,
+    });
+  }
 
   function writeHomeFile(relativePath: string, contents: string) {
     const target = path.join(root, "home", relativePath);

@@ -216,13 +216,9 @@ export function createMatrixVerificationEventRouter(params: {
       );
       return false;
     }
-    const storeAllowFrom =
-      params.dmPolicy !== "allowlist" && params.dmPolicy !== "open"
-        ? await params.readStoreAllowFrom()
-        : [];
     const accessState = await resolveMatrixMonitorAccessState({
       allowFrom: params.allowFrom,
-      storeAllowFrom,
+      readStoreAllowFrom: params.readStoreAllowFrom,
       dmPolicy: params.dmPolicy,
       groupPolicy: "open",
       groupAllowFrom: [],

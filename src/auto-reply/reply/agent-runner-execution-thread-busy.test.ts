@@ -2,12 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import * as sessionSuspension from "../../agents/session-suspension.js";
 import {
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
+  createTestFallbackSummaryError,
   getExecuteAgentTurnForTest,
   getRawExecuteAgentTurnForTest,
+  runFallbackCandidate,
   setupAgentRunnerExecutionTestState,
+  type FallbackRunnerParams,
 } from "./agent-runner-execution.test-support.js";
 
 type EmbeddedAgentParams = Parameters<typeof runEmbeddedAgent>[0];
@@ -151,5 +155,97 @@ describe("busy native thread refusals", () => {
 
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(result.outcome).toMatchObject({ kind: "aborted", reason: "user" });
+  });
+});
+
+describe("command results waiting for a Claude slot", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const suspension = {
+    cfg: {},
+    sessionId: "session",
+    reason: "circuit_open" as const,
+    failedProvider: "backup-provider",
+    failedModel: "backup",
+  };
+
+  function refuseForSlot(params: FallbackRunnerParams): never {
+    params.onCliSlotSuspension?.(suspension);
+    throw createTestFallbackSummaryError({
+      message: "All models failed",
+      attempts: [
+        {
+          provider: "claude-cli",
+          model: "sonnet",
+          error: "full",
+          reason: "overloaded",
+          code: "cli_live_session_limit",
+        },
+        {
+          provider: "backup-provider",
+          model: "backup",
+          error: "skipped",
+          reason: "auth",
+          code: "MODEL_FALLBACK_SKIPPED",
+        },
+      ],
+    });
+  }
+
+  function createCompletionTurn(abortSignal?: AbortSignal) {
+    const { params } = createTurn(abortSignal);
+    params.followupRun.run.internalEventExecution = {
+      execCompletion: true,
+      onStarted: () => {},
+      onTerminal: async () => {},
+    } as unknown as typeof params.followupRun.run.internalEventExecution;
+    return params;
+  }
+
+  it.each([
+    { outcome: "a slot opens", refusals: 3, suspended: 0, kind: "success" },
+    { outcome: "no slot opens", refusals: Infinity, suspended: 1, kind: "final" },
+  ])("suspends $suspended times when $outcome", async ({ refusals, suspended, kind }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+    let attempts = 0;
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      attempts += 1;
+      if (attempts <= refusals) {
+        refuseForSlot(params);
+      }
+      return await runFallbackCandidate(params, "anthropic", "claude");
+    });
+    state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "answer" }], meta: {} });
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+
+    const result = await runWithTimers(executeAgentTurn(createCompletionTurn()));
+
+    expect(result.kind).toBe(kind);
+    expect(attempts).toBeGreaterThan(3);
+    expect(suspend.mock.calls).toEqual(Array.from({ length: suspended }, () => [suspension]));
+  });
+
+  it("lets Stop end the wait without suspending the session", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) =>
+      refuseForSlot(params),
+    );
+    const stop = new AbortController();
+    const execute = await getRawExecuteAgentTurnForTest();
+
+    const pending = execute(createCompletionTurn(stop.signal));
+    while (state.runWithModelFallbackMock.mock.calls.length === 0) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    stop.abort(createAgentRunDirectAbortError("rpc"));
+    const result = await runWithTimers(pending);
+
+    expect(result.outcome).toMatchObject({ kind: "aborted", reason: "user" });
+    expect(state.runWithModelFallbackMock).toHaveBeenCalledOnce();
+    expect(suspend).not.toHaveBeenCalled();
   });
 });

@@ -45,7 +45,7 @@ export type SessionModelContextLimits = {
 
 export type SessionTranscriptContextSelection =
   | { maxBytes: number; maxEvents: number }
-  | { compaction: true };
+  | { compaction: true; forkFrom?: "current" | "last-completed" };
 
 export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];
@@ -64,6 +64,7 @@ export type SessionModelContextForkRead =
   | "latest-message"
   | "turn"
   | "token-pressure"
+  | "history"
   | SessionForkHistoryBudget;
 
 export type SessionModelContextForkFacts = {
@@ -101,6 +102,7 @@ export type SessionTranscriptContextSnapshot = {
 export type SessionContextSeedRequest = {
   maxBytes: number;
   tokenBudget: number;
+  enforceTokenBudget?: boolean;
   admittedKey?: string;
   beforeAdmittedUser: boolean;
 };
@@ -133,6 +135,8 @@ export type SessionTranscriptEventMatch =
   | { kind: "latest" }
   | { kind: "custom-entry"; customType: string }
   | { kind: "canvas-widget"; docId: string }
+  | { kind: "acp-request"; requestId?: string }
+  | { kind: "memory-import" }
   | { kind: "visible-final"; runId: string }
   | {
       kind: "idempotency";

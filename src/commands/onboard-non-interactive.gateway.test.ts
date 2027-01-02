@@ -128,7 +128,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           ? (JSON.parse(emitted) as { hints: string[] }).hints
           : emitted.split("\n");
         expect(hints.filter((hint) => hint.startsWith("Fix:"))).toEqual([
-          "Fix: start `openclaw gateway run`, re-run `openclaw onboard --install-daemon`, or use `openclaw onboard --skip-health`.",
+          "Fix: run `openclaw gateway run` or retry your command with `--install-daemon` or `--skip-health`. Omit `--reset`, `--reset-scope`, `--team`, `--skip-daemon`, and `--no-install-daemon`.",
         ]);
         if (json) {
           expect(JSON.parse(emitted)).toMatchObject({
@@ -311,6 +311,27 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   }
 
+  it("identifies direct and SSH probe results without checking the connection", async () => {
+    await withStateDir("state-remote-probe-", async () => {
+      unreachable();
+      const log = vi.fn();
+      await withEnvAsync({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        runNonInteractiveSetup(
+          { nonInteractive: true, mode: "remote", remoteUrl: url },
+          { ...runtime, log },
+        ),
+      );
+
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain("Remote settings saved. Connection not checked.");
+      expect(output).toContain("openclaw --profile work gateway probe");
+      expect(output).toContain('"Remote (configured)" for a direct connection');
+      expect(output).toContain('"Remote over SSH" for an SSH tunnel');
+      expect(gatewayReachableState.mock).not.toHaveBeenCalled();
+      expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
+    });
+  });
+
   type CredentialCase = {
     name: string;
     options: Partial<OnboardOptions>;
@@ -447,7 +468,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*retry your command with `--install-daemon` or `--skip-health`\.[^\n]*`--skip-daemon`, and `--no-install-daemon`\./,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();

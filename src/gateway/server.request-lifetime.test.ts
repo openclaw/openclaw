@@ -307,8 +307,8 @@ it("joins a returned catalog's held completion before zero-budget dependency ret
     vi.spyOn(kernelModule, "createGatewayKernel").mockImplementationOnce(async (...args) => {
       const kernel = await createKernel(...args);
       const register = kernel.connectionWork.registerConnection.bind(kernel.connectionWork);
-      vi.spyOn(kernel.connectionWork, "registerConnection").mockImplementation((close) => {
-        const releaseConnection = register(close);
+      vi.spyOn(kernel.connectionWork, "registerConnection").mockImplementation((close, connId) => {
+        const releaseConnection = register(close, connId);
         return () => {
           releaseConnection();
           connectionReleased.resolve();

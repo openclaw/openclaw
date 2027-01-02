@@ -48,7 +48,7 @@ Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels
       botToken: "xoxb-...",
       appToken: "xapp-...",
       dmPolicy: "pairing",
-      allowFrom: ["U123", "U456", "*"],
+      allowFrom: ["U123", "U456"],
       dm: { enabled: true, groupEnabled: false, groupChannels: ["G123"] },
       channels: {
         C123: { enabled: true, requireMention: true },
@@ -98,7 +98,7 @@ Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels
       execApprovals: {
         enabled: "auto", // true | false | "auto"
         approvers: ["U123"],
-        agentFilter: ["default"],
+        agentFilter: ["main"],
         sessionFilter: ["slack:"],
         target: "dm", // dm | channel | both
       },
@@ -118,7 +118,7 @@ Settings for Google Chat, Slack, Mattermost, and Microsoft Teams under `channels
 | `dm.groupEnabled`, `dm.groupChannels` | see example                          | Filter group DMs the app already belongs to. See [Group DMs](/channels/slack/access-control#group-dms-mpdms-and-bots).                                                                                                     |
 | `reactionNotifications`               | `own`                                | `off`, `own`, `all`, or `allowlist` (from `reactionAllowlist`).                                                                                                                                                            |
 | `thread.historyScope`                 | `thread`                             | `thread` gives each thread its own history. `channel` shares it.                                                                                                                                                           |
-| `thread.inheritParent`                | `false`                              | Copy the channel's transcript into new threads.                                                                                                                                                                            |
+| `thread.inheritParent`                | `false`                              | Start new threads from the channel's [current context](/reference/session-management-compaction/schema#forks).                                                                                                             |
 | `thread.initialHistoryLimit`          | `20`                                 | Existing messages to read when a thread session starts. `0` disables.                                                                                                                                                      |
 | `streaming.mode`                      | `progress`                           | `off`, `partial`, `block`, or `progress`.                                                                                                                                                                                  |
 | `streaming.nativeTransport`           | `true`                               | Use Slack's native streaming.                                                                                                                                                                                              |

@@ -1,7 +1,7 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { BrowserDashboardDefinition } from "./browser-dashboard.types.js";
 import type { BrowserSessionTabAuthority } from "./browser-runtime-state.js";
-import { closeBrowserDashboardTabs } from "./browser/session-tab-registry.js";
+import { closeDurableTab, type CloseParams } from "./browser/session-tab-cleanup-claim.js";
 import {
   deleteBrowserSessionTabIf,
   parseBrowserSessionTabRecord,
@@ -13,6 +13,7 @@ import {
 } from "./browser/session-tab-store.js";
 
 export type DashboardTab = BrowserSessionTabRecord & { storageKey: string };
+type DashboardCloseParams = CloseParams & { now?: number };
 const logger = createSubsystemLogger("browser");
 
 export function emitDashboardChanged(
@@ -102,10 +103,27 @@ export async function deleteStoppedTab(
   );
 }
 
+async function closeDashboardTab(tab: DashboardTab, params: DashboardCloseParams): Promise<number> {
+  return await closeDurableTab(
+    { ...tab, kind: "durable" },
+    {
+      ...params,
+      getResolvedBrowserConfig:
+        params.getResolvedBrowserConfig ??
+        (async () => {
+          const { getBrowserControlState } = await import("./browser-control-state.js");
+          return getBrowserControlState()?.resolved ?? null;
+        }),
+    },
+    params.now ?? Date.now(),
+    "lifecycle",
+  );
+}
+
 export async function releaseTab(
   tab: DashboardTab,
   authority: BrowserSessionTabAuthority,
-  params: Parameters<typeof closeBrowserDashboardTabs>[1] = {},
+  params: DashboardCloseParams = {},
 ): Promise<{ released: boolean; closed: number }> {
   if (
     (params.prepareCurrent && !(await params.prepareCurrent())) ||
@@ -130,9 +148,7 @@ export async function releaseTab(
     tab.dashboard?.state === "released"
       ? tab
       : await changeTabState(tab, "released", releaseAuthority);
-  const closed = released
-    ? await closeBrowserDashboardTabs([released], { ...params, authority })
-    : 0;
+  const closed = released ? await closeDashboardTab(released, { ...params, authority }) : 0;
   return {
     released:
       (await readBrowserDashboardTabs(tab.storageKey, { runtime: authority.runtime })).length === 0,
@@ -144,9 +160,9 @@ export async function closeStoppingTab(
   tab: DashboardTab,
   definition: BrowserDashboardDefinition,
   authority: BrowserSessionTabAuthority,
-  params: Parameters<typeof closeBrowserDashboardTabs>[1] = {},
+  params: DashboardCloseParams = {},
 ): Promise<number> {
-  const closed = await closeBrowserDashboardTabs([tab], { ...params, authority });
+  const closed = await closeDashboardTab(tab, { ...params, authority });
   if (
     (await readBrowserDashboardTabs(tab.storageKey, { runtime: authority.runtime })).some(
       (current) => current.dashboard?.state === "stopped",

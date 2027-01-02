@@ -55,6 +55,7 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.
+    - Linked skill folders (symlinks) are skipped, and the preview names each one. To import one, replace the link with a copy of the folder.
     - Claude command Markdown files under `.claude/commands/` or `~/.claude/commands/` are converted into OpenClaw skills with `disable-model-invocation: true`.
 
   </Accordion>
@@ -78,6 +79,8 @@ Move what you need by hand.
 ## Source selection
 
 Without `--from`, OpenClaw reads `~/.claude`, `~/.claude.json`, and the Claude Desktop MCP config on macOS.
+
+To import a copied Claude Code home, select its `.claude` directory, for example `--from /backup/home/.claude` or `--import-source /backup/home/.claude` during onboarding. User-scope Claude Code MCP servers are read from the sibling `/backup/home/.claude.json`, not from the current machine's home. If that file is missing, no user-scope Claude Code MCP servers are imported.
 
 If `--from` is a project directory, OpenClaw imports only that project's Claude files, such as `CLAUDE.md`, `.claude/settings.json`, `.claude/commands/`, `.claude/skills/`, and `.mcp.json`.
 

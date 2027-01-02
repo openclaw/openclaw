@@ -197,13 +197,13 @@ describe("reply turn admission", () => {
     const attempt = active.watchdog.attachAttempt({ assertCurrent: () => {} });
     attempt.beginTool({ toolName: "exec", toolCallId: "tool-quiet-1" });
 
-    vi.setSystemTime(startedAt + 12 * 60_000);
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
     const waiting = abortableWait();
     await vi.advanceTimersByTimeAsync(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS);
     expect(waiting.isSettled()).toBe(false);
     expect(cancel).not.toHaveBeenCalled();
 
-    vi.setSystemTime(startedAt + 16 * 60_000);
+    await vi.advanceTimersByTimeAsync(startedAt + 16 * 60_000 - Date.now());
     await vi.advanceTimersByTimeAsync(REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS);
     const result = await waiting.pending;
     expect(active.result).toEqual({ kind: "failed", code: "run_stalled" });
