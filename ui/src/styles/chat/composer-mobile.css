@@ -29,7 +29,7 @@ openclaw-home-session .agent-chat__composer-shell {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: max(0px, calc(100cqh - 100% - 8px));
+    max-height: calc(var(--chat-float-space, 100cqh - 8px) - 100%);
     pointer-events: none;
   }
 
@@ -39,6 +39,17 @@ openclaw-home-session .agent-chat__composer-shell {
 
   .chat-activity-pills {
     flex: 0 0 auto;
+  }
+}
+
+openclaw-home-session .agent-chat__composer-shell {
+  --chat-float-space: calc(
+    var(--chat-footer-max-height) - var(--chat-mobile-pane-header-height, 0px) -
+      var(--chat-composer-bottom-gap) - 6px
+  );
+
+  &:has(.chat-queue, .chat-activity-pills:not([hidden])) {
+    max-height: max(var(--chat-composer-min-height), var(--chat-float-space) - 25cqh);
   }
 }
 

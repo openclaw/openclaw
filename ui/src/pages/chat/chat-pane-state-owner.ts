@@ -144,7 +144,10 @@ export abstract class ChatPaneStateOwner {
   composerFloat: HTMLElement | null = null;
   private composerActivityLayout: ComposerActivityLayout | null = null;
   protected readonly onActivityPillsLayout = (layout: ComposerActivityLayout, detached = false) => {
-    if (detached && this.composerActivityLayout?.strip !== layout.strip) {
+    if (
+      this.inputRegion === "dock" ||
+      (detached && this.composerActivityLayout?.strip !== layout.strip)
+    ) {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;

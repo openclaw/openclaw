@@ -359,9 +359,11 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
   if (!input || !shell || !pane) {
     return () => {};
   }
+  const floatingContext = shell.closest("openclaw-home-session");
   const schedule = () =>
     scheduleLayout(state, () => {
       const kept = state.getContext() ?? shell;
+      const overflow = floatingContext ? 0 : kept.scrollHeight - kept.clientHeight;
       const scroll = shell.closest(".new-session-page__scroll");
       const style = getComputedStyle(shell);
       const space = shell.closest(".chat-footer")
@@ -375,11 +377,7 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
           : 0;
       const limit = `${Math.max(
         36,
-        space -
-          shell.scrollHeight +
-          composerInputElement(el).offsetHeight -
-          kept.scrollHeight +
-          kept.clientHeight,
+        space - shell.scrollHeight + composerInputElement(el).offsetHeight - overflow,
       )}px`;
       return space > 0 &&
         el.isConnected &&
