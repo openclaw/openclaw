@@ -103,6 +103,36 @@ async function mountFilters(width: number, teammates = 0, otherOwner = "Bob") {
 }
 
 describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popover", () => {
+  it("shows only running chats until the toolbar toggle is released", async () => {
+    const { sidebar, sessions, role, query, page } = await mountFilters(1440);
+    sidebar.connected = true;
+    const original = sessions.sessions.state.result!;
+    const running = {
+      ...original,
+      sessions: original.sessions.map((row, i) => ({
+        ...row,
+        hasActiveRun: true,
+        status: i === 0 ? ("running" as const) : ("queued" as const),
+      })),
+    };
+    const toggle = role("button", "Running sessions");
+    const ada = () => query('[data-session-key="agent:main:ada"]');
+    const bob = () => query('[data-session-key="agent:main:bob"]');
+    sessions.publish({ result: running });
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect.element(role("list", "Running sessions")).toBeVisible();
+    await expect.poll(ada).not.toBeNull();
+    await expect.poll(bob).toBeNull();
+    sessions.publish({ result: original });
+    await expect.element(page.getByText("No active sessions match this filter")).toBeVisible();
+    sessions.publish({ result: running });
+    await expect.poll(ada).not.toBeNull();
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(bob).not.toBeNull();
+  });
+
   it.each([390, 820])(
     "sizes the short People sheet from its active choices at %i px",
     async (width) => {

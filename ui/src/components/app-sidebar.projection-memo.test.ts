@@ -50,7 +50,11 @@ import {
   SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
-import { snapshotSessions } from "./sidebar-snapshot-model.ts";
+import {
+  parseSidebarSnapshot,
+  snapshotSections,
+  snapshotSessions,
+} from "./sidebar-snapshot-model.ts";
 
 type Sidebar = AppSidebarSessionNavigationElement & HTMLElement;
 
@@ -97,6 +101,29 @@ const session = (name: string, fields: Partial<GatewaySessionRow> = {}): Gateway
 });
 
 const createQuestionClient = () => createTestGatewayClient(vi.fn(async () => ({ questions: [] })));
+
+function requestQuestion(
+  gateway: ReturnType<typeof createGatewayHarness>,
+  sessionKey: string,
+  id = "question-memo",
+) {
+  gateway.publishEvent("question.requested", {
+    id,
+    sessionKey,
+    agentId: "main",
+    status: "pending",
+    questions: [
+      {
+        questionId: "continue",
+        header: "Continue",
+        question: "Continue checking?",
+        options: [],
+      },
+    ],
+    createdAtMs: Date.now(),
+    expiresAtMs: Date.now() + 60_000,
+  });
+}
 
 function startBadgeReporting(
   context: Parameters<typeof startNativeGatewayHealthReporting>[0],
@@ -1045,6 +1072,304 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "keeps a headerless Project cache steady through a late hello (catalog: %s)",
+    async (catalog) => {
+      const notes = session("notes", { owner: undefined });
+      const mounted = await mount([notes]);
+      const { sidebar, gateway, row } = mounted;
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({ phase: "connecting", client: null, hello: null });
+      setSessionsGrouping(owner.sessionOrganizer, "project");
+      await restoreCachedRows(
+        mounted,
+        [notes],
+        {
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+        },
+        "project",
+      );
+      const expectHeadless = () => {
+        expect(row(notes.key)).not.toBeNull();
+        expect(
+          sidebar.querySelector(
+            '[data-session-section="ungrouped"] .sidebar-recent-sessions__head',
+          ),
+        ).toBeNull();
+      };
+      expectHeadless();
+      await update(sidebar, () => {
+        gateway.publish({
+          phase: "connected",
+          client: createQuestionClient(),
+          hello: gatewayHelloForMethods(catalog ? ["sessions.catalog.list"] : []),
+        });
+      });
+      expectHeadless();
+      await update(sidebar, () => {
+        owner.releaseSidebarSnapshot();
+        owner.invalidate();
+      });
+      expectHeadless();
+      if (catalog) {
+        await update(sidebar, () => {
+          sidebar.sessionData.sessionCatalogRefreshStatus = {
+            ...sidebar.sessionData.sessionCatalogRefreshStatus,
+            hasLoaded: true,
+          };
+          owner.invalidate();
+        });
+        expectHeadless();
+        await update(sidebar, () => {
+          sidebar.sessionData.sessionCatalogs = catalogPage([
+            { threadId: "external", name: "Reference" },
+          ]).catalogs;
+          owner.invalidate();
+        });
+        expect(
+          sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-session-group-toggle'),
+        ).not.toBeNull();
+      }
+    },
+  );
+
+  it.each(["category", "person", "project"] as const)(
+    "keeps the expanded Other heading through a headless %s cache handoff",
+    async (grouping) => {
+      const notes = session("notes", { owner: undefined });
+      const mounted = await mount([notes]);
+      const { sidebar, gateway, row } = mounted;
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({
+        phase: "connected",
+        client: createQuestionClient(),
+        hello: gatewayHelloForMethods(["sessions.catalog.list"]),
+      });
+      setSessionsGrouping(owner.sessionOrganizer, grouping);
+      await restoreCachedRows(
+        mounted,
+        [notes],
+        {
+          totalRowCount: 1,
+          visibleRowCount: 1,
+          visibleLimit: 15,
+          collapsedVisibleRowCount: 1,
+        },
+        grouping,
+      );
+      const expectVisible = () => {
+        expect(row(notes.key)).not.toBeNull();
+        expect(
+          sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-recent-sessions__head')
+            ?.textContent,
+        ).toContain("Other");
+      };
+      expectVisible();
+      await update(sidebar, () => {
+        owner.releaseSidebarSnapshot();
+        owner.invalidate();
+      });
+      expectVisible();
+      await update(sidebar, () => {
+        sidebar.sessionData.sessionCatalogRefreshStatus = {
+          ...sidebar.sessionData.sessionCatalogRefreshStatus,
+          hasLoaded: true,
+        };
+        owner.invalidate();
+      });
+      expectVisible();
+      const { sections } = owner.zonedVisibleSections(
+        owner.selectedAgentSessionRows(owner.getSessionNavigationState()),
+      );
+      expect(snapshotSections(sections, owner.collapsedSessionSections).sections[0]).toMatchObject({
+        id: "ungrouped",
+        renderHeader: false,
+        visibleRowCount: 1,
+      });
+    },
+  );
+
+  it("keeps the Other heading and its rows in place when discovery settles empty", async () => {
+    const { sidebar, gateway, row } = await mount([session("notes", { owner: undefined })]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    gateway.publish({
+      phase: "connected",
+      client: createQuestionClient(),
+      hello: gatewayHelloForMethods(["sessions.catalog.list", "sessions.create"]),
+    });
+    await update(sidebar, () => setSessionsGrouping(owner.sessionOrganizer, "project"));
+    const heading = () =>
+      sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-recent-sessions__head');
+    expect(heading()?.textContent).toContain("Other");
+    const notes = row(key("notes"));
+    expect(notes).not.toBeNull();
+    await update(sidebar, () => {
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+      sidebar.invalidate();
+    });
+    expect(heading()?.textContent).toContain("Other");
+    expect(row(key("notes"))).toBe(notes);
+    expect(heading()?.querySelector(".sidebar-session-group-toggle")).toBeNull();
+  });
+
+  it.each(["project", "person"] as const)(
+    "keeps Other actions across catalog arrival with %s grouping",
+    async (grouping) => {
+      const { sidebar, gateway } = await mount([session("notes", { owner: undefined })]);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({
+        phase: "connected",
+        client: createQuestionClient(),
+        hello: gatewayHelloForMethods(["sessions.catalog.list", "sessions.create"]),
+      });
+      await update(sidebar, () => setSessionsGrouping(owner.sessionOrganizer, grouping));
+      const notes = () => sidebar.querySelector(`[data-session-key="${key("notes")}"]`);
+      const expectActions = (expanded: boolean) => {
+        const other = sidebar.querySelector('[data-session-section="ungrouped"]');
+        const toggle = other?.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle");
+        expect(toggle?.getAttribute("aria-expanded")).toBe(String(expanded));
+        expect(other?.querySelector(".sidebar-new-session")).toBeTruthy();
+        expect(other?.querySelector(".sidebar-session-group-open")).toBeTruthy();
+        expect(Boolean(notes())).toBe(expanded);
+        return toggle!;
+      };
+      expectActions(true).click();
+      await settleLitElement(sidebar);
+      expectActions(false);
+      sidebar.sessionData.sessionCatalogs = catalogPage([
+        { threadId: "external", name: "Reference" },
+      ]).catalogs;
+      sidebar.invalidate();
+      await settleLitElement(sidebar);
+      expect(sidebar.querySelector('[data-session-section^="catalog:"]')).not.toBeNull();
+      expectActions(false).click();
+      await settleLitElement(sidebar);
+      expectActions(true).click();
+      await settleLitElement(sidebar);
+      expectActions(false);
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+      sidebar.sessionData.sessionCatalogs = [];
+      sidebar.invalidate();
+      await settleLitElement(sidebar);
+      expect(notes()).not.toBeNull();
+      expect(
+        sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-session-group-toggle'),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps a saved Other collapse without hiding the lone list on cached startup", async () => {
+    const { sidebar, sessions, gateway, row } = await mount([
+      session("notes", { owner: undefined }),
+    ]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    gateway.publish({
+      phase: "connected",
+      client: createQuestionClient(),
+      hello: gatewayHelloForMethods(["sessions.catalog.list"]),
+    });
+    await update(sidebar, () => {
+      setSessionsGrouping(owner.sessionOrganizer, "project");
+      owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+    });
+    const sections = owner.zonedVisibleSections(
+      owner.selectedAgentSessionRows(owner.getSessionNavigationState()),
+    ).sections;
+    const saved = parseSidebarSnapshot({
+      ...sidebarBootSnapshot(captureBootRoster(sessions.sessions.state)),
+      mode: "chip",
+      grouping: "project",
+      ...snapshotSections(sections, owner.collapsedSessionSections),
+    })!;
+    expect(saved.collapsedSections).toContain("ungrouped");
+    vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+    await update(sidebar, () => {
+      owner.restoreSidebarSnapshot(saved);
+      owner.invalidate();
+    });
+    expect(sidebar.querySelector("aside.sidebar")?.getAttribute("data-snapshot-state")).toBe(
+      "cached",
+    );
+    expect(row(key("notes"))).not.toBeNull();
+    expect(saved.sections[0]).toMatchObject({ renderHeader: false, visibleRowCount: 1 });
+    await update(sidebar, () => {
+      owner.releaseSidebarSnapshot();
+      sidebar.sessionData.sessionCatalogs = catalogPage([
+        { threadId: "external", name: "Reference" },
+      ]).catalogs;
+      owner.invalidate();
+    });
+    expect(row(key("notes"))).toBeNull();
+    expect(owner.collapsedSessionSections.has("ungrouped")).toBe(true);
+  });
+
+  it.each([0, 1])(
+    "restores %i visible Other rows despite a saved collapse",
+    async (visibleRowCount) => {
+      const notes = session("notes");
+      const { sidebar, sessions, row } = await mount([notes]);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
+      const saved = sidebarBootSnapshot(captureBootRoster(sessions.sessions.state));
+      const rows = snapshotSessions([sidebar.getSessionNavigationState().toSidebarSession(notes)]);
+      await update(sidebar, () => {
+        owner.restoreSidebarSnapshot({
+          ...saved,
+          mode: "chip",
+          grouping: "project",
+          collapsedSections: ["ungrouped"],
+          sections: [
+            {
+              id: "ungrouped",
+              renderHeader: true,
+              rows,
+              visibleRowCount,
+              visibleLimit: 15,
+              collapsedVisibleRowCount: 1,
+              totalRowCount: 1,
+            },
+          ],
+        });
+        owner.invalidate();
+      });
+      expect(Boolean(row(notes.key))).toBe(visibleRowCount > 0);
+      expect(owner.collapsedSessionSections.has("ungrouped")).toBe(true);
+    },
+  );
+
+  it("uses the live native run once for a CLI chat with a backing session", async () => {
+    const chat = session("imported", { hasActiveRun: true, status: "running" });
+    const { sidebar, publish } = await mount([chat]);
+    const { catalogs } = catalogPage([
+      { threadId: "cli", name: "Imported CLI chat", sessionKey: chat.key },
+    ]);
+    catalogs[0]!.hosts[0]!.sessions[0]!.status = "active";
+    sidebar.sessionData.sessionCatalogs = catalogs;
+    sidebar.invalidate();
+    const selector = `[data-session-key="${chat.key}"]`;
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(selector)?.hasAttribute("data-catalog-session-key")).toBe(true),
+    );
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll(selector)).toHaveLength(1);
+    publish([{ ...chat, status: "done", hasActiveRun: false }]);
+    await vi.waitFor(() => expect(sidebar.querySelector(selector)).toBeNull());
+  });
+
   it("refreshes collapsed Other when a background wait starts and ends", async () => {
     const chat = session("background", { hasActiveRun: false });
     const peer = session("peer", { category: "Planning" });
@@ -1520,6 +1845,100 @@ describe("sidebar projection memo", () => {
     expect(sessions.list).toHaveBeenCalledTimes(reads);
   });
 
+  it("tracks background commands independently of a turn, a question or leftover processes", async () => {
+    const chat = session("command", { hasActiveRun: false, backgroundProcessCount: 1 });
+    const child = session("worker", {
+      key: "agent:main:subagent:worker",
+      spawnedBy: key("parent"),
+      hasActiveRun: false,
+    });
+    const parent = session("parent", { childSessions: [child.key] });
+    const { sidebar, gateway, row, publish } = await mount([chat, parent, child]);
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(chat.key)).toBeNull();
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () =>
+      publish([
+        { ...chat, yieldWaitReasons: ["background-command"] },
+        parent,
+        { ...child, yieldWaitReasons: ["background-command"] },
+      ]),
+    );
+    expect(row(chat.key)).not.toBeNull();
+    expect(row(parent.key)).not.toBeNull();
+    expect(row(child.key)).toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, chat.key));
+    expect(row(chat.key)).not.toBeNull();
+    await update(sidebar, () =>
+      publish([chat, parent, { ...child, yieldWaitReasons: ["message"] }]),
+    );
+    expect(row(chat.key)).toBeNull();
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(chat.key)).not.toBeNull();
+    expect(row(parent.key)).not.toBeNull();
+  });
+
+  it("removes a chat while it waits for an answer and restores it when work resumes", async () => {
+    const target = session("ask", { hasActiveRun: true, status: "running" });
+    const { sidebar, gateway, row } = await mount([target]);
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(target.key)).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, target.key));
+    expect(row(target.key)).toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-memo", status: "answered" }),
+    );
+    expect(row(target.key)).not.toBeNull();
+  });
+
+  it("keeps the Home ring while a running child waits outside Running sessions", async () => {
+    const home = "agent:main:main";
+    const child = session("ask", { spawnedBy: home, hasActiveRun: true, status: "running" });
+    const { sidebar, gateway, row } = await mount([
+      session("main", { key: home, childSessions: [child.key] }),
+      child,
+    ]);
+    const ring = () => sidebar.querySelector(".sidebar-footer-bar__home .session-glyph__ring");
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, child.key));
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(home)).toBeNull();
+    expect(row(child.key)).toBeNull();
+    expect(ring()).not.toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-memo", status: "answered" }),
+    );
+    expect(row(child.key)).not.toBeNull();
+    expect(row(home)).toBeNull();
+  });
+
+  it("counts independent subagent work but not a second unanswered question", async () => {
+    const childKey = "agent:main:subagent:review";
+    const parent = session("parent", {
+      hasActiveRun: true,
+      status: "running",
+      childSessions: [childKey],
+    });
+    const child = session("review", {
+      key: childKey,
+      spawnedBy: parent.key,
+      hasActiveRun: true,
+      status: "running",
+    });
+    const { sidebar, gateway, row } = await mount([parent, child]);
+    await update(sidebar, () => requestQuestion(gateway, parent.key));
+    await update(sidebar, () => sidebar.toggleRunningSessions());
+    expect(row(parent.key)).not.toBeNull();
+    await update(sidebar, () => requestQuestion(gateway, child.key, "question-child"));
+    expect(row(parent.key)).toBeNull();
+    await update(sidebar, () =>
+      gateway.publishEvent("question.resolved", { id: "question-child", status: "answered" }),
+    );
+    expect(row(parent.key)).not.toBeNull();
+  });
+
   it("updates timed attention, questions, and approvals without replacing the row", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -1538,24 +1957,7 @@ describe("sidebar projection memo", () => {
     await advanceSidebarTime(sidebar, 1);
     expect(projectRows).toHaveBeenCalled();
     expect(attention("agent")).toBeNull();
-    await update(sidebar, () =>
-      gateway.publishEvent("question.requested", {
-        id: "question-memo",
-        sessionKey: target.key,
-        agentId: "main",
-        status: "pending",
-        questions: [
-          {
-            questionId: "continue",
-            header: "Continue",
-            question: "Continue checking?",
-            options: [],
-          },
-        ],
-        createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + 60_000,
-      }),
-    );
+    await update(sidebar, () => requestQuestion(gateway, target.key));
     expect(attention("question")?.getAttribute("aria-label")).toContain("Continue checking?");
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();

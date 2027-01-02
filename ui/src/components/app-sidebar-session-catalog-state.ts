@@ -5,37 +5,13 @@ import type {
   SessionCatalogSession,
   SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
-import { formatUiError } from "../lib/format-error.ts";
-import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  preserveExpandedCatalogHost,
+  sessionCatalogRequestError,
+} from "./app-sidebar-session-catalogs.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
-
-export function excludeSessionCatalogRows(
-  catalogs: SessionCatalog[],
-  excluded: ReadonlySet<string>,
-): SessionCatalog[] {
-  if (excluded.size === 0) {
-    return catalogs;
-  }
-  return catalogs.map((catalog) => ({
-    ...catalog,
-    hosts: catalog.hosts.map((host) => ({
-      ...host,
-      sessions: host.sessions.filter(
-        (session) =>
-          !excluded.has(
-            buildCatalogSessionKey({
-              catalogId: catalog.id,
-              hostId: host.hostId,
-              threadId: session.threadId,
-            }),
-          ),
-      ),
-    })),
-  }));
-}
 
 export function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
   return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPaginationFailed") };
@@ -43,13 +19,6 @@ export function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"
 
 export function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
   return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPageMissingHost") };
-}
-
-export function sessionCatalogRequestError(error: unknown): NonNullable<SessionCatalog["error"]> {
-  return {
-    code: error instanceof GatewayRequestError ? error.gatewayCode : "UNAVAILABLE",
-    message: formatUiError(error),
-  };
 }
 
 function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
@@ -82,26 +51,16 @@ export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">
   );
 }
 
-export function preserveExpandedCatalogHost(
-  freshHost: SessionCatalogHost,
-  previous: SessionCatalogHost | undefined,
-  requiresFreshList = false,
-): SessionCatalogHost {
-  if (requiresFreshList) {
-    const { nextCursor: _cursor, ...details } = freshHost;
-    return { ...details, sessions: [] };
-  }
-  if (!previous) {
-    return freshHost;
-  }
-  const { sessions: _freshSessions, nextCursor: _freshNextCursor, ...freshDetails } = freshHost;
-  const { nextCursor, pending: _pending, error: previousError, ...previousDetails } = previous;
-  return {
-    ...previousDetails,
-    ...freshDetails,
-    ...(freshHost.pending && !freshHost.error && previousError ? { error: previousError } : {}),
-    ...(nextCursor !== undefined ? { nextCursor } : {}),
-  };
+export function sessionCatalogFailed(catalog: SessionCatalog): boolean {
+  return sessionCatalogPageFailed(catalog) || catalog.hosts.some(sessionCatalogPageFailed);
+}
+
+export function isNodeInventoryFailure(host: SessionCatalogHost): boolean {
+  return (
+    host.kind === "node" &&
+    host.hostId === "node:registry" &&
+    host.error?.code === "NODE_LIST_FAILED"
+  );
 }
 
 export async function refetchExpandedSessionCatalogPages(params: {
@@ -122,12 +81,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
         previousCatalog?.hosts.map((host) => [host.hostId, host]) ?? [],
       );
       const catalogError = sessionCatalogPageFailed(catalog) ? catalog.error : undefined;
-      const nodeInventoryError = catalog.hosts.find(
-        (host) =>
-          host.kind === "node" &&
-          host.hostId === "node:registry" &&
-          host.error?.code === "NODE_LIST_FAILED",
-      )?.error;
+      const nodeInventoryError = catalog.hosts.find(isNodeInventoryFailure)?.error;
       const catalogHosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
       if (catalog.pending || catalogError || nodeInventoryError) {
         for (const host of previousHosts.values()) {
@@ -174,11 +128,9 @@ export async function refetchExpandedSessionCatalogPages(params: {
           const requestedCursors = new Set<string>();
           for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
             if (!params.canRequestPage()) {
-              return preserveExpandedCatalogHost(
-                catalog.requiresFreshList ? { ...host, pending: true } : host,
-                previous,
-                catalog.requiresFreshList,
-              );
+              return catalog.requiresFreshList
+                ? preserveExpandedCatalogHost({ ...host, pending: true }, previous, true)
+                : (previous ?? host);
             }
             requestedCursors.add(nextCursor);
             let result: SessionsCatalogListResult;
@@ -226,7 +178,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
             appendPage ??= createCatalogPageAppender(host.sessions);
             sessions = appendPage(pageHost.sessions);
             nextCursor = pageHost.nextCursor;
-            pageError = pageHost.error ?? page?.error;
+            pageError = pageHost.error ?? page?.error ?? pageError;
             if (nextCursor && requestedCursors.has(nextCursor)) {
               return preserveOnError(repeatedCatalogCursorError());
             }

@@ -329,16 +329,31 @@ export function buildSidebarSessionNavigationState(input: {
   };
 }
 
-export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
-  const sections = model.sections.map((section) => ({
-    ...section,
-    rows: section.rows.map(restoreSnapshotSession),
-  }));
+export function restoreSnapshotNavigation(model: SidebarSnapshotModel, catalogAvailable: boolean) {
+  const collapsedOther = model.collapsedSections.includes("ungrouped");
+  const loneOther =
+    model.mode === "chip" &&
+    model.grouping !== undefined &&
+    model.grouping !== "none" &&
+    !collapsedOther &&
+    model.sections.length === 1 &&
+    model.pinnedSessions.length === 0;
+  const sections = model.sections.map((section) => {
+    const other = section.id === "ungrouped" && section.visibleRowCount > 0;
+    const labelOnly = other && loneOther && (section.renderHeader || catalogAvailable);
+    return {
+      ...section,
+      renderHeader: labelOnly || (section.renderHeader && !(other && collapsedOther)),
+      labelOnly,
+      rows: section.rows.map(restoreSnapshotSession),
+    };
+  });
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map(restoreSnapshotSession);
   const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
   const canonical = sidebarEntriesByKey(model.entries);
   return {
+    grouping: model.grouping,
     sections,
     visibleRows,
     zone: {

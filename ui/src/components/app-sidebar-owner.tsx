@@ -31,6 +31,7 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
+import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
@@ -105,17 +106,26 @@ export class AppSidebarOwner
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
   readonly snapshot = createSidebarSnapshot(this);
+  private lastGroupedView?: SidebarVisibleSections;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();
     return (
       !this.sidebarSnapshot &&
       this.sessionProjection.shouldPublishSessionData(this, {
-        sections: () =>
-          this.zonedVisibleSections(this.selectedAgentSessionRows(this.getSessionNavigationState()))
-            .sections,
+        groups: () => {
+          const view = this.zonedVisibleSections(
+            this.selectedAgentSessionRows(this.getSessionNavigationState()),
+          );
+          if (view.grouped && view.grouped !== this.lastGroupedView) {
+            this.snapshot.capture();
+          }
+          this.lastGroupedView = view.grouped;
+          return view;
+        },
         tree: () => this.visibleSessionTreeInOrder(),
         catalogs: () => this.sidebarSessionCatalogs(),
+        catalogSources: this.visibleSessionCatalogs,
         ownerOptions: () => this.ownerOptions,
       })
     );
@@ -207,12 +217,8 @@ export class AppSidebarOwner
 
   captureSidebarSnapshot(): SidebarSnapshotModel | null {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
-    return captureSidebarSnapshotModel(
-      this,
-      this.context,
-      rows,
-      this.zonedVisibleSections(rows).sections,
-    );
+    const view = this.zonedVisibleSections(rows);
+    return captureSidebarSnapshotModel(this, this.context, rows, view);
   }
 
   sessionGroupWorkspace(): string | undefined {
@@ -429,6 +435,7 @@ export class AppSidebarOwner
       JSON.stringify([
         this.sessionData.sessionListQuery(this.expandedAgentId()),
         this.sidebarAgentsMode,
+        this.sessionsRunningOnly,
         this.effectiveSessionsGrouping(),
         this.sessionsShowCron,
       ]);
@@ -504,6 +511,7 @@ export class AppSidebarOwner
               !host().sessionData.sessionsResult?.hasMore)
           }
           sections={groups().sections}
+          runningChildParents={groups().runningChildParents}
           nativeSessionsHaveMore={groups().needsListButton === true}
           nativeSessionsLoading={host().sessionData.sessionsLoading}
           catalogRenderer={Catalog}
@@ -543,6 +551,7 @@ export class AppSidebarOwner
               }
               roster={roster()}
               sections={groups().sections}
+              runningChildParents={groups().runningChildParents}
             />
           </SidebarViewBoundary>
         </Show>
@@ -561,6 +570,16 @@ export class AppSidebarOwner
       const rail = renderSidebarRail(this);
       const toolbar = renderSessionListToolbar(this);
       const menus = this.sidebarMenus.render(this);
+      const retryCatalogDiscovery = createMemo(
+        () =>
+          this.sessionsRunningOnly &&
+          this.sessionCatalogRowsVisible &&
+          this.sessionsStatusFilter !== "snoozed" &&
+          this.sessionData.sessionCatalogRefreshStatus.error &&
+          !this.visibleSessionCatalogs().some(
+            (catalog) => catalog.requiresFreshList && catalog.error,
+          ),
+      );
       return (
         <aside
           class="sidebar sidebar--rail"
@@ -650,8 +669,19 @@ export class AppSidebarOwner
                 <Show when={!this.contextualSidebar && this.sessionsStatusFilter !== "archived"}>
                   <PanelRefreshStatus
                     status={this.sessionData.sessionCatalogRefreshStatus}
+                    role={retryCatalogDiscovery() ? "status" : undefined}
                     {...{ className: "sidebar-session-error sidebar-session-catalog-error" }}
                   />
+                  <Show when={retryCatalogDiscovery()}>
+                    <button
+                      type="button"
+                      class="sidebar-session-catalog-load-more"
+                      disabled={this.sessionData.sessionCatalogLive.requestGeneration !== null}
+                      onClick={() => void this.sessionData.refreshSessionCatalogs()}
+                    >
+                      {t("chat.sidebar.sessionSources")} · {t("common.retry")}
+                    </button>
+                  </Show>
                 </Show>
                 <Show when={this.gatewayStatus?.kind === "reconnecting"}>
                   <div class="sidebar-shell__connection">

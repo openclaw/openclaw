@@ -1,18 +1,28 @@
 /* @vitest-environment jsdom */
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { IDBFactory } from "fake-indexeddb";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../lib/sessions/session-capability.test-support.ts";
+import { sidebarSnapshotScopeKey } from "../pages/chat/session-snapshot-prewarm.ts";
+import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   createGatewayHarness,
   createSessionsHarness,
   mountSidebar,
 } from "../test-helpers/app-sidebar.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { retryableGatewayError } from "../test-helpers/gateway-errors.test-support.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { disposeRoster, mountRoster } from "./app-sidebar-freshness.test-support.ts";
+import { parseSidebarSnapshot } from "./sidebar-snapshot-model.ts";
 
 it("keeps an off-page personal pin current and releases its observations", async () => {
   const key = "agent:main:shared-pin";
@@ -188,6 +198,190 @@ it("keeps live pins across query replacement until their descriptors confirm abs
   await sidebar.updateComplete;
   expect(entries.map(rail)).toEqual([null, null]);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("captures the current grouped roster and pins without persisting the temporary running view", async () => {
+  const pin = { key: "agent:main:pinned", sessionId: "pin", kind: "direct" as const };
+  const work = {
+    key: "agent:main:build",
+    sessionId: "build",
+    kind: "direct" as const,
+    label: "Build",
+    hasActiveRun: true,
+  };
+  const idle = {
+    key: "agent:main:notes",
+    sessionId: "notes",
+    kind: "direct" as const,
+    label: "Draft notes",
+    category: "Planning",
+  };
+  let rows: GatewaySessionRow[] = [pin, work, idle];
+  const mounted = await mountRoster(
+    (method) => (method === "sessions.list" ? sessionsResult(rows) : {}),
+    { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] },
+  );
+  const { sidebar, context, sessions } = mounted;
+  try {
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.sidebarEntries = ["session:" + pin.key];
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Build");
+    expect(sidebar.textContent).not.toContain("Draft notes");
+    const snapshot = () => sidebar.captureSidebarSnapshot();
+    const labels = () =>
+      snapshot()?.sections.flatMap((section) => section.rows.map((row) => row.label));
+    expect(labels()).toContain("Draft notes");
+    rows = [pin, work, { ...idle, label: "Final notes" }];
+    await sessions.refresh({ agentId: "main", force: true });
+    await settleLitElement(sidebar);
+    const saved = snapshot();
+    expect(saved?.sections.map(({ id }) => id)).not.toContain("running");
+    expect(saved?.pinnedSessions.map(({ key }) => key)).toEqual([pin.key]);
+    expect(saved?.windowKeys).toContain(pin.key);
+    expect(labels()).toContain("Final notes");
+    expect(sidebar.textContent).not.toContain("Final notes");
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Final notes");
+    expect(snapshot()?.sections).toEqual(saved?.sections);
+  } finally {
+    disposeRoster(mounted);
+  }
+});
+
+it("saves an idle rename from another client while the running matches stay unchanged", async () => {
+  const idle = {
+    key: "agent:main:notes",
+    sessionId: "notes",
+    kind: "direct" as const,
+    label: "Draft notes",
+    updatedAt: 10,
+  };
+  const work = {
+    ...idle,
+    key: "agent:main:build",
+    sessionId: "build",
+    label: "Build",
+    hasActiveRun: true,
+  };
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const recoveryScope = "test-sidebar";
+  const harness = createGatewayHarness(
+    createTestGatewayClient((method) =>
+      method === "sessions.list" ? sessionsResult([work, idle]) : { groups: [] },
+    ),
+  );
+  harness.publish({
+    hello: {
+      ...harness.gateway.snapshot.hello!,
+      auth: { role: "operator", scopes: [], recoveryScope },
+    },
+  });
+  const sessions = createTestSessionCapability(harness.gateway);
+  await sessions.refresh({ agentId: "main", force: true });
+  const { sidebar, context, provider } = await mountSidebar(harness.gateway, sessions, "panel", {
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: [{ id: "main" }],
+  });
+  const store = new SessionSnapshotStore();
+  const key = sidebarSnapshotScopeKey({
+    gatewayScope: gatewayCredentialScope(harness.gateway.connection.gatewayUrl),
+    recoveryScope,
+    profileId: null,
+  });
+  const savedLabels = async () => {
+    const saved = await store.readSidebar(key, parseSidebarSnapshot);
+    return saved?.sections.flatMap((section) => section.rows.map((row) => row.label));
+  };
+  try {
+    store.connect();
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Build");
+    expect(sidebar.textContent).not.toContain("Draft notes");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rename = (row: typeof idle, label: string) =>
+      harness.publishEvent("sessions.changed", {
+        agentId: "main",
+        sessionKey: row.key,
+        reason: "patch",
+        session: { ...row, label },
+        ancestorSessions: [],
+      });
+    rename(work, "Building");
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Building"));
+    await vi.waitFor(() => expect(sidebar.snapshot.read().saved).toBe(true));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await savedLabels()).toEqual(expect.arrayContaining(["Draft notes", "Building"]));
+    rename(idle, "Final notes");
+    await vi.waitFor(() =>
+      expect(
+        sessions.presentation.result?.sessions.find((row) => row.key === idle.key)?.label,
+      ).toBe("Final notes"),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(async () => expect(await savedLabels()).toContain("Final notes"));
+    expect(sidebar.textContent).toContain("Building");
+    expect(sidebar.textContent).not.toContain("Final notes");
+  } finally {
+    store.disconnect();
+    disposeRoster({ provider, sessions });
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the routed tree beyond the first window when saving while filtered", async () => {
+  const rows: GatewaySessionRow[] = Array.from({ length: 60 }, (_, i) => ({
+    key: "agent:main:task-" + i,
+    sessionId: "task-" + i,
+    kind: "direct",
+    label: "Task " + i,
+    category: "Group " + Math.floor(i / 12),
+    updatedAt: 100 - i,
+  }));
+  const target = rows.at(-3)!;
+  const parent = rows.at(-2)!;
+  const child = rows.at(-1)!;
+  parent.childSessions = [child.key];
+  child.category = undefined;
+  child.parentSessionKey = parent.key;
+  child.spawnedBy = parent.key;
+  const mounted = await mountRoster(
+    (method, params) => {
+      if (method !== "sessions.list") {
+        return {};
+      }
+      const children = params && typeof params === "object" && "spawnedBy" in params;
+      return sessionsResult(children && params.spawnedBy === parent.key ? [child] : rows);
+    },
+    { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] },
+  );
+  const { sidebar, context } = mounted;
+  try {
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.activeRouteId = "chat";
+    sidebar.sessionKey = target.key;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    const saved = () => sidebar.captureSidebarSnapshot()?.windowKeys;
+    expect(saved()).toContain(target.key);
+    expect(saved()).not.toContain(parent.key);
+    sidebar.sessionKey = child.key;
+    await settleLitElement(sidebar);
+    expect(saved()).toContain(parent.key);
+    expect(saved()).not.toContain(target.key);
+  } finally {
+    disposeRoster(mounted);
+  }
 });
 
 it("excludes a deleted pin before its retained descriptor settles", async () => {

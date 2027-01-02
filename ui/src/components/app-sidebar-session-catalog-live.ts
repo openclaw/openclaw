@@ -8,40 +8,24 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
   isAgentDatabaseInspectionPendingError,
   isAwaitingGatewayFailure,
   resolveGatewayReadRetryDelayMs,
 } from "../lib/gateway-availability.ts";
-import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refresh-coordinator.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
-  preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogPageFailed,
 } from "./app-sidebar-session-catalog-state.ts";
+import { preserveExpandedCatalogHost } from "./app-sidebar-session-catalogs.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
 const SESSION_CATALOG_REFRESH_MS = 2 * 60_000;
 const SESSION_CATALOG_MAX_RETRIES = 3;
-
-export function sessionCatalogListClient(
-  snapshot: ApplicationGatewaySnapshot | undefined,
-  connected: boolean,
-): GatewayBrowserClient | null {
-  if (
-    !connected ||
-    !snapshot?.client ||
-    !canCallGatewayMethod(snapshot, "sessions.catalog.list", "operator.read")
-  ) {
-    return null;
-  }
-  return snapshot.client;
-}
 
 function isSessionsCatalogHostEvent(value: unknown): value is SessionsCatalogHostEvent {
   const event = asNullableRecord(value);
@@ -71,10 +55,18 @@ export class SessionCatalogLiveState {
   timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   requestGeneration: number | null = null;
   refreshPending = false;
-  readonly discoveryPages = new Map<
-    string,
-    { headCursor: string; nextCursor: string; depth: number; cursors: Set<string> }
-  >();
+  readonly lastPageCursors = new Map<string, string>();
+  constructor(
+    readonly discoveryPages = new Map<
+      string,
+      {
+        headCursor: string;
+        nextCursor: string;
+        depth: number;
+        cursors: Set<string>;
+      }
+    >(),
+  ) {}
 
   #activationRefresh: (() => Promise<void> | void) | null = null;
   readonly #eventRefresh = createSessionEventRefreshCoordinator({
@@ -145,6 +137,7 @@ export class SessionCatalogLiveState {
     this.#latestProgressId = null;
     this.#requestChangedHostKeys.clear();
     this.refreshPending = false;
+    this.lastPageCursors.clear();
     this.discoveryPages.clear();
   }
 
@@ -221,6 +214,7 @@ export class SessionCatalogLiveState {
     this.#activationRefresh = null;
     this.requestGeneration = generation;
     this.refreshScope = {};
+    this.lastPageCursors.clear();
     this.#requestChangedHostKeys.clear();
     const progressId = generateUUID();
     this.#latestProgressId = progressId;

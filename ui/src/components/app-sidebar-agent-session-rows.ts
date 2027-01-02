@@ -995,6 +995,7 @@ export function projectSidebarHomeSession({
   return {
     ...home,
     ...home.subagentSummary,
+    hasRunningDescendant: home.hasRunningDescendant,
     metadataVisible,
     icon: undefined,
     channelAvatarUrl: undefined,

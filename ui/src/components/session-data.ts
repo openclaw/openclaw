@@ -1,6 +1,8 @@
 import type {
   SessionCatalog,
   SessionCatalogProfileRelation,
+  SessionsCatalogArchiveParams,
+  SessionsCatalogImportParams,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
@@ -10,6 +12,7 @@ import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, type PresencePayload } from "../app/user-profile.ts";
 import type { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
 import {
@@ -30,17 +33,15 @@ import {
   retrySidebarChildSessions,
   scheduleSidebarChildSessions,
 } from "./app-sidebar-child-session-data.ts";
-import {
-  SessionCatalogLiveState,
-  sessionCatalogListClient,
-} from "./app-sidebar-session-catalog-live.ts";
-import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
+import { loadCatalogData } from "./app-sidebar-session-catalog-loader.ts";
+import type {
+  SidebarCatalogSessionMutationScope,
+  SidebarSessionMutationScope,
+} from "./app-sidebar-session-types.ts";
 import { createPanelRefreshStatus, type PanelRefreshStatus } from "./panel-refresh-status-state.ts";
 import {
+  SessionCatalogConnection,
   selectSessionCatalogProfileRelation,
-  applySessionCatalogContinuation,
-  archiveSessionCatalog as archiveSessionCatalogData,
-  importSessionCatalog as importSessionCatalogData,
   applySessionCatalogHostEvent as applySessionCatalogHostEventToData,
   invalidateSessionCatalogs as invalidateSessionCatalogData,
   loadMoreSessionCatalog as loadMoreSessionCatalogData,
@@ -163,7 +164,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private renderFrame: number | undefined;
   private active = false;
   private presentationScope: readonly unknown[];
-  readonly sessionCatalogLive = new SessionCatalogLiveState();
+  readonly sessionCatalogLive = new SessionCatalogConnection();
   sessionScopeGeneration = 0;
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
@@ -231,7 +232,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       agentSelection.subscribe(() => this.synchronizeSessionScope()),
       subscribeSessionCatalogBrowserEvents((event) => {
         const { detail } = event as CustomEvent<CatalogSessionContinuedDetail>;
-        applySessionCatalogContinuation(this, detail);
+        loadCatalogData.peek()?.applySessionCatalogContinuation(this, detail);
       }, this.handleSessionCatalogPageActivation),
     );
     this.synchronizeSessionScope();
@@ -255,7 +256,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   get sessionsStartingUp(): boolean {
-    return this.sessionsStartupPending || this.sessionCatalogLive.startupPending;
+    return this.sessionsStartupPending || this.sessionCatalogLive.runtime?.startupPending === true;
   }
 
   get sessionCatalogRowsVisible(): boolean {
@@ -459,7 +460,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   sessionCatalogGatewayClient(): GatewayBrowserClient | null {
-    return sessionCatalogListClient(this.context.gateway.snapshot, this.inputs.connected);
+    const snapshot = this.context.gateway.snapshot;
+    return this.inputs.connected &&
+      snapshot.client &&
+      canCallGatewayMethod(snapshot, "sessions.catalog.list", "operator.read")
+      ? snapshot.client
+      : null;
   }
 
   private synchronizeOwnerSessionCounts(): void {
@@ -553,14 +559,28 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   invalidateSessionCatalogs = invalidateSessionCatalogData.bind(null, this);
 
-  archiveSessionCatalog = archiveSessionCatalogData.bind(null, this);
+  async archiveSessionCatalog(
+    scope: SidebarCatalogSessionMutationScope,
+    params: SessionsCatalogArchiveParams,
+  ) {
+    const runtime = loadCatalogData.peek() ?? (await loadCatalogData());
+    return runtime.archiveSessionCatalog(this, scope, params);
+  }
 
-  importSessionCatalog = importSessionCatalogData.bind(null, this);
+  async importSessionCatalog(
+    scope: SidebarCatalogSessionMutationScope,
+    params: SessionsCatalogImportParams,
+  ) {
+    const runtime = loadCatalogData.peek() ?? (await loadCatalogData());
+    return runtime.importSessionCatalog(this, scope, params);
+  }
 
   refreshSessionCatalogs = (): Promise<void> => refreshSessionCatalogData(this);
 
-  loadMoreSessionCatalog = (catalogId: string): Promise<void> =>
-    loadMoreSessionCatalogData(this, catalogId);
+  loadMoreSessionCatalog = (
+    catalogId: string,
+    action: "more" | "retry" | readonly string[] = "more",
+  ): Promise<void> => loadMoreSessionCatalogData(this, catalogId, action);
 
   private resetChildSessionState(preserveOperatorContext = false): void {
     for (const query of this.childSessionQueries.values()) {

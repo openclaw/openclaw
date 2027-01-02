@@ -71,6 +71,21 @@ async function mountViewport(pinnedAgentIds: string[] = []) {
   return { ...mounted, viewport };
 }
 
+it("links to Sessions instead of claiming no matches in a partial running roster", async () => {
+  const { context, owner } = await prepareRoster(1);
+  const snapshot = owner.sessionData.rosterSnapshot!;
+  const partial = { ...snapshot, result: { ...snapshot.result!, hasMore: true } };
+  owner.toggleRunningSessions();
+  const mounted = mountSolid(() => (
+    <ApplicationProvider value={context}>
+      <SidebarAgentRoster host={owner} active={true} roster={partial} sections={[]} />
+    </ApplicationProvider>
+  ));
+  await waitForSolid(() => expect(mounted.container.textContent).toContain("Partial results"));
+  expect(mounted.container.textContent).not.toContain("No active sessions match this filter");
+  expect(mounted.container.querySelector("a")?.getAttribute("href")).toMatch(/\/sessions$/);
+});
+
 it("indexes sections once across a large mounted roster", async () => {
   const { agents, context, owner } = await prepareRoster(40);
   let sectionReads = 0;

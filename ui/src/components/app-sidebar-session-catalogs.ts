@@ -4,14 +4,75 @@ import type {
   SessionCatalogProfileRelation,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import type {
-  CatalogSessionContinuedDetail,
-  CatalogSessionKey,
-} from "../lib/sessions/catalog-key.ts";
+import { buildCatalogSessionKey, type CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+
+export function excludeSessionCatalogRows(
+  catalogs: SessionCatalog[],
+  excluded: ReadonlySet<string>,
+): SessionCatalog[] {
+  if (excluded.size === 0) {
+    return catalogs;
+  }
+  return catalogs.map((catalog) => ({
+    ...catalog,
+    hosts: catalog.hosts.map((host) => ({
+      ...host,
+      sessions: host.sessions.filter(
+        (session) =>
+          !excluded.has(
+            buildCatalogSessionKey({
+              catalogId: catalog.id,
+              hostId: host.hostId,
+              threadId: session.threadId,
+            }),
+          ),
+      ),
+    })),
+  }));
+}
+
+export function sessionCatalogRequestError(error: unknown): NonNullable<SessionCatalog["error"]> {
+  return {
+    code: error instanceof GatewayRequestError ? error.gatewayCode : "UNAVAILABLE",
+    message: formatUiError(error),
+  };
+}
+
+export function preserveExpandedCatalogHost(
+  freshHost: SessionCatalogHost,
+  previous: SessionCatalogHost | undefined,
+  requiresFreshList = false,
+): SessionCatalogHost {
+  if (requiresFreshList) {
+    const { nextCursor: _cursor, ...details } = freshHost;
+    return { ...details, sessions: [] };
+  }
+  if (!previous) {
+    return freshHost;
+  }
+  const { sessions: _freshSessions, nextCursor: _freshNextCursor, ...freshDetails } = freshHost;
+  const { nextCursor, pending: _pending, error: previousError, ...previousDetails } = previous;
+  return {
+    ...previousDetails,
+    ...freshDetails,
+    ...(freshHost.pending && !freshHost.error && previousError ? { error: previousError } : {}),
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+  };
+}
+
+export function isCatalogSessionRunning(
+  session: SessionCatalogSession,
+  row?: Pick<SidebarRecentSession, "isRunVisuallyActive">,
+) {
+  return row
+    ? row.isRunVisuallyActive === true
+    : session.status === "active" || session.status === "running";
+}
 
 export function catalogSessionActivity(
   sessions: readonly SessionCatalogSession[],
@@ -21,9 +82,7 @@ export function catalogSessionActivity(
   let unread = false;
   for (const session of sessions) {
     const row = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
-    running ||= row
-      ? row.isRunVisuallyActive === true
-      : session.status === "active" || session.status === "running";
+    running ||= isCatalogSessionRunning(session, row);
     unread ||= row?.unread === true;
   }
   return { running, unread };
@@ -60,6 +119,35 @@ export function catalogErrorMessages(catalog: SessionCatalog): string[] {
 }
 
 export type SidebarSessionCatalog = SessionCatalog & { visibleHosts: SessionCatalogHost[] };
+
+export function isSessionCatalogSettled(catalog: SessionCatalog): boolean {
+  return (
+    !catalog.pending &&
+    !catalog.error &&
+    catalog.hosts.every((host) => !host.pending && !host.error && !host.nextCursor)
+  );
+}
+
+export function runningSidebarCatalogs(
+  sources: readonly SessionCatalog[],
+  catalogs: readonly SidebarSessionCatalog[],
+  projectedRows: ReadonlyMap<string, SidebarRecentSession>,
+) {
+  const scoped = new Map(catalogs.map((catalog) => [catalog.id, catalog.visibleHosts]));
+  return sources.flatMap((catalog) => {
+    const visibleHosts = (scoped.get(catalog.id) ?? []).flatMap((host) => {
+      const sessions = host.sessions.filter(
+        (session) =>
+          (!session.sessionKey || !projectedRows.has(session.sessionKey)) &&
+          isCatalogSessionRunning(session),
+      );
+      return sessions.length ? [{ ...host, sessions }] : [];
+    });
+    return visibleHosts.length || !isSessionCatalogSettled(catalog)
+      ? [{ ...catalog, visibleHosts }]
+      : [];
+  });
+}
 
 type SessionVisibilityRow = Pick<GatewaySessionRow, "key" | "archived" | "snoozedUntil">;
 
@@ -144,28 +232,3 @@ export type CatalogSessionMenuRequest = {
   displayName?: string;
   meta: string;
 };
-
-export function bindAdoptedCatalogSession(
-  catalogs: readonly SessionCatalog[],
-  detail: CatalogSessionContinuedDetail,
-): SessionCatalog[] {
-  return catalogs.map((catalog) =>
-    catalog.id === detail.catalogId
-      ? {
-          ...catalog,
-          hosts: catalog.hosts.map((host) =>
-            host.hostId === detail.hostId
-              ? {
-                  ...host,
-                  sessions: host.sessions.map((session) =>
-                    session.threadId === detail.threadId
-                      ? { ...session, sessionKey: detail.sessionKey }
-                      : session,
-                  ),
-                }
-              : host,
-          ),
-        }
-      : catalog,
-  );
-}

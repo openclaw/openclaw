@@ -1,4 +1,6 @@
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   controlUiSessionUrl,
@@ -7,6 +9,7 @@ import {
   requireRecord,
   waitForPatch,
 } from "./session-management.test-support.ts";
+import { catalogList } from "./sidebar-assertions.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 
@@ -69,6 +72,66 @@ suite.define(() => {
       },
     );
   });
+  it("only promotes a running child on the explicit target, not a catalog result", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const parent = sessionRow("agent:main:dashboard:plan", "Plan", 1);
+      const child = sessionRow("agent:main:dashboard:draft", "Draft", 2, {
+        sidebarParentKey: parent.key,
+        hasActiveRun: true,
+        status: "running",
+      });
+      const gateway = await installMockGateway(page, {
+        sessions: [{ ...parent, sidebarMoves: { added: [child.key], removed: [] } }, child],
+        sessionKey: child.key,
+        sessionInfo: child,
+        featureMethods: [...defaultControlUiFeatureMethods, "sessions.catalog.list"],
+        methodResponses: {
+          "sessions.catalog.list": catalogList({
+            id: "codex",
+            label: "Codex",
+            host: "Local",
+            thread: "build",
+            name: "Build",
+            status: "running",
+            archive: false,
+          }),
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, child.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const source = sidebar.locator(`[data-session-key="${child.key}"]`);
+      await sidebar.locator(".sidebar-recent-session--child").waitFor();
+      await sidebar.getByRole("button", { name: "Running sessions" }).click();
+      const root = sidebar.locator("[data-session-root-drop]");
+      const drop = async (target: Locator, accepted: boolean) => {
+        await source.hover();
+        await page.mouse.down();
+        const bounds = await source.boundingBox();
+        await page.mouse.move(bounds!.x + bounds!.width / 2 + 12, bounds!.y + bounds!.height / 2, {
+          steps: 3,
+        });
+        await root.waitFor();
+        await target.hover();
+        await expect
+          .poll(() => sidebar.locator(".sidebar-sessions--removal-drop").count())
+          .toBe(accepted ? 1 : 0);
+        await page.mouse.up();
+        await root.waitFor({ state: "detached" });
+      };
+      await drop(sidebar.locator("[data-catalog-session-key]"), false);
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      expect(await gateway.getSessionRow(child.key)).toMatchObject({
+        sidebarParentKey: parent.key,
+      });
+      await drop(root, true);
+      const patch = await waitForPatch(gateway, (params) => params.key === child.key);
+      expect(patch.params).toMatchObject({
+        sidebarRoot: true,
+        expectedSidebarParentKey: parent.key,
+      });
+    });
+  });
+
   it.each(["admin", "session owner"])(
     "keeps the drag source still while promoting a nested conversation with a native pointer (%s)",
     async (access) => {

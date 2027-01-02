@@ -30,7 +30,11 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import {
+  canWriteSidebarGroups,
+  sidebarChildReadKeys,
+  visibleSessionChildren,
+} from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import {
   resolveSidebarSessionSubtitle,
@@ -167,6 +171,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     );
   });
   const rowDrag = (event: DragEvent) => {
+    if (host().sessionsRunningOnly) {
+      return;
+    }
     if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
     } else {
@@ -456,23 +463,37 @@ function renderRecentSessionRow(params: RecentSessionParams) {
 }
 export function renderChildSessionLoadError(
   host: () => SessionListHost,
-  parentKey: string,
+  parent: string | readonly string[],
   sessionLabel?: string,
 ) {
-  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
+  const keys = typeof parent === "string" ? [parent] : parent;
+  const error = createMemo(() => {
+    const errors = host().sessionData.childSessionErrorsByParent;
+    if (typeof parent === "string") {
+      return errors.get(parent);
+    }
+    return [...new Set(keys.map((key) => errors.get(key)).filter(Boolean))].join(" ");
+  });
   return (
     <Show when={error()}>
       <InlineAlert
         tone="danger"
         class="sidebar-session-error"
-        data-child-session-error={parentKey}
+        data-child-session-error={keys[0]}
         action={
           <button
             class="sidebar-session-tree__show-more"
             type="button"
-            data-retry-child-sessions={parentKey}
+            data-retry-child-sessions={keys[0]}
             aria-label={sessionLabel ? `${t("common.retry")}: ${sessionLabel}` : undefined}
-            onClick={() => host().sessionData.retryChildSessions(parentKey)}
+            onClick={() => {
+              const data = host().sessionData;
+              for (const key of keys) {
+                if (data.childSessionErrorsByParent.has(key)) {
+                  data.retryChildSessions(key);
+                }
+              }
+            }}
           >
             {t("common.retry")}
           </button>
@@ -501,7 +522,9 @@ export function renderSessionTree(params: {
     }),
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
-  const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
+  const expanded = createMemo(
+    () => !host().sessionsRunningOnly && host().isSessionChildrenExpanded(session()),
+  );
   const visibleChildren = createMemo(() =>
     visibleSessionChildren({
       session: session(),
@@ -510,23 +533,7 @@ export function renderSessionTree(params: {
     }),
   );
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
-  const branchLoadKeys = createMemo(() => {
-    const rendered = new Set<string>();
-    const visit = (rows: readonly SidebarRecentSession[]) =>
-      rows.forEach((child) => {
-        rendered.add(child.key);
-        visit(child.children);
-      });
-    visit(session().children);
-    return [
-      ...new Set([
-        ...(session().childLoadParentKeys?.length
-          ? session().childLoadParentKeys!
-          : [session().key]),
-        ...(session().involvementParentKeys ?? []).filter((key) => !rendered.has(key)),
-      ]),
-    ];
-  });
+  const branchLoadKeys = createMemo(() => sidebarChildReadKeys(session()).branch);
   const involvementKeys = createMemo(
     () => session().involvementParentKeys ?? params.branchInvolvementKeys ?? [],
   );
@@ -592,7 +599,9 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      <Show when={!expanded() && session().childSessionKeys.length === 0}>
+      <Show
+        when={!host().sessionsRunningOnly && !expanded() && session().childSessionKeys.length === 0}
+      >
         <For each={collapsedLoadKeys()}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>

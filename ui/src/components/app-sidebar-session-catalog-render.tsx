@@ -1,6 +1,5 @@
 import { createMemo, For, onSettled, Show } from "solid-js";
 import type {
-  SessionCatalog,
   SessionCatalogHost,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
@@ -21,36 +20,31 @@ import {
   formatSidebarTimestamp,
 } from "./app-sidebar-session-catalog-row.ts";
 import {
+  sessionCatalogFailed,
+  sessionCatalogPageFailed,
+} from "./app-sidebar-session-catalog-state.ts";
+import {
   catalogErrorMessages,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,
-  type SidebarSessionCatalog,
+  isCatalogSessionRunning,
 } from "./app-sidebar-session-catalogs.ts";
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
-export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,
 } from "./app-sidebar-session-catalog-row.ts";
 
-export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
-  return renderCatalogGroup(
-    () => params.catalog,
-    () => params.snapshot.projectedRows,
-    params,
-  );
-}
 export type SessionCatalogGroupsRenderer = typeof renderSessionCatalogGroups;
 type CatalogGroup = NonNullable<ReturnType<typeof catalogSessionGroups>>["groups"][number];
 function catalogSection(params: SessionCatalogGroupsParams, hostId: string, group?: CatalogGroup) {
@@ -68,12 +62,22 @@ function catalogSection(params: SessionCatalogGroupsParams, hostId: string, grou
 function windowExpanded(params: SessionCatalogGroupsParams, id: string) {
   return (params.host.sessionData.visibleSessionLimits.get(id) ?? 0) > CATALOG_SESSION_GROUP_LIMIT;
 }
+function renderCatalogHosts(params: SessionCatalogGroupsParams, flat = false) {
+  const Host = (props: { source: SessionCatalogHost }) =>
+    renderCatalogHostGroup(params, () => props.source, flat);
+  return (
+    <For each={params.catalog.visibleHosts} keyed={(host) => host.hostId}>
+      {(host) => <Host source={host()} />}
+    </For>
+  );
+}
 function renderCatalogHostGroup(
-  readCatalog: () => SessionCatalog,
-  readHost: () => SessionCatalogHost,
-  readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
   params: SessionCatalogGroupsParams,
+  readHost: () => SessionCatalogHost,
+  flat: boolean,
 ) {
+  const readCatalog = () => params.catalog;
+  const readLiveRowsByKey = () => params.snapshot.projectedRows;
   const identity = createMemo(() => ({ catalogId: readCatalog().id, hostId: readHost().hostId }));
   const errorHelp = createMemo(() => {
     const readHostValue = readHost();
@@ -141,20 +145,18 @@ function renderCatalogHostGroup(
       params.host.sidebarMenus.catalogMenuView.isOpenFor(catalogKey()),
     );
     const adoptedRow = createMemo(() => params.snapshot.projectedRows.get(key()));
-    const rowRef = createCatalogSessionRowRef(params.host, () => ({
-      key: key(),
-      identityKey: identityKey(),
-      catalogKey: catalogKey(),
-      nativeSessionKey: adoptedRow()?.key,
-    }));
+    const rowRef = createCatalogSessionRowRef(
+      () => params.host,
+      () => ({
+        key: key(),
+        identityKey: identityKey(),
+        catalogKey: catalogKey(),
+        nativeSessionKey: adoptedRow()?.key,
+      }),
+    );
     const color = createMemo(() => normalizeSessionColorValue(readSession().color ?? ""));
     const active = createMemo(() => key() === params.snapshot.routeSessionKey);
-    const running = () => {
-      const row = adoptedRow();
-      return row
-        ? row.isRunVisuallyActive === true
-        : readSession().status === "active" || readSession().status === "running";
-    };
+    const running = () => isCatalogSessionRunning(readSession(), adoptedRow());
     const canOpenTerminal = () =>
       readSession().canOpenTerminal === true && params.snapshot.terminalAvailable;
     const openMenu = (x: number, y: number, trigger?: HTMLElement) =>
@@ -275,10 +277,10 @@ function renderCatalogHostGroup(
 
   function CatalogRows(rowProps: {
     sessions: readonly SessionCatalogSession[];
-    sectionId: string;
+    sectionId?: string;
     projectChild?: boolean;
   }) {
-    const expanded = () => windowExpanded(params, rowProps.sectionId);
+    const expanded = () => !rowProps.sectionId || windowExpanded(params, rowProps.sectionId);
     return (
       <For
         each={
@@ -296,6 +298,9 @@ function renderCatalogHostGroup(
         {(session) => renderCatalogSessionRow(session, rowProps.projectChild === true)}
       </For>
     );
+  }
+  if (flat) {
+    return <CatalogRows sessions={readHost().sessions} />;
   }
   function CatalogPagination(pageProps: {
     sessions: readonly SessionCatalogSession[];
@@ -413,11 +418,10 @@ function renderCatalogHostGroup(
     </section>
   );
 }
-function renderCatalogGroup(
-  readCatalog: () => SidebarSessionCatalog,
-  readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
-  params: SessionCatalogGroupsParams,
-) {
+export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
+  const readCatalog = () => params.catalog;
+  const readLiveRowsByKey = () => params.snapshot.projectedRows;
+  const flat = () => params.host.sessionsRunningOnly;
   const newSessionAccess = createMemo(() => params.host.readNewSessionAccess());
   const canWriteGroups = createMemo(() => canWriteSidebarGroups(params.host));
   const sectionId = createMemo(() => `catalog:${readCatalog().id}`);
@@ -428,16 +432,16 @@ function renderCatalogGroup(
   const hasActiveRun = createMemo(() => activity().running);
   const hasUnread = createMemo(() => activity().unread);
   const hasBrandIcon = createMemo(() => hasProviderBrandIcon(readCatalog().id));
-  const loadingMore = createMemo(
-    () =>
-      params.snapshot.loadingMoreCatalogIds.has(readCatalog().id) ||
-      Boolean(
-        readCatalog().requiresFreshList &&
-        (readCatalog().pending || readCatalog().hosts.some((host) => host.pending)),
-      ),
+  const availableHosts = createMemo(() =>
+    readCatalog()
+      .hosts.filter((host) => host.nextCursor && !host.pending && !sessionCatalogPageFailed(host))
+      .map((host) => host.hostId),
   );
   const hasMore = createMemo(() => {
     const { hosts, visibleHosts } = readCatalog();
+    if (flat()) {
+      return availableHosts().length > 0;
+    }
     if (hosts.length !== 1) {
       return hosts.some((host) => Boolean(host.nextCursor));
     }
@@ -461,6 +465,32 @@ function renderCatalogGroup(
   const errorMessages = createMemo(() => catalogErrorMessages(readCatalog()));
   const hasError = createMemo(() => errorMessages().length > 0);
   const retryFresh = () => readCatalog().requiresFreshList && hasError();
+  const retry = () =>
+    flat() ? sessionCatalogFailed(readCatalog()) || (retryFresh() && !hasMore()) : retryFresh();
+  const catalogNotice = createMemo(() => {
+    const catalog = readCatalog();
+    const messages = new Set<string>();
+    for (const source of [catalog, ...catalog.hosts]) {
+      if (!source.error) {
+        continue;
+      }
+      const label =
+        "hostId" in source && source.error.message !== catalog.error?.message
+          ? `${catalog.label} · ${source.label}`
+          : catalog.label;
+      const message = formatUiError(source.error.message || source.error.code);
+      messages.add(`${label}: ${message}`);
+    }
+    return [...messages].join("; ");
+  });
+  const loadingMore = createMemo(() => {
+    const catalog = readCatalog();
+    return (
+      params.snapshot.loadingMoreCatalogIds.has(catalog.id) ||
+      ((catalog.requiresFreshList || (flat() && !hasMore() && !retry())) &&
+        (catalog.pending || catalog.hosts.some((host) => host.pending)))
+    );
+  });
   const errorMessage = createMemo(() => errorMessages().join("; "));
   const errorHelp = createMemo(() =>
     t("chat.sidebar.catalogDiscoveryHelp", {
@@ -472,7 +502,46 @@ function renderCatalogGroup(
       params.host.sessionOrganizer.sectionDrag(event, sectionId());
     }
   };
-  return (
+  const continuationButton = (additional = false) => (
+    <button
+      type="button"
+      class="sidebar-session-catalog-load-more"
+      data-session-catalog-load-more={additional ? undefined : readCatalog().id}
+      disabled={loadingMore()}
+      aria-busy={loadingMore() ? "true" : "false"}
+      title={hasError() ? errorHelp() : undefined}
+      onClick={() =>
+        void params.host.sessionData.loadMoreSessionCatalog(
+          readCatalog().id,
+          !additional && retry() ? "retry" : flat() ? availableHosts() : "more",
+        )
+      }
+    >
+      {flat() ? `${readCatalog().label} · ` : undefined}
+      {!additional && loadingMore()
+        ? t("common.loading")
+        : !additional && retry()
+          ? t("common.retry")
+          : t("chat.selectors.loadMoreSessions")}
+    </button>
+  );
+  const continuation = () => (
+    <>
+      <Show when={hasMore() || retry() || (flat() && loadingMore())}>{continuationButton()}</Show>
+      <Show
+        when={
+          flat() &&
+          retry() &&
+          hasMore() &&
+          !readCatalog().requiresFreshList &&
+          !sessionCatalogPageFailed(readCatalog())
+        }
+      >
+        {continuationButton(true)}
+      </Show>
+    </>
+  );
+  const grouped = () => (
     <div
       class={[
         "sidebar-recent-sessions__group sidebar-recent-sessions__group--zone-coding",
@@ -607,29 +676,25 @@ function renderCatalogGroup(
       />
       {collapsed() ? undefined : (
         <>
-          <div class="sidebar-recent-sessions__list">
-            <For each={readCatalog().visibleHosts} keyed={(host) => host.hostId}>
-              {(host) => renderCatalogHostGroup(readCatalog, host, readLiveRowsByKey, params)}
-            </For>
-          </div>
-          {hasMore() || retryFresh() ? (
-            <button
-              type="button"
-              class="sidebar-session-catalog-load-more"
-              data-session-catalog-load-more={readCatalog().id}
-              disabled={loadingMore()}
-              aria-busy={loadingMore() ? "true" : "false"}
-              onClick={() => void params.host.sessionData.loadMoreSessionCatalog(readCatalog().id)}
-            >
-              {loadingMore()
-                ? t("common.loading")
-                : retryFresh()
-                  ? t("common.retry")
-                  : t("chat.selectors.loadMoreSessions")}
-            </button>
-          ) : undefined}
+          <div class="sidebar-recent-sessions__list">{renderCatalogHosts(params)}</div>
+          {continuation()}
         </>
       )}
     </div>
+  );
+  return (
+    <Show when={flat()} fallback={grouped()}>
+      <Show when={readCatalog().visibleHosts.length > 0}>
+        <div class="sidebar-recent-sessions__list" role="list" aria-label={readCatalog().label}>
+          {renderCatalogHosts(params, true)}
+        </div>
+      </Show>
+      <Show when={catalogNotice()}>
+        <span class="sidebar-session-empty-hint" role="status">
+          {catalogNotice()}
+        </span>
+      </Show>
+      {continuation()}
+    </Show>
   );
 }

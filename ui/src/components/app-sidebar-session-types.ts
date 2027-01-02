@@ -205,6 +205,7 @@ export type SidebarRecentSession = Readonly<{
     | "attention"
     | "unreadChildCount"
     | "unreadHiddenRuns"
+    | "hasRunningDescendant"
     | "queuedChildCount"
     | "runningChildCount"
     | "workspaceConflictCount"
@@ -261,6 +262,36 @@ export type SidebarSessionHovercardRow = Pick<
   | "workContext"
 > &
   Partial<Pick<SidebarRecentSession, "attention">>;
+
+export function sidebarChildReadKeys(session: SidebarRecentSession) {
+  const parents = session.childLoadParentKeys?.length ? session.childLoadParentKeys : [session.key];
+  if (!session.involvementParentKeys?.length) {
+    return { parents, branch: parents };
+  }
+  const rendered = new Set<string>();
+  const visit = (rows: readonly SidebarRecentSession[]) =>
+    rows.forEach((child) => {
+      rendered.add(child.key);
+      visit(child.children);
+    });
+  visit(session.children);
+  const hidden = session.involvementParentKeys.filter((key) => !rendered.has(key));
+  return { parents, branch: [...new Set([...parents, ...hidden])] };
+}
+
+export function isSidebarRunWorking(
+  session: SidebarRecentSession,
+  active = session.isRunVisuallyActive ?? session.hasActiveRun,
+): boolean {
+  if (session.yieldWaitReasons?.includes("background-command")) {
+    return true;
+  }
+  return (
+    active &&
+    session.status !== "queued" &&
+    (session.ownAttention ?? session.attention).kind !== "question"
+  );
+}
 
 export function childShowsParentWorking(
   child: Pick<

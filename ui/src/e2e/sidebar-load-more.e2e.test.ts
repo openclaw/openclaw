@@ -135,6 +135,91 @@ suite.define(() => {
     },
   );
 
+  it("shows a loaded working child once with its idle parent expanded or collapsed", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const parent = sessionRow("agent:main:dashboard:parent", "Review notes", 2);
+      const child = sessionRow("agent:main:dashboard:child", "Release checklist", 1, {
+        parentSessionKey: parent.key,
+        hasActiveRun: true,
+        status: "running",
+      });
+      await installMockGateway(page, {
+        sessionKey: parent.key,
+        sessions: [{ ...parent, childSessions: [child.key] }, child],
+      });
+      const original = controlUiSessionUrl(suite.server.baseUrl, parent.key);
+      await page.goto(original);
+      const bar = page.locator("openclaw-app-sidebar");
+      const disclosure = bar.locator(`[data-child-session-toggle="${parent.key}"]`);
+      const working = bar.locator(`[data-session-key="${child.key}"]`);
+      const pulse = bar.getByRole("button", { name: "Running sessions" });
+      await disclosure.click();
+      await expectBrowser(working).toHaveClass(/sidebar-recent-session--child/);
+      for (const expanded of [true, false]) {
+        if (!expanded) {
+          await disclosure.click();
+          await expectBrowser(working).toHaveCount(0);
+        }
+        await pulse.click();
+        await expectBrowser(bar.locator("[data-session-key]")).toHaveCount(1);
+        await expectBrowser(working).toBeVisible();
+        expect(page.url()).toBe(original);
+        if (expanded) {
+          await pulse.click();
+          await expectBrowser(disclosure).toHaveAttribute("aria-expanded", "true");
+        }
+      }
+      await working.locator(".sidebar-recent-session__link").click();
+      await expectBrowser(page).toHaveURL(controlUiSessionUrl(suite.server.baseUrl, child.key));
+    });
+  });
+
+  it("waits for Show more when Running sessions empties an ungrouped page", async () => {
+    await withSessionPage(suite, async (page) => {
+      const offset = SIDEBAR_SESSION_ROSTER_LIMIT;
+      const rows = Array.from({ length: offset + 1 }, (_, i) =>
+        sessionRow(`agent:main:thread-${i}`, `Conversation ${i}`, 1000 - i, {
+          hasActiveRun: i === offset,
+          status: i === offset ? "running" : "done",
+        }),
+      );
+      const gateway = await installMockGateway(page, {
+        sessions: rows,
+        sessionKey: rows[0]!.key,
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              { match: { offset }, response: sessionPage(rows, offset, offset) },
+              { response: sessionPage(rows, 0, offset) },
+            ],
+          },
+        },
+      });
+      await seedSidebarSettings(page, suite.server.baseUrl, { sidebarAgentsMode: "chip" });
+      await page.addInitScript(() =>
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      await sidebar.getByText("Conversation 1", { exact: true }).waitFor();
+      const older = { source: "sidebar", offset };
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(0);
+      await sidebar.getByRole("button", { name: "Running sessions" }).click();
+      const more = sidebar.getByRole("button", { name: "Show more", exact: true });
+      await expectBrowser(more).toBeInViewport();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => done()));
+          }),
+      );
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(0);
+      await more.click();
+      await sidebar.getByText(`Conversation ${offset}`, { exact: true }).waitFor();
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(1);
+    });
+  });
+
   it("does not request older sessions when Other is closed in the flat sidebar", async () => {
     await withSessionPage(
       suite,

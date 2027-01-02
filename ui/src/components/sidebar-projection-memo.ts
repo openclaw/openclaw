@@ -4,6 +4,7 @@ import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { SidebarSessionSection, SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   filterVisibleSessionRows,
@@ -68,6 +69,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly activeRouteId?: RouteId;
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionsRunningOnly: boolean;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
   readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
@@ -96,6 +98,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   expandedAgentId(): string;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
+  runningHomeSession(agentId: string): SidebarRecentSession | null;
   selectedAgentMainSessionKey(agentId: string): string;
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
@@ -298,7 +301,30 @@ export function memoizedSidebarSections(
   const context = host.sessionDataContext;
   const scopeAgentId = host.sidebarAgentsMode === "roster" ? "*" : host.expandedAgentId();
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
+  const homes = host.sessionsRunningOnly
+    ? (roster?.agentIds ?? [host.expandedAgentId()]).flatMap((id) => {
+        const home = host.runningHomeSession(id);
+        return home ? [home] : [];
+      })
+    : [];
   const catalogRows = host.catalogSessionRows();
+  const grouping = host.effectiveSessionsGrouping();
+  const catalogStatus = host.sessionData.sessionCatalogRefreshStatus;
+  const previous = memo.current?.grouped ?? memo.current;
+  const catalogSettled = catalogStatus.hasLoaded || Boolean(catalogStatus.error);
+  const previousOther = previous?.sections.find((section) => section.id === "ungrouped");
+  const savedOtherCollapse =
+    host.collapsedSessionSections.has("ungrouped") &&
+    (catalogSettled || !previousOther?.renderHeader || previousOther.labelOnly);
+  const reserveOtherHeader =
+    grouping !== "none" &&
+    (catalogs.length > 0 ||
+      (!savedOtherCollapse &&
+        (previous?.grouping !== grouping ||
+          !previousOther?.visibleRowCount ||
+          previousOther.renderHeader) &&
+        canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
+  const loneOther = reserveOtherHeader && catalogs.length === 0 && catalogSettled;
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
@@ -307,7 +333,6 @@ export function memoizedSidebarSections(
     host.sessionsStatusFilter !== "active" ||
     (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   const route = host.sidebarRouteSelection();
-  const previous = memo.current;
   // The route keeps a row past its section's limit and reveals the path to a child row. When
   // every routed row is already a visible root and the previous route did not change the page
   // window, neither changes the sections, so switching between such rows reuses them; the
@@ -326,10 +351,15 @@ export function memoizedSidebarSections(
       routeVisible ? null : route,
       catalogs,
       catalogRows,
+      reserveOtherHeader,
+      loneOther,
       scopeAgentId,
       roster,
       host.collapsedSessionSections,
-      host.effectiveSessionsGrouping(),
+      host.sessionsRunningOnly,
+      host.sessionsStatusFilter,
+      ...homes,
+      grouping,
       host.sessionsEmptyGroupsMode,
       host.sessionsNestProjectGroups,
       showEmptyOther,
@@ -347,7 +377,6 @@ export function memoizedSidebarSections(
       host.sessionProjection.revision,
     ],
     () => {
-      const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
       const pinTime = host.gatewayPinTime ?? Date.now();
       const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
@@ -377,18 +406,23 @@ export function memoizedSidebarSections(
           sections.push(multiAgent);
         }
       }
-      const personalPins = pinnedKeys.size
-        ? sidebarPinnedSessionRows(
-            host.reconciledSidebarZone(rows),
-            context?.sessions.archiveVisibility,
-            pinTime,
-          )
-        : [];
+      const personalPins =
+        pinnedKeys.size &&
+        (!host.sessionsRunningOnly ||
+          host.sessionsStatusFilter === "active" ||
+          host.sessionsStatusFilter === "all")
+          ? sidebarPinnedSessionRows(
+              host.reconciledSidebarZone(rows),
+              context?.sessions.archiveVisibility,
+              pinTime,
+            )
+          : [];
       return host.sessionProjection.project({
         rows,
         route,
-        referencedRows: [...catalogRows.values(), ...personalPins],
+        referencedRows: [...homes, ...catalogRows.values(), ...personalPins],
         personalPins,
+        runningOnly: host.sessionsRunningOnly,
         sections,
         pinnedKeys,
         pinTime,
@@ -397,6 +431,8 @@ export function memoizedSidebarSections(
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
+        reserveOtherHeader,
+        loneOther,
         collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
@@ -624,13 +660,14 @@ export function memoizedSidebarHome(
   row: GatewaySessionRow,
   agentId: string,
   navigationState: SidebarSessionNavigationState,
+  result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined,
 ) {
-  const result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined;
   return memo.read(
     () => [
       row,
       agentId,
       result,
+      host.sessionsStatusFilter,
       navigationState,
       host.sidebarEntries,
       host.gatewayPinTime,

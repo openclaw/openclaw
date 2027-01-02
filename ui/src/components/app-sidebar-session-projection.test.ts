@@ -3,7 +3,10 @@ import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
-import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
+import {
+  runningChildFeedback,
+  SidebarSessionProjection,
+} from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
@@ -119,6 +122,119 @@ function projectionInput(
   };
 }
 
+it("finds working chats across collapsed groups, page limits and pins without changing the list", () => {
+  const idle = Array.from({ length: 20 }, (_, i) => sessionRow("idle-" + i));
+  const nested = sessionRow("nested", { hasActiveRun: true, isChild: true });
+  const pin = sessionRow("pin", { hasActiveRun: true });
+  const work = runningRow();
+  const rows = [
+    ...idle,
+    sessionRow("queued", { hasActiveRun: true, status: "queued" }),
+    work,
+    pin,
+    sessionRow("parent", { children: [nested], childSessionKeys: [nested.key] }),
+    sessionRow("delegated", {
+      category: "Work",
+      subagentSummary: {
+        attention: work.attention,
+        runningChildCount: 1,
+        hasRunningDescendant: true,
+      },
+    }),
+    sessionRow("waiting", { runningChildCount: 1, queuedChildCount: 1 }),
+  ];
+  const options = {
+    collapsedSections: new Set(["category:Work", "pinned"]),
+    knownGroups: ["Work"],
+    referencedRows: [pin],
+    pinnedKeys: new Set([pin.key]),
+  };
+  const original = project(rows, options).visibleRows;
+  expect(original).not.toContain(work);
+  const filtered = project(rows, { ...options, runningOnly: true });
+  expect(filtered.visibleRows.map((row) => row.key).toSorted()).toEqual([
+    "delegated",
+    "nested",
+    "pin",
+    "running",
+  ]);
+  expect(project(rows, options).visibleRows).toEqual(original);
+});
+
+it("keeps failed reads with their matching chat when the source of activity changes", () => {
+  const child = runningRow({ key: "notes", label: "Notes", isChild: true });
+  const errors = new Map([
+    ["worker", "Worker unavailable"],
+    ["member", "Membership unavailable"],
+    [child.key, "Notes unavailable"],
+  ]);
+  const feedback = (parent: SidebarRecentSession) => {
+    const { runningChildParents } = project([parent], { runningOnly: true });
+    return runningChildFeedback(
+      {
+        childSessionErrorsByParent: errors,
+        loadingChildSessionKeys: new Set(),
+        loadedChildSessionKeys: new Set([parent.key]),
+      },
+      runningChildParents,
+    );
+  };
+  const chat = runningRow({
+    label: "Review notes",
+    children: [child],
+    childSessionKeys: [child.key],
+    childLoadParentKeys: ["running", "worker"],
+    involvementParentKeys: ["worker", "member", child.key],
+  });
+  const both = {
+    failed: [
+      { label: chat.label, keys: ["worker", "member"] },
+      { label: child.label, keys: [child.key] },
+    ],
+    pending: false,
+  };
+  expect(feedback(chat)).toEqual(both);
+  const idleChild = { ...child, hasActiveRun: false, activeRunIds: [] };
+  const branch = { ...chat, children: [idleChild] };
+  expect(feedback(branch)).toEqual({
+    failed: [{ label: chat.label, keys: ["worker", "member", child.key] }],
+    pending: false,
+  });
+  const group = runningRow({
+    key: "group",
+    label: "Group",
+    children: [idleChild],
+    childSessionKeys: [child.key],
+  });
+  expect(feedback({ ...chat, children: [group] }).failed).toEqual([
+    { label: chat.label, keys: ["worker", "member"] },
+    { label: group.label, keys: [child.key] },
+  ]);
+  const quiet = { ...group, hasActiveRun: false, activeRunIds: [] };
+  expect(feedback({ ...chat, children: [quiet] })).toEqual(feedback(branch));
+  const idle = { ...chat, hasActiveRun: false, activeRunIds: [] };
+  expect(feedback({ ...idle, hasActiveSubagentRun: true })).toEqual(both);
+  expect(feedback(idle).failed).toEqual([{ label: child.label, keys: [child.key] }]);
+});
+
+it("ignores an open run waiting for its own answer, not independent work", () => {
+  const question = { kind: "question", requests: [] } as const;
+  const waiting = runningRow({ key: "waiting", attention: question });
+  const delegated = runningRow({
+    key: "delegated",
+    attention: question,
+    ownAttention: question,
+    subagentSummary: { attention: question, runningChildCount: 1, hasRunningDescendant: true },
+  });
+  const working = runningRow({
+    key: "working",
+    attention: question,
+    ownAttention: { kind: "none" },
+  });
+  const filtered = project([waiting, delegated, working], { runningOnly: true });
+  expect(filtered.visibleRows.map((row) => row.key).toSorted()).toEqual(["delegated", "working"]);
+});
+
 it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
   const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
   const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;
@@ -233,6 +349,32 @@ it("hides empty filtered native groups and preserves other section owners", () =
   expect(unfiltered.sections.map(({ id }) => id)).toContain("category:Empty");
   expect(unfiltered.sections[0]).toMatchObject({ totalRowCount: 1, visibleRowCount: 0 });
   expect(sectionIds(rows, { ...input, emptyGroupsMode: "never" })).toContain("category:Empty");
+});
+
+it("keeps the native list and pager in place when a catalog arrives", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => sessionRow(`chat-${i}`));
+  const before = project(rows, {}).sections[0]!;
+  expect(before.renderHeader).toBe(false);
+  const { sections } = project(rows, { catalogIds: ["external"] });
+  expect(sections.map(({ id }) => id)).toEqual(["ungrouped", "catalog:external"]);
+  expect(sections[0]).toMatchObject({
+    renderHeader: false,
+    visibleRowCount: before.visibleRowCount,
+    totalRowCount: rows.length,
+  });
+});
+
+it("keeps Other collapsible across catalog arrival and expansion", () => {
+  const rows = [sessionRow("notes")];
+  for (const catalogIds of [[], ["external"]]) {
+    const options = { catalogIds, reserveOtherHeader: true };
+    const closed = project(rows, { ...options, collapsedSections: new Set(["ungrouped"]) });
+    expect(closed.sections[0]).toMatchObject({ renderHeader: true, visibleRowCount: 0 });
+    expect(project(rows, options).sections[0]).toMatchObject({
+      renderHeader: true,
+      visibleRowCount: 1,
+    });
+  }
 });
 
 it("continues native Other on scroll only with grouping set to none", () => {

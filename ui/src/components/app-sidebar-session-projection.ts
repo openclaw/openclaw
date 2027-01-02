@@ -22,6 +22,7 @@ import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-rou
 import {
   catalogErrorMessages,
   catalogSessionActivity,
+  runningSidebarCatalogs,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
@@ -29,6 +30,8 @@ import {
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
+  isSidebarRunWorking,
+  sidebarChildReadKeys,
   type SidebarPinZone,
   visibleSessionChildren,
   type SidebarEmptyGroupsMode,
@@ -71,12 +74,15 @@ type SidebarProjectionInput = {
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
   personalPins?: readonly SidebarRecentSession[];
+  runningOnly?: boolean;
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
   nestProjectGroups?: boolean;
   knownGroups: string[] | undefined;
   selfOwnerId?: string | null;
   catalogIds?: readonly string[];
+  reserveOtherHeader?: boolean;
+  loneOther?: boolean;
   sectionOrder?: readonly string[];
   collapsedSections: ReadonlySet<string>;
   emptyGroupsMode: SidebarEmptyGroupsMode;
@@ -99,19 +105,32 @@ type SidebarProjectionInput = {
   };
 };
 
+type RunningChildParent = {
+  session: SidebarRecentSession;
+  matches: boolean;
+  activityKeys: readonly string[];
+};
+
 export type SidebarVisibleSections = {
+  grouping?: SidebarSessionsGrouping;
   sections: (SidebarSessionSection<SidebarRecentSession> & {
     totalRowCount: number;
     visibleRowCount: number;
     visibleLimit: number;
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
+    labelOnly?: boolean;
     continuesOnScroll?: boolean;
     hiddenIncognitoCount?: number;
     collapsedRunning?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  grouped?: SidebarVisibleSections;
+  runningChildParents?: {
+    sources: SidebarRecentSession[];
+    checks: readonly RunningChildParent[];
+  };
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -160,11 +179,94 @@ type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
   ): SidebarRecentSession;
 };
 type SidebarPresentationReaders = {
-  sections(): SidebarVisibleSections["sections"];
+  groups(): SidebarVisibleSections;
   tree(): SidebarRecentSession[];
   catalogs(): SidebarSessionCatalog[];
+  catalogSources(): SessionDataOwner["sessionCatalogs"];
   ownerOptions(): readonly SessionOwnerOption[];
 };
+
+export function runningChildFeedback(
+  data: Pick<
+    SessionDataOwner,
+    "childSessionErrorsByParent" | "loadingChildSessionKeys" | "loadedChildSessionKeys"
+  > &
+    Partial<Pick<SessionDataOwner, "childSessionRowsByParent">>,
+  reads?: SidebarVisibleSections["runningChildParents"],
+) {
+  if (!reads) {
+    return { failed: [], pending: false };
+  }
+  const { sources, checks } = reads;
+  const pending =
+    checks.some(({ activityKeys }) =>
+      activityKeys.some(
+        (key) => !data.childSessionErrorsByParent.has(key) && !data.loadedChildSessionKeys.has(key),
+      ),
+    ) ||
+    (data.loadingChildSessionKeys.size > 0 &&
+      sources.some((session) =>
+        sidebarChildReadKeys(session).branch.some((key) => data.loadingChildSessionKeys.has(key)),
+      ));
+  if (!data.childSessionErrorsByParent.size) {
+    return { failed: [], pending };
+  }
+  const remaining = new Set(data.childSessionErrorsByParent.keys());
+  const owners = checks.map(({ session, matches }) => ({
+    session,
+    matches,
+    keys: new Array<string>(),
+  }));
+  const branch = owners.flatMap(({ session, matches, keys }) =>
+    matches ? [{ session, keys }] : [],
+  );
+  const seen = new Set<string>();
+  const collect = (session: SidebarRecentSession, keys: string[]) => {
+    for (const key of sidebarChildReadKeys(session).branch) {
+      if (remaining.delete(key)) {
+        keys.push(key);
+      }
+    }
+  };
+  for (const { session, keys } of branch) {
+    if (!remaining.size) {
+      break;
+    }
+    if (seen.has(session.key)) {
+      continue;
+    }
+    seen.add(session.key);
+    collect(session, keys);
+    for (const child of session.children) {
+      branch.push({ session: child, keys });
+    }
+  }
+  const failed: { label: string; keys: string[] }[] = [];
+  for (const { session, matches, keys } of owners) {
+    if (!matches && remaining.size && !seen.has(session.key)) {
+      collect(session, keys);
+    }
+    if (keys.length) {
+      failed.push({ label: session.label, keys });
+    }
+  }
+  for (const session of sources) {
+    if (!remaining.size) {
+      break;
+    }
+    const readBranch =
+      data.childSessionErrorsByParent.has(session.key) ||
+      data.childSessionRowsByParent?.[session.key] !== undefined;
+    const keys = sidebarChildReadKeys(session).branch.filter(
+      (key) =>
+        (readBranch || data.childSessionRowsByParent?.[key] !== undefined) && remaining.delete(key),
+    );
+    if (keys.length) {
+      failed.push({ label: session.label, keys });
+    }
+  }
+  return { failed, pending };
+}
 
 function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly SidebarRecentSession[]) {
   return (
@@ -226,7 +328,8 @@ export class SidebarSessionProjection {
     const menu = host.sidebarMenus.agentMenuPosition ? (chip ?? host.activeChipAgent()) : null;
     const replacement =
       sessionsVisible && host.sessionDataContext?.plugins.selectedReplacement("session-list");
-    const sections = sessionsVisible ? readers.sections() : [];
+    const groups = sessionsVisible ? readers.groups() : undefined;
+    const sections = groups?.sections ?? [];
     const roster =
       sessionsVisible && host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const rosterSnapshot =
@@ -234,6 +337,8 @@ export class SidebarSessionProjection {
         ? host.sessionData.rosterSnapshot
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
+    const sources = groups?.grouped && catalogs ? readers.catalogSources() : undefined;
+    const catalogsSettled = catalogs && areSessionCatalogsSettled(data, sources);
     const tree = sessionsVisible ? readers.tree() : [];
     let navigationState: Navigation | undefined;
     const homes: SidebarRecentSession[] = [];
@@ -301,6 +406,8 @@ export class SidebarSessionProjection {
           sameSidebarPresentation,
         ),
         rosterSnapshot.loading,
+        rosterSnapshot.membershipReady,
+        rosterSnapshot.result?.hasMore,
         rosterSnapshot.error,
         rosterSnapshot.subscriptionError,
       ],
@@ -314,31 +421,45 @@ export class SidebarSessionProjection {
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,
       data.childSessionErrorsByParent,
+      groups?.runningChildParents && runningChildFeedback(data, groups.runningChildParents),
       catalogs &&
         this.#catalogPresentation.readRevision(
           () => [
             catalogs,
+            Boolean(sources),
             host.catalogSessionRows(),
             this.#mountedCatalogRevision,
-            areSessionCatalogsSettled(data),
+            catalogsSettled,
             data.visibleSessionLimits,
           ],
           () => {
             const projectedRowsByKey = host.catalogSessionRows();
+            const displayed = sources
+              ? runningSidebarCatalogs(sources, catalogs, projectedRowsByKey)
+              : catalogs;
             return [
-              catalogs.map(({ hosts, ...visible }) => [
+              displayed.map(({ hosts, ...visible }) => [
                 visible,
-                catalogErrorMessages({ ...visible, hosts }),
-                hosts.some(({ nextCursor }) => Boolean(nextCursor)),
+                sources
+                  ? hosts.map(({ hostId, pending, nextCursor, error }) => [
+                      hostId,
+                      pending,
+                      nextCursor,
+                      error,
+                    ])
+                  : [
+                      catalogErrorMessages({ ...visible, hosts }),
+                      hosts.some(({ nextCursor }) => Boolean(nextCursor)),
+                    ],
               ]),
-              catalogs.map((catalog) =>
+              displayed.map((catalog) =>
                 catalogSessionActivity(
                   catalog.visibleHosts.flatMap((catalogHost) => catalogHost.sessions),
                   projectedRowsByKey,
                 ),
               ),
               this.mountedCatalogRows(projectedRowsByKey),
-              areSessionCatalogsSettled(data),
+              catalogsSettled,
               data.visibleSessionLimits,
             ];
           },
@@ -440,7 +561,11 @@ export class SidebarSessionProjection {
     }
     const pending = [...rows];
     for (const session of pending) {
-      pending.push(...session.children);
+      for (const child of session.children) {
+        if (!shown.has(child.key)) {
+          pending.push(child);
+        }
+      }
       if (session.hasSidebarMoves) {
         moved?.add(session.key);
       }
@@ -618,12 +743,40 @@ export class SidebarSessionProjection {
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
-    const pending = [...input.rows, ...(input.referencedRows ?? [])];
-    for (const session of pending) {
+    const runningChildParents: RunningChildParent[] | undefined = input.runningOnly
+      ? []
+      : undefined;
+    const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
+    const sources = [...input.rows, ...(input.referencedRows ?? [])];
+    for (const session of sources) {
       if (observed.has(session.key)) {
         continue;
       }
       observed.add(session.key);
+      if (running) {
+        const directlyRunning = isSidebarRunWorking(session);
+        const matches = directlyRunning || session.subagentSummary?.hasRunningDescendant;
+        const checkActivity = session.hasActiveSubagentRun && !directlyRunning;
+        if (
+          matches ||
+          checkActivity ||
+          this.children.isExpanded(session.key) ||
+          session.key === input.route.highlightedKey
+        ) {
+          runningChildParents?.push({
+            session,
+            matches: Boolean(matches),
+            activityKeys: checkActivity ? sidebarChildReadKeys(session).parents : [],
+          });
+        }
+        if (matches) {
+          running.push(
+            session.childSessionKeys.length || session.children.length
+              ? { ...session, childSessionKeys: [], children: [] }
+              : session,
+          );
+        }
+      }
       if (session.hasActiveRun && input.subtitle.showPreview) {
         const held = this.#heldSubtitles.get(session.key) ?? { session, until: 0, pending: false };
         held.session = session;
@@ -632,7 +785,7 @@ export class SidebarSessionProjection {
       } else {
         this.#heldSubtitles.delete(session.key);
       }
-      pending.push(...session.children);
+      sources.push(...session.children);
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const pinsSettled =
@@ -688,7 +841,12 @@ export class SidebarSessionProjection {
     const ungroupedHasPeerHeader =
       pinnedKeys.size > 0 ||
       (grouping !== "none" &&
-        sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
+        sections.some(
+          ({ id }) =>
+            id !== "ungrouped" &&
+            id !== soloOwnerSectionId &&
+            (!id.startsWith("catalog:") || input.collapsedSections.has("ungrouped")),
+        ));
     const visibleRows: SidebarRecentSession[] = [];
     let needsListButton = roster?.hasMore === true;
     let routeShapedWindow = false;
@@ -698,12 +856,16 @@ export class SidebarSessionProjection {
       const visibleLimit = grouped ? Math.max(initialLimit, limit) : limit;
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
+      const labelOnly = section.id === "ungrouped" && !ungroupedHasPeerHeader && input.loneOther;
       const renderHeader =
         section.id === "agent:multi" ||
         (!section.id.startsWith("agent:") &&
           section.id !== soloOwnerSectionId &&
-          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
+          (section.id !== "ungrouped" ||
+            ungroupedHasPeerHeader ||
+            input.reserveOtherHeader === true));
       const collapsed =
+        !labelOnly &&
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
@@ -752,17 +914,39 @@ export class SidebarSessionProjection {
         visibleLimit,
         collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
         renderHeader,
+        labelOnly,
         continuesOnScroll: flatOther,
         hiddenIncognitoCount,
         collapsedRunning:
           collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity),
       });
     });
-    return {
+    const ordinary = {
+      grouping,
       sections: limitedSections,
       visibleRows,
       needsListButton,
       routeShapedWindow,
+    };
+    if (!running) {
+      return ordinary;
+    }
+    return {
+      grouped: ordinary,
+      sections: [
+        {
+          id: "running",
+          rows: running,
+          renderHeader: false,
+          totalRowCount: running.length,
+          visibleRowCount: running.length,
+          visibleLimit: running.length,
+          collapsedVisibleRowCount: running.length,
+        },
+      ],
+      visibleRows: running,
+      runningChildParents: { sources, checks: runningChildParents ?? [] },
+      needsListButton: roster?.hasMore === true,
     };
   }
 

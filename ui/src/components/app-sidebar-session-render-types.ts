@@ -76,7 +76,6 @@ export interface SessionListHost {
     | "loadMoreSessionCatalog"
     | "presenceInstanceId"
     | "presencePayload"
-    | "refreshSessionCatalogs"
     | "refreshSidebarSessions"
     | "retryChildSessions"
     | "wakeSidebarSessions"
@@ -132,6 +131,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionsRunningOnly: boolean;
+  toggleRunningSessions(): void;
   readonly sessionOwnerFilterPending: boolean;
   readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;
@@ -188,12 +189,15 @@ export type SessionCatalogGroupsParams = {
 export type RenderableSessionSection = SidebarVisibleSections["sections"][number];
 export type SidebarSessionListHost = SessionListHost & {
   readonly sidebarAgentsMode: "chip" | "roster";
+  visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   readonly sessionData: SessionListHost["sessionData"] &
     Pick<
       SessionDataOwner,
       | "context"
+      | "loadedChildSessionKeys"
+      | "loadingChildSessionKeys"
       | "sessionsLoading"
       | "sessionsStartingUp"
       | "sessionsResult"

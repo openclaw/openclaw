@@ -55,15 +55,14 @@ session removes its pins and shortcuts for everyone.
 
 ### Session owner filter
 
-In Sessions, the header title is the owner-filter chip: **My sessions**,
+The Sessions header filters by owner: **My sessions**,
 **Involving me**, **All owners**, or a person's name. **Involving me** includes
 sessions you own, prompted, or were mentioned in. **Hide from Involving me**
 removes a row until you are mentioned again; **Advanced → Show in Involving me**
 reverses it. See [Multi-user mode](/concepts/multi-user#finding-sessions-by-owner).
 
-- The filter covers the selected agent. Choose **Show all** to browse across agents.
-- It also hides pinned sessions that do not match.
-- You see only owners of sessions you can read.
+- The filter includes pins and covers the selected agent. Choose **Show all** for all agents.
+- Only owners of readable sessions appear.
 - The default is **All owners**. Guests ([Visitor Access](/start/multiplayer#invite-guests))
   start with **Involving me**.
 - A Gateway with one user has no filter.
@@ -155,8 +154,11 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Filter & sort** has two parts. **Reset** restores all defaults below and keeps
-the owner choice.
+**Running sessions** includes background commands, not chats simply queued or
+awaiting replies. Standalone CLI chats follow catalog activity, so Codex may stay
+visible pending approval or input. Toggle the pulse to restore groups.
+
+**Filter & sort → Reset** keeps the owner:
 
 | Setting                  | Choices                               | Default        |
 | ------------------------ | ------------------------------------- | -------------- |
@@ -169,11 +171,10 @@ the owner choice.
 | **Hide empty groups**    | When filtering, Always, Never         | When filtering |
 | **Show message preview** | On, off                               | Off            |
 
-- **Last updated** follows conversation activity. Renaming, pinning, or archiving does
-  not move a row.
-- **Owners** appears when there are several owners.
+- **Last updated** follows conversation activity, not renames, pins, or archiving.
+- **Owners** requires multiple owners.
 - **System sessions** shows internal GitHub publication records.
-- The filter button shows a dot when **Status** is not Active.
+- A filter dot marks non-Active status.
 
 **Zones.** With **Custom groups**, unassigned chats, including coding chats,
 appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
@@ -182,14 +183,14 @@ shows a flat list. **Home** opens the main session.
 
 Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
-**Custom groups.** The **+** in a group header starts a session in that group. The group
-menu offers **New session defaults** (working directory and Local or Worktree),
+**Custom groups.** Select **+** to start a session in a group. Its menu offers
+**New session defaults** (working directory and Local or Worktree),
 **Rename group**, **New group**, and **Delete group**. Deleting a group moves its
 sessions to Other. A Worktree needs a repository with at least one commit.
 
-**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action. The chat itself
-does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
+**Nested sessions.** Drag a chat onto another of the same agent to nest it without changing
+the chat. Drag to **Move to top level** or choose that action to undo.
+Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
@@ -211,13 +212,13 @@ the conversation's [**Details**](/web/control-ui/chat#session-details).
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
 **Archive N**, and **Delete N**. Press Escape to clear.
 
-**More sessions.** The sidebar loads at most 300 sessions. **Show more** reveals loaded
-rows in a group; **Load more sessions** fetches older ones.
+**More sessions.** **Show more** expands a group; **Load more sessions** fetches
+older chats. In **Running sessions**, each click checks one page, even without matches.
 
-**Show all.** Choose **Show all** in the agent switcher to group sessions by agent.
-Sessions shared by several agents are under **Multi-agent**. The menu then starts with
-**Create new agent**. Choose **Pin** in an agent's menu to keep it at the top in this
-browser.
+**Show all.** In the agent switcher, **Show all** groups up to 300 chats by agent.
+Open **Sessions** for older chats. Chats shared by agents appear under **Multi-agent**.
+The menu starts with **Create new agent**. Choose **Pin** in an agent's menu to keep
+it at the top in this browser.
 
 ### Archive, snooze, and read state
 
