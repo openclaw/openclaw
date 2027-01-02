@@ -10,6 +10,7 @@ final class ChatInfoCatalog {
         let target: OpenClawChatSessionTarget
         let isProfile: Bool
         let sessionID: String?
+        let lifecycleRevision: String?
         let profileID: String?
         let gatewayID: String?
     }
@@ -17,11 +18,67 @@ final class ChatInfoCatalog {
     let scope: Scope
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
+    var thumbnails: ChatInfoThumbnailStore?
     var automations: ChatInfoRead<ChatInfoAutomationPage> = .loading
     var usage: OpenClawChatContextUsage?
 
+    func mediaRequestFailed(_ error: Error) {
+        guard let response = error as? GatewayResponseError,
+              response.deniesChatHistory || response.details["type"]?.stringValue == "artifact_scope_not_found"
+        else { return }
+        self.media = .failed
+        self.thumbnails = nil
+    }
+
     init(scope: Scope) {
         self.scope = scope
+    }
+}
+
+@MainActor
+struct ChatInfoThumbnailStore {
+    let cache: OpenClawChatMediaCache
+    let scope: ChatInfoCatalog.Scope
+    let binding: String
+    let generation: UInt64
+    let authority: UInt64
+
+    static func open(for visit: ChatInfoVisit, scope: ChatInfoCatalog.Scope, in app: NodeAppModel) async -> Self? {
+        guard !app.isLocalChatFixtureEnabled, visit.model.activeSessionEntry()?.isIncognitoSession == false,
+              let gatewayID = scope.gatewayID, let profileID = scope.profileID, let sessionID = scope.sessionID,
+              let databases = await app.prepareClientDatabases(), let cache = databases.mediaCache,
+              !databases.hasPendingGatewayRemoval(gatewayID: gatewayID),
+              gatewayID == app.chatTranscriptCacheGatewayID, profileID == app.sidebarProfileID,
+              let credential = app.sidebarCredentialBinding else { return nil }
+        let binding = [credential, profileID, sessionID]
+            .map { "\($0.utf8.count):\($0)" }.joined()
+        return Self(
+            cache: cache,
+            scope: scope,
+            binding: binding,
+            generation: app.chatPresentation.mediaGeneration,
+            authority: app.operatorAuthorityGeneration)
+    }
+
+    func isCurrent(in app: NodeAppModel) -> Bool {
+        self.generation == app.chatPresentation.mediaGeneration &&
+            self.authority == app.operatorAuthorityGeneration &&
+            self.scope.profileID == app.sidebarProfileID && self.scope.gatewayID == app.chatTranscriptCacheGatewayID
+    }
+
+    func key(for id: String) -> OpenClawChatMediaCacheKey? {
+        guard let gatewayID = self.scope.gatewayID, OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) else {
+            return nil
+        }
+        let target = IOSGatewayChatTransport.sessionTarget(
+            for: self.scope.target.sessionKey, selectedAgentID: self.scope.target.agentID)
+        return OpenClawChatMediaCacheKey(
+            gatewayID: gatewayID,
+            credentialBinding: self.binding,
+            sessionKey: target.sessionKey,
+            agentID: target.agentID,
+            artifactID: id,
+            variant: .thumbnail)
     }
 }
 

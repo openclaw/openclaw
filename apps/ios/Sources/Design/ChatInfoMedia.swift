@@ -39,7 +39,7 @@ extension ChatInfoVisit {
         }.map(\.element)
     }
 
-    @MainActor func loadMedia(in app: NodeAppModel) async -> ChatInfoRead<[ArtifactSummary]> {
+    @MainActor func loadMedia(in app: NodeAppModel) async throws -> ChatInfoRead<[ArtifactSummary]> {
         if app.isLocalChatFixtureEnabled {
             let read = await ScreenshotFixtureMode.infoRead("media") {
                 ScreenshotFixtureMode.infoMedia(for: self.catalogTarget.sessionKey)
@@ -51,22 +51,26 @@ extension ChatInfoVisit {
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return .loading }
         guard let bytes = try? JSONEncoder().encode(Self.mediaQuery(for: self.catalogTarget)), let json = String(
             bytes: bytes,
-            encoding: .utf8),
-            let data = try? await app.operatorSession.request(
-                method: "artifacts.list",
-                paramsJSON: json,
-                ifCurrentRoute: route),
-            let list = try? await GatewayPayloadDecoding.decode(ArtifactsListResult.self, from: data),
-            list.nextcursor == nil, list.omittedoversized != true else { return .failed }
+            encoding: .utf8) else { return .failed }
+        let data = try await app.operatorSession.request(
+            method: "artifacts.list",
+            paramsJSON: json,
+            ifCurrentRoute: route)
+        let list = try await GatewayPayloadDecoding.decode(ArtifactsListResult.self, from: data)
+        guard list.nextcursor == nil, list.omittedoversized != true else { return .failed }
         return .loaded(Self.newestFirst(list.artifacts))
     }
 
-    @MainActor func readArtifact(_ item: ArtifactSummary, thumbnail: Bool, in app: NodeAppModel) async throws -> Data {
+    @MainActor func readArtifact(
+        _ item: ArtifactSummary,
+        thumbnail: Bool,
+        in app: NodeAppModel) async throws -> OpenClawChatMediaData
+    {
         let loader = IOSMediaArtifactLoader(connectionProvider: app.chatMediaConnection)
         if thumbnail, app.isLocalChatFixtureEnabled {
             return try await loader.tileThumbnail(
                 from: ScreenshotFixtureMode.infoThumbnail(for: item),
-                expectedGatewayID: ScreenshotFixtureMode.gatewayID).data
+                expectedGatewayID: ScreenshotFixtureMode.gatewayID)
         }
         guard let gatewayID = self.catalogGatewayID,
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID)
@@ -75,7 +79,7 @@ extension ChatInfoVisit {
         let params = ArtifactsDownloadParams(
             sessionkey: target.sessionKey,
             agentid: target.agentID,
-            messagerole: "assistant",
+            messagerole: thumbnail && OpenClawChatMediaKind.image.acceptsManagedArtifactID(item.id) ? nil : "assistant",
             artifactid: item.id,
             transport: thumbnail ? nil : "http",
             previewwidth: thumbnail ? IOSMediaArtifactLoader.tilePreviewWidth : nil)
@@ -85,14 +89,14 @@ extension ChatInfoVisit {
         let data = try await gateway.request(method: "artifacts.download", paramsJSON: json, ifCurrentRoute: route)
         let result = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: data)
         guard result.artifact.id == item.id, await gateway.currentRoute() == route else { throw CancellationError() }
-        let payload: Data
+        let payload: OpenClawChatMediaData
         if thumbnail {
-            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID).data
+            payload = try await loader.tileThumbnail(from: result, expectedGatewayID: gatewayID)
         } else {
             guard case let .data(media) = try await loader.load(
                 response: result, kind: item.type == "image" ? .image : .file, expectedGatewayID: gatewayID)
             else { throw URLError(.cannotDecodeContentData) }
-            payload = media.data
+            payload = media
         }
         guard await gateway.currentRoute() == route else { throw CancellationError() }
         return payload
@@ -137,10 +141,27 @@ struct ChatInfoMedia: View {
         }
         .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
             self.failed = false
-            let media = await self.visit.loadMedia(in: self.app)
-            guard !Task.isCancelled else { return }
+            let authority = self.app.operatorAuthorityGeneration
+            let generation = self.app.chatPresentation.mediaGeneration
+            let media: ChatInfoRead<[ArtifactSummary]>
+            do {
+                media = try await self.visit.loadMedia(in: self.app)
+            } catch {
+                guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration else { return }
+                self.catalog.mediaRequestFailed(error)
+                self.failed = true
+                return
+            }
+            guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration else { return }
             switch media {
-            case .loaded: self.catalog.media = media
+            case .loaded:
+                let store = await ChatInfoThumbnailStore.open(for: self.visit, scope: self.catalog.scope, in: self.app)
+                guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration,
+                      generation == self.app.chatPresentation.mediaGeneration,
+                      self.catalog.scope.lifecycleRevision == self.visit.model.activeSessionEntry()?.lifecycleRevision
+                else { return }
+                self.catalog.thumbnails = store
+                self.catalog.media = media
             case .failed: self.failed = true
             case .loading: break
             }
@@ -252,8 +273,21 @@ struct ChatInfoMediaButton: View {
                 stripVisible: self.stripVisible,
                 cached: ChatInfoThumbnails.image(for: key))
             {
-                let data = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
-                return try await ChatInfoThumbnails.store(data, for: key)
+                let store = self.catalog.thumbnails
+                let diskKey = store?.isCurrent(in: self.app) == true ? store?.key(for: self.item.id) : nil
+                if let store, let diskKey, let saved = try? await store.cache.cachedMedia(diskKey),
+                   store.isCurrent(in: self.app), let image = try? await ChatInfoThumbnails.store(saved.data, for: key)
+                {
+                    guard store.isCurrent(in: self.app) else { throw CancellationError() }
+                    return image
+                }
+                try Task.checkCancellation()
+                let media = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
+                let image = try await ChatInfoThumbnails.store(media.data, for: key)
+                if let store, let diskKey, store.isCurrent(in: self.app) {
+                    try? await store.cache.storeMedia(media, for: diskKey)
+                }
+                return image
             }
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: self.item.title))
             .accessibilityIdentifier("chat-info-media-" + self.item.id)
@@ -277,7 +311,7 @@ struct ChatInfoArtifactViewer: ViewModifier {
                 guard let id = self.requestedID, let item = self.items.first(where: { $0.id == id }) else { return }
                 defer { if self.requestedID == id { self.requestedID = nil } }
                 do {
-                    let data = try await self.visit.readArtifact(item, thumbnail: false, in: self.app)
+                    let data = try await self.visit.readArtifact(item, thumbnail: false, in: self.app).data
                     let file = try await Task.detached(priority: .userInitiated) {
                         try ChatDownloadedFile(data: data, fileName: item.title)
                     }.value
@@ -298,8 +332,6 @@ struct ChatInfoArtifactViewer: ViewModifier {
     }
 }
 
-/// Tile thumbnails for the life of the app, so the gallery and a reopened page draw what a tile already fetched.
-/// Memory only, like the transcript's images; keys are scoped to a retained catalog.
 @MainActor
 enum ChatInfoThumbnails {
     private static let images: NSCache<NSString, UIImage> = {
@@ -307,6 +339,10 @@ enum ChatInfoThumbnails {
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+
+    static func clear() {
+        self.images.removeAllObjects()
+    }
 
     static func image(for key: String) -> UIImage? {
         self.images.object(forKey: key as NSString)
@@ -327,6 +363,7 @@ enum ChatInfoThumbnails {
                 return UIImage(cgImage: thumbnail)
             }
         }.value
+        try Task.checkCancellation()
         let pixels = image.size.width * image.scale * image.size.height * image.scale
         self.images.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
         return image

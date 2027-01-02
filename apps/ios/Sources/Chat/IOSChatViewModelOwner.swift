@@ -71,12 +71,23 @@ final class IOSChatViewModelOwner {
     private var routingContract = ""
     @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
 
+    @ObservationIgnored private(set) var mediaGeneration: UInt64 = 0
+
+    func clearInfoMedia() {
+        self.mediaGeneration &+= 1
+        for catalog in self.infoCatalogs {
+            catalog.thumbnails = nil
+        }
+        ChatInfoThumbnails.clear()
+    }
+
     func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let row = visit.model.activeSessionEntry()
         let scope = ChatInfoCatalog.Scope(
             target: visit.catalogTarget,
             isProfile: visit.isProfile,
-            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
-                .sessionId,
+            sessionID: visit.model.sessionId ?? row?.sessionId,
+            lifecycleRevision: row?.lifecycleRevision,
             profileID: profileID,
             gatewayID: visit.catalogGatewayID)
         if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
