@@ -90,6 +90,30 @@ describe("createEmbeddedLobsterRunner", () => {
     },
   );
 
+  it.each(['"{\\"tag\\":\\"family\\"}"', '[{"tag":"family"}]', "7", "true"])(
+    "rejects workflow args that are not a JSON object: %s",
+    async (argsJson) => {
+      runRequest.mockResolvedValue(success);
+      const { filePath } = await createWorkflow();
+      await expect(run({ pipeline: filePath, argsJson })).rejects.toThrow(
+        "run --args-json must be a JSON object",
+      );
+      expect(runRequest).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['{"tag":"family"}', { tag: "family" }],
+    ["{}", {}],
+    ["null", undefined],
+    [" ", undefined],
+  ])("passes workflow args to the embedded runtime: %j", async (argsJson, args) => {
+    runRequest.mockResolvedValue(success);
+    const { filePath } = await createWorkflow();
+    await run({ pipeline: filePath, argsJson });
+    expect(runRequest).toHaveBeenCalledWith(expect.objectContaining({ filePath, args }));
+  });
+
   it("rejects an input request without a resumable checkpoint", async () => {
     runRequest.mockResolvedValue({ ...success, status: "needs_input" });
     await expect(run()).rejects.toThrow("Lobster input request is missing its resume token");

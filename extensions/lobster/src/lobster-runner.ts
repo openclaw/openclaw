@@ -6,6 +6,7 @@ import {
   toErrorObject as toLintErrorObject,
 } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { LobsterSchemaCompiler } from "./lobster-schema-compiler.js";
 
@@ -231,10 +232,16 @@ export function createEmbeddedLobsterRunner() {
               const parsedArgsJson = params.argsJson?.trim() ?? "";
               let args: Record<string, unknown> | undefined;
               if (parsedArgsJson) {
+                let value: unknown;
                 try {
-                  args = JSON.parse(parsedArgsJson) as Record<string, unknown>;
+                  value = JSON.parse(parsedArgsJson);
                 } catch {
                   throw new Error("run --args-json must be valid JSON");
+                }
+                if (isRecord(value)) {
+                  args = value;
+                } else if (value !== null) {
+                  throw new Error("run --args-json must be a JSON object");
                 }
               }
               envelope = await runtime.runToolRequest({ filePath, args, ctx });
