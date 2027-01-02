@@ -34,7 +34,9 @@ function SplitSide(props: {
       ]}
     >
       <span class="session-diff-split__gutter">
-        {props.line && <DiffFoldToggle line={props.line} presentation={props.presentation} />}
+        {props.line && props.presentation.visibility().starts.has(props.line) && (
+          <DiffFoldToggle line={props.line} presentation={props.presentation} />
+        )}
         {props.line?.lineNo ?? ""}
       </span>
       <span class="session-diff-split__sign">
@@ -72,7 +74,9 @@ function SessionSplitDiff(props: {
             ) : (
               <div class="session-diff-split__row session-diff-split__row--context">
                 <span class="session-diff-split__gutter">
-                  <DiffFoldToggle line={row.line} presentation={props.presentation} />
+                  {props.presentation.visibility().starts.has(row.line) && (
+                    <DiffFoldToggle line={row.line} presentation={props.presentation} />
+                  )}
                   {row.line.lineNo ?? ""}
                 </span>
                 <span class="session-diff-split__sign" />
@@ -81,9 +85,11 @@ function SessionSplitDiff(props: {
                 </span>
               </div>
             )}
-            <Show when={props.presentation.visibility().rowPlaceholders.get(row)}>
-              {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={props.presentation} />}
-            </Show>
+            {props.presentation.visibility().rowPlaceholders.size > 0 && (
+              <Show when={props.presentation.visibility().rowPlaceholders.get(row)}>
+                {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={props.presentation} />}
+              </Show>
+            )}
           </>
         )}
       </For>

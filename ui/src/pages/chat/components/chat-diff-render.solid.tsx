@@ -27,6 +27,8 @@ export const DIFF_SKIP_MARKER = "⋯";
 
 export function createDiffPresentation(props: {
   active?: boolean;
+  syntaxActive?: boolean;
+  onRequestSyntax?: () => void;
   lines: readonly DiffLine[];
   file: DiffFilePaths;
   rows?: readonly SessionSplitDiffRow[];
@@ -37,6 +39,10 @@ export function createDiffPresentation(props: {
     const present = new Set(sourceLines());
     return new Set([...(previous ?? [])].filter((line) => present.has(line)));
   });
+  const [pendingCollapse, setPendingCollapse] = createSignal<{
+    source: { lines: readonly DiffLine[]; path: string; oldPath: string };
+    functionsOnly: boolean;
+  } | null>(null);
   const rows = createMemo(() => props.rows ?? pairSessionDiffLines(props.lines));
   const changes = createMemo(() =>
     props.wordDiffs === false ? null : diffLineChangeRanges(rows()),
@@ -62,7 +68,7 @@ export function createDiffPresentation(props: {
   const [syntax, setSyntax] = createSignal<PreparedSyntax | null>(null);
   function SyntaxLifetime() {
     return (
-      <Show when={props.active === false ? null : syntaxSource()} keyed>
+      <Show when={(props.syntaxActive ?? props.active) === false ? null : syntaxSource()} keyed>
         {(source) => {
           onSettled(() => {
             if (syntax()?.source === source) {
@@ -129,6 +135,17 @@ export function createDiffPresentation(props: {
     return result;
   });
   const folds = createMemo(() => projectDiffCodeFolds(rows(), syntaxFolds()));
+  const effectiveClosed = createMemo(() => {
+    const pending = pendingCollapse();
+    if (pending && prepared()?.source === pending.source) {
+      return new Set(
+        folds()
+          .filter((fold) => !pending.functionsOnly || fold.function)
+          .map((fold) => fold.key),
+      );
+    }
+    return closed();
+  });
   const visibility = createMemo(() => {
     const hidden = new Set<DiffLine>();
     const starts = new Map<DiffLine, DiffCodeFold>();
@@ -136,6 +153,7 @@ export function createDiffPresentation(props: {
     const indices = new Map(props.lines.map((line, index) => [line, index]));
     const visibleRows: SessionSplitDiffRow[] = [];
     const rowPlaceholders = new Map<SessionSplitDiffRow, DiffCodeFold>();
+    const closedKeys = effectiveClosed();
     let end = -1;
     let cursor = 0;
     for (let index = 0; index < rows().length; index++) {
@@ -157,7 +175,7 @@ export function createDiffPresentation(props: {
         continue;
       }
       rowLines.forEach((line) => starts.set(line, fold));
-      if (closed().has(fold.key)) {
+      if (closedKeys.has(fold.key)) {
         end = fold.to;
         const last = rowLines.reduce((a, b) => (indices.get(a)! > indices.get(b)! ? a : b));
         placeholders.set(last, fold);
@@ -172,43 +190,56 @@ export function createDiffPresentation(props: {
       rowPlaceholders,
     };
   });
-  const toggle = (fold: DiffCodeFold) =>
-    setClosed((previous) => {
-      const next = new Set(previous);
-      if (next.has(fold.key)) {
-        next.delete(fold.key);
-      } else {
-        next.add(fold.key);
-      }
-      return next;
-    });
+  const toggle = (fold: DiffCodeFold) => {
+    const base = effectiveClosed();
+    setPendingCollapse(null);
+    const next = new Set(base);
+    if (next.has(fold.key)) {
+      next.delete(fold.key);
+    } else {
+      next.add(fold.key);
+    }
+    setClosed(next);
+  };
   return {
     SyntaxLifetime,
     visibility,
-    closed,
+    closed: effectiveClosed,
     toggle,
-    collapse: (functionsOnly: boolean) =>
-      setClosed(
-        new Set(
-          folds()
-            .filter((fold) => !functionsOnly || fold.function)
-            .map((fold) => fold.key),
-        ),
-      ),
-    expand: () => setClosed(new Set<DiffLine>()),
-    renderLine: (line: DiffLine) => (
-      <>
-        {rendered().has(line) ? (
-          <For each={rendered().get(line)}>
-            {(token) =>
-              token.classes ? <span class={token.classes}>{token.text}</span> : token.text
-            }
-          </For>
-        ) : (
-          line.text
-        )}
-      </>
-    ),
+    collapse: (functionsOnly: boolean) => {
+      if (prepared()) {
+        setPendingCollapse(null);
+        setClosed(
+          new Set(
+            folds()
+              .filter((fold) => !functionsOnly || fold.function)
+              .map((fold) => fold.key),
+          ),
+        );
+        return;
+      }
+      setPendingCollapse({ source: syntaxSource(), functionsOnly });
+      props.onRequestSyntax?.();
+    },
+    expand: () => {
+      setPendingCollapse(null);
+      setClosed(new Set<DiffLine>());
+    },
+    renderLine: (line: DiffLine): JSX.Element => {
+      const tokens = rendered().get(line);
+      if (!tokens) {
+        return line.text;
+      }
+      return tokens.map((token) => {
+        if (!token.classes) {
+          return token.text;
+        }
+        const span = document.createElement("span");
+        span.className = token.classes;
+        span.textContent = token.text;
+        return span;
+      });
+    },
   };
 }
 export type DiffPresentation = ReturnType<typeof createDiffPresentation>;
@@ -292,9 +323,11 @@ export function DiffBlock(props: {
               >
                 {hasLineNumbers() && (
                   <span class="chat-diff__gutter">
-                    {props.presentation && line.kind !== "skip" && (
-                      <DiffFoldToggle line={line} presentation={presentation} />
-                    )}
+                    {props.presentation &&
+                      line.kind !== "skip" &&
+                      presentation.visibility().starts.has(line) && (
+                        <DiffFoldToggle line={line} presentation={presentation} />
+                      )}
                     {line.kind === "skip" ? "" : (line.lineNo ?? "")}
                   </span>
                 )}
@@ -307,9 +340,11 @@ export function DiffBlock(props: {
                     : renderLine(line)}
                 </span>
               </div>
-              <Show when={presentation.visibility().placeholders.get(line)}>
-                {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={presentation} />}
-              </Show>
+              {presentation.visibility().placeholders.size > 0 && (
+                <Show when={presentation.visibility().placeholders.get(line)}>
+                  {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={presentation} />}
+                </Show>
+              )}
             </>
           )}
         </For>
