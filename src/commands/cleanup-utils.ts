@@ -834,10 +834,11 @@ async function resolveStateCleanupWorkspaces(
         paths.add(slot);
         const trial = await readTrial(prefix);
         if (trial?.v === 2 && trial.phase === "restoring") {
-          paths.add(await fs.realpath(slot));
+          const selected = await fs.realpath(slot);
+          paths.add(selected);
           const previous = await fs.realpath(path.resolve(prefix, trial.previous));
           paths.add(previous);
-          if (assertCurrent) {
+          if (assertCurrent && selected !== previous) {
             assertCurrent();
             await switchLink(previous, prefix);
           }
