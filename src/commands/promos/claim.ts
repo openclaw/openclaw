@@ -4,6 +4,7 @@ import { formatCliCommand } from "../../cli/command-format.js";
 import { promptYesNo } from "../../cli/prompt.js";
 import { readConfigFileSnapshotForWrite, replaceConfigFile } from "../../config/config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
+import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
@@ -13,7 +14,7 @@ import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-el
 import { applyAuthChoiceLoadedPluginProvider } from "../../plugins/provider-auth-choice.js";
 import { resolveManifestProviderAuthChoice } from "../../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntry } from "../../plugins/provider-install-catalog.js";
-import type { RuntimeEnv } from "../../runtime.js";
+import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { createPluginCapabilityConsentPrompter } from "../../wizard/plugin-capability-consent.js";
 import { normalizeAlias } from "../models/alias-name.js";
@@ -22,11 +23,13 @@ import {
   updateConfig,
   upsertCanonicalModelConfigEntry,
 } from "../models/shared.js";
+import { createNonInteractiveLoggingPrompter } from "../non-interactive-prompter.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 
 type PromosClaimOptions = {
   apiKey?: string;
   setDefault?: boolean;
+  json?: boolean;
 };
 
 function resolvePromotionModelTarget(promotion: ClawHubPromotion, modelRef: string) {
@@ -164,7 +167,9 @@ async function ensureProviderAuth(params: {
   const apiKey = opts.apiKey?.trim();
   const reuseAllowed = !apiKey && (authChoice?.installed ?? true);
   if (reuseAllowed && (await hasAvailableAuthForProvider({ provider, cfg: runtimeConfig }))) {
-    runtime.log(`Using your existing ${provider} credentials.`);
+    if (!opts.json) {
+      runtime.log(`Using your existing ${provider} credentials.`);
+    }
     return;
   }
   if (!catalogEntry) {
@@ -173,18 +178,34 @@ async function ensureProviderAuth(params: {
     );
   }
   if (promotion.signupUrl) {
-    runtime.log(`Get a free key for this promotion: ${sanitizeTerminalText(promotion.signupUrl)}`);
+    const output = opts.json ? runtime.error : runtime.log;
+    output?.(`Get a free key for this promotion: ${sanitizeTerminalText(promotion.signupUrl)}`);
+  }
+  if (opts.json && !apiKey) {
+    throw new Error(
+      catalogEntry.optionKey
+        ? "Provider credentials are not configured. Rerun with --json --api-key <key>, or set the provider's API key variable."
+        : `Auth choice "${catalogEntry.choiceId}" needs an interactive sign-in. Run ${formatCliCommand(`openclaw promos claim ${promotion.slug}`)} without --json to sign in, then retry with --json.`,
+    );
   }
   if (apiKey && !catalogEntry.optionKey) {
     throw new Error(
       `Auth choice "${catalogEntry.choiceId}" does not accept --api-key; run without it to authenticate interactively.`,
     );
   }
+  // JSON mode keeps stdout for the single result document; diagnostics go to stderr.
+  const stderrRuntime: RuntimeEnv = { ...runtime, log: (...args) => runtime.error(...args) };
   const applied = await applyAuthChoiceLoadedPluginProvider({
     authChoice: catalogEntry.choiceId,
     config: structuredClone(snapshot.sourceConfig ?? snapshot.config),
-    prompter: createClackPrompter(),
-    runtime,
+    prompter: opts.json
+      ? createNonInteractiveLoggingPrompter(
+          stderrRuntime,
+          (message) =>
+            `Provider setup needs interactive input (${message}); run without --json to continue.`,
+        )
+      : createClackPrompter(),
+    runtime: opts.json ? stderrRuntime : runtime,
     setDefaultModel: false,
     opts: apiKey && catalogEntry.optionKey ? { [catalogEntry.optionKey]: apiKey } : undefined,
   });
@@ -241,7 +262,7 @@ export async function promosClaimCommand(
 
   const suggested = promotion.models.find((model) => model.suggestedDefault) ?? promotion.models[0];
   let makeDefault = Boolean(opts.setDefault && suggested);
-  if (!makeDefault && suggested && process.stdin.isTTY) {
+  if (!opts.json && !makeDefault && suggested && process.stdin.isTTY) {
     makeDefault = await promptYesNo(`Set ${suggested.modelRef} as your default model?`, false);
   }
 
@@ -261,9 +282,10 @@ export async function promosClaimCommand(
     let base = cfg;
     if (authChoice) {
       const enabled = await enablePluginWithCapabilityConsent(base, authChoice.entry.pluginId, {
-        onCapabilityConsent: process.stdin.isTTY
-          ? createPluginCapabilityConsentPrompter(createClackPrompter())
-          : undefined,
+        onCapabilityConsent:
+          process.stdin.isTTY && !opts.json
+            ? createPluginCapabilityConsentPrompter(createClackPrompter())
+            : undefined,
       });
       if (!enabled.enabled) {
         throw new Error(
@@ -325,26 +347,45 @@ export async function promosClaimCommand(
     }
   }
 
-  runtime.log(`Claimed "${sanitizeTerminalText(promotion.title)}".`);
-  for (const key of registered) {
-    runtime.log(`  Added model: ${sanitizeTerminalText(key)}`);
-  }
-  for (const alias of skippedAliases) {
-    runtime.log(
-      `  Alias "${sanitizeTerminalText(alias)}" is already in use; kept your existing alias.`,
-    );
-  }
-  for (const alias of invalidAliases) {
-    runtime.log(`  Alias "${sanitizeTerminalText(alias)}" is not a valid model alias; skipped it.`);
-  }
-  if (makeDefault && suggested) {
-    runtime.log(`  Default model set to ${sanitizeTerminalText(suggested.modelRef)}.`);
-    runtime.log(
-      `  Revert anytime with ${formatCliCommand("openclaw models set <previous-model>")}.`,
-    );
-  } else if (suggested) {
-    runtime.log(
-      `  Try it: ${formatCliCommand(`openclaw models set ${suggested.modelRef}`)} (promotion ends ${new Date(promotion.endsAt).toLocaleDateString()}).`,
-    );
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      ok: true,
+      slug: promotion.slug,
+      provider,
+      models: registered,
+      ...(skippedAliases.length ? { skippedAliases } : {}),
+      ...(invalidAliases.length ? { invalidAliases } : {}),
+      ...(makeDefault && suggested
+        ? {
+            defaultModel:
+              resolveAgentModelPrimaryValue(updated.agents?.defaults?.model) ?? suggested.modelRef,
+          }
+        : {}),
+    });
+  } else {
+    runtime.log(`Claimed "${sanitizeTerminalText(promotion.title)}".`);
+    for (const key of registered) {
+      runtime.log(`  Added model: ${sanitizeTerminalText(key)}`);
+    }
+    for (const alias of skippedAliases) {
+      runtime.log(
+        `  Alias "${sanitizeTerminalText(alias)}" is already in use; kept your existing alias.`,
+      );
+    }
+    for (const alias of invalidAliases) {
+      runtime.log(
+        `  Alias "${sanitizeTerminalText(alias)}" is not a valid model alias; skipped it.`,
+      );
+    }
+    if (makeDefault && suggested) {
+      runtime.log(`  Default model set to ${sanitizeTerminalText(suggested.modelRef)}.`);
+      runtime.log(
+        `  Revert anytime with ${formatCliCommand("openclaw models set <previous-model>")}.`,
+      );
+    } else if (suggested) {
+      runtime.log(
+        `  Try it: ${formatCliCommand(`openclaw models set ${suggested.modelRef}`)} (promotion ends ${new Date(promotion.endsAt).toLocaleDateString()}).`,
+      );
+    }
   }
 }
