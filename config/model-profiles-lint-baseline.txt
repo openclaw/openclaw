@@ -134,10 +134,6 @@ no-self-blob-url extensions/openai/model-profiles/realtime-transcription.yml	2
 no-self-blob-url extensions/openai/model-profiles/speech.yml	4
 no-self-blob-url extensions/openrouter/model-profiles/deepseek-v4.yml	2
 no-self-blob-url extensions/openrouter/model-profiles/speech.yml	4
-no-self-blob-url extensions/particle/model-profiles/particle-1.yml	2
-no-self-blob-url extensions/qwen/model-profiles/qwen-3-8-flash.yml	2
-no-self-blob-url extensions/qwen/model-profiles/qwen-3-8-max.yml	2
-no-self-blob-url extensions/qwen/model-profiles/qwen-4-max.yml	2
 no-self-blob-url extensions/tencent/model-profiles/tokenhub-hy4.yml	2
 no-self-blob-url extensions/tencent/model-profiles/tokenplan-hy4.yml	2
 no-self-blob-url extensions/tts-local-cli/model-profiles/speech.yml	2
@@ -151,10 +147,6 @@ no-self-blob-url extensions/xai/model-profiles/grok-frontier.yml	4
 no-self-blob-url extensions/xai/model-profiles/realtime-conversation.yml	6
 no-self-blob-url extensions/xai/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/xai/model-profiles/speech.yml	10
-no-self-blob-url extensions/zai/model-profiles/glm-5-2.yml	2
-no-self-blob-url extensions/zai/model-profiles/glm-5-3.yml	2
-no-self-blob-url extensions/zai/model-profiles/glm-5-4.yml	2
-no-self-blob-url extensions/zai/model-profiles/glm-binary.yml	2
 no-self-blob-url src/agents/model-profiles/base.yml	6
 no-self-blob-url src/agents/model-profiles/gpt-5.yml	2
 no-self-blob-url src/agents/model-profiles/small.yml	3
