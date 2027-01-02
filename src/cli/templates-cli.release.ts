@@ -1,10 +1,11 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime } from "../runtime.js";
+import { listPendingAgentDeletionJournalsAsync } from "../state/agent-deletion-journal.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { collectTemplateToolPolicyCandidates } from "../templates/tool-policy-candidates.js";
@@ -35,11 +36,7 @@ export async function runTemplatesReleaseCommand(
     onForeignOwner: "refuse",
     runLocal: async ({ env, assertCurrent }) => {
       const config = getRuntimeConfig();
-      const agent = listAgentEntries(config).find((entry) => entry.id === agentId);
-      if (!agent) {
-        fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
-        return;
-      }
+      const agent = readAgentConfigEntry(config, agentId);
       const context = captureOpenClawStateWorkerContext({ env });
       const rows = await runOpenClawStateWorkerOperation(
         context,
@@ -52,12 +49,30 @@ export async function runTemplatesReleaseCommand(
       );
       const record = rows?.find((row) => row.agentId === agentId);
       if (!record) {
+        if (!agent) {
+          fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
+          return;
+        }
         runtime.log(`Agent ${agentId} is not Template-managed. Nothing to release.`);
         return;
       }
 
+      // A deletion can be journaled before the agent is removed from the roster.
+      const pending = await listPendingAgentDeletionJournalsAsync({ env });
+      if (pending.manualTemplateAgentIds.includes(agentId)) {
+        fail(
+          `Resolve the unfinished deletion of ${agentId} first. Releasing Template ownership ` +
+            "would let the Gateway resume deletion on startup and remove its data.",
+        );
+        return;
+      }
+      if (pending.entries.some((entry) => entry.agentId === agentId)) {
+        fail(`The Gateway will resume the unfinished deletion of ${agentId} on startup.`);
+        return;
+      }
+
       const candidate = collectTemplateToolPolicyCandidates(config).find(
-        (entry) => entry.agentId === agentId,
+        (entry) => normalizeAgentId(entry.agentId) === agentId,
       );
       runtime.log(`Agent: ${agentId}`);
       if (candidate) {
@@ -76,13 +91,20 @@ export async function runTemplatesReleaseCommand(
           );
         }
       }
-      runtime.log(
-        `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
-      );
-      runtime.log(
-        "Release removes the Template consent record. The agent, workspace, sessions, plugins, " +
-          "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
-      );
+      if (agent) {
+        runtime.log(
+          `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
+        );
+        runtime.log(
+          "Release removes the Template consent record. The agent, workspace, sessions, plugins, " +
+            "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
+        );
+      } else {
+        runtime.log(
+          "This agent is no longer configured. Release removes only its legacy Template ownership records. " +
+            "Any remaining workspace, sessions, plugins, MCP servers, and automations stay.",
+        );
+      }
 
       const approved =
         opts.yes ||
@@ -118,7 +140,11 @@ export async function runTemplatesReleaseCommand(
         );
         return;
       }
-      runtime.log(`Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`);
+      runtime.log(
+        agent
+          ? `Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`
+          : `Released legacy Template ownership for ${agentId}.`,
+      );
     },
   });
 }
