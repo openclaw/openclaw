@@ -971,6 +971,8 @@ public final class OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
+        self.composerCapabilityState.inFlightLoad = nil
         self.resetOlderHistory()
         self.clearCachedFullMessages()
         self.sidebarData?.invalidate(clear: true)

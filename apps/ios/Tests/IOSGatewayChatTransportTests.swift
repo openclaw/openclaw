@@ -139,6 +139,116 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `seqGap recovery and Add sheet share one capability refresh`(sheetStartsFirst: Bool) async throws {
+        let recorder = RequestRecorder()
+        let historyGate = ComposerResponseGate()
+        let catalogGate = ComposerResponseGate()
+        let catalogMethods = ["config.get", "skills.status", "tools.effective", "mcp.authStatus"]
+        let payloads = [
+            "chat.history": #"""
+            {"sessionKey":"agent:main:main","sessionId":"catalog-session","messages":[],
+             "sessionInfo":{"key":"agent:main:main","agentId":"main","hasActiveRun":false}}
+            """#,
+            "config.get": #"{"runtimeConfig":{"mcp":{"servers":{"fixture":{"auth":"oauth","enabled":true}}}}}"#,
+            "skills.status": #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
+            "tools.effective": #"{"agentId":"main","profile":"full","groups":[]}"#,
+            "mcp.authStatus": #"{"servers":[]}"#,
+            "health": #"{"ok":true}"#,
+            "models.list": #"{"models":[]}"#,
+            "chat.metadata": #"{"swarmEnabled":false,"commands":[]}"#,
+            "question.list": #"{"questions":[]}"#,
+            "sessions.list": #"{"sessions":[]}"#,
+        ]
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try await recorder.record(data)
+                let count = await recorder.all().filter { $0.method == request.method }.count
+                let payload = payloads[request.method] ?? "{}"
+                let response = Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)
+                if sheetStartsFirst, request.method == "chat.history", count == 2 {
+                    await historyGate.hold(socket: socket, data: response)
+                } else if request.method == "config.get", count == 2 {
+                    await catalogGate.hold(socket: socket, data: response)
+                } else {
+                    socket.emitReceiveSuccess(.data(response))
+                }
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect",
+                    methods: catalogMethods + ["chat.history", "sessions.patch"],
+                    scopes: ["operator.admin"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://composer-seqgap-test.invalid")),
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:main:main",
+                transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main"))
+            defer { model.detachTransport() }
+            #expect(await model.refreshHistoryAfterRun().applied)
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+
+            let recovery = try #require(model.handleTransportEvent(.seqGap))
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(model.composerCapabilityState.missedChanges)
+            if sheetStartsFirst {
+                await historyGate.waitUntilHeld()
+                let sheetLoad = Task { await model.loadComposerCapabilitiesForAdd() }
+                await catalogGate.waitUntilHeld()
+                await historyGate.release()
+                await recovery.value
+                sheetLoad.cancel()
+                await catalogGate.release()
+                await sheetLoad.value
+            } else {
+                await catalogGate.waitUntilHeld()
+                await model.loadComposerCapabilitiesForAdd()
+                await catalogGate.release()
+                await recovery.value
+            }
+
+            #expect(!model.composerCapabilityState.missedChanges)
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(model.composerCapabilityCatalog.connectors.map(\.name) == ["fixture"])
+            let requests = await recorder.all()
+            for method in catalogMethods {
+                #expect(requests.filter { $0.method == method }.count == 2)
+            }
+
+            await model.handleTransportEvent(.seqGap)?.value
+            let refreshed = await recorder.all()
+            for method in catalogMethods {
+                #expect(refreshed.filter { $0.method == method }.count == 3)
+            }
+            await gateway.disconnect()
+        } catch {
+            await historyGate.release()
+            await catalogGate.release()
+            await gateway.disconnect()
+            throw error
+        }
+    }
+
     private actor ProgressRequestRecorder {
         var params: [Data] = []
 
