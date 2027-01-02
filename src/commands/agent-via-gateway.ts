@@ -239,7 +239,7 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
     return false;
   }
   const reason = normalizeOptionalString(err.reason);
-  return err.code === 1000 && (!reason || reason === "no close reason");
+  return [1000, 1005].includes(err.code ?? 0) && (!reason || reason === "no close reason");
 }
 
 function isRefusedGatewayAgentConnect(err: unknown): boolean {

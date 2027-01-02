@@ -916,7 +916,7 @@ it.each([
   },
 );
 
-it.each([1000, 1006, 1012])(
+it.each([1000, 1005, 1006, 1012])(
   "waits for the Gateway after close %i and resends only where the reply can be looked up",
   async (code) => {
     vi.useFakeTimers();
