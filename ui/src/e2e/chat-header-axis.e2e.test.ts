@@ -17,6 +17,30 @@ const workspaceRow = (key: string, label: string, updatedAt: number, fields = {}
 const compactPage = (viewport: { width: number; height: number }) =>
   chatFixture(suite, { sessions: chatSessionListResponse().sessions }, { viewport });
 suite.define(() => {
+  it("keeps keyboard focus visible at the edges of the sidebar and hub tabs", async () => {
+    const { page } = await chatFixture(suite, {}, { viewport: { width: 1440, height: 900 } });
+    await page.goto(`${suite.server.baseUrl}worktrees`);
+    await page.keyboard.press("Tab");
+    for (const selector of [".hub-tab[active]", ".hub-tab", ".sidebar-resizer"]) {
+      const control = page.locator(selector).filter({ visible: true }).first();
+      await control.focus();
+      const ring = await control.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const width = style.outlineStyle === "none" ? 0 : Number.parseFloat(style.outlineWidth);
+        const offset = Number.parseFloat(style.outlineOffset);
+        const rect = element.getBoundingClientRect();
+        const clip = element.closest(".hub-tabs")?.getBoundingClientRect();
+        return {
+          width,
+          top: rect.top - width - offset,
+          boundary: clip?.top ?? 0,
+        };
+      });
+      expect(ring.width, selector).toBeGreaterThan(0);
+      expect(ring.top, selector).toBeGreaterThanOrEqual(ring.boundary);
+    }
+  });
+
   it.each([1000, 390])("lays out session identity at %i px", async (width) => {
     const { page } = await newChatPage(suite, {
       viewport: { height: 520, width },
@@ -120,6 +144,30 @@ suite.define(() => {
     expect((await parent.textContent())?.trim()).toBe(parentLabel);
     await parent.click();
     await expect.poll(() => title.textContent()).toBe(parentLabel);
+  });
+
+  it("keeps the transcript search focus ring above the conversation frame", async () => {
+    const { page } = await chatFixture(
+      suite,
+      { sessions: chatSessionListResponse().sessions },
+      {
+        viewport: { width: 1440, height: 900 },
+      },
+    );
+    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.locator(".agent-chat__composer-combobox > textarea").press("ControlOrMeta+f");
+    const bar = page.locator(".agent-chat__search-bar");
+    await bar.locator("input:focus-visible").waitFor();
+    const ring = await bar.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const width = Number.parseFloat(style.outlineWidth);
+      const bottom =
+        element.getBoundingClientRect().bottom + width + Number.parseFloat(style.outlineOffset);
+      return { width, bottom };
+    });
+    const frame = await page.locator(".chat-main__conversation-frame").boundingBox();
+    expect(ring.width).toBeGreaterThan(0);
+    expect(ring.bottom).toBeLessThanOrEqual(frame!.y);
   });
 
   for (const viewport of [
