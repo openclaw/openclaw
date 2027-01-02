@@ -947,6 +947,9 @@ function burst(t, fault) {
         env,
         open: () => client,
         fetchImpl: async (url, init) => {
+          if (typeof url !== "string") {
+            throw new TypeError("expected a string Bot API URL");
+          }
           const method = url.split("/").at(-1);
           calls.push(method);
           assert.equal(url, "https://api.telegram.org/botsynthetic/test/" + method);
@@ -980,7 +983,6 @@ function burst(t, fault) {
           assert.equal(init.body.get("disable_notification"), "true");
           assert.equal(await init.body.get("photo").text(), "test bytes");
           if (fault === "network") {
-            assert.ok(typeof url === "string");
             throw new Error("failed " + url);
           }
           for (const [id, unique_id] of [

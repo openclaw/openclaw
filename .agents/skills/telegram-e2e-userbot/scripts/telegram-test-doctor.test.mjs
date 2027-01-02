@@ -107,13 +107,16 @@ test("doctor revocation after getMe prevents later Bot API calls and releases", 
   assert.deepEqual(statusArgs.slice(-2), ["--require-chat", "-1001"]);
 });
 
-for (const [name, result, missingGroup = false] of [
-  ["unrestorable configured group", failure(1, "[credential_state_missing_group]"), true],
-  ["launcher failure", failure(null, "spawn node ENOENT")],
-  ["timeout", failure(1, "", true)],
-  ["unrelated TDLib failure", failure(1, "Timed out waiting for getMe")],
+for (const { name, result, missingGroup = false } of [
+  {
+    name: "unrestorable configured group",
+    result: failure(1, "[credential_state_missing_group]"),
+    missingGroup: true,
+  },
+  { name: "launcher failure", result: failure(null, "spawn node ENOENT") },
+  { name: "timeout", result: failure(1, "", true) },
+  { name: "unrelated TDLib failure", result: failure(1, "Timed out waiting for getMe") },
 ]) {
-  assert.ok(typeof name === "string");
   test(`doctor diagnoses ${name} and releases the credential`, async () => {
     await assert.rejects(
       doctor({
