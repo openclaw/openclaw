@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
@@ -30,8 +31,16 @@ import {
 import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
-import { useMixedAgentPair } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import {
+  traceWrites,
+  useMixedAgentPair,
+} from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import { postgresLockTestEntrypoint } from "../../infra/postgres-sync/locks-runtime.test-support.js";
 import { usePostgresTestHarness } from "../../infra/postgres-sync/postgres.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
@@ -837,7 +846,109 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       { tool_id: "reused", score: 1 },
     ]);
   });
-  it.each(["main", "secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
+  it.each(["original", "resolved"])("reports a blocker on the %s chat key", async (key) => {
+    const alias = chat({ fresh: true });
+    const target = chat({ fresh: true });
+    const direct = admission.runOpenClawAgentWriteAdmission;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const scoped = (session: Chat) => ({
+      ...dbFor(session),
+      admissionScope: { chatKeys: [session.scope.sessionKey] },
+    });
+    const resolving = {
+      ...scoped(alias),
+      resolveChatKeys: async () => [target.scope.sessionKey, target.scope.sessionKey],
+    };
+    const original = key === "original";
+    const held = track(
+      direct(original ? resolving : scoped(target), () => {
+        entered.resolve();
+        return release.promise;
+      }),
+    );
+    const timing = {};
+    try {
+      await entered.promise;
+      if (original) {
+        const holder = state.queues.get(alias.scope.storePath)?.holders?.[0];
+        expect(holder?.keys).toHaveLength(2);
+      }
+      const next = track(direct(original ? scoped(alias) : resolving, checkCurrent, false, timing));
+      const blockedKey = (original ? alias : target).scope.sessionKey;
+      await poll(() =>
+        state.queues.get(alias.scope.storePath)?.pending[0]?.keys?.has("session:" + blockedKey),
+      ).toBe(true);
+      expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
+      release.resolve();
+      await Promise.all([held, next]);
+    } finally {
+      release.resolve();
+    }
+  });
+  it("reports only conflicting writers while retaining same-chat FIFO", async ({ annotate }) => {
+    const [a, b] = pair();
+    const blocked = await hold(a);
+    const events = channel("openclaw.agent-database.reservation");
+    const spans = new Map<string, string>();
+    const reservations: { spanId: string; event: Record<string, unknown> }[] = [];
+    const append = (target: Chat, label: string) => {
+      const trace = createDiagnosticTraceContextFromActiveScope();
+      assert(trace.spanId);
+      spans.set(label, trace.spanId);
+      return runWithDiagnosticTraceContext(trace, () => send(target, label));
+    };
+    const observe = (event: unknown) => {
+      const spanId = getActiveDiagnosticTraceContext()?.spanId;
+      if (spanId && isRecord(event)) {
+        reservations.push({ spanId, event });
+      }
+    };
+    events.subscribe(observe);
+    onTestFinished(() => {
+      events.unsubscribe(observe);
+    });
+    const writes = await traceWrites(async () => {
+      const first = append(a, "held");
+      await poll(blocked).toBe(1);
+      const second = append(a, "same chat");
+      await poll(pending(a.scope.storePath)).toBeGreaterThan(0);
+      const independent = await inTime(append(b, "independent"));
+      expect(independent).not.toBe("blocked");
+      expect(await ids(b)).toEqual([independent]);
+      expect(await blocked()).toBe(1);
+      expect(await ids(a)).toHaveLength(1);
+      await gate?.query("ROLLBACK");
+      expect(await Promise.all([first, second])).toEqual((await ids(a)).slice(1));
+    }, "session.turn.commit");
+    const phases = Array.from(spans, ([write, spanId]) => {
+      const host = reservations.filter((reservation) => reservation.spanId === spanId);
+      const worker = writes.filter((request) => request.spanId === spanId);
+      expect(host).toHaveLength(1);
+      expect(worker).toHaveLength(1);
+      const { event } = host[0]!;
+      if (write === "same chat") {
+        expect(event).toMatchObject({
+          blockingOperation: "worker",
+          holderAtEnqueue: { operation: "session.turn.commit" },
+        });
+      } else {
+        expect(event).not.toHaveProperty("holderAtEnqueue");
+        expect(event).not.toHaveProperty("blockingOperation");
+      }
+      return { write, queueWaitMs: event.queueWaitMs, ...worker[0]?.owner?.postgresTiming };
+    });
+    for (const phase of phases) {
+      expect(phase).toMatchObject({
+        queueWaitMs: expect.any(Number),
+        lockWaitMs: expect.any(Number),
+        statementMs: expect.any(Number),
+        commitMs: expect.any(Number),
+      });
+    }
+    await annotate(JSON.stringify(phases));
+  });
+  it.each(["secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");
     const kept = mode === "compaction" ? await send(b, "keep") : undefined;
     const blocked = await block(a);
