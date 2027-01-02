@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
-import { toolPolicyNames } from "./tool-operation-identity.js";
+import { hasTurnOnlyToolAuthority, toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -117,7 +117,8 @@ export function replaceWithEffectiveToolAllowlist(
   tools: ReadonlyArray<{ name: string }>,
 ): void {
   target.length = 0;
-  for (const name of uniqueStrings(normalizeToolList(tools.flatMap(toolPolicyNames)))) {
+  const inheritable = tools.filter((tool) => !hasTurnOnlyToolAuthority(tool));
+  for (const name of uniqueStrings(normalizeToolList(inheritable.flatMap(toolPolicyNames)))) {
     target.push(name);
   }
 }

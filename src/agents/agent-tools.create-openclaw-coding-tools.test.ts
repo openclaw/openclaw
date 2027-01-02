@@ -17,6 +17,7 @@ import "./test-helpers/fast-bash-tools.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { createSandboxedReadTool } from "./agent-tools.read.js";
@@ -41,7 +42,13 @@ import {
   createSandboxFsBridgeFromResolver,
 } from "./test-helpers/host-sandbox-fs-bridge.js";
 import * as toolConstruction from "./test-helpers/tool-construction-plan.js";
-import { attachToolAllowlistIntersection } from "./tool-policy.js";
+import { hasTurnOnlyToolAuthority } from "./tool-operation-identity.js";
+import {
+  attachToolAllowlistIntersection,
+  replaceWithEffectiveToolAllowlist,
+} from "./tool-policy.js";
+import { replaceWithEffectiveCronCreatorToolAllowlist } from "./tools/cron-tool-creator-cap.js";
+import type { CronCreatorToolAllowlistEntry } from "./tools/cron-tool.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -811,6 +818,70 @@ describe("createOpenClawCodingTools", () => {
     } satisfies NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>;
     expectToolSurface(options, [], ["message"]);
     expectToolSurface({ ...options, forceMessageTool: true }, ["message"]);
+  });
+
+  it.each([
+    { name: "native WebChat", channel: "webchat", key: "agent:main:ios-fixture", scoped: true },
+    {
+      name: "channel-backed WebChat",
+      channel: "webchat",
+      key: "agent:main:telegram:direct:123",
+      scoped: true,
+    },
+    {
+      name: "Telegram",
+      channel: "telegram",
+      key: "agent:main:telegram:direct:123",
+      scoped: false,
+    },
+    {
+      name: "unadmitted WebChat",
+      channel: "webchat",
+      key: "agent:main:ios-fixture",
+      noCapability: true,
+      scoped: false,
+    },
+    {
+      name: "a denied send",
+      channel: "webchat",
+      key: "agent:main:ios-fixture",
+      deny: ["message"],
+      scoped: true,
+    },
+  ])("limits progress sends to the admitted conversation for $name", (test) => {
+    const tools = createOpenClawCodingTools({
+      config: {
+        tools: {
+          byProvider: { openai: { profile: "coding" } },
+          deny: "deny" in test ? test.deny : undefined,
+        },
+      },
+      modelProvider: "openai",
+      modelId: "gpt-5.4",
+      trigger: "user",
+      messageProvider: test.channel,
+      currentChannelId: test.key,
+      sessionKey: test.key,
+      sourceReplyDeliveryMode: "automatic",
+      messageActionTurnCapability: "noCapability" in test ? undefined : "admitted-source",
+    });
+    const denied = "deny" in test;
+    expectToolNames(tools, denied ? [] : ["message"], denied ? ["message"] : []);
+    expect(lastCoreOptions()).toMatchObject({
+      sourceReplyOnly: test.scoped,
+      sourceReplyDeliveryMode: "automatic",
+    });
+    if (!denied) {
+      const message = requireTool(tools, "message");
+      expect(hasTurnOnlyToolAuthority(message)).toBe(test.scoped);
+      const inherited: string[] = [];
+      const scheduled: CronCreatorToolAllowlistEntry[] = [];
+      const rebuilt = copyAgentToolMetadata(message, createStubTool("message"));
+      replaceWithEffectiveToolAllowlist(inherited, [{ ...rebuilt }]);
+      replaceWithEffectiveCronCreatorToolAllowlist(scheduled, [{ ...rebuilt }]);
+      expect(inherited).toEqual(test.scoped ? [] : ["message"]);
+      expect(scheduled).toEqual(test.scoped ? [] : [{ name: "message" }]);
+    }
   });
 
   it.each([

@@ -31,7 +31,7 @@ function buildRoutelessMessageToolTargetGuidance(params: {
       resolveEffectiveCurrentChannelContext(params.currentConversation).currentChannelProvider,
     ) === INTERNAL_MESSAGE_CHANNEL;
   return sessionChatAcceptsTargetlessSend
-    ? "`send` without `target` posts to this session's chat; publish a finished local HTML file that way (`media=<path>`), since `MEDIA:` and targeted sends refuse HTML. Set `target` only elsewhere."
+    ? "`send` without `target` posts to this session's chat. For user-requested progress or status replies, use `message(action=send, final=false)` without a target so the update stays in chat history; use commentary for routine narration that may disappear. Publish a finished local HTML file with a targetless send (`media=<path>`), since `MEDIA:` and targeted sends refuse HTML."
     : buildMessageToolTargetGuidance(true);
 }
 

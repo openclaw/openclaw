@@ -6,7 +6,7 @@ import {
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
-import { toolPolicyNames } from "../tool-operation-identity.js";
+import { hasTurnOnlyToolAuthority, toolPolicyNames } from "../tool-operation-identity.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   buildPluginToolGroups,
@@ -81,6 +81,9 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
   target.length = 0;
   const captured = new Map<string, NormalizedCronCreatorTool>();
   for (const tool of tools) {
+    if (hasTurnOnlyToolAuthority(tool)) {
+      continue;
+    }
     const projection = readCronScheduledToolProjection(tool);
     for (const policyName of projection ? [projection.targetTool] : toolPolicyNames(tool)) {
       const name = normalizeToolPolicyName(policyName);

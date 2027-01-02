@@ -3,11 +3,13 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const operationSet = Symbol.for("openclaw.toolPolicyOperations");
 const operationResolver = Symbol.for("openclaw.toolPolicyOperationResolver");
+const turnOnly = Symbol.for("openclaw.toolPolicyTurnOnly");
 type ToolOperationResolver = (input: unknown) => string | undefined;
 type Named = {
   name: string;
   [operationSet]?: symbol;
   [operationResolver]?: ToolOperationResolver;
+  [turnOnly]?: true;
 };
 const sets = resolveGlobalSingleton(
   Symbol.for("openclaw.toolPolicyOperationSets"),
@@ -20,6 +22,12 @@ export function boundToolOperations(tool: Named): readonly string[] | undefined 
 export function toolPolicyNames(tool: Named): readonly string[] {
   return boundToolOperations(tool) ?? [tool.name];
 }
+export function bindTurnOnlyToolAuthority(tool: Named): void {
+  Object.defineProperty(tool, turnOnly, { value: true, enumerable: true, configurable: true });
+}
+export function hasTurnOnlyToolAuthority(tool: Named): boolean {
+  return tool[turnOnly] === true;
+}
 export function bindToolPolicyNames<T extends object>(tool: T, names: readonly string[]): T {
   const marker = Symbol("operation cap");
   sets.set(marker, Object.freeze([...names]));
@@ -31,7 +39,7 @@ export function bindToolPolicyNames<T extends object>(tool: T, names: readonly s
   return tool;
 }
 export function copyToolPolicyNames(source: Named, target: object): void {
-  for (const key of [operationSet, operationResolver] as const) {
+  for (const key of [operationSet, operationResolver, turnOnly] as const) {
     const value = source[key];
     if (value) {
       Object.defineProperty(target, key, { value, enumerable: true, configurable: true });

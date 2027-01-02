@@ -8,7 +8,10 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
-import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
+import {
+  INTERNAL_MESSAGE_CHANNEL,
+  resolveGatewayMessageChannel,
+} from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 import {
   bindAssembledAgentToolActionDescriptor,
@@ -68,7 +71,11 @@ import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
-import { toolPolicyNames } from "./tool-operation-identity.js";
+import {
+  bindTurnOnlyToolAuthority,
+  hasTurnOnlyToolAuthority,
+  toolPolicyNames,
+} from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
@@ -151,16 +158,33 @@ export function* assembleOpenClawCodingTools(
     const normalized = normalizeToolPolicyName(toolName);
     return normalized === "*" || normalized === "message";
   });
+  const { profile, providerProfile } = capabilityProfile.policy;
+  const webChatProgressSend =
+    options?.trigger === "user" &&
+    options.sourceReplyDeliveryMode === "automatic" &&
+    Boolean(options.messageActionTurnCapability && options.sessionKey) &&
+    options.currentChannelId === options.sessionKey &&
+    (!options.currentMessagingTarget || options.currentMessagingTarget === options.sessionKey) &&
+    executionSessionKey === options.sessionKey &&
+    resolveGatewayMessageChannel(options.messageChannel ?? options.messageProvider) ===
+      INTERNAL_MESSAGE_CHANNEL &&
+    (profile === "coding" || providerProfile === "coding") &&
+    profile !== "minimal" &&
+    providerProfile !== "minimal" &&
+    !isConversationToolAllowed(capabilityProfile, "message");
   const sourceReplyOnly =
-    capabilityProfile.policy.requesterPolicySource === "completion-handoff" &&
-    options?.sourceReplyDeliveryMode === "message_tool_only";
+    webChatProgressSend ||
+    (capabilityProfile.policy.requesterPolicySource === "completion-handoff" &&
+      options?.sourceReplyDeliveryMode === "message_tool_only");
   const localModelLeanPreserveToolNames = resolveLocalModelLeanPreserveToolNames({
     toolNames: capabilityProfile.policy.explicitToolOverrideAllowlist,
     forceMessageTool: options?.forceMessageTool,
     sourceReplyDeliveryMode: options?.sourceReplyDeliveryMode,
   });
   const runtimeProfileAlsoAllow = [
-    ...(options && messageToolOwnsVisibleReply(options) ? ["message"] : []),
+    ...(webChatProgressSend || (options && messageToolOwnsVisibleReply(options))
+      ? ["message"]
+      : []),
     ...(runtimeToolAllowlistIncludesMessage ? ["message"] : []),
     ...toolSearchControlAllowlist,
   ];
@@ -565,9 +589,22 @@ export function* assembleOpenClawCodingTools(
       : pluginToolsOnly),
     ...toolSearchTools,
   ];
+  if (webChatProgressSend) {
+    const messageTool = assembledTools.find((tool) => tool.name === "message");
+    if (messageTool) {
+      bindTurnOnlyToolAuthority(messageTool);
+    }
+  }
   options?.recordToolPrepStage?.("openclaw-tools");
-  const tools = preparedTools
-    ? [...new Map([...assembledTools, ...preparedTools].map((tool) => [tool.name, tool])).values()]
+  const reusablePreparedTools = webChatProgressSend
+    ? preparedTools?.filter((tool) => tool.name !== "message")
+    : preparedTools;
+  const tools = reusablePreparedTools
+    ? [
+        ...new Map(
+          [...assembledTools, ...reusablePreparedTools].map((tool) => [tool.name, tool]),
+        ).values(),
+      ]
     : assembledTools;
   const swarmStructuredOutputTool =
     options?.swarmCollector && options.swarmOutputSchema
@@ -750,16 +787,18 @@ export function* assembleOpenClawCodingTools(
       messageToolAvailable || options?.retainUnavailableMessageTool
         ? authorizedTools
         : authorizedTools.filter((tool) => tool.name !== "message"),
-    wrapBeforeToolCallHook: preparedTools
+    wrapBeforeToolCallHook: reusablePreparedTools
       ? (tool) =>
           options?.wrapBeforeToolCallHook !== false &&
-          !preparedTools.some((prepared) => prepared.name === tool.name)
+          !reusablePreparedTools.some((prepared) => prepared.name === tool.name)
       : options?.wrapBeforeToolCallHook,
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
   const sourceNames = () => [
-    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+    ...finalizedTools
+      .filter((tool) => turnAuthorized(tool) && !hasTurnOnlyToolAuthority(tool))
+      .flatMap(toolPolicyNames),
     // Provider-hosted search has no function tool; keep this turn's decision for it.
     ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
     isConversationToolAllowed(capabilityProfile, "web_search")

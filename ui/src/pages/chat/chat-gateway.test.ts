@@ -934,16 +934,25 @@ describe("handleChatGatewayEvent", () => {
     ]);
   });
 
-  it("clears keyed commentary when chatPersistCommentary is false", () => {
+  it("clears keyed commentary but keeps explicit progress when chatPersistCommentary is false", () => {
     const user = userText("Ask", undefined, 1);
+    const progress = {
+      ...replyText("The first pass is complete.", undefined, 3),
+      openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+    };
     const state = createState({
       chatRunId: "run-1",
-      chatMessages: [user],
+      chatMessages: [user, progress],
       settings: { chatPersistCommentary: false },
     });
     state.chatStreamSegments = [{ text: "Looking into it.", ts: 2, itemId: "preamble-1" }];
     receive(state, "final", { message: replyText("Final answer.", undefined, 5) });
-    expectTranscript(state, ["user", "Ask"], ["assistant", "Final answer."]);
+    expectTranscript(
+      state,
+      ["user", "Ask"],
+      ["assistant", "The first pass is complete."],
+      ["assistant", "Final answer."],
+    );
     expect(state.chatStreamSegments).toEqual([]);
   });
 
