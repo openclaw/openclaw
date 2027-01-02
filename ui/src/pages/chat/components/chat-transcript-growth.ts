@@ -69,6 +69,14 @@ export class TranscriptGrowth {
       }
     }
     if (
+      [...content.children].some((child) =>
+        child.firstElementChild?.matches('[data-steering="true"]'),
+      )
+    ) {
+      this.cancel();
+      return;
+    }
+    if (
       grown - reclaimed >= 8 &&
       grown < screen &&
       travel > 0 &&

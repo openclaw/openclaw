@@ -779,6 +779,7 @@ public enum OpenClawChatGatewayRequests {
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
         replyToId: String? = nil,
+        expectedSessionID: String? = nil,
         mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
@@ -802,6 +803,7 @@ public enum OpenClawChatGatewayRequests {
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
         self.add(replyToId, to: &params, key: "replyToId")
+        self.add(expectedSessionID, to: &params, key: "expectedSessionId")
         self.addTurnContent(mentions: mentions, attachments: attachments, to: &params)
         return OpenClawChatGatewayRequest(
             method: "chat.send",

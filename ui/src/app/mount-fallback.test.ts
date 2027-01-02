@@ -136,6 +136,11 @@ describe("Control UI document shell", () => {
     ["/new/?agent=main", "", "new"],
     ["/sessions", "", "sessions"],
     ["/systems", "", "sessions"],
+    ["/activity", "", "activity"],
+    ["/projects", "", "sessions"],
+    ["/control/worktrees", "/control", "sessions"],
+    ["/control/settings/worktrees", "/control", "sessions"],
+    ["/activity/ada-12345678abcd", "", "other"],
     ["/settings/sessions", "", "sessions"],
     ["/settings", "", "settings"],
     ["/settings/appearance", "", "settings"],
@@ -269,7 +274,7 @@ describe("Control UI mount fallback", () => {
       "openclaw.control.settings.v1:ws://" + win.location.host,
       JSON.stringify({ theme: "dash", themeMode: "light" }),
     );
-    installShell(win, "var THEMES = {");
+    installShell(win, "__zod_globalConfig");
 
     expect(win.document.documentElement.dataset.theme).toBe("dash-light");
     expect(

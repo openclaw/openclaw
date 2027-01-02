@@ -37,25 +37,55 @@ it("reveals identity and following settings before preferences finish, then enab
     id: modelAccountProfile.id,
     name: "Ada",
   });
-  harness.emitHello(gatewayHelloForMethods([], ["operator.write"]));
-  harness.emitSnapshot({ selfUser: undefined });
+  harness.emitSnapshot({
+    phase: "connecting",
+    hello: null,
+    selfUser: undefined,
+    offlineStable: false,
+  });
   const page = mountProfilePage(harness.context);
+  const refresh = page.querySelector<HTMLButtonElement>(".profile-refresh");
+  expect(refresh?.disabled).toBe(true);
+  const placeholder = page.querySelector(".profile-hero-space");
+  expect(placeholder).not.toBeNull();
+  expect(page.textContent).not.toContain("Your access will appear");
+  harness.emitSnapshot({ offlineStable: true });
+  await waitForSolid(() => expect(page.textContent).toContain("Your access will appear"));
+  expect(page.querySelector(".profile-hero-space")).toBe(placeholder);
+  harness.emitSnapshot({
+    phase: "connected",
+    hello: gatewayHelloForMethods([], ["operator.write"]),
+    selfProfileFailed: false,
+    offlineStable: false,
+  });
   const input = () => page.querySelector<HTMLInputElement>(".identity-name-control input");
   const personalInstructions = page.querySelector("openclaw-personal-instructions");
   try {
     await waitForSolid(() => {
       expect(request).not.toHaveBeenCalledWith("users.self", {});
-      expect(page.querySelector(".profile-hero")).toBeNull();
-      expect(page.querySelector("#settings-profile-access")).not.toBeNull();
+      expect(page.querySelector('.profile-hero:not([aria-hidden="true"])')).toBeNull();
+      expect(page.querySelector(".profile-hero__name")).toBeNull();
+      expect(page.querySelector(".profile-hero-space")).not.toBeNull();
+      expect(page.querySelector("#settings-profile-access")).toBeNull();
       expect(page.querySelector(".settings-loading-skeleton")).not.toBeNull();
       expect(personalInstructions).not.toBeNull();
       expect(page.querySelector("openclaw-model-accounts")).toBeNull();
       expect(page.querySelector('[id="profile.usageStatistics"]')).toBeNull();
     });
-    harness.emitSnapshot({ selfUser: { id: modelAccountProfile.id, name: "Ada" } });
+    harness.emitSnapshot({ selfProfileRetrying: true });
+    await waitForSolid(() =>
+      expect(page.querySelector("#settings-profile-access button")).not.toBeNull(),
+    );
+    harness.emitSnapshot({ selfProfileRetrying: false, selfProfileFailed: true });
+    await waitForSolid(() => expect(page.querySelector("#settings-profile-access")).not.toBeNull());
+    harness.emitSnapshot({
+      selfProfileFailed: false,
+      selfUser: { id: modelAccountProfile.id, name: "Ada" },
+    });
     await waitForSolid(() => {
       expect(request).toHaveBeenCalledWith("users.self", {});
       expect(page.querySelector(".profile-hero__name")?.textContent).toBe("Ada");
+      expect(page.querySelector(".profile-refresh")).toBe(refresh);
       expect(page.querySelector("#settings-profile-access")).toBeNull();
       expect(page.querySelector("openclaw-model-accounts")).toBeNull();
       expect(page.querySelector('[id="profile.usageStatistics"]')).toBeNull();

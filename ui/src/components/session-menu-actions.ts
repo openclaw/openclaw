@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
@@ -117,6 +118,7 @@ export class SessionMenuActions {
   private readonly foundChats =
     this.context &&
     projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } });
+  readonly handOverSearch = createSignal("");
   readonly advanced;
   openCustomSnooze?: () => void;
   customSnoozeKeydown?: (event: KeyboardEvent) => boolean;
@@ -180,7 +182,13 @@ export class SessionMenuActions {
     return this.agentChats?.read().pagination?.hasMore === true;
   }
 
-  loadHandOverTargets(search = ""): void {
+  get handOverList() {
+    return (this.handOverSearch[0]() ? this.foundChats : this.agentChats)?.read();
+  }
+
+  loadHandOverTargets(query = this.handOverSearch[0]()): void {
+    this.handOverSearch[1](query);
+    const search = query.split(/\s+/u).reduce((a, b) => (b.length > a.length ? b : a));
     const source = this.sourceRow();
     if (!this.context || !source) {
       return;
@@ -200,8 +208,8 @@ export class SessionMenuActions {
   handOverTargets(): GatewaySessionRow[] {
     const source = this.sourceRow();
     const byKey = new Map(
-      [this.context?.sessions.state, this.agentChats?.read(), this.foundChats?.read()].flatMap(
-        (list) => (list?.result?.sessions ?? []).map((row) => [row.key, row] as const),
+      [this.context?.sessions.state, this.agentChats?.read(), this.handOverList].flatMap((list) =>
+        (list?.result?.sessions ?? []).map((row) => [row.key, row] as const),
       ),
     );
     const rows = [...byKey.values()];
@@ -361,6 +369,10 @@ export class SessionMenuActions {
         kind: "move-to-group",
         category: encodedCategory ? decodeURIComponent(encodedCategory) : null,
       });
+      return true;
+    }
+    if (value === "chats-retry") {
+      this.loadHandOverTargets();
       return true;
     }
     if (value.startsWith("hand-over:")) {

@@ -432,7 +432,7 @@ it.each([
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored provider-review outbox");
     const item = expectDefined(outbox.queue[0], "stored queued input");
     expect(outbox.sessionKey).toBe(second.toLowerCase());
-    expect(finishChatDeliveryAdmission(host, item, "durable")).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item)).toBe("pending");
   },
 );
 
@@ -492,7 +492,7 @@ it.each([
     if (entry === "drain") {
       await flushChatQueueForEvent(host);
     } else {
-      expect(finishChatDeliveryAdmission(host, legacy, "durable")).toBe("pending");
+      expect(finishChatDeliveryAdmission(host, legacy)).toBe("pending");
     }
 
     const after = expectDefined(listStoredChatOutboxes(host)[0], "retained mixed outbox").queue;

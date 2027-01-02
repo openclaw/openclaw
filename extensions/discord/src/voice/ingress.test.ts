@@ -99,7 +99,11 @@ describe("Discord voice ingress execution correlation", () => {
           message: "Change your voice",
           discordConfig: {},
           runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-          context: { senderIsOwner, speakerLabel: senderIsOwner ? "Owner" : "Guest" },
+          context: {
+            senderIsOwner,
+            speakerLabel: senderIsOwner ? "Owner" : "Guest",
+            session: entry as never,
+          },
           ...overrides,
         }),
     };
@@ -157,7 +161,12 @@ describe("Discord voice ingress execution correlation", () => {
         return { payloads: [{ text: "Voice change unavailable." }] };
       });
       await run({
-        context: { senderIsOwner: false, speakerLabel: "Guest", isCurrent: () => current },
+        context: {
+          senderIsOwner: false,
+          speakerLabel: "Guest",
+          session: entry as never,
+          isCurrent: () => current,
+        },
         voiceSelection: { bindRun, unregister: vi.fn() },
         signal: cancellation.signal,
       });
@@ -220,6 +229,7 @@ describe("Discord voice ingress execution correlation", () => {
           context: {
             senderIsOwner: false,
             speakerLabel: "Source nickname",
+            session: entry as never,
             senderName: "Guest Name",
             senderUsername: "guest-user",
           },

@@ -10,6 +10,10 @@ import {
   normalizeChannelSlug,
   resolveChannelEntryMatchWithFallback,
 } from "openclaw/plugin-sdk/channel-targets";
+import {
+  mergeNextcloudTalkAccountConfig,
+  resolveDefaultNextcloudTalkAccountId,
+} from "../configured-state.js";
 import type { AllowlistMatch, ChannelGroupContext, GroupToolPolicyConfig } from "../runtime-api.js";
 import { resolveNextcloudTalkAccount } from "./accounts.js";
 import type { CoreConfig, NextcloudTalkRoomConfig } from "./types.js";
@@ -88,6 +92,24 @@ export function resolveNextcloudTalkGroupToolPolicy(
   });
   const { tree, toolsPath } = buildNextcloudTalkRoomScope(account.config.rooms, roomToken);
   return resolveScopeToolsPolicy({ tree, path: toolsPath });
+}
+
+export function resolveNextcloudTalkGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string },
+): string | undefined {
+  const { accountId, cfg, chatType, groupChannel, groupId } = params;
+  if (chatType !== "group" || !groupId) {
+    return undefined;
+  }
+  const { rooms } = mergeNextcloudTalkAccountConfig(
+    cfg,
+    accountId ?? resolveDefaultNextcloudTalkAccountId(cfg),
+  );
+  const { "*": _wildcard, ...namedRooms } = rooms ?? {};
+  return resolveNextcloudTalkRoomMatch({
+    rooms: groupChannel ? rooms : namedRooms,
+    roomToken: groupId,
+  }).roomConfig?.systemPrompt;
 }
 
 function buildNextcloudTalkRoomScope(

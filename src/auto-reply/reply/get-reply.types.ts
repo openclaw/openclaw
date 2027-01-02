@@ -116,6 +116,7 @@ type InternalReplySessionOptions = {
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;
+  onMediaTitleSource?: (text: string) => void;
   onTranscriptStartPreparation?: () => (() => void) | undefined;
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   onRunVerbosityResolved?: (settings: ReplyRunVerbosity) => void;

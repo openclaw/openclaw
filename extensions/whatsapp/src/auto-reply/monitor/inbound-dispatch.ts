@@ -178,7 +178,6 @@ export async function prepareWhatsAppInboundContext(params: {
   groupHistory?: GroupHistoryEntry[];
   groupHistoryLimit?: number;
   groupMemberRoster?: Map<string, string>;
-  groupSystemPrompt?: string;
   msg: AdmittedWebInboundMessage;
   rawBody?: string;
   route: ReturnType<typeof resolveAgentRoute>;
@@ -260,7 +259,6 @@ export async function prepareWhatsAppInboundContext(params: {
           }
         : undefined,
       forwarded: params.msg.forwarded ? { from: UNKNOWN_FORWARDER_LABEL } : undefined,
-      groupSystemPrompt: params.groupSystemPrompt,
       channelStructuredContext: params.msg.payload.channelStructuredContext,
     },
     media,

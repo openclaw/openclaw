@@ -205,6 +205,18 @@ describe("CI changed Node test plan", () => {
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
     [
+      "scripts/perf/checkout-diff-index-measure.mjs",
+      "test/scripts/checkout-diff-index-measure.test.ts",
+    ],
+    [
+      "scripts/perf/projection-write-cost/campaign.mjs",
+      "test/scripts/projection-write-cost.test.ts",
+    ],
+    [
+      "scripts/perf/projection-write-cost/wait-for-deletions.c",
+      "test/scripts/projection-write-cost.test.ts",
+    ],
+    [
       "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
       "test/scripts/openshell-workflow.lifecycle.test.ts",
     ],

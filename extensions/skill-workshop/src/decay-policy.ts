@@ -1,10 +1,9 @@
-export const DAY_MS = 24 * 60 * 60_000;
-export const DEFAULT_UNUSED_ARCHIVE_DAYS = 30;
-export const LABS_DECAY_MIN_IDLE_DAYS = 7;
-export const LABS_DECAY_MAX_IDLE_DAYS = 30;
-export const LABS_DECAY_ACTIVE_TURNS_THRESHOLD = 150;
-export const LABS_DECAY_ZERO_USE_TURNS_THRESHOLD = 50;
-export const MAX_DAILY_TURN_BUCKETS = 90;
+const DAY_MS = 24 * 60 * 60_000;
+const DEFAULT_UNUSED_ARCHIVE_DAYS = 30;
+const LABS_DECAY_MIN_IDLE_DAYS = 7;
+const LABS_DECAY_ACTIVE_TURNS_THRESHOLD = 150;
+const LABS_DECAY_ZERO_USE_TURNS_THRESHOLD = 50;
+const MAX_DAILY_TURN_BUCKETS = 90;
 
 export type DailyObservedTurns = Record<string, number>;
 
@@ -12,7 +11,7 @@ export type SkillArchiveDecision =
   | { archive: false }
   | { archive: true; reason: string; cutoffMs: number; accelerated: boolean };
 
-export function utcDayKey(ms: number): string {
+function utcDayKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
@@ -34,7 +33,7 @@ export function recordDailyObservedTurn(
   return next;
 }
 
-export function countObservedTurnsAfter(
+function countObservedTurnsAfter(
   buckets: DailyObservedTurns | undefined,
   sinceMs: number,
   nowMs: number,

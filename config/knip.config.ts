@@ -72,6 +72,10 @@ const repositoryScriptEntries = [
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
   "scripts/perf/agent-deletion-cancellation-measure.ts",
+  "scripts/perf/projection-write-cost/campaign.mjs!",
+  "scripts/perf/projection-write-cost/clone.mjs!",
+  "scripts/perf/projection-write-cost/owner-config.mjs!",
+  "scripts/perf/projection-write-cost/prepare.mts!",
   "scripts/perf/template-retirement-measure.mts",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
@@ -144,6 +148,8 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/stage-runtime.mjs!",
   "apps/linux/scripts/test-stage-runtime.mjs!",
   "apps/linux/scripts/test-stage-package.mjs!",
+  "apps/linux/tests/packaged-runtime-smoke.mjs!",
+  "apps/linux/tests/test-packaged-runtime-smoke.mjs!",
   // The Python onboarding driver installs this synthetic CLI by path.
   "apps/linux/tests/fixtures/onboarding-cli.mjs!",
   // The Linux onboarding proof builds its card fixture through Vite's --config option.

@@ -95,11 +95,13 @@ A [production deployment](#production-deployment) also needs:
 
 ### Step 1: Give the team access to the Gateway
 
-The Gateway binds to loopback by default. Use authenticated ingress instead of a public bind:
+Keep the Gateway port private. Choose how teammates sign in:
 
-- **Tailnet (recommended):** put the host on your tailnet and enable [Tailscale Serve](/gateway/tailscale). With `gateway.auth.allowTailscale`, Control UI sign-in can use each person's Tailscale identity, with no shared secret to distribute.
-- **Trusted proxy:** front the Gateway with an identity-aware proxy such as Cloudflare Access - see [Trusted proxy auth](/gateway/trusted-proxy-auth).
-- **Shared secret:** token or password auth works for small teams, but everyone uses one owner profile, so there is no per-person attribution - see [Gateway auth settings](/gateway/config-gateway#gateway).
+- **Everyone is on your tailnet:** use [Tailscale Serve](/gateway/tailscale) with `gateway.auth.allowTailscale` for individual Control UI sign-in.
+- **You manage sign-in through an identity provider:** use [Cloudflare Access](#production-deployment) or another [trusted proxy](/gateway/trusted-proxy-auth) as the only route to the Gateway. Follow that setup's bind instructions. Temporary [Visitor Access](#invite-guests) grants require Cloudflare Access.
+- **You want to approve individual members and devices without opening a port:** set up experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). On v2, the claw owner uses an approved owner device to [invite the member](/web/remote-access#invite-someone), choose a role, and [approve the request](/web/remote-access#approve-a-request) after comparing codes. The invite link expires after seven days, not the membership.
+
+A shared [token or password](/gateway/config-gateway#gateway) signs everyone in as the owner, without individual roles or attribution.
 
 ### Step 2: Connect the team chat
 
@@ -317,7 +319,7 @@ With `allowLoopback`, the Gateway trusts every process on the host as much as th
 - Use a separate state directory with no real sessions, channels, or credentials.
 - Do not run it on a shared host or next to programs you do not trust, and stop it when you are done.
 
-For a real team, use an identity-aware proxy on a separate address with `allowLoopback` off. See [Trusted proxy auth](/gateway/trusted-proxy-auth).
+A [trusted proxy](/gateway/trusted-proxy-auth) on another host must reach the Gateway over a private network. Leave `allowLoopback` off in that setup.
 </Warning>
 
 ## Production deployment
@@ -358,7 +360,7 @@ openclaw gateway status --deep
 
 Run every later configuration, backup, and update command as that account. Running setup as root creates a different home and can select a different Gateway. Keep any custom `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and profile selector in both the service and maintenance environments. On Linux, verify that the user service survives logout; see [Gateway service management](/cli/gateway/service).
 
-Allow SSH only from your administrative network. Keep the Gateway on loopback and do not open TCP 18789 publicly; Cloudflare Tunnel connects outbound and needs no inbound rule.
+Allow SSH only from your administrative network. For this same-host Cloudflare Tunnel, keep the Gateway on loopback. The tunnel connects outbound, so do not open TCP 18789 publicly.
 
 The examples assume an agent with the ID `assistant`. Use your agent ID consistently in channel bindings and role agent lists. Keep deployment secrets out of `AGENTS.md`, `IDENTITY.md`, and personal instructions.
 
@@ -477,32 +479,13 @@ Role assignments are local to each Gateway. On a release Gateway, keep the obser
 
 #### Invite guests
 
-To admit outside people for a limited time, use the [Visitor Access plugin](/plugins/reference/visitor-access), available from a source checkout. It manages one dedicated Access allow policy, adds each invited email or verified GitHub account to it, and ends Gateway access when the grant expires (14 days by default) or is revoked.
+**Share one session with someone who can already sign in.** Check their role before [inviting them by mention](/concepts/multi-user#mentions-that-grant-membership). With `sessions.others: "invited"`, effective `operator.write`, and no `sessions.maxInvitedAccess`, the mention alone can grant send access without **Participate**.
 
-It requires `gateway.roles.default` to be a restricted guest role:
+For read-only sharing, use an `"invited"` role with an [invitation ceiling](/gateway/operator-scopes#invited-participation) such as `sessions.maxInvitedAccess: "send"`. The creator or an administrator types `@`, selects the person, and confirms **Can read** before sending.
 
-```json5 validate=false
-// Inside gateway.roles
-default: "guest",
-definitions: {
-  guest: {
-    sessions: { others: "invited" },
-    agents: ["assistant"],
-    scopes: ["operator.sessions.write"],
-    sandbox: "required",
-    accessPolicyPlugin: "visitor-access",
-    modelPolicy: {},
-  },
-},
-```
+**Grant temporary sign-in through Cloudflare Access.** Visitor Access requires a [source build](/install#from-source), not the npm release. Keep the current default until all staff, including administrators, have [explicit roles](/gateway/operator-scopes#role-assignment). Follow the [Visitor Access setup](/plugins/reference/visitor-access#configuration) to check policy access, switch the default last, and send the invitation. Anyone on the visitor role needs a current grant and cannot connect if the plugin is unavailable.
 
-Everyone who resolves to the default role needs a current visitor grant. **Before switching the default**, assign every staff member an explicit role with `users.setRole` or `gateway.roles.assignments.byGithubLogin`.
-
-An administrator then asks the agent to call `visitor_invite` with a GitHub login or email and an optional note, such as a session link. The result includes invitation text for the guest: who invited them, the sign-in address from `gateway.publicOrigin`, the identity to use, the expiry, and the note.
-
-Guests see their own sessions and those where they are a member. The creator or an administrator adds them with an @mention. To revoke access, remove them from the session members. They can change only their own sessions. A public link that someone creates shows only the sanitized transcript.
-
-Guests can create sandboxed sessions on the listed agents and publish pull requests from them. They cannot merge through OpenClaw. Before inviting anyone, review what a required sandbox does not contain in [Named operator roles](/gateway/operator-scopes#named-operator-roles), and [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
+A session link in the invitation note grants no membership. Add the visitor by mention after sign-in. Removing them from the session leaves the grant intact. To end temporary access before it expires (14 days by default), call `visitor_revoke` with the `grantId`.
 
 ### 4. Synchronize people with verified GitHub identities
 

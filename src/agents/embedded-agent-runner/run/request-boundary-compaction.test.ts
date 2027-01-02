@@ -18,6 +18,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import * as memoryFlushCycle from "../../../auto-reply/reply/memory-flush-cycle.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -105,6 +106,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import * as cacheTtl from "../cache-ttl.js";
 import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
@@ -452,6 +454,7 @@ async function fixture(
       typeof createRequestBoundaryCompaction
     >[0]["holdCompactionReadiness"];
     modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
+    promptCacheTtl?: string;
     projectedHistory?: true;
     shortenedHistory?: true;
     attachedMedia?: { imageSessionKey: string; workspaceDir: string };
@@ -541,6 +544,7 @@ async function fixture(
           isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
           modelSwitch: options.modelSwitch,
+          promptCacheTtl: options.promptCacheTtl,
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           imageSessionKey: options.attachedMedia?.imageSessionKey,
@@ -3493,6 +3497,7 @@ describe("idle summary held by keep-warm", () => {
         Parameters<typeof fixture>[0]
       >["beforeBoundaryCompaction"];
       modelSwitch?: NonNullable<Parameters<typeof fixture>[0]>["modelSwitch"];
+      promptCacheTtl?: string;
       extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
       summary?: string;
       resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
@@ -3541,6 +3546,7 @@ describe("idle summary held by keep-warm", () => {
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
         modelSwitch: options.modelSwitch,
+        promptCacheTtl: options.promptCacheTtl,
         extension: options.extension,
         resolveOutputTokens: options.resolveOutputTokens,
         createLateSummaryWriter: options.createLateSummaryWriter,
@@ -4296,35 +4302,115 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
-  it("saves the notes that an early summary still needs before it applies it", async () => {
-    let compactionsAtCheckpoint: number | undefined;
-    const checkpoint = vi.fn(async () => {
-      compactionsAtCheckpoint = compactionEntries(f.manager).length;
-      return "flushed";
-    });
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compactionsAtCheckpoint).toBe(0);
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each(["early summary", "idle summary"])(
+    "commits an %s with its notes still owed and does not wait for them",
+    async (kind) => {
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({
+        beforeBoundaryCompaction: checkpoint,
+        ...(kind === "early summary" ? { endedAt: Date.now() } : {}),
+      });
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.notesDue = true;
+      const append = f.manager.appendCompactionAsync.bind(f.manager);
+      let marked: unknown;
+      vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+        const id = await append(...args);
+        marked = loadSessionEntry(f.scope)?.idleSummary;
+        return id;
+      });
+      await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const mark = { applied: true, notesOwed: true, source: { entryId: held.source.entryId } };
+      expect(marked).toMatchObject(mark);
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(heldFor(f.manager)).toBeUndefined();
+      await nextTurn();
+      expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject(mark);
+    },
+  );
 
-  it("leaves the notes that need the returning owner until after a cold return", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    const held = expectDefined(heldFor(f.manager), "held summary");
-    held.notesDue = "return";
-    held.row = f.scope;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).not.toHaveBeenCalled();
-    expect(heldFor(f.manager)).toBeUndefined();
-    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
-      applied: true,
-      source: { entryId: held.source.entryId },
-    });
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each([
+    { history: "leaves room for the reply", replyTokens: 500, cachedMs: 12 * 60 * 60_000 },
+    { history: "leaves no room for the reply", replyTokens: 1_500, cachedMs: 0 },
+  ])(
+    "offers the cached history to owed notes only when it $history",
+    async ({ replyTokens, cachedMs }) => {
+      const lifetime = vi
+        .spyOn(cacheTtl, "resolveReplayCacheLifetimeMs")
+        .mockImplementation(({ promptCacheTtl }) =>
+          promptCacheTtl === "12h" ? 12 * 60 * 60_000 : 30 * 60_000,
+        );
+      onTestFinished(() => lifetime.mockRestore());
+      const f = await idleSession({
+        endedAt: Date.now(),
+        beforeBoundaryCompaction: vi.fn(async () => "flushed"),
+        promptCacheTtl: "12h",
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: replyTokens }),
+      });
+      promptCacheKeepWarmState.held.clear();
+      replies = ["summary"];
+      await expect(f.prepareRequest(7_200)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      const owed = expectDefined(loadSessionEntry(f.scope)?.idleSummary, "owed notes");
+      expect(owed.notesOwed).toBe(true);
+      expect(owed.expiresAt - owed.endedAt).toBe(cachedMs);
+    },
+  );
+
+  it.each([
+    { replyTokens: 500, reusesHistory: true },
+    { replyTokens: 1_500, reusesHistory: false },
+  ])(
+    "offers the history of a prepared summary to owed notes with $replyTokens reply tokens: $reusesHistory",
+    async ({ replyTokens, reusesHistory }) => {
+      const f = await idleSession({
+        endedAt: Date.now(),
+        beforeBoundaryCompaction: vi.fn(async () => "flushed"),
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: replyTokens }),
+      });
+      expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      await expect(f.prepareRequest(7_200)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const owed = expectDefined(loadSessionEntry(f.scope)?.idleSummary, "owed notes");
+      expect(owed.notesOwed).toBe(true);
+      expect(owed.expiresAt > Date.now()).toBe(reusesHistory);
+    },
+  );
+
+  it.each(["saved notes", "last reply"] as const)(
+    "still compacts when the %s cannot be looked up",
+    async (lookup) => {
+      const notesDue = lookup === "saved notes";
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({ endedAt: Date.now(), beforeBoundaryCompaction: checkpoint });
+      const failing = notesDue
+        ? vi.spyOn(memoryFlushCycle, "areMemoryNotesSettled")
+        : vi.spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync");
+      failing.mockRejectedValueOnce(new Error("database is busy"));
+      if (notesDue) {
+        expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      } else {
+        promptCacheKeepWarmState.held.clear();
+        replies = ["summary"];
+      }
+      try {
+        await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      } finally {
+        failing.mockRestore();
+      }
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+      expect(checkpoint).toHaveBeenCalledTimes(notesDue ? 0 : 1);
+      expect(loadSessionEntry(f.scope)?.idleSummary?.notesOwed).toBe(notesDue || undefined);
+    },
+  );
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();

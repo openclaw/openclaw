@@ -9,6 +9,7 @@ import type { AutomationProjection } from "./chat-automation-projection-loader.t
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
+import type { PendingSteeringInput } from "./chat-unread-steers.ts";
 import type { ChatContextHandoff, CompactionStatus } from "./tool-stream-contract.ts";
 
 export type BuildChatItemsProps = ChatInputPlacementProps &
@@ -30,6 +31,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     persistCommentary?: boolean;
     revealedMessageKeys?: ReadonlySet<string>;
     runFinalizing?: boolean;
+    steeringInputs?: readonly PendingSteeringInput[];
     subagentWait?: { startedAt: number; runId: string };
     questionPrompts?: readonly QuestionPrompt[];
     loading?: boolean;

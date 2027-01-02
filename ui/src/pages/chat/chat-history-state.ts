@@ -78,6 +78,7 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deferredReply?: { runId: string; version: number };
       deltaCursor?: string;
       sessionId?: string | null;
     }
@@ -290,6 +291,14 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
+    const accepted = requests.acceptedHistory;
+    if (
+      accepted?.deferredReply?.version === requests.historyVersion &&
+      accepted.sessionId === load.sessionId &&
+      matchesChatSendTarget(state, accepted)
+    ) {
+      load.deferredReply = accepted.deferredReply;
+    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -344,7 +353,7 @@ export function matchesChatHistoryTarget(
   );
 }
 
-function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+export function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
   const accepted = chatHistoryRequests(state).acceptedHistory;
   return accepted &&
     matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&
@@ -465,6 +474,19 @@ export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefres
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function getNewerChatHistorySession(
+  state: ChatState,
+  row: ReturnType<typeof getAcceptedChatHistorySession>,
+) {
+  const accepted = getAcceptedChatHistorySession(state);
+  if (!accepted || !row) {
+    return accepted;
+  }
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return readAt(accepted) > readAt(row) ? accepted : undefined;
 }
 
 export function getAcceptedChatRevision(state: ChatState): string | null | undefined {

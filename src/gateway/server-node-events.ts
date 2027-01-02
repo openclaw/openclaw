@@ -41,7 +41,10 @@ import {
   parseNodeEventPayload,
   type NodeEventSessionSource,
 } from "./server-node-event-source.js";
-import { admitNodeAgentRequest } from "./server-node-events-agent-admission.js";
+import {
+  admitNodeAgentRequest,
+  readRepeatedNodeAgentRequest,
+} from "./server-node-events-agent-admission.js";
 import { cleanupNodeEventMedia, prepareNodeAgentMedia } from "./server-node-events-agent-media.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 import { handleNodeExecEvent } from "./server-node-events-exec-notice.js";
@@ -393,6 +396,7 @@ async function handlePreparedNodeEvent(
         receipt?: boolean;
         timeoutSeconds?: number | null;
         key?: string | null;
+        idempotencyKey?: string | null;
       };
 
       let link: AgentDeepLink | null;
@@ -400,6 +404,17 @@ async function handlePreparedNodeEvent(
         link = JSON.parse(evt.payloadJSON) as AgentDeepLink;
       } catch {
         return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
+      }
+
+      const idempotencyKey = normalizeOptionalString(link?.idempotencyKey);
+      const repeated = await readRepeatedNodeAgentRequest({
+        ctx,
+        nodeId,
+        idempotencyKey,
+        isConnectionCurrent: opts?.isConnectionCurrent,
+      });
+      if (repeated) {
+        return repeated;
       }
 
       const sessionKeyRaw = (link?.sessionKey ?? "").trim();
@@ -491,50 +506,52 @@ async function handlePreparedNodeEvent(
       }
       const transcriptMedia = persistedTranscriptMedia.entries.map((media) => media.fact);
 
-      if (wantsReceipt && deliveryChannel && deliveryTo) {
-        const receipt = runWithGatewayIndependentRootWorkContinuation(async () => {
-          if (!(await isNodeEventConnectionCurrent(opts))) {
-            return;
-          }
-          const receiptDeps = ctx.deps;
-          const resolved = await resolveOutboundTarget({
-            channel: deliveryChannel,
-            to: deliveryTo,
-            cfg,
-            accountId: deliveryAccountId,
-            mode: "explicit",
+      const sendReceipt = () => {
+        if (wantsReceipt && deliveryChannel && deliveryTo) {
+          const receipt = runWithGatewayIndependentRootWorkContinuation(async () => {
+            if (!(await isNodeEventConnectionCurrent(opts))) {
+              return;
+            }
+            const receiptDeps = ctx.deps;
+            const resolved = await resolveOutboundTarget({
+              channel: deliveryChannel,
+              to: deliveryTo,
+              cfg,
+              accountId: deliveryAccountId,
+              mode: "explicit",
+            });
+            if (!resolved.ok) {
+              throw new Error(String(resolved.error));
+            }
+            const session = buildOutboundSessionContext({
+              cfg,
+              sessionKey: canonicalKey,
+            });
+            const send = await sendDurableMessageBatchCore({
+              cfg,
+              channel: deliveryChannel,
+              to: resolved.to,
+              accountId: deliveryAccountId,
+              threadId: deliveryThreadId,
+              payloads: [{ text: "Just received your iOS share + request, working on it." }],
+              session,
+              bestEffort: true,
+              durability: "best_effort",
+              deps: createOutboundSendDeps(receiptDeps),
+            });
+            if (send.status === "failed") {
+              throw send.error;
+            }
+          }, "node-events:delivery").catch((err: unknown) => {
+            ctx.logGateway.warn(`agent receipt failed node=${nodeId}: ${formatForLog(err)}`);
           });
-          if (!resolved.ok) {
-            throw new Error(String(resolved.error));
-          }
-          const session = buildOutboundSessionContext({
-            cfg,
-            sessionKey: canonicalKey,
-          });
-          const send = await sendDurableMessageBatchCore({
-            cfg,
-            channel: deliveryChannel,
-            to: resolved.to,
-            accountId: deliveryAccountId,
-            threadId: deliveryThreadId,
-            payloads: [{ text: "Just received your iOS share + request, working on it." }],
-            session,
-            bestEffort: true,
-            durability: "best_effort",
-            deps: createOutboundSendDeps(receiptDeps),
-          });
-          if (send.status === "failed") {
-            throw send.error;
-          }
-        }, "node-events:delivery").catch((err: unknown) => {
-          ctx.logGateway.warn(`agent receipt failed node=${nodeId}: ${formatForLog(err)}`);
-        });
-        source?.pending.push(receipt);
-      } else if (wantsReceipt) {
-        ctx.logGateway.warn(
-          `agent receipt skipped node=${nodeId}: missing delivery route (channel=${deliveryChannel ?? "-"} to=${deliveryTo ?? "-"})`,
-        );
-      }
+          source?.pending.push(receipt);
+        } else if (wantsReceipt) {
+          ctx.logGateway.warn(
+            `agent receipt skipped node=${nodeId}: missing delivery route (channel=${deliveryChannel ?? "-"} to=${deliveryTo ?? "-"})`,
+          );
+        }
+      };
 
       source?.assertCurrent();
       const nodeAgentInput: NodeAgentCommandInput = {
@@ -564,7 +581,9 @@ async function handlePreparedNodeEvent(
         input: nodeAgentInput,
         isConnectionCurrent: opts?.isConnectionCurrent,
         pending: source?.pending,
-        onRejected: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
+        idempotencyKey,
+        onAdmitted: sendReceipt,
+        discardMedia: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
       });
     }
     case "notifications.changed":

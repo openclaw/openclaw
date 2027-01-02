@@ -242,7 +242,7 @@ export function retireDeliveredQueuedUserTurn(
     retainUntilConsumed?: boolean;
     inputConsumed?: boolean;
     routingSessionKey?: string;
-    storageMode?: "durable" | "memory";
+    unsaved?: boolean;
   },
 ): DeliveredTurnRetirement | Promise<DeliveredTurnRetirement> {
   const client = host.client;
@@ -251,10 +251,7 @@ export function retireDeliveredQueuedUserTurn(
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
   // A memory-only send has explicit custody; its consumed ACK must not depend on
   // unrelated durable storage being readable.
-  const stored =
-    options?.storageMode === "memory"
-      ? null
-      : readDeliveredQueuedChatSendForRun(host, runId, scope);
+  const stored = options?.unsaved ? null : readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (stored === "storage-failed") {
     return stored;
   }

@@ -392,7 +392,7 @@ describe("memory_search real manager", () => {
       results: [expect.objectContaining({ snippet: expect.stringContaining("Zebra") })],
       stale: true,
       warning: expect.stringContaining("pending updates"),
-      action: expect.stringContaining("--agent main"),
+      action: "Retry the search after background indexing completes.",
     });
     expect(getSpy.mock.calls.some(([params]) => params.purpose === "maintenance")).toBe(false);
     expect(Reflect.get(manager, "sessionsDirty")).toBe(true);

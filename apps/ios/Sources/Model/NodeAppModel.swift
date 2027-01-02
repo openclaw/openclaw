@@ -913,6 +913,8 @@ final class NodeAppModel {
 
     private var shareDeliveryChannel: String?
     private var shareDeliveryTo: String?
+    private(set) var appleRegistrationFailure: AppleRegistrationFailure?
+    @ObservationIgnored private var completionRevocationRetry: Task<Void, Never>?
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
@@ -943,6 +945,7 @@ final class NodeAppModel {
     @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
     var cachedSidebarOwner: IOSSidebarOwner?
     @ObservationIgnored var cachedSidebarCredentialBinding: String?
+    @ObservationIgnored var knownMediaBinding: (authority: UInt64, revision: UInt64, gatewayID: String, value: String)?
     private(set) var personalPinsOwner: IOSSidebarOwner?
     var personalSidebarPins = IOSSidebarPins() {
         didSet { self.personalPinsOwner = self.sidebarOwner }
@@ -1023,10 +1026,10 @@ final class NodeAppModel {
             return LocalFixtureChatTransport(fixture: fixture)
         }
         let connectionProvider = self.chatMediaConnection
-        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] in
+        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] fresh in
             guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
                   let gatewayID = self.chatTranscriptCacheGatewayID,
-                  let binding = self.sidebarCredentialBinding else { return nil }
+                  let binding = self.mediaCredentialBinding(for: gatewayID, fresh: fresh) else { return nil }
             return (cache, gatewayID, binding)
         }
         let privateImages = incognito ? OpenClawChatImageMemory() : nil
@@ -1041,7 +1044,7 @@ final class NodeAppModel {
                 guard let self, !self.isResettingClientDatabases,
                       let memory = privateImages ?? self.clientDatabases?.mediaCache?.decodedImages,
                       let gatewayID = self.chatTranscriptCacheGatewayID,
-                      let binding = self.sidebarCredentialBinding else { return nil }
+                      let binding = self.mediaCredentialBinding(for: gatewayID) else { return nil }
                 return OpenClawChatImageScope(memory: memory) { id in
                     OpenClawChatMediaCacheKey(
                         gatewayID: gatewayID,
@@ -1310,7 +1313,9 @@ final class NodeAppModel {
     }
 
     func clearLocalMediaCache() async throws -> Int64 {
-        try await self.requireMediaCache().clear()
+        let cache = try await self.requireMediaCache()
+        self.chatPresentation.clearInfoMedia()
+        return try await cache.clear()
     }
 
     private func requireMediaCache() async throws -> OpenClawChatMediaCache {
@@ -4521,6 +4526,8 @@ extension NodeAppModel {
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
         self.apnsRegistrationReceipt = nil
+        self.completionRevocationRetry?.cancel()
+        self.completionRevocationRetry = nil
         self.completionConfirmationPending = AgentFinishedNotification.preference != nil
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
@@ -4822,16 +4829,9 @@ extension NodeAppModel {
             }
             var reconnectOptions = nodeOptions
             reconnectOptions.allowStoredDeviceAuth = true
-            let reconnectConfig = GatewayConnectConfig(
-                url: config.url,
-                stableID: config.stableID,
-                tls: config.tls,
-                token: config.token,
-                bootstrapToken: nil,
-                password: config.password,
-                nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization,
-                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
+            var reconnectConfig = config
+            reconnectConfig.bootstrapToken = nil
+            reconnectConfig.nodeOptions = reconnectOptions
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
@@ -5940,10 +5940,12 @@ extension NodeAppModel {
               let route = await self.operatorGateway.currentRoute(ifGatewayID: stableID)
         else { return }
         let basePath = await self.operatorGateway.currentControlUiBasePath(ifCurrentRoute: route)
+        let linkURL = await self.operatorGateway.currentControlUiLinkURL(ifCurrentRoute: route)
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               await self.operatorGateway.currentRoute(ifGatewayID: stableID) == route
         else { return }
         self.activeGatewayConnectConfig?.controlUiBasePath = basePath
+        self.activeGatewayConnectConfig?.controlUiLinkURL = linkURL
     }
 }
 
@@ -8802,6 +8804,32 @@ extension NodeAppModel {
         self.pushWakeLogger.info("Notification registration retry done submitted=\(submitted, privacy: .public)")
     }
 
+    func receiveAppleRegistration(_ result: Result<Data, AppleRegistrationFailure>) {
+        switch result {
+        case let .success(token):
+            self.updateAPNsDeviceToken(token)
+        case let .failure(failure):
+            if failure == .temporary,
+               self.hasAPNsDeviceToken || self.appleRegistrationFailure == .unavailable { return }
+            self.appleRegistrationFailure = failure
+            if failure == .unavailable {
+                self.apnsDeviceTokenHex = nil
+                self.apnsLastRegisteredTokenHex = nil
+                UserDefaults.standard.removeObject(forKey: Self.apnsDeviceTokenUserDefaultsKey)
+            }
+        }
+    }
+
+    func beginAppleRegistration() {
+        if self.appleRegistrationFailure == .temporary { self.appleRegistrationFailure = nil }
+    }
+
+    func offerRegistrationRetryAfterDelay() async {
+        try? await Task.sleep(for: .seconds(15))
+        guard !Task.isCancelled, !self.hasAPNsDeviceToken, self.appleRegistrationFailure == nil else { return }
+        self.appleRegistrationFailure = .temporary
+    }
+
     func updateAPNsDeviceToken(_ tokenData: Data) {
         let tokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
         guard !tokenHex.isEmpty else { return }
@@ -8812,6 +8840,7 @@ extension NodeAppModel {
         }
         #endif
         self.pushWakeLogger.info("APNs token received")
+        self.appleRegistrationFailure = nil
         self.apnsDeviceTokenHex = tokenHex
         UserDefaults.standard.set(tokenHex, forKey: Self.apnsDeviceTokenUserDefaultsKey)
         Task { [weak self] in
@@ -8842,15 +8871,38 @@ extension NodeAppModel {
         self.completionConfirmationPending = false
     }
 
+    private func retryPendingRevocation() {
+        guard self.completionConfirmationPending, self.gatewayConnected,
+              AgentFinishedNotification.preference == false, self.completionRevocationRetry == nil,
+              self.connection.operator.connectedInfo?.supportsAgentFinished != false else { return }
+        self.completionRevocationRetry = Task { [weak self] in
+            var delay = 2
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                guard self.completionConfirmationPending, self.gatewayConnected,
+                      AgentFinishedNotification.preference == false else { break }
+                await self.revokeCompletionAlerts(shouldContinue: { !Task.isCancelled })
+                delay = min(60, delay * 2)
+            }
+            if !Task.isCancelled { self?.completionRevocationRetry = nil }
+        }
+    }
+
     private func registerAPNsTokenIfNeeded(
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
         let preference = AgentFinishedNotification.preference
+        if preference != false {
+            self.completionRevocationRetry?.cancel()
+            self.completionRevocationRetry = nil
+        }
         if preference == false,
            !NotificationServingPreference.isEnabled() || self.apnsRegistrationReceipt?.agentFinished != false
         {
             await self.revokeCompletionAlerts(shouldContinue: shouldContinue)
+            self.retryPendingRevocation()
             guard shouldContinue(), NotificationServingPreference.isEnabled(),
                   AgentFinishedNotification.preference == false, !self.hasSubmittedNotificationRegistration
             else { return }

@@ -104,7 +104,7 @@ function loadHeldHistoryGap() {
   return import("./chat-history-held-gap.ts");
 }
 
-function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
+export function lastHistoryMessage(messages: readonly unknown[] | undefined, delta = false) {
   const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
   return unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
 }
@@ -130,7 +130,7 @@ function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta
   return completedReply(messages, runId, delta) !== undefined;
 }
 
-function confirmsCompletedTurn(
+export function confirmsCompletedTurn(
   result: ChatHistoryResult | ChatHistoryDeltaResult,
   sessionId: string,
   runId: string,
@@ -849,6 +849,7 @@ export async function hydrateChatHistory(
       switchTiming?.finish("ok");
       return {
         messages: state.chatMessages,
+        receivedDelta: response,
         deltaCursor: response.deltaCursor,
         stateRevision: response.stateRevision,
         pendingInputs: response.pendingInputs,

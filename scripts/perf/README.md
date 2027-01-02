@@ -3801,11 +3801,12 @@ Accept identical response hashes, lower complete-read Git wall time/CPU, and
 stable owner allocation, with at least five alternating samples per arm and
 identical-code A/A controls. Report filesystem type and cold/warm samples separately.
 
-For native Git CPU and filesystem-specific timing, use the companion probe on a
-new synthetic directory on the target filesystem:
+To measure native Git CPU and filesystem timing on Linux or macOS, use the pinned
+Bun runtime and Git. Pick a new directory on the target filesystem and new report
+and trace files outside it.
 
 ```sh
-python3 scripts/perf/checkout-diff-index-measure.py \
+bun --no-install scripts/perf/checkout-diff-index-measure.mjs \
   --root /mounted-btrfs/synthetic-diff \
   --output /path/to/index-results.json --trace /path/to/index.trace
 ```
@@ -3814,9 +3815,10 @@ It seeds 62,000 files / 1.1 GB, disables seed auto-GC, and alternates two identi
 read-only controls with managed status refresh. Each arm restores the same stale
 index after timestamp-only churn. The report separates the initial round from
 five warm rounds, checks response hashes, and records child-process CPU for
-status, tracked diff statistics, and the following poll. This measures native Git,
-not Gateway latency or JavaScript allocation; use the TypeScript workload above
-for those owner observations. The caller removes its synthetic directory afterward.
+status, tracked diff statistics, and the following poll. Use `--files`, `--bytes`
+and `--samples` to change the workload. Compare the two controls before drawing
+conclusions about timing. Use the TypeScript workload above for Gateway latency
+and JavaScript allocation. Remove the synthetic directory when finished.
 
 Seed separate fixtures with `--boundary rpc --tracked 267000 --untracked 4` to
 exercise production-sized indexes and directory trees. Nonzero `--tracked`

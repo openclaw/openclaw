@@ -1,6 +1,7 @@
 #if os(iOS) && canImport(WebKit)
 import Foundation
 import Testing
+import WebKit
 @testable import OpenClawChatUI
 
 @MainActor
@@ -73,6 +74,40 @@ struct ChatMermaidRendererTests {
         let pending = renderer.render(request) { result in cacheImage = try? result.get() }
         #expect(pending == nil)
         #expect(cacheImage?.image === image.image)
+    }
+
+    @Test(arguments: [1, 2])
+    func `a diagram survives one stop of the drawing process`(stops: Int) async throws {
+        let renderer = ChatMermaidRenderer()
+        let result = await withCheckedContinuation { continuation in
+            renderer.render(self.request("flowchart LR\nStopped-->Drawn")) { continuation.resume(returning: $0) }
+            for _ in 0..<stops {
+                if let webView = renderer.webView { renderer.webViewWebContentProcessDidTerminate(webView) }
+            }
+        }
+        guard stops == 1 else {
+            guard case .failure(.unavailable) = result else {
+                Issue.record("A second stop must end the diagram")
+                return
+            }
+            return
+        }
+        #expect(try result.get().svg.contains("Drawn"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `a diagram is drawn on a fresh page when the first one hangs`() async throws {
+        let renderer = ChatMermaidRenderer()
+        renderer.pageLimit = .seconds(2)
+        var stuck: WKWebView?
+        let result = await withCheckedContinuation { continuation in
+            renderer.render(self.request("flowchart LR\nStuck-->Drawn")) { continuation.resume(returning: $0) }
+            renderer.pageLimit = .seconds(20)
+            stuck = renderer.webView
+            stuck?.evaluateJavaScript("while (true) {}")
+        }
+        #expect(stuck != nil && renderer.webView !== stuck)
+        #expect(try result.get().svg.contains("Drawn"))
     }
 
     @Test func `entry pressure evicts only the least recently used diagram`() async throws {
