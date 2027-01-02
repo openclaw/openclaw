@@ -14,11 +14,13 @@ import {
   registerTurnHistoryContract,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
+import { onInternalSessionTranscriptUpdate } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMuseAgentHarness } from "./harness.js";
 
 let timedOut = false;
+const liveItems = new Map<unknown, unknown>();
 
 const harness = createTurnHistoryHarness<
   {
@@ -129,6 +131,9 @@ const harness = createTurnHistoryHarness<
     abortSignal: options?.abortSignal,
     userTurnTranscriptRecorder: run.promptRecorder,
     onAgentEvent: ({ stream, data }) => {
+      if (stream === "assistant") {
+        liveItems.set(data.text, data.itemId);
+      }
       shown.push(
         stream === "item" && data.phase === "end" ? `result:${data.toolCallId}` : data.text,
       );
@@ -161,10 +166,37 @@ const harness = createTurnHistoryHarness<
 });
 
 afterEach(() => {
+  liveItems.clear();
   vi.unstubAllEnvs();
 });
 
 registerTurnHistoryContract(harness, { steering: false });
+
+it("replaces the live item of each answer with its saved text", async () => {
+  const savedItems = new Map<unknown, unknown>();
+  const unsubscribe = onInternalSessionTranscriptUpdate(({ message, assistantItemIds }) => {
+    const { content } = (message ?? {}) as { content?: unknown };
+    const first: unknown = Array.isArray(content) ? content[0] : undefined;
+    if (assistantItemIds && first && typeof first === "object" && "text" in first) {
+      savedItems.set(first.text, assistantItemIds);
+    }
+  });
+  try {
+    await harness.run(async ({ say, tool }) => {
+      await say("FIRST");
+      await tool("t1");
+      await say("LAST");
+    });
+  } finally {
+    unsubscribe();
+  }
+  const [first, last] = [liveItems.get("FIRST"), liveItems.get("LAST")];
+  expect(first).toEqual(expect.any(String));
+  expect(last).toEqual(expect.any(String));
+  expect(last).not.toBe(first);
+  expect(savedItems.get("FIRST")).toEqual([first]);
+  expect(savedItems.get("LAST")).toEqual([last]);
+});
 
 it("waits for a locked database and then saves the answer once", async () => {
   const result = await harness.run(async ({ tool, show, saved, say, lockStorage }) => {
