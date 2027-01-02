@@ -250,7 +250,11 @@ const anthropicBootstrap = [
 ] as const satisfies ProfileSource;
 const anthropicBootstrapClass = "openclaw:anthropic-claude-bootstrap";
 const anthropicManifestSource = "extensions/anthropic/openclaw.plugin.json";
-const bootstrapDefaults = { cache: { retention: "none" }, generation: { maxOutputTokens: 32_000 } };
+const bootstrapDefaults = {
+  cache: { retention: "none" },
+  generation: { maxOutputTokens: 32_000 },
+  reasoning: { level: "medium" },
+};
 const anthropicCacheTarget = "extensions/anthropic/model-profiles/api-key-cache.generated.ts";
 const anthropicCapacityTarget =
   "extensions/anthropic/model-profiles/modern-output-limit.generated.ts";
@@ -292,8 +296,9 @@ it("projects both authored bootstrap defaults into their own consumer modules", 
 });
 
 it.each([
-  { cache: { retention: "none" } },
-  { generation: { maxOutputTokens: 32_000 } },
+  { generation: bootstrapDefaults.generation, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, generation: bootstrapDefaults.generation },
   { ...bootstrapDefaults, generation: { maxOutputTokens: 32_000, temperature: 1 } },
   { ...bootstrapDefaults, tools: { parallelCalls: false } },
 ])("rejects incomplete or unprojected Anthropic bootstrap defaults: %j", async (defaults) => {
@@ -301,6 +306,37 @@ it.each([
   await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
     "Unsupported profile fallback or non-leaf origin",
   );
+});
+
+it("projects only the authored reasoning into the existing selectable Anthropic routes", async () => {
+  const route = { reasoningProfile: "anthropic-claude-5" } as const;
+  const selectedRoutes = [
+    ["ANTHROPIC_SONNET_55", route],
+    ["ANTHROPIC_OPUS_SONNET_5", route],
+    ["ANTHROPIC_MYTHOS_5", route],
+  ] as const satisfies ProfileRegistration[];
+
+  await expect(generateModelProfileModules(selectedRoutes)).rejects.toThrow(
+    "Anthropic family reasoning requires the Claude 5 bootstrap recipe",
+  );
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const outputs = await generateModelProfileModules([...selectedRoutes, anthropicBootstrap]);
+  for (const name of ["anthropic-sonnet-5-5", "anthropic-opus-sonnet-5", "anthropic-mythos-5"]) {
+    const target = "src/agents/model-profiles/" + name + ".generated.ts";
+    const output = expectDefined(outputs.get(target), target);
+    const serialized = output.match(/JSON\.parse\(\s*'([^']+)'/u)?.[1];
+    const profile = parseAgentProfileV2Yaml(expectDefined(serialized, target));
+    expect(profile.extends).toBe("openclaw/base");
+    expect(profile.spec.common?.behavior?.chat?.defaults).toEqual({
+      reasoning: { level: "medium" },
+    });
+  }
+  expect(expectDefined(outputs.get(anthropicCacheTarget), anthropicCacheTarget)).not.toContain(
+    "reasoning",
+  );
+  expect(
+    expectDefined(outputs.get(anthropicCapacityTarget), anthropicCapacityTarget),
+  ).not.toContain("reasoning");
 });
 
 it("requires one Anthropic-owned direct recipe with its exact scope", async () => {

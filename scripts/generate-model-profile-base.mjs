@@ -44,6 +44,31 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 const anthropicBootstrapSource = "extensions/anthropic/model-profiles/claude-5.yml";
 const anthropicBootstrapId = "openclaw/anthropic-claude-5";
 const anthropicBootstrapBinding = /** @type {const} */ ({ consumer: "anthropic-claude-bootstrap" });
+const anthropicReasoningSource = /** @type {const} */ ({ reasoningProfile: "anthropic-claude-5" });
+
+/** @type {ReadonlyMap<string, {name: string; classId: string; appliesToClass?: string}>} */
+const anthropicReasoningRoutes = new Map([
+  [
+    "ANTHROPIC_SONNET_55",
+    { name: "anthropic-sonnet-5-5", classId: "openclaw:anthropic-sonnet-5-5" },
+  ],
+  [
+    "ANTHROPIC_OPUS_SONNET_5",
+    {
+      name: "anthropic-opus-sonnet-5",
+      classId: "openclaw:anthropic-opus-sonnet-5-default",
+      appliesToClass: "openclaw:anthropic-opus-sonnet-5",
+    },
+  ],
+  [
+    "ANTHROPIC_MYTHOS_5",
+    {
+      name: "anthropic-mythos-5",
+      classId: "openclaw:anthropic-mythos-5",
+      appliesToClass: "openclaw:anthropic-mythos-5",
+    },
+  ],
+]);
 
 const preSelectionChatConsumers = /** @type {const} */ ({
   "anthropic-claude-bootstrap": {
@@ -294,11 +319,7 @@ const profileSources = /** @type {const} */ ([
       outputFormats: ["mp3", "opus"],
     },
   ],
-  [
-    "ANTHROPIC_SONNET_55",
-    "extensions/anthropic/model-profiles/sonnet-5-5.yml",
-    { selector: { classId: "openclaw:anthropic-sonnet-5-5" } },
-  ],
+  ["ANTHROPIC_SONNET_55", anthropicReasoningSource],
   [
     "XAI_SPEECH",
     "extensions/xai/model-profiles/speech.yml",
@@ -374,22 +395,14 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
   ],
   ["ANTHROPIC_OPUS_56", anthropicOpusProfileRoutes.ANTHROPIC_OPUS_56],
-  [
-    "ANTHROPIC_OPUS_SONNET_5",
-    "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
-  ],
+  ["ANTHROPIC_OPUS_SONNET_5", anthropicReasoningSource],
   ["ANTHROPIC_OPUS_5", anthropicOpusProfileRoutes.ANTHROPIC_OPUS_5],
   [
     "ANTHROPIC_FABLE_5",
     "extensions/anthropic/model-profiles/fable-5.yml",
     { selector: { classId: "openclaw:anthropic-fable-5" } },
   ],
-  [
-    "ANTHROPIC_MYTHOS_5",
-    "extensions/anthropic/model-profiles/mythos-5.yml",
-    { selector: { classId: "openclaw:anthropic-mythos-5" } },
-  ],
+  ["ANTHROPIC_MYTHOS_5", anthropicReasoningSource],
   [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
@@ -1247,7 +1260,9 @@ function anthropicBootstrapDefaults(resolved) {
   const maxOutputTokens = defaults?.generation?.maxOutputTokens;
   const cache = { retention };
   const generation = { maxOutputTokens };
-  const expected = { cache, generation };
+  const level = defaults?.reasoning?.level;
+  const expected = { cache, generation, reasoning: { level } };
+  checkDirectChatDefault(resolved, "/behavior/chat/defaults/reasoning/level", level, expected);
   checkDirectChatDefault(resolved, "/behavior/chat/defaults/cache/retention", retention, expected);
   checkDirectChatDefault(
     resolved,
@@ -1688,8 +1703,11 @@ function validateAstraHostBinding(profiles, bindings) {
   }
 }
 
-/** @param {ProfileRegistration} entry */
-function loadProfileSource([exportStem, input, binding]) {
+/**
+ * @param {ProfileRegistration} entry
+ * @param {import("agentprofiles").AgentProfileV2Resource} [anthropicBootstrap]
+ */
+function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
   if (typeof input === "string") {
     return {
       exportStem,
@@ -1697,6 +1715,37 @@ function loadProfileSource([exportStem, input, binding]) {
       binding,
       association: binding && "selector" in binding ? undefined : binding,
       profile: parseAgentProfileV2Yaml(readFileSync(new URL(input, root), "utf8")),
+    };
+  }
+  if ("reasoningProfile" in input) {
+    const route = anthropicReasoningRoutes.get(exportStem);
+    if (!route || binding || !isDeepStrictEqual(input, anthropicReasoningSource)) {
+      throw new Error("Invalid Anthropic family reasoning projection: " + exportStem);
+    }
+    const level = anthropicBootstrap?.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
+    if (level === undefined) {
+      throw new Error("Anthropic family reasoning requires the Claude 5 bootstrap recipe");
+    }
+    return {
+      exportStem,
+      source: "scripts/generate-model-profile-base.mjs",
+      binding: { selector: { classId: route.classId } },
+      association: undefined,
+      profile: parseAgentProfileV2Yaml(
+        JSON.stringify({
+          apiVersion: "agentprofiles.io/v2",
+          kind: "AgentProfile",
+          metadata: { namespace: "openclaw", name: route.name },
+          extends: "openclaw/base",
+          appliesTo: {
+            providers: ["anthropic"],
+            ...(route.appliesToClass ? { classes: [route.appliesToClass] } : {}),
+            runtimes: ["embedded"],
+            tasks: ["chat"],
+          },
+          spec: { common: { behavior: { chat: { defaults: { reasoning: { level } } } } } },
+        }),
+      ),
     };
   }
   const { profileName, parentProfileId, classId, wireModelIds } = input;
@@ -1791,7 +1840,11 @@ export async function generateModelProfileModules(sources = profileSources, opti
   const base = parseAgentProfileV2Yaml(
     readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8"),
   );
-  const entries = sources.map(loadProfileSource);
+  const recipe = sources.find(([, source]) => source === anthropicBootstrapSource);
+  const bootstrap = recipe && loadProfileSource(recipe);
+  const entries = sources.map((source) =>
+    bootstrap && source === recipe ? bootstrap : loadProfileSource(source, bootstrap?.profile),
+  );
   checkAnthropicBootstrapRegistration(entries);
   const prepared = prepareAgentProfileRegistryV2({
     schemaVersion: 2,
