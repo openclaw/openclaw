@@ -172,6 +172,23 @@ export function capacityKey(pr) {
   });
 }
 
+function sameInventoryRow(item, next, candidateNumber) {
+  if (JSON.stringify(item) === JSON.stringify(next)) {
+    return true;
+  }
+  return (
+    item.number === candidateNumber &&
+    next?.number === item.number &&
+    item.headRefOid === next.headRefOid &&
+    item.isDraft === next.isDraft &&
+    item.createdAt === next.createdAt &&
+    item.labels?.pageInfo?.hasNextPage === false &&
+    next.labels?.pageInfo?.hasNextPage === false &&
+    JSON.stringify(item.labels.nodes) !== JSON.stringify(next.labels.nodes) &&
+    capacityKey({ labels: item.labels.nodes }) === capacityKey({ labels: next.labels.nodes })
+  );
+}
+
 export async function readContributorCapacity(
   { github, checksGithub = github, context, candidate, now = Date.now() },
   retry = true,
@@ -208,19 +225,24 @@ export async function readContributorCapacity(
       let snapshot;
       let readiness;
       try {
-        snapshot = await snapshotOf(
-          checksGithub,
-          checksGithub,
-          io,
-          item.number,
-          "pull-request",
-          (pr) => !pr.draft && labelsOf(pr).includes(READY_FOR_MAINTAINER),
-        );
+        const observe = () =>
+          snapshotOf(
+            checksGithub,
+            checksGithub,
+            io,
+            item.number,
+            "pull-request",
+            (pr) => !pr.draft && labelsOf(pr).includes(READY_FOR_MAINTAINER),
+          );
+        snapshot = await observe();
+        if (item.number === live.number && snapshot.unstable) {
+          snapshot = await observe();
+        }
         if (
           snapshot.pr.state !== "open" ||
           snapshot.pr.user?.id !== live.user.id ||
           snapshot.pr.head.sha !== item.headRefOid ||
-          snapshot.pr.updated_at !== item.updatedAt ||
+          (item.number !== live.number && snapshot.pr.updated_at !== item.updatedAt) ||
           snapshot.unstable
         ) {
           throw new Error("Author inventory changed during observation");
@@ -250,9 +272,13 @@ export async function readContributorCapacity(
       }
     }
     const current = entries.find((item) => item.number === live.number);
+    const latest = await authorInventory(io, context, live.user);
     if (
       current.snapshot?.unstable ||
-      JSON.stringify(inventory) !== JSON.stringify(await authorInventory(io, context, live.user))
+      inventory.length !== latest.length ||
+      inventory.some((item, i) => !sameInventoryRow(item, latest[i], live.number)) ||
+      current.snapshot?.pr.updated_at !==
+        latest.find((item) => item.number === live.number)?.updatedAt
     ) {
       if (retry) {
         return readContributorCapacity({ github, checksGithub, context, candidate, now }, false);

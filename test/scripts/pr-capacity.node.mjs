@@ -243,7 +243,7 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
               number: pr.number,
               headRefOid: pr.head.sha,
               isDraft: pr.draft,
-              labels: { nodes: pr.labels, pageInfo: { hasNextPage: false } },
+              labels: { nodes: structuredClone(pr.labels), pageInfo: { hasNextPage: false } },
               createdAt: pr.created_at,
               updatedAt: pr.updated_at,
               repository: { nameWithOwner: "openclaw/openclaw" },
@@ -416,6 +416,23 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(h.closed(), [21]);
       assert.equal(row.comments.length, 1);
       assert.ok(row.pr.labels.some((item) => item.name === name));
+    });
+  }
+  for (const last of ["size: S", HOLD]) {
+    it(`handles successive inventory updates for docs then ${last}`, async () => {
+      const h = harness(21);
+      const row = h.rows.get(21);
+      const timeline = h.github.rest.issues.listEventsForTimeline;
+      const pending = ["docs", last];
+      h.github.rest.issues.listEventsForTimeline = (params) => {
+        if (params.issue_number === 21 && pending.length) {
+          row.pr.labels.push({ name: pending.shift() });
+          row.pr.updated_at = at(30 - pending.length);
+        }
+        return timeline(params);
+      };
+      await h.run();
+      assert.deepEqual(h.closed(), last === HOLD ? [] : [21]);
     });
   }
   it("still withholds closure when a hold arrives with a size label", async () => {
