@@ -3,6 +3,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
+import { assertNoOpenClawAgentDatabaseLeases } from "../state/openclaw-agent-db-lease.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -141,6 +144,21 @@ it.each([
   await host;
   expect(h.runtime.exit).not.toHaveBeenCalled();
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("releases the setup agent database before the foreground Gateway runs migrations", async () => {
+  const stateDir = testTempDirs.make("openclaw-quickstart-state-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  onTestFinished(() => closeOpenClawAgentDatabasesAsync(stateDir));
+  openOpenClawAgentDatabase({ agentId: "main" });
+
+  const h = createHostHarness();
+  mocks.startGateway.mockImplementationOnce(async () => {
+    assertNoOpenClawAgentDatabaseLeases("main");
+    return { wait: Promise.resolve(), close: h.close };
+  });
+  await runQuickstartForegroundGateway({ runtime: h.runtime });
+  expect(mocks.startGateway).toHaveBeenCalledOnce();
 });
 
 it("opens the welcome only after the foreground Gateway is ready", async () => {
