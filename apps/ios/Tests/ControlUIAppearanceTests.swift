@@ -75,6 +75,15 @@ struct ControlUIAppearanceTests {
         #expect(ControlUIAppearanceSelection.affects(preferenceKey: key) == affects)
     }
 
+    @MainActor @Test func `previewing another theme leaves the active appearance alone`() {
+        let choices = AppearanceChoices()
+        let current = choices.shown
+        let id = current.themeID == "dash" ? "phosphor" : "dash"
+        let sample = choices.sample(for: .init(id: id, name: id))
+        #expect(sample.palette == OpenClawThemePalette.builtins[id])
+        #expect(choices.shown == current)
+    }
+
     @MainActor @Test func `tapping the theme in use saves nothing`() {
         let choices = AppearanceChoices()
         let theme = AppearanceChoices.Change.theme(choices.selection.themeID)

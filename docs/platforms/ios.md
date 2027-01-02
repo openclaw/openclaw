@@ -181,13 +181,13 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 These work without the Dashboard: **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake**.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**. Turn off **Use theme fonts** for default fonts on this device. **Theme** and **Accent** sync with [Control UI](/web/control-ui/settings#accent-and-typography) (write access required).
+- **Appearance**: Tap a theme, swipe to preview, then **Apply**. **Accent** applies immediately. Both sync with [Control UI](/web/control-ui/settings#accent-and-typography) (write access required). **Mode** and **Use theme fonts** are device-specific. Explicit fonts override theme defaults.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
+- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. Gateway Talk settings control provider, voice, and language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 
-Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
+Tap the chat model for effort and speed. Accounts: **More** > **Provider sign in**.
 
 Sidebar Dashboard pages (`operator.admin`):
 

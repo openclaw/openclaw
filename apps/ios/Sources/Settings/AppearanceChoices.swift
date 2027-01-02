@@ -24,7 +24,7 @@ final class AppearanceChoices {
         case unreadable
     }
 
-    enum Change: Equatable {
+    enum Change: Hashable {
         case theme(String)
         /// `#rrggbb`, or nil for the theme's own accent.
         case accent(String?)
@@ -98,6 +98,12 @@ final class AppearanceChoices {
     /// What the app is drawing: the choice being saved, or else the chosen one.
     var shown: ControlUIAppearanceSelection {
         ControlUIAppearance.shared.preview ?? self.selection
+    }
+
+    func sample(for theme: Theme) -> OpenClawAppearance {
+        let selection = theme.id == self.shown.themeID ? self.shown : ControlUIAppearanceSelection(
+            themeID: theme.id, definition: theme.definition)
+        return selection.appearance(useThemeFonts: ControlUIAppearance.shared.useThemeFonts)
     }
 
     /// The shown theme's own colors, which the app is not drawing while another accent is chosen.
