@@ -26,6 +26,7 @@ import {
   collectRuntimeProcessManifestEntries,
   compileDynamicConsumerEdges,
 } from "./knip-dynamic-consumers.mjs";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import { compileViteConfigConsumers } from "./knip-vite-consumers.mjs";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
@@ -34,12 +35,27 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
 }
 
+// Linux App CI runs the Omarchy bridge suite, which symlinks its executable CLI fixture.
+const omarchyBridgeTestEntries = [
+  "apps/linux/omarchy/test-bridge.mjs",
+  "apps/linux/omarchy/fixture-cli.mjs",
+];
+
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/control-ui-transcript-paint-classify.mjs!",
+  "scripts/compare-release-evidence-zip.mjs!",
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
+  "scripts/ci-xcodebuild.mjs!",
+  "scripts/aot-artifact/verify-output.mjs!",
+  "test/scripts/aot-artifact.node.mjs!",
+  "scripts/swift-build-cache-metadata.mjs!",
+  "apps/android/scripts/capture-session-snooze.mjs!",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -64,6 +80,8 @@ const repositoryScriptEntries = [
   "scripts/finalize-installed-runtime.mjs!",
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
+  "scripts/check-agent-selection-retention.mjs!",
+  "test/scripts/fixtures/ios-access-restart.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -130,10 +148,13 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
+  ...omarchyBridgeTestEntries,
   // The proof-video skill invokes these image and video CLIs by path.
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
+  // PR CI Sweeper runs this report from a one-file sparse checkout.
+  "scripts/ci-failure-clusters.mjs!",
   "scripts/ci-test-observations.mjs!",
   "scripts/ci-adaptive-select.mjs!",
   "scripts/ci-adaptive-evaluate.mjs!",
@@ -155,6 +176,8 @@ const repositoryScriptEntries = [
   "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
+  // The pinned POSIX staging action returns this package-free process entry.
+  ".github/actions/prepare-posix-git-owner/owner.mts!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
   ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
@@ -167,6 +190,7 @@ const repositoryScriptEntries = [
   ".github/workflows/openclaw-release-publish.yml!",
   // Release validation imports shared policy from its trusted workflow checkout.
   ".github/workflows/full-release-validation.yml!",
+  ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs!",
   // setup-node-env invokes this helper from composite-action YAML.
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
@@ -286,8 +310,13 @@ const repositoryScriptEntries = [
   // CI invokes the settings owner and its per-source producer by path.
   "scripts/test-macos-mlx-settings.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
+  "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-source-comments.mts!",
+  "scripts/check-model-profiles-lint.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
+  "scripts/check-configurable-timeouts.mts!",
+  "scripts/generate-operation-timeout-catalog.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
@@ -460,6 +489,7 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-heap-rig-soak-preload.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
   "scripts/heap-snapshot-diff.mjs!",
+  "scripts/ios-access-restart-proof.mjs!",
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
@@ -479,6 +509,7 @@ const repositoryScriptEntries = [
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
+  "scripts/mantis/read-request-evidence.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
   "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.
@@ -633,6 +664,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
       .map((match) => `import {${match[1]}} from ${JSON.stringify(`../../${match[3]}`)};`)
       .join("\n");
   }
+  if (path.resolve(filePath) === path.resolve(".github/workflows/ci-planner-benchmark.yml")) {
+    return [
+      ...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/(scripts\/[^"'\r\n]+)["']/gu),
+    ]
+      .map(
+        ([, names, specifier]) => `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
+      )
+      .join("\n");
+  }
   if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {
     return [
       ...new Set(
@@ -768,6 +808,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
@@ -875,6 +916,7 @@ const rootEntries = [
   "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
+  "apps/linux/ui/brand.js!",
   "apps/linux/ui/main.js!",
   "apps/linux/ui/provider-rejection-text.generated.js!",
   "apps/linux/ui/quickchat.js!",
@@ -1239,6 +1281,7 @@ const config = {
   // Script exports are checked with every script as an entry and entry-export
   // reporting enabled. Suppress them only in this application-production scan.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
@@ -1423,6 +1466,8 @@ const config = {
         // shutdown-loaded-measure.ts uses the host fio utility for disk pressure.
         "fio",
         "lsattr",
+        // The transcript paint classifier reads frame dimensions and pixels with ImageMagick.
+        "magick",
         "mint",
         // Muse E2E setup installs this CLI outside npm (scripts/e2e/lib/muse-runtime/setup.sh).
         "muse",
@@ -1460,6 +1505,7 @@ const config = {
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        ...omarchyBridgeTestEntries,
         // The full-tree scan follows the installer workflows; their verifier is not shipped.
         "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
@@ -1704,26 +1750,22 @@ const config = {
       "src/mxc-spawn-launcher.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/nvidia`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: {
-      ...bundledPluginWorkspace([
-        // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
-        // contracts to runtime/plugin integration paths that Knip cannot trace.
-        "embedding-batch.ts!",
-        "media-understanding-provider.ts!",
-        "model-route-contract.ts!",
-        "native-web-search.ts!",
-        "openai-chatgpt-oauth-flow.runtime.ts!",
-        "openai-chatgpt-oauth.runtime.ts!",
-        "openai-chatgpt-provider.runtime.ts!",
-        "openai-provider.ts!",
-        "prompt-overlay.ts!",
-        "realtime-provider-shared.ts!",
-        "tts.ts!",
-        "usage.ts!",
-      ]),
-      // Werift loads the packaged binary codec through its runtime dependency graph.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "@shinyoshiaki/binary-data"],
-    },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: bundledPluginWorkspace([
+      // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
+      // contracts to runtime/plugin integration paths that Knip cannot trace.
+      "embedding-batch.ts!",
+      "media-understanding-provider.ts!",
+      "model-route-contract.ts!",
+      "native-web-search.ts!",
+      "openai-chatgpt-oauth-flow.runtime.ts!",
+      "openai-chatgpt-oauth.runtime.ts!",
+      "openai-chatgpt-provider.runtime.ts!",
+      "openai-provider.ts!",
+      "prompt-overlay.ts!",
+      "realtime-provider-shared.ts!",
+      "tts.ts!",
+      "usage.ts!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/onepassword`]: bundledPluginWorkspace([
       // Shipped resolver child process declared as a static plugin artifact.
       "onepassword-secret-ref-resolver.js!",

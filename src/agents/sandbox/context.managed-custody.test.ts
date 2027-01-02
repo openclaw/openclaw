@@ -165,12 +165,17 @@ it.skipIf(process.platform === "win32")(
       workspaceDir: projection,
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
+      unsaved: false,
+      leftUnsaved: async () => false,
+      reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
       },
       provision: async (callback) => callback(),
       checkpoint: async () => {},
+      reportSyncFailure: async () => {},
       terminate: async () => {},
       [Symbol.dispose]: () => {},
     });
@@ -229,10 +234,15 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       workspaceDir,
       workspaceCwd: workspaceDir,
       assertCurrent,
+      unsaved: false,
+      leftUnsaved: async () => false,
+      reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,
+      reportSyncFailure: async () => {},
       terminate: unexpected,
       [Symbol.dispose]: releaseProjection,
     };
@@ -256,6 +266,47 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
     filesystemBlock.release();
     await preparation.catch(() => {});
   }
+});
+
+it("restores skill folders that the background workspace check removed", async () => {
+  const projection = path.join(state.root, "projection");
+  const skills = path.join(projection, "skills");
+  await fs.mkdir(projection, { recursive: true });
+  using owner = custody.acquireOwner(state.root);
+  const provisioned = new Error("provisioned");
+  const checkpoint = vi.fn(async () => {});
+  let presentAtProvision: boolean | undefined;
+  prepare.mockResolvedValueOnce({
+    workspaceDir: projection,
+    workspaceCwd: projection,
+    assertCurrent: owner.assertCurrent,
+    unsaved: false,
+    leftUnsaved: async () => false,
+    reuseChecked: async () => {
+      expect((await fs.stat(skills)).isDirectory()).toBe(true);
+      await fs.rm(skills, { recursive: true });
+      checkpoint.mockClear();
+      return true;
+    },
+    protectRuntimeScope: async () => {},
+    retireUnusedRuntime: async () => {},
+    retain: () => assert.fail("Unexpected retain"),
+    provision: async () => {
+      presentAtProvision = (await fs.stat(skills).catch(() => undefined))?.isDirectory() ?? false;
+      throw provisioned;
+    },
+    checkpoint,
+    reportSyncFailure: async () => {},
+    terminate: async () => {},
+    [Symbol.dispose]: () => {},
+  });
+  const config = custody.createConfig(
+    { workspaceRoot: path.join(state.root, "sandboxes"), workspaceAccess: "rw" },
+    { skills: { load: { watch: false } } },
+  );
+  await expect(custody.prepareContext(config, "agent:main:restore", projection)).rejects.toThrow();
+  expect(presentAtProvision).toBe(true);
+  expect(checkpoint).toHaveBeenCalledOnce();
 });
 
 it.each(["agent", "session", "shared"] as const)(

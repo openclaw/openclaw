@@ -187,9 +187,9 @@ export function multiplexCodexTestClientHandlers(client: CodexAppServerClient): 
       [...notificationHandlers].map((handler) => Promise.resolve(handler(notification))),
     );
   });
-  addRequestHandler(async (request) => {
+  addRequestHandler(async (...args) => {
     for (const handler of requestHandlers) {
-      const result = await handler(request);
+      const result = await handler(...args);
       if (result !== undefined) {
         return result;
       }
@@ -397,6 +397,7 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
   operatorSource?: Parameters<
     typeof createAgentHarnessHostCapabilitiesForTest
   >[0]["operatorSource"],
+  readAudio = false,
 ): Promise<() => void> {
   const factory = getCodexTestToolFactory(params);
   if (factory) {
@@ -407,6 +408,7 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
     attempt,
     pluginId: "codex",
     nativeModelPolicySupport: "exact",
+    readAudio,
     operatorSource,
   });
   params.hostCapabilities = host.capabilities;
@@ -574,7 +576,11 @@ function defaultAttemptHarnessResponse(method: string) {
   if (method === "turn/start") {
     return turnStartResult();
   }
-  if (method === "thread/backgroundTerminals/list" || method === "mcpServerStatus/list") {
+  if (
+    method === "thread/backgroundTerminals/list" ||
+    method === "thread/turns/list" ||
+    method === "mcpServerStatus/list"
+  ) {
     return { data: [], nextCursor: null };
   }
   return {};

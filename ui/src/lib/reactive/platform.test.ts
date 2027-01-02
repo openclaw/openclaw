@@ -56,6 +56,38 @@ it("shares exact media queries while preserving fallback and independent lifetim
   expect(subscribe).toHaveBeenCalledTimes(2);
 });
 
+it("can read the shared query immediately and catch a change before settlement", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  const query = "(prefers-reduced-motion: reduce)";
+  const deferred = owned(() => createMediaQuery(query));
+  const immediate = owned(() => createMediaQuery(query, "current"));
+  expect([deferred.value(), immediate.value()]).toEqual([false, true]);
+  media.matches = false;
+  flush();
+  expect([deferred.value(), immediate.value()]).toEqual([false, false]);
+  expect(matchMedia).toHaveBeenCalledOnce();
+});
+
+it("releases a current query disposed before its first subscription", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  const subscribe = vi.spyOn(media, "addEventListener");
+  const query = "(prefers-reduced-motion: reduce)";
+  const first = owned(() => createMediaQuery(query, "current"));
+  expect(first.value()).toBe(true);
+  first.dispose();
+  flush();
+  expect(subscribe).not.toHaveBeenCalled();
+  const next = owned(() => createMediaQuery(query, "current"));
+  flush();
+  expect(next.value()).toBe(true);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
+  expect(subscribe).toHaveBeenCalledOnce();
+});
+
 it("shares synchronous visibility events with reactive readers and independent registrations", () => {
   let state: DocumentVisibilityState = "hidden";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
@@ -155,6 +187,48 @@ it("keeps duplicate synchronous media subscriptions independent and releases the
   expect(unsubscribe).toHaveBeenCalledOnce();
   media.dispatchEvent(new Event("change"));
   expect(listener).toHaveBeenCalledOnce();
+});
+
+it("delivers one media snapshot to surviving readers and defers new ones", () => {
+  const media = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal("matchMedia", () => media);
+  const source = owned(() => createMediaQuerySource("(prefers-reduced-motion: reduce)"));
+  const retired = vi.fn();
+  const active = vi.fn();
+  const added = vi.fn();
+  const stop = source.value.subscribe(() => {
+    media.matches = false;
+    remove();
+    source.value.subscribe(added);
+  });
+  const remove = source.value.subscribe(retired);
+  source.value.subscribe(active);
+  media.dispatchEvent(new Event("change"));
+  expect(retired).not.toHaveBeenCalled();
+  expect(added).not.toHaveBeenCalled();
+  expect(active.mock.calls).toEqual([[true]]);
+  stop();
+  media.dispatchEvent(new Event("change"));
+  expect(added.mock.calls).toEqual([[false]]);
+  expect(active.mock.calls).toEqual([[true], [false]]);
+});
+
+it("reports a failed visibility reader and delivers the original state to the rest", () => {
+  const report = vi.fn();
+  vi.stubGlobal("reportError", report);
+  const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const error = new Error("Visibility update failed");
+  const active = vi.fn();
+  onTestFinished(
+    subscribeDocumentVisibility(document, () => {
+      state.mockReturnValue("hidden");
+      throw error;
+    }),
+  );
+  onTestFinished(subscribeDocumentVisibility(document, active));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(report).toHaveBeenCalledExactlyOnceWith(error);
+  expect(active).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it("keeps media and visibility subscriptions scoped to their document", () => {

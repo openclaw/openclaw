@@ -51,12 +51,7 @@ suite.define(() => {
     await page.waitForFunction(() => {
       const pane = document.querySelector(".chat-pane-cache__pane--active");
       const cache = pane && Reflect.get(pane, "state")?.chatMessagesBySession;
-      return (
-        cache &&
-        [...cache.values()].some(({ snapshot }) =>
-          Object.keys(snapshot.widgetHeights ?? {}).some((key) => key.startsWith("row:v1:")),
-        )
-      );
+      return cache && [...cache.values()].some(({ snapshot }) => snapshot);
     });
     await page.evaluate(async () => {
       await Reflect.get(

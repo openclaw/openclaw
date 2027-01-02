@@ -75,7 +75,7 @@ import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import { resolveSlackRoomContextHints } from "../room-context.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
@@ -214,6 +214,7 @@ export async function prepareSlackMessage(params: {
   message: SlackMessageEvent;
   opts: SlackMessageSourceOptions & {
     onVisibleDrop?: () => void;
+    preparedMedia?: SlackMediaPreparation;
     sourceMessageIds?: readonly string[];
     abortSignal?: AbortSignal;
     isRuntimePolicyCurrent?: () => boolean;
@@ -617,6 +618,7 @@ export async function prepareSlackMessage(params: {
       mediaLimit: ctx.mediaLimit,
       resolveUserName,
       preloadedMedia,
+      preparedMedia: opts.preparedMedia,
     });
   let preloadedDirectMedia: ReadonlyMap<SlackFile, SlackMediaResult> | undefined;
 
@@ -1225,6 +1227,7 @@ export async function prepareSlackMessage(params: {
           }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
+      GroupPolicyChannel: isRoom && channelName ? `#${channelName}` : undefined,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
       ChannelStructuredContext:
         agentContextEntities.length > 0
@@ -1266,8 +1269,8 @@ export async function prepareSlackMessage(params: {
     },
   }) satisfies FinalizedMsgContext;
   ctxPayload.ReplyToMode = replyToMode;
-  const refreshStarter = directThreadRoutedToDmSession
-    ? threadStarterBody && (!threadHistoryBody || renderQueuedHistory)
+  const refreshThreadContext = directThreadRoutedToDmSession
+    ? renderQueuedHistory || (threadStarterBody && !threadHistoryBody)
     : ctxPayload.ThreadStarterBody && !shouldSeedInitialThreadContext;
 
   const pinnedMainDmOwner = isDirectMessage
@@ -1305,31 +1308,35 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
-    readQueuedThreadStarter:
-      threadStarter && refreshStarter
-        ? async (signal) => {
-            const latest = await readThreadStarter(false, signal);
-            if (latest?.deleted) {
-              return {
-                body: renderQueuedHistory?.(null) ?? null,
-                label: formatSlackThreadLabel(roomLabel, ""),
-              };
-            }
-            if (
-              !latest ||
-              latest.text === threadStarter.text ||
-              latest.ts !== threadTs ||
-              latest.userId !== threadStarter.userId ||
-              latest.botId !== threadStarter.botId
-            ) {
-              return undefined;
-            }
-            return {
-              body: renderQueuedHistory?.(latest.text) ?? latest.text,
-              label: formatSlackThreadLabel(roomLabel, latest.text),
-            };
+    readQueuedThreadStarter: refreshThreadContext
+      ? async (signal) => {
+          const latest =
+            threadStarter && threadStarterBody
+              ? await readThreadStarter(false, signal).catch(() => null)
+              : null;
+          signal.throwIfAborted();
+          const text = (latest ?? threadStarter)?.deleted
+            ? null
+            : latest &&
+                threadStarter &&
+                latest.ts === threadTs &&
+                latest.userId === threadStarter.userId &&
+                latest.botId === threadStarter.botId
+              ? latest.text
+              : undefined;
+          const label =
+            text === undefined
+              ? (threadLabel ?? formatSlackThreadLabel(roomLabel, ""))
+              : formatSlackThreadLabel(roomLabel, text ?? "");
+          if (renderQueuedHistory) {
+            return { body: await renderQueuedHistory(text, signal), label };
           }
-        : undefined,
+          if (text === undefined || text === threadStarter?.text) {
+            return undefined;
+          }
+          return { body: text, label };
+        }
+      : undefined,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

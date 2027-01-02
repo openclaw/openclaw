@@ -31,6 +31,7 @@ import {
   encodeWindowsLauncherScript,
 } from "../infra/windows-launcher-encoding.js";
 import { runExec } from "../process/exec.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdScriptCommandLine, quoteCmdScriptArg } from "./cmd-argv.js";
 import { renderCmdSetAssignment } from "./cmd-set.js";
 import { isDisposableInstallPath, resolveDurableLayout } from "./durable-service-entrypoint.js";
@@ -63,7 +64,7 @@ async function snapshot(file: string): Promise<Snapshot> {
   return value;
 }
 
-export async function resolveWindowsGatewayTerminalCliInstallationPaths(
+export async function resolveGatewayTerminalCliInstallationPaths(
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
   const launcher = terminalCliPath(resolveStateDir(env));
@@ -76,13 +77,15 @@ export async function resolveWindowsGatewayTerminalCliInstallationPaths(
   if (!previous) {
     return [];
   }
-  const text = decodeWindowsLauncherScript(previous);
-  if (!text.startsWith(signature) && !text.startsWith(forwardingSignature)) {
+  const windows = process.platform === "win32";
+  const text = windows ? decodeWindowsLauncherScript(previous) : previous.buffer.toString("utf8");
+  if (!text.startsWith(signature) && !(windows && text.startsWith(forwardingSignature))) {
     return [];
   }
-  const words = parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "", {
-    delayedExpansion: false,
-  });
+  const command = text.trimEnd().split(/\r?\n/u).at(-1) ?? "";
+  const words = windows
+    ? parseCmdScriptCommandLine(command, { delayedExpansion: false })
+    : (splitShellArgs(command) ?? []);
   const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   for (const argument of paths.slice()) {
@@ -159,6 +162,7 @@ export async function installGatewayTerminalCli(params: {
   env: NodeJS.ProcessEnv;
   command: Pick<GatewayServiceInstallArgs, "programArguments" | "workingDirectory" | "environment">;
   warn: (message: string) => void;
+  refreshOnly?: boolean;
 }): Promise<void> {
   const windows = process.platform === "win32";
   const { env, command, warn } = params;
@@ -237,6 +241,9 @@ export async function installGatewayTerminalCli(params: {
     const launcherCommand = windows ? "& " + quotePowerShellArg(launcher) : launcher;
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
+    if (params.refreshOnly && !previous) {
+      return;
+    }
     const previousText = previous
       ? windows
         ? decodeWindowsLauncherScript(previous)
@@ -257,9 +264,13 @@ export async function installGatewayTerminalCli(params: {
       env: { ...env, PATH: searchPath.join(path.delimiter) },
       useCache: false,
     });
+    const selectedPath = selected && (await fs.realpath(selected));
     const selectedOther =
-      selected &&
-      (await fs.realpath(selected)) !== (await fs.realpath(launcher).catch(() => launcher));
+      selectedPath && selectedPath !== (await fs.realpath(launcher).catch(() => launcher));
+    const selectedReachesGateway =
+      launcher === terminal &&
+      selectedOther &&
+      !path.basename(path.dirname(path.dirname(selectedPath))).startsWith(".openclaw-");
     const terminalExists = await lstatIfExists(terminal);
     let otherConfigured = false;
     if (!terminalExists) {
@@ -274,13 +285,18 @@ export async function installGatewayTerminalCli(params: {
         }
       }
     }
+    const explainUnchanged = (gatewayCommand: string) => {
+      if (!selectedReachesGateway) {
+        warn(
+          "Terminal default unchanged" +
+            (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
+            "; this Gateway: " +
+            gatewayCommand,
+        );
+      }
+    };
     if (!previous && launcher === terminal && (selectedOther || otherConfigured)) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          contextual,
-      );
+      explainUnchanged(contextual);
       return;
     }
     const sqlite = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
@@ -302,13 +318,11 @@ export async function installGatewayTerminalCli(params: {
     if (!previous?.buffer.equals(content) || (!windows && (previous.stat.mode & 0o777) !== 0o755)) {
       await publish(launcher, home, previous, content, 0o755);
     }
+    if (params.refreshOnly) {
+      return;
+    }
     if (selectedOther || otherConfigured) {
-      warn(
-        "Terminal default unchanged" +
-          (otherConfigured ? ": another profile is configured" : ": keeping " + selected) +
-          "; this Gateway: " +
-          launcherCommand,
-      );
+      explainUnchanged(launcherCommand);
       return;
     }
     if (launcher !== terminal) {

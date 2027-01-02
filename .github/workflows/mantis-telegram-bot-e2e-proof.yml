@@ -173,18 +173,19 @@ jobs:
         run: node scripts/mantis/prepare-request-telegram.mts "$CANDIDATE_SHA"
       - name: Prepare pinned TDLib before leasing
         if: ${{ inputs.scenario == 'telegram-bot-e2e-proof' }}
-        env:
-          TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: ${{ runner.temp }}/mantis-tdlib
-        run: >-
-          python3 scripts/mantis/telegram-driver-preflight.py --prepare
-          .agents/skills/telegram-e2e-userbot/scripts/user-driver.py
+        working-directory: .agents/skills/telegram-e2e-userbot/runtime
+        run: |
+          npm ci --include=optional --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Check the trusted Telegram proof launcher before leasing
+        if: ${{ inputs.scenario == 'telegram-bot-e2e-proof' }}
+        run: node --test test/scripts/mantis-telegram-proof-child.node.mjs
       - name: Run isolated Test Server DM and trusted capture
         if: ${{ inputs.scenario == 'telegram-bot-e2e-proof' }}
         env:
           REQUEST_ID: ${{ inputs.request_id }}
           TARGET_PR: ${{ inputs.pr_number }}
           CANDIDATE_SHA: ${{ inputs.candidate_ref }}
-          TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: ${{ runner.temp }}/mantis-tdlib
           PROOF_PLAN: ${{ inputs.proof_plan }}
           PLAN_SHA256: ${{ inputs.plan_sha256 }}
           OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}

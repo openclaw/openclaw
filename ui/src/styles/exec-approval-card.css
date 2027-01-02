@@ -193,8 +193,7 @@
 
   .exec-approval-actions {
     max-width: 100%;
-    margin-top: 0;
-    margin-left: auto;
+    margin: 0 0 0 auto;
   }
 }
 

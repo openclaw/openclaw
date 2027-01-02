@@ -99,6 +99,14 @@ Larger reasoning models use it faster. Other Gemini models, such as
 `google/gemini-4-argon`, show as unavailable without a Gemini API key. See [Google (Gemini)](/providers/google) and
 [Thinking](/tools/thinking).
 
+## Switch Google accounts
+
+Find your profile ID with `openclaw models status`. In a private Gemini chat,
+send `/model @google:work` with your ID to keep the model and switch accounts.
+During automatic fallback, choose both with
+`/model google/gemini-4-neon@google:work -s`. Check `/status` for the selected
+plan's monthly allowance. A Gemini API key has no plan allowance.
+
 ## Plan and Gemini API key together
 
 | Feature                                                | Plan sign-in        | Gemini API key                 |
@@ -157,10 +165,14 @@ Do not copy a plan sign-in to another computer. Each sign-in is bound to a key o
 
 ## Check your allowance
 
-**Models → Providers → Google** shows your **Monthly allowance**, percentage
-left, and reset date. `openclaw models status` and `/status` show it too. A
-missing readout means Google returned no usage data; chat keeps working. The
-model breakdown shows each model's share of usage, not separate limits.
+Expand **Models → Providers → Google** to see each signed-in account's
+**Monthly allowance**, percentage left, and reset date. All plan models on
+the same account share that allowance. The model breakdown shows each
+model's share of usage.
+
+If you see **Limits for one account**, only one [usage reading](/concepts/usage-tracking#account-scoped-quotas)
+is available. `openclaw models status` and `/status` also show the monthly
+allowance. If Google returns no usage data, chat keeps working.
 
 ## Limits and errors
 
@@ -176,9 +188,10 @@ model breakdown shows each model's share of usage, not separate limits.
 
 One monthly token allowance covers all plan models and other connected eligible
 apps, with a discount for cache hits. It is separate from your Gemini app, AI
-Studio, and Antigravity limits. When it runs out, OpenClaw shows Google's
-refresh countdown when available (for example "It refreshes in 12 days, 4
-hours.") and does not retry. You can
+Studio, and Antigravity limits. If a [fallback model](/concepts/model-failover) remains
+when one account runs out after tools finish, OpenClaw can try another eligible
+account first and reuse the tool results.
+If the limit stops the reply, OpenClaw shows Google's refresh countdown when available. You can
 [claim the monthly Gemini API credits included with Ultra](https://aistudio.google.com/docs/google-ai-plans#claim-api-credits).
 
 ### Temporary request failures

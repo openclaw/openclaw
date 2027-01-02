@@ -1,6 +1,7 @@
 import { lazy, Repeat, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
@@ -18,6 +19,8 @@ import {
   renderComposerMenuOption as ComposerMenuOption,
 } from "./chat-composer-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 const HumanMentionMenuOptions = lazy(() => import("./chat-composer-mention-menu-options.tsx"), {
   export: "HumanMentionMenuOptions",

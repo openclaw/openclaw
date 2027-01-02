@@ -124,6 +124,9 @@ const PreviousCursors = Type.Optional(
       sessionKey: Type.String(),
       through: Type.Integer(),
       recoverBoundary: Type.Optional(Type.Literal(true)),
+      partialBefore: Type.Optional(Type.Integer()),
+      resumeAfter: Type.Optional(Type.Integer()),
+      coveredFrom: Type.Optional(Type.Integer()),
     }),
   ),
 );
@@ -145,6 +148,7 @@ export const ConversationInventory = Type.Object(
       Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),
     ),
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+    requiredAfter: Type.Optional(Type.Integer()),
   },
   { additionalProperties: false },
 );
@@ -190,25 +194,26 @@ export const FinishConversationInput = Type.Object(
       ),
       { maxItems: 24 },
     ),
+    partial: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
+  "For recoverBoundary: true with only the saved boundary after a full read, call knowledge_finish_conversation with the same key, saved through and lessons: []. Don't relearn it.";
 
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description: `Plan this Scribe's in-scope page with each selected source's exact sessionKey and updatedAt. Read pending sources and learn only from newer messages. ${refreshInstruction} Covered windows need no work; requestId identifies the original receipt. Planning grants no history access and advances no checkpoint.`,
+    description: `Plan in-scope sources (sessionKey, updatedAt). Learn pending unread messages (newer than cursor, plus older pages if partialBefore/coveredFrom set). ${refreshInstruction} Covered rows need no work; requestId names receipt. Grants no history access.`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
+    description: `Publish lessons and checkpoint. Use max(saved through, page through, newest timestamp). For a complete read with messages: [] and page through, save lessons: []; skip truly empty histories. ${refreshInstruction} Use partial: true while hasMore. Skip missing, failed or unretried incomplete reads. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
@@ -217,6 +222,7 @@ export const conversationTools = {
         checkpointReceipt: Type.Optional(Receipt),
         sessionKey: FinishConversationInput.properties.sessionKey,
         through: FinishConversationInput.properties.through,
+        partialBefore: Type.Optional(Type.Integer()),
       },
       { additionalProperties: false },
     ),

@@ -35,7 +35,11 @@ export async function withPluginModelCatalogWorker<T>(
     scope: Pick<SqliteWorkerStore<PluginModelCatalogCredentialOperations>, "execute">,
   ) => Promise<T>,
 ): Promise<T> {
-  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(
+    options,
+    {},
+    prepare ? "inherit" : undefined,
+  );
   let worker: OpenClawAgentSqliteWorkerStore<PluginModelCatalogCredentialOperations> | undefined;
   try {
     if (prepare) {

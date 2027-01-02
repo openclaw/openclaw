@@ -10,12 +10,14 @@ import {
   ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS,
   isManagedOutgoingMediaSource,
   resolveAssistantAttachmentAvailability,
+  resolveManagedMediaReaderSessionKey,
   resolveManagedOutgoingMediaSessionKey,
   retryAssistantAttachmentAvailability,
 } from "./chat-message-attachment-availability.ts";
 import {
   applyResourceBasePath,
   buildAssistantAttachmentUrl,
+  isCanonicalInboundMediaSource,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
 import {
@@ -25,7 +27,6 @@ import {
   observeChatMediaResource,
   scheduleChatMediaResourceRefresh,
   type AttachmentItem,
-  type ArtifactDownloadResolver,
   type ChatMediaResource,
   type ImageRenderOptions,
 } from "./chat-message-media.ts";
@@ -172,10 +173,9 @@ export function admitManagedAttachmentGrant(
 
 function resolveManagedAttachmentAvailability(
   attachment: AttachmentItem["attachment"],
-  resolveArtifactDownload: ArtifactDownloadResolver | undefined,
-  onMediaChange: (() => void) | undefined,
-  connectionEpoch: number | undefined,
+  options: ImageRenderOptions,
 ): ManagedAttachmentAvailability {
+  const { resolveArtifactDownload, onMediaChange, connectionEpoch } = options;
   if (!isManagedOutgoingMediaSource(attachment.url)) {
     return { status: "available", url: attachment.url };
   }
@@ -185,7 +185,7 @@ function resolveManagedAttachmentAvailability(
     }
     return unavailableManagedAttachment();
   }
-  const sessionKey = resolveManagedOutgoingMediaSessionKey(attachment.url);
+  const sessionKey = resolveManagedMediaReaderSessionKey(attachment.url, options);
   if (!sessionKey) {
     return unavailableManagedAttachment();
   }
@@ -332,12 +332,7 @@ export function resolveAttachmentSource(
           : undefined,
     };
   }
-  const managedAvailability = resolveManagedAttachmentAvailability(
-    attachment,
-    resolveArtifactDownload,
-    onMediaChange,
-    connectionEpoch,
-  );
+  const managedAvailability = resolveManagedAttachmentAvailability(attachment, options);
   if (managedAvailability.status !== "available") {
     return {
       status: managedAvailability.status,
@@ -353,7 +348,7 @@ export function resolveAttachmentSource(
               }
               const resource = observeChatMediaResource<ManagedAttachmentAvailability>(
                 "managed-media",
-                `${connectionEpoch ?? 0}::${resolveManagedOutgoingMediaSessionKey(attachment.url)}::${attachment.artifactId}`,
+                `${connectionEpoch ?? 0}::${resolveManagedMediaReaderSessionKey(attachment.url, options)}::${attachment.artifactId}`,
                 onMediaChange,
                 attachment.url,
               );
@@ -418,12 +413,45 @@ export function resolveAttachmentSidebarSource(
     : { status: "unavailable", onRetry: next.onRetry };
 }
 
+export function hasManagedAttachmentPreviewSource(attachment: AttachmentItem["attachment"]) {
+  return (
+    isCanonicalInboundMediaSource(attachment.url) ||
+    (Boolean(attachment.artifactId) && isManagedOutgoingMediaSource(attachment.url))
+  );
+}
+
+export async function readManagedAttachmentPreviewBytes(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const result = hasManagedAttachmentPreviewSource(attachment)
+    ? await readAttachment(attachment, options, signal, maxBytes, true)
+    : null;
+  if (!result) {
+    throw new Error(t("chat.attachments.unavailable"));
+  }
+  return result.bytes;
+}
+
 export async function readAttachmentSource(
   attachment: AttachmentItem["attachment"],
   options: ImageRenderOptions,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Blob | null> {
+  const result = await readAttachment(attachment, options, signal, maxBytes, false);
+  return result && new Blob([result.bytes], { type: result.type });
+}
+
+async function readAttachment(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+  sameOriginOnly: boolean,
+) {
   if (signal.aborted) {
     return null;
   }
@@ -471,12 +499,19 @@ export async function readAttachmentSource(
   if (!url) {
     throw new Error(t("chat.attachments.unavailable"));
   }
+  if (sameOriginOnly) {
+    const target = URL.parse(url, window.location.href);
+    if (!target || target.origin !== location.origin || target.protocol !== location.protocol) {
+      throw new Error(t("chat.attachments.unavailable"));
+    }
+  }
   const response = await fetchControlUiResource(url, {
     credentials: "same-origin",
     redirect: "error",
     signal,
   });
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(t("chat.attachments.unavailable"));
   }
   const bytes = await readResponseBytesWithinLimit(response, maxBytes);
@@ -486,7 +521,8 @@ export async function readAttachmentSource(
   if (!bytes) {
     throw new Error(t("chat.attachments.tooLargeToast"));
   }
-  return new Blob([bytes], {
+  return {
+    bytes,
     type: attachment.mimeType || response.headers.get("content-type") || "application/octet-stream",
-  });
+  };
 }

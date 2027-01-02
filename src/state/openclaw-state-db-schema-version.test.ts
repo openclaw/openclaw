@@ -247,7 +247,7 @@ describe("shared-state content version facts", () => {
             observation.queries.filter((sql) => /^PRAGMA user_version\b/iu.test(sql)),
           ).toHaveLength(tracking === "outside-operation" ? 0 : 1);
         }
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
         observation.queries.length = 0;
         expect(() => assertSupportedStateSchemaVersion(database, ":memory:")).toThrow(
           /newer schema version/iu,
@@ -323,7 +323,7 @@ it("publishes migration-owned content markers through rollback and authorizer ch
   expect(readVersion()).toBe(1);
   runSqliteImmediateTransactionSync(database, () => markCurrentStateSchemaVersion(database));
   expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
-  expect(readVersion(OPENCLAW_STATE_SCHEMA_VERSION + 1)).toBe(OPENCLAW_STATE_SCHEMA_VERSION + 1);
+  expect(readVersion(OPENCLAW_STATE_SCHEMA_VERSION + 2)).toBe(OPENCLAW_STATE_SCHEMA_VERSION + 2);
   expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
   database.setAuthorizer((action, table) =>
     action === constants.SQLITE_READ && table === "config_machine_state"
@@ -485,14 +485,14 @@ it("publishes and clears an explicit state floor in the version writer's transac
 describe("shared-state reader floor", () => {
   it.each([
     { minReader: OPENCLAW_STATE_SCHEMA_VERSION, admitted: true },
-    { minReader: OPENCLAW_STATE_SCHEMA_VERSION + 1, admitted: false },
+    { minReader: OPENCLAW_STATE_SCHEMA_VERSION + 2, admitted: false },
     { minReader: null, admitted: false },
   ])("opens only when reader T satisfies floor $minReader", async ({ minReader, admitted }) => {
     const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-reader-floor-") } };
     const current = openOpenClawStateDatabase(options);
     const pathname = current.path;
     await closeOpenClawStateDatabaseAsync();
-    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 2;
     {
       using writer = openNodeSqliteDatabase(pathname);
       writer.exec("BEGIN IMMEDIATE");

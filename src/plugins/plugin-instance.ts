@@ -7,6 +7,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
@@ -29,6 +30,7 @@ import {
   type PluginInstanceOwner,
   type PluginInstanceCall,
   type PluginInstanceConsumerState,
+  type PluginInvocationContext,
 } from "./plugin-instance-scope.js";
 import { waitForPluginInstanceSettlement } from "./plugin-instance-settlement.js";
 import type {
@@ -82,7 +84,10 @@ export class PluginInstance {
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
-  private readonly retainedWork = new Set<object>();
+  private readonly retainedWork = new Set<{
+    canHandOver?: () => boolean;
+    canYield?: () => boolean;
+  }>();
   private readonly referenceDiagnostics = new PluginReferenceDiagnostics();
   private readonly calls = new Map<object, PluginInstanceCall>();
   private callsExpired = false;
@@ -271,8 +276,12 @@ export class PluginInstance {
     return this.consumers.size > 0;
   }
 
-  retainWork(reason: PluginRetentionReason = "unknown"): PluginWorkRelease {
-    const token = {};
+  retainWork(
+    reason: PluginRetentionReason = "unknown",
+    canHandOver?: () => boolean,
+    canYield?: () => boolean,
+  ): PluginWorkRelease {
+    const token = { canHandOver, canYield };
     this.retainedWork.add(token);
     return this.referenceDiagnostics.workRelease(token, this.activeCall()?.token, reason, () => {
       if (this.retainedWork.delete(token)) {
@@ -302,6 +311,22 @@ export class PluginInstance {
   get ordinaryCallCount(): number {
     return [...this.calls.values()].filter((call) => !call.cleanup && blocksServiceStop(call))
       .length;
+  }
+
+  get pinnedWorkCount(): number {
+    const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
+      context?.canHandOver?.() === true && context.retainedInstances?.includes(this) === true;
+    return (
+      [...this.retainedWork].filter(
+        ({ canHandOver, canYield }) => !canHandOver?.() && !canYield?.(),
+      ).length +
+      [...this.consumers.values()].filter(
+        (consumer) => consumer.kind === "work" && !ownedByTurn(consumer),
+      ).length +
+      [...this.calls.values()].filter(
+        (call) => !call.cleanup && blocksServiceStop(call) && !ownedByTurn(call),
+      ).length
+    );
   }
 
   get admittedWorkCount(): number {
@@ -336,6 +361,17 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
+  waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {
+    const pending = () => [
+      ...[...this.retainedWork].filter(({ canYield }) => !beforeReservation || !canYield?.()),
+      ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
+      ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
+    ];
+    const admitted = new WeakSet(pending());
+    const settled = () => !pending().some((token) => admitted.has(token));
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+  }
+
   private refuseFreshCall(accepting: boolean): PluginInstanceUnavailableError {
     return createPluginInstanceCallRefusal(this.pluginId, accepting, this.replacement.settled);
   }
@@ -352,7 +388,9 @@ export class PluginInstance {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
-    const token = { active: true, registry, kind };
+    const scope = pluginInvocationContext.getStore();
+    const context = scope?.retainedInstances?.includes(this) ? scope : undefined;
+    const token = { active: true, registry, kind, context };
     this.consumers.set(token, token);
     const reference = this.referenceDiagnostics.record(
       token,
@@ -427,7 +465,7 @@ export class PluginInstance {
       return this.enter(
         token,
         () => {
-          const value = run();
+          const value = runWithMainThreadTask(`plugin:${this.pluginId}`, run);
           const completion = resolvePluginReturnPromise(value);
           if (completion) {
             const settled = mapPluginReturnPromise(
@@ -475,7 +513,9 @@ export class PluginInstance {
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
-    pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    if (!this.calls.get(token)?.cleanup) {
+      pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    }
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
@@ -537,6 +577,7 @@ export class PluginInstance {
       cleanup,
       ownerJoined: !cleanup && !joinDisposal,
       ownerLifetime: options.ownerLifetime,
+      context: pluginInvocationContext.getStore(),
     });
     const trace =
       areDiagnosticsEnabledForProcess() &&

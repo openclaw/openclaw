@@ -1,5 +1,4 @@
-import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
-import { isNativeAudioFileHint } from "@openclaw/media-core/mime";
+import { MAX_AUDIO_BYTES, isNativeAudioFileHint } from "@openclaw/media-core/constants";
 import { loadSettings } from "../../../app/settings.ts";
 import { pcm16Wav, WAV_HEADER_BYTES } from "../../../lib/pcm-wav.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -25,6 +24,7 @@ export function createComposerAudioRecorder(
   callbacks: { ready: () => void; cancel: (message?: string) => void; limit: () => void },
   recordingRevision?: string,
 ) {
+  const recordingTarget = controls.recordingTarget?.();
   const inputLevel = new RealtimeTalkLevelSignal();
   const pump = new RealtimeTalkPcmInputPump();
   const input = new RealtimeTalkInputOwner((message) => callbacks.cancel(message));
@@ -119,6 +119,7 @@ export function createComposerAudioRecorder(
       const admitted = appendChatAttachmentFiles([file], controls, {
         recordedAudio: true,
         recordingRevision,
+        recordingTarget,
         onSettled: (clip) =>
           resolve(
             Boolean(clip && currentAttachments(controls).some((item) => item.id === clip.id)),

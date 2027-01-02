@@ -7,12 +7,21 @@ import {
   WORKER_LAUNCH_V2_PROTOCOL_FEATURE,
   type WorkerAdmissionHandshake,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { requireGit } from "../../agents/worktrees/git.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
-import { REQUEST, seedActivePlacement } from "./placement-dispatch-test-fixtures.js";
-import { createHarness, createRecoveryService } from "./placement-dispatch-test-harness.js";
+import {
+  createDispatchEnvironmentFixtures,
+  REQUEST,
+  seedActivePlacement,
+} from "./placement-dispatch-test-fixtures.js";
+import {
+  createHarness,
+  createRecoveryService,
+  seedAttachedActivePlacement,
+} from "./placement-dispatch-test-harness.js";
 import {
   expectPlacement,
   makeClaimInput,
@@ -37,10 +46,24 @@ import {
 
 const REMOTE_EXEC_REQUEST = { ...REQUEST, executionMode: "remote-exec" as const };
 
-function createPlacementStore() {
-  return createWorkerSessionPlacementStore({
-    database: support.testState.stateDb,
-    now: () => 1_000,
+function createPlacementStore(now = () => 1_000) {
+  return createWorkerSessionPlacementStore({ database: support.testState.stateDb, now });
+}
+
+function attachReadySession({ environments, ready }: Awaited<ReturnType<typeof createHarness>>) {
+  const { environmentId, ownerEpoch } = ready;
+  return environments.attachSession({ environmentId, ownerEpoch, sessionId: REQUEST.sessionId });
+}
+
+function seedBeforeRestart(
+  placements: ReturnType<typeof createPlacementStore>,
+  executionMode = REMOTE_EXEC_REQUEST.executionMode,
+) {
+  const { environmentId, ownerEpoch } = createDispatchEnvironmentFixtures().attached;
+  return seedAttachedActivePlacement(support.testState.stateDb, placements, {
+    environmentId,
+    ownerEpoch,
+    executionMode,
   });
 }
 
@@ -105,8 +128,7 @@ describe("worker placement restart recovery", () => {
     "leaves a post-startup $executionMode claim alive (replacement: $replaceInterrupted)",
     async ({ executionMode, replaceInterrupted }) => {
       const placements = createPlacementStore();
-      const initial = await createHarness(support.testState.stateDb, placements);
-      const active = await initial.placements.seedActive(2, executionMode);
+      const active = await seedBeforeRestart(placements, executionMode);
       assert(active.state === "active");
       const interrupted = replaceInterrupted
         ? await placements.claimTurn(makeClaimInput(active, "interrupted-claim"))
@@ -161,8 +183,7 @@ describe("worker placement restart recovery", () => {
       await fs.writeFile(path.join(workerPath, "result.txt"), "unfinished worker edit\n");
       const base = await manifestFor(workspacePath);
       const placements = createPlacementStore();
-      const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2, "remote-exec");
+      const active = await seedBeforeRestart(placements);
       assert(active.state === "active");
       if (mode !== "stop recorded as failed") {
         await placements.startDrain(placementTransition(active));
@@ -266,8 +287,7 @@ describe("worker placement restart recovery", () => {
 
   it("cleans up a chat that fails again after startup", async () => {
     const placements = createPlacementStore();
-    const original = await createHarness(support.testState.stateDb, placements);
-    const failedBefore = await original.placements.seedActive(2, "remote-exec");
+    const failedBefore = await seedBeforeRestart(placements);
     assert(failedBefore.state === "active");
     await failStoppedPlacement(placements, failedBefore);
     const restarted = await createHarness(support.testState.stateDb, placements);
@@ -391,10 +411,10 @@ describe("worker placement restart recovery", () => {
   it.each(["startup", "active"] as const)(
     "does not report successful reclaim while provider-loss teardown is pending during %s recovery",
     async (mode) => {
-      support.testState.prepareInstallation = vi.fn(async () => ({
+      support.testState.prepareInstallation = async () => ({
         ...support.BUNDLE_ARTIFACT,
         protocolFeatures: [WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE],
-      }));
+      });
       const destroy = vi.fn(async (): Promise<void> => {
         throw new Error("provider deletion unavailable");
       });
@@ -411,10 +431,7 @@ describe("worker placement restart recovery", () => {
         ownerEpoch: ready.ownerEpoch,
         sessionId: REQUEST.sessionId,
       });
-      const placements = createWorkerSessionPlacementStore({
-        database: support.testState.stateDb,
-        now: () => support.testState.nowMs,
-      });
+      const placements = createPlacementStore(() => support.testState.nowMs);
       await seedActivePlacement(placements, {
         environmentId: ready.environmentId,
         ownerEpoch: attached.ownerEpoch,
@@ -463,11 +480,7 @@ describe("worker placement restart recovery", () => {
       const harness = await createHarness(support.testState.stateDb, placements, {
         destroyFails: true,
       });
-      await harness.environments.attachSession({
-        environmentId: harness.ready.environmentId,
-        ownerEpoch: harness.ready.ownerEpoch,
-        sessionId: REQUEST.sessionId,
-      });
+      await attachReadySession(harness);
       const environment = {
         ...harness.attached,
         nodeDeviceId: "revoked-node",
@@ -536,11 +549,7 @@ describe("worker placement restart recovery", () => {
     }) => {
       const placements = createPlacementStore();
       const harness = await createHarness(support.testState.stateDb, placements);
-      await harness.environments.attachSession({
-        environmentId: harness.ready.environmentId,
-        ownerEpoch: harness.ready.ownerEpoch,
-        sessionId: REQUEST.sessionId,
-      });
+      await attachReadySession(harness);
       const environment = {
         ...harness.attached,
         providerId: "durable-provider",
@@ -667,18 +676,14 @@ describe("worker placement restart recovery", () => {
 
   it("keeps file custody when an old launch dialect cannot reconnect for cleanup", async () => {
     const placements = createPlacementStore();
-    const originalHarness = await createHarness(support.testState.stateDb, placements);
-    const active = await originalHarness.placements.seedActive(2, "remote-exec");
+    const active = await seedBeforeRestart(placements);
     assert(active.state === "active", "active placement fixture was not active");
     const claim = await placements.claimTurn(
       makeClaimInput(active, "legacy-worker-claim", "legacy-worker-run"),
     );
     await placements.markWorkspaceResultPending(claim);
 
-    const restartedStore = createWorkerSessionPlacementStore({
-      database: support.testState.stateDb,
-      now: () => 2_000,
-    });
+    const restartedStore = createPlacementStore(() => 2_000);
     const restartedHarness = await createHarness(support.testState.stateDb, restartedStore);
     restartedHarness.markEnvironmentNodeDeviceId("legacy-worker-node");
     restartedHarness.markEnvironmentProtocolFeatures([WORKER_LAUNCH_V2_PROTOCOL_FEATURE]);
@@ -696,16 +701,9 @@ describe("worker placement restart recovery", () => {
   });
 
   it("does not adopt an active worker missing exec-authority launch support", async () => {
-    const placements = createWorkerSessionPlacementStore({
-      database: support.testState.stateDb,
-      now: () => 1_000,
-    });
+    const placements = createPlacementStore();
     const harness = await createHarness(support.testState.stateDb, placements);
-    await harness.environments.attachSession({
-      environmentId: harness.ready.environmentId,
-      ownerEpoch: harness.ready.ownerEpoch,
-      sessionId: "session-1",
-    });
+    await attachReadySession(harness);
     await harness.placements.seedActive(harness.attached.ownerEpoch, "remote-exec");
     harness.markEnvironmentProtocolFeatures([WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE]);
 
@@ -728,17 +726,17 @@ describe("worker placement restart recovery", () => {
         protocolFeatures: currentReceipt.protocolFeatures,
       };
       const recoveryState = { started: false };
-      support.testState.prepareInstallation = vi.fn(async (install) => {
+      support.testState.prepareInstallation = async (install) => {
         if (install === "bundle" && recoveryState.started && failure === "bundle") {
           throw new Error("bundle unavailable");
         }
         return install === "bundle" ? currentBundle : support.NPM_ARTIFACT;
-      });
+      };
       const tunnelManager = {
         status: () => "stopped" as const,
         start: vi.fn(),
-        stop: vi.fn(async () => {}),
-        stopAll: vi.fn(async () => {}),
+        stop: async () => {},
+        stopAll: async () => {},
       } as unknown as WorkerTunnelManager;
       const provider = support.createProvider({
         inspect: async () => {
@@ -749,10 +747,7 @@ describe("worker placement restart recovery", () => {
         },
       });
       const workerService = support.createService(provider, { tunnelManager });
-      const placements = createWorkerSessionPlacementStore({
-        database: support.testState.stateDb,
-        now: () => support.testState.nowMs,
-      });
+      const placements = createPlacementStore(() => support.testState.nowMs);
       const recovery = await createRecoveryService(placements, workerService);
       const environmentId = "worker-stale-recovery";
       const bootstrapping = await support.seedBootstrapping(environmentId);
@@ -808,8 +803,7 @@ describe("worker placement restart recovery", () => {
       const workspacePath = path.join(root, "accepted-unchanged-result");
       const priorConflictRef = workerWorkspaceResultRef("prior-conflict");
       const priorConflict = { paths: ["result.txt"], stagedResultRef: priorConflictRef };
-      const original = await createHarness(database, placementStore, { workspacePath });
-      const active = await original.placements.seedActive(2, "remote-exec");
+      const active = await seedBeforeRestart(placementStore);
       assert(active.state === "active", "expected an active placement");
       if (reclaim) {
         await placementStore.startDrain(placementTransition(active));
@@ -873,7 +867,13 @@ describe("worker placement restart recovery", () => {
           root: workspacePath,
           stagedResultRef: priorConflictRef,
         }),
-      ).toBe(reclaim);
+      ).toBe(true);
+      const replaced = await requireGit(workspacePath, [
+        "for-each-ref",
+        "--format=%(refname:lstrip=4)",
+        "refs/openclaw/worker-result-replaced/",
+      ]);
+      expect(replaced).toBe(reclaim ? "" : "prior-conflict");
       if (reclaim) {
         expect(recovered.reportWorkspaceResultConflict).not.toHaveBeenCalled();
       } else {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createResponseModelTracker } from "./openai-transport-shared.js";
+import {
+  createResponseModelTracker,
+  resolveOpenAIClientBaseUrl,
+} from "./openai-transport-shared.js";
 
 async function track(events: unknown[], response?: Response) {
   const tracker = createResponseModelTracker();
@@ -43,5 +46,20 @@ describe("OpenAI response model tracker", () => {
         { type: "response.completed", response: { model: "gpt-5.6-terra" } },
       ]),
     ).rejects.toThrow("Conflicting OpenAI response model attestations");
+  });
+});
+
+describe("resolveOpenAIClientBaseUrl", () => {
+  it("trims padded base URLs and preserves fallback semantics", () => {
+    const url = "https://api.example.com/v1";
+    const openrouter = { provider: "openrouter", baseUrl: "" };
+    expect(resolveOpenAIClientBaseUrl({ ...openrouter, baseUrl: `  ${url}  ` })).toBe(url);
+    expect(resolveOpenAIClientBaseUrl(openrouter, `\t${url} `)).toBe(url);
+    expect(resolveOpenAIClientBaseUrl({ ...openrouter, baseUrl: url })).toBe(url);
+    expect(resolveOpenAIClientBaseUrl({ provider: "openai", baseUrl: url }, "  ")).toBeUndefined();
+    expect(resolveOpenAIClientBaseUrl({ provider: " OpenAI ", baseUrl: "   " })).toBeUndefined();
+    expect(() => resolveOpenAIClientBaseUrl({ ...openrouter, baseUrl: "  " })).toThrow(
+      'Provider "openrouter" requires an explicit base URL',
+    );
   });
 });

@@ -6,10 +6,12 @@ import {
 import { prepareSubagentTerminalState } from "../../../sessions/subagent-terminal-state.js";
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { peekSwarmStructuredOutput } from "../../tools/structured-output-tool.js";
 import { readSubagentRunFinalAnswer } from "../announce/subagent-announce-output.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
-import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
+import {
+  clearPublishedSwarmCollectorOutput,
+  resolveSwarmCollectorOutput,
+} from "../swarm/swarm-collector.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
 import {
@@ -99,11 +101,7 @@ export async function completeSubagentRunAttempt(
       );
     }
     const now = Date.now();
-    const structuredOutput = selected.collect
-      ? (selected.structuredOutput ??
-        peekSwarmStructuredOutput(selected.runId) ??
-        (selected.swarmRunId ? peekSwarmStructuredOutput(selected.swarmRunId) : undefined))
-      : undefined;
+    const structuredOutput = selected.collect ? resolveSwarmCollectorOutput(selected) : undefined;
     const terminal = subagentTerminalTransition.prepare(context, selected, completeParams, now);
     const prepared = {
       now,

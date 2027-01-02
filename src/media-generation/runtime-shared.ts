@@ -14,7 +14,12 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { describeFailoverError, FailoverError, isFailoverError } from "../agents/failover-error.js";
+import {
+  describeFailoverError,
+  FailoverError,
+  hasRecordedModelFallbackStop,
+  isFailoverError,
+} from "../agents/failover-error.js";
 import {
   describeProviderAuthFailureProvenance,
   withObservedProviderAuthResolution,
@@ -74,7 +79,7 @@ async function enrichAuthFailureError(params: {
   authStore?: AuthProfileStore;
   observedAuth?: ObservedProviderAuthResolution;
 }): Promise<unknown> {
-  if (!isProviderHttpAuthError(params.error)) {
+  if (hasRecordedModelFallbackStop(params.error) || !isProviderHttpAuthError(params.error)) {
     return params.error;
   }
   const provenance = await describeProviderAuthFailureProvenance({
@@ -222,6 +227,9 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
           }),
       );
     } catch (error) {
+      if (hasRecordedModelFallbackStop(error)) {
+        throw error;
+      }
       lastError = error;
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
@@ -269,7 +277,7 @@ export function resolveMediaProviderRequestTimeoutMs(params: {
 }
 
 type CapabilityProviderCandidate = CapabilityModelProviderCandidate & {
-  /** @deprecated Implement isConfiguredAsync so credential reads use the worker. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Implement isConfiguredAsync so credential reads use the worker. Removal is pending until published plugins have migrated. */
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
@@ -380,7 +388,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
   };
 }
 
-/** @deprecated Use resolveCapabilityModelCandidatesAsync for worker-backed credential reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveCapabilityModelCandidatesAsync for worker-backed credential reads. Removal is pending until published plugins have migrated. */
 export function resolveCapabilityModelCandidates(
   params: CapabilityModelCandidatesParams,
 ): ParsedProviderModelRef[] {

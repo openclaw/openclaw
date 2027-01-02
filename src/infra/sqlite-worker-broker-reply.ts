@@ -71,6 +71,7 @@ export async function dispatchSqliteWorkerJob(
   onRejected: (error: unknown, retire: boolean) => void,
 ): Promise<void> {
   const actor = [...slot.actors].find((candidate) => candidate.id === job.request.actor);
+  job.observation.databaseEngine = actor?.databaseEngine;
   const assertCurrentJob = () => {
     if (!readSqliteWorkerRequestCustody(job.custody.descriptor)) {
       throw (
@@ -375,6 +376,7 @@ export function receiveSqliteWorkerReply(
   }
   if (job.observation.timing && reply.timing) {
     job.observation.postgresStatements ??= reply.postgresStatements;
+    job.observation.postgresTiming ??= reply.postgresTiming;
     Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
     job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }
@@ -693,9 +695,7 @@ export function settleSqliteWorkerJob(
     job.transfer = undefined;
     job.detach();
     if (failure !== undefined) {
-      if (job.observation.postgresStatements) {
-        job.observation.postgresStatements.failed = true;
-      }
+      job.observation.failed = true;
       job.reject(failure);
     } else {
       job.resolve(value);

@@ -29,7 +29,10 @@ import {
 } from "../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
-import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
+import {
+  cliStateReadTimeoutMs,
+  prepareStateReadAdmission,
+} from "./artifact-preserving-state-reads.js";
 import {
   borrowOpenClawStateDatabaseForAsyncRead,
   retainOpenClawStateDatabaseForIndependentRead,
@@ -140,7 +143,12 @@ export function startOpenClawStateReadOperation(
   let closing: Promise<void> | undefined;
   let stateAccess: Awaited<ReturnType<typeof prepareStateDatabaseReadAccess>>;
   let cleaned = false;
+  const cliTimeoutMs = cliStateReadTimeoutMs();
   const authority: OpenClawStateReadAuthority = {
+    cliAdmissionDeadlineNs:
+      cliTimeoutMs === undefined
+        ? undefined
+        : process.hrtime.bigint() + BigInt(cliTimeoutMs) * 1_000_000n,
     signal,
     assertCurrent() {
       signal.throwIfAborted();
@@ -329,7 +337,7 @@ export function startOpenClawStateReadOperation(
         context.admission.identity.key,
       );
     if (!snapshot && !borrowed) {
-      const admitExisting = prepareStateReadAdmission(pathname, signal, async () => {
+      const admitExisting = prepareStateReadAdmission(pathname, authority, async () => {
         if (await statIfExists(pathname)) {
           return true;
         }

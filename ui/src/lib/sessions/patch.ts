@@ -1,5 +1,5 @@
 import type { SessionsPatchParams } from "../../../../packages/gateway-protocol/src/index.js";
-import type { SessionsPatchResult } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 
 export type { SessionToolOverrides } from "../../../../packages/gateway-protocol/src/index.js";
 
@@ -57,6 +57,7 @@ export type SessionPatchOptions = {
     read: () => SessionPatchResult | null;
     subscribe: (onConfirmed: () => void) => () => void;
   };
+  placementBefore?: GatewaySessionRow;
   onConfirmed?: (result: SessionPatchResult) => void;
   onDeferredSettled?: () => void;
   onRejected?: (error: unknown) => void;

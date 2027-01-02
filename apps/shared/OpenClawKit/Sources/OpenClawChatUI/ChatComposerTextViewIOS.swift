@@ -12,6 +12,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     var mentionPicks: [ChatMentionPick] = []
     var onMentionEdit: ((String, [ChatMentionPick]) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Dictated words not yet in the draft. They follow it in a secondary color; typing waits until they land.
     var provisionalText: String = ""
@@ -37,15 +38,29 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     func makeUIView(context: Context) -> ChatComposerUITextView {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
-        textView.applyDraftText(self.text, picks: self.mentionPicks, dark: self.colorScheme == .dark)
+        context.coordinator.typography = OpenClawAppearanceStore.shared.typography
+        textView.applyDraftText(
+            self.text,
+            picks: self.mentionPicks,
+            dark: self.colorScheme == .dark,
+            accent: self.userAccent)
         textView.inputRouter = context.coordinator
         return textView
     }
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         let previous = context.coordinator.parent
-        let restyle = !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
-            previous.dynamicTypeSize != self.dynamicTypeSize)
+        // A Control UI typeface change reaches a mounted editor here; the draft and selection stay. It waits for
+        // a keyboard composition (Japanese, Chinese) to finish, because restyling would end it.
+        let typography = OpenClawAppearanceStore.shared.typography
+        let retypeset = context.coordinator.typography != typography && textView.markedTextRange == nil
+        if retypeset {
+            context.coordinator.typography = typography
+            textView.font = OpenClawChatTypography.bodyUIFont
+            textView.typingAttributes[.font] = OpenClawChatTypography.bodyUIFont
+        }
+        let restyle = retypeset || !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
+            previous.dynamicTypeSize != self.dynamicTypeSize || previous.userAccent != self.userAccent)
         self.panels?.editor = textView
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
@@ -66,6 +81,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
             provisional: self.provisionalText,
             picks: self.mentionPicks,
             dark: self.colorScheme == .dark,
+            accent: self.userAccent,
             restyle: restyle)
         context.coordinator.lastReportedPicks = self.mentionPicks
         context.coordinator.isProgrammaticUpdate = false
@@ -94,6 +110,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         var lastReportedText: String?
         var lastReportedPicks: [ChatMentionPick] = []
         var lastProvisionalText = ""
+        var typography: OpenClawThemeTypography?
         private var interactionUpdateScheduled = false
 
         init(_ parent: ChatComposerTextViewIOS) {
@@ -245,6 +262,7 @@ final class ChatComposerUITextView: UITextView {
         provisional: String = "",
         picks: [ChatMentionPick] = [],
         dark: Bool = false,
+        accent: Color? = nil,
         restyle: Bool = false)
     {
         let shown = provisional.isEmpty ? text : Self.joined(draft: text, dictation: provisional)
@@ -278,9 +296,14 @@ final class ChatComposerUITextView: UITextView {
                 else { continue }
                 let attachment = ChatMentionAttachment(
                     pick: pick,
-                    font: OpenClawChatTypography.mentionUIFont,
-                    dark: dark)
-                attributed.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
+                    font: OpenClawChatTypography.bodyUIFont,
+                    dark: dark,
+                    accent: accent)
+                attributed.replaceCharacters(in: range, with: "\u{FFFC}")
+                attributed.addAttribute(
+                    .attachment,
+                    value: attachment,
+                    range: NSRange(location: pick.start, length: 1))
             }
             self.attributedText = attributed
             self.typingAttributes = draftAttributes
@@ -412,7 +435,7 @@ enum ChatComposerPasteSupport {
     typealias ImageAttachment = (data: Data, fileName: String, mimeType: String)
 
     /// Upload transcoding decodes with ImageIO, so skip image types it cannot read, such as SVG.
-    private static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
+    static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
 
     /// Keeps each item's first decodable image representation, in the order the source app offered them.
     static func imageAttachments(from pasteboard: UIPasteboard) -> [ImageAttachment] {

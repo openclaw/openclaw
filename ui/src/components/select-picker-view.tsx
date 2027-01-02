@@ -249,7 +249,7 @@ export function PickerContent<Option extends PickerOption>(props: {
   );
   const menuDirection: typeof direction = () => (overlay.open ? direction() : "ltr");
   const menu = useMenuMachine(overlay, menuDirection, commit, undefined, {
-    ids: { content: contentId, trigger: triggerId },
+    ids: { content: contentId, trigger: () => trigger?.id ?? `${id}-trigger` },
     surface: "listbox",
     focus: "retain",
     reveal: "caller",
@@ -624,6 +624,7 @@ export function PickerContent<Option extends PickerOption>(props: {
         </Show>
         {windowSizer()}
         <div
+          {...menu.list()}
           ref={[(element) => (list = element), scrollRef, pointerHighlightRef]}
           class="picker-select__options"
           onScroll={markPointerHighlight}

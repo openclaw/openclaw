@@ -89,8 +89,33 @@ struct ChatSessionRosterIndex {
     }
 }
 
+struct ObservedChatNames<Query: Hashable> {
+    private var names: [Query: String?] = [:]
+    private var overflowed = false
+
+    mutating func record(_ name: String?, for query: Query) {
+        if self.names.count < 64 || self.names[query] != nil {
+            self.names.updateValue(name, forKey: query)
+        } else {
+            self.overflowed = true
+        }
+    }
+
+    mutating func invalidateIfChanged(resolve: (Query) -> String?) -> Bool {
+        let changed = self.overflowed || self.names.contains { query, cached in
+            resolve(query) != cached
+        }
+        guard changed else { return false }
+        self.names.removeAll(keepingCapacity: true)
+        self.overflowed = false
+        return true
+    }
+}
+
 extension OpenClawChatViewModel {
-    func indexedSessionRoster() -> (rows: [OpenClawChatSessionEntry], index: ChatSessionRosterIndex) {
+    func indexedSessionRoster(
+        observesRows: Bool = true) -> (rows: [OpenClawChatSessionEntry], index: ChatSessionRosterIndex)
+    {
         let sidebar = self.sidebarData
         let agent = sidebar == nil ? nil : self.currentSessionSnapshot().deliveryAgentID
         let source = ChatSessionRosterIndex.Source(
@@ -98,11 +123,22 @@ extension OpenClawChatViewModel {
             sidebarAgentID: agent,
             routingContract: self.agentCatalog?.sessionRoutingContract ?? self.sessionRoutingContract)
         // Read the owner even on hits so SwiftUI keeps observing roster changes.
-        let rows = sidebar?.conversationRows(agentID: agent) ?? self.legacySessions
+        let rows = sidebar?.conversationRows(agentID: agent) ??
+            (observesRows ? self.legacySessions : self.unobservedLegacySessions)
         if let index = self.sessionRosterIndex, index.source == source { return (rows, index) }
         let index = ChatSessionRosterIndex(rows: rows, source: source)
         self.sessionRosterIndex = index
         return (rows, index)
+    }
+
+    func updateLegacySessions(_ update: () -> Void) {
+        let openRow = self.currentSessionEntry()
+        update()
+        if self.currentSessionEntry() != openRow { self.openSessionRowRevision &+= 1 }
+        let namesChanged = self.observedLegacyAddressedNames.invalidateIfChanged { key in
+            ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        }
+        if namesChanged { self.sessionDisplayNamesRevision &+= 1 }
     }
 
     func aliasIndex(for key: String, in index: ChatSessionRosterIndex) -> Int? {

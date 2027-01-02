@@ -11,6 +11,7 @@ import type {
   ChannelMessageActionName,
   ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -424,6 +425,66 @@ describe("message tool queued gateway delivery", () => {
   });
 });
 
+const receiptFor = (...platformMessageIds: string[]) => ({
+  platformMessageIds,
+  parts: [],
+  sentAt: 1,
+});
+
+it.each([
+  {
+    name: "ids on the delivery and its receipt",
+    delivery: { messageIds: ["m-1"], receipt: receiptFor("m-1", "m-2") },
+    accepted:
+      "some content before the send failed (accepted message ids, may be incomplete: m-1, m-2)",
+  },
+  {
+    name: "ids only on the receipt",
+    delivery: { receipt: receiptFor("m-1") },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+  {
+    name: "only placeholder ids",
+    delivery: { messageIds: ["", "unknown"], receipt: receiptFor("suppressed") },
+    accepted: "some content before the send failed",
+  },
+  {
+    name: "an id for only one of two accepted parts",
+    delivery: { messageIds: ["m-1", "unknown"] },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+  {
+    name: "ids from a remote Gateway",
+    gateway: true,
+    delivery: { messageIds: ["m-1"] },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+])("keeps a partly delivered send failed with $name", async (testCase) => {
+  const partialDelivery = { ...testCase.delivery, visibleReplySent: true as const };
+  const original = testCase.gateway
+    ? new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: "attachment rejected",
+        details: { partialDelivery },
+      })
+    : createChannelPartialDeliveryError(new Error("attachment rejected"), partialDelivery);
+  const { tool, runMessageAction } = createFailingMessageTool(original);
+  const args = { action: "send", message: "hello" };
+  const failure = {
+    ...(testCase.gateway
+      ? { details: { partialDelivery } }
+      : { sentBeforeError: true, deliveryResult: partialDelivery }),
+    message: `Delivered ${testCase.accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: attachment rejected`,
+  };
+
+  const first = tool.execute("partial", args);
+  await expect(first).rejects.toBe(original);
+  await expect(first).rejects.toMatchObject(failure);
+  await expect(tool.execute("partial-again", args)).rejects.toMatchObject(failure);
+  expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
+  expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
+});
+
 it.each(["read", "edit", "delete", "pin", "unpin"] as const)(
   "rejects a missing scheduled account before resolving another provider's credentials for %s",
   async (action) => {
@@ -763,12 +824,14 @@ describe("message tool group thread replies", () => {
     ["telegram", undefined, undefined],
     ["slack", "all", true],
     ["slack", "off", false],
+    ["slack", "first", false],
     ["discord", undefined, undefined],
   ] as const)(
     "labels source replies and observes only successful final text in the originating %s thread (replies %s)",
     async (channel, replyToMode, sameChannelThreadRequired) => {
       const sourceThread = channel === "discord" ? "123" : "42";
-      const sentThread = replyToMode === "off" ? undefined : sourceThread;
+      const topLevel = replyToMode === "off" || replyToMode === "first";
+      const sentThread = topLevel ? undefined : sourceThread;
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing: channel === "slack" ? "message" : "address" },
@@ -876,6 +939,7 @@ describe("message tool group thread replies", () => {
         currentMessagingTarget: "123",
         currentThreadTs: sourceThread,
         replyToMode,
+        ...(replyToMode === "first" ? { hasRepliedRef: { value: true } } : {}),
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -926,10 +990,9 @@ describe("message tool group thread replies", () => {
         `**Reviewer**\n${"a".repeat(3_986)}🥐 Pass-through hook`,
         "Other room",
         "Other thread",
-        replyToMode === "off" ? "**Reviewer**\nTop-level send" : "Top-level send",
+        topLevel ? "**Reviewer**\nTop-level send" : "Top-level send",
         "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
-        "**Reviewer**\nNO_REPLY",
         "**Reviewer**\n",
         "**Reviewer**\nEdited final",
         "Unplaced edit",
@@ -938,9 +1001,8 @@ describe("message tool group thread replies", () => {
         [{ text: "Final reply" }],
         [{ text: "**Reviewer**\nRewritten visible final" }],
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
-        ...(replyToMode === "off" ? [[{ text: "Top-level send" }]] : []),
+        ...(topLevel ? [[{ text: "Top-level send" }]] : []),
         [{ text: "Source-thread send" }],
-        [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
         [{ text: "Edited final" }],
       ]);
@@ -948,11 +1010,14 @@ describe("message tool group thread replies", () => {
   );
 
   it.each([
-    { channel: "slack", threadAddressing: "message", counts: true },
-    { channel: "discord", threadAddressing: "address", counts: false },
+    { channel: "slack", threadAddressing: "message", replyToMode: "off", counts: true },
+    { channel: "slack", threadAddressing: "message", replyToMode: "first", counts: true },
+    { channel: "slack", threadAddressing: "message", replyToMode: "batched", counts: true },
+    { channel: "reef", threadAddressing: "message", replyToMode: "all", counts: true },
+    { channel: "discord", threadAddressing: "address", replyToMode: "off", counts: false },
   ] as const)(
-    "counts a final post in the thread under the incoming $channel message: $counts",
-    async ({ channel, threadAddressing, counts }) => {
+    "counts a final post in the thread under the incoming $channel message, replies $replyToMode: $counts",
+    async ({ channel, threadAddressing, replyToMode, counts }) => {
       registerMessageChannel({
         ...createChannelTestPluginBase({ id: channel }),
         threading: { threadAddressing },
@@ -974,7 +1039,10 @@ describe("message tool group thread replies", () => {
             payload: {
               ok: true,
               messageId: "outbound-1",
-              receipt: { threadId: params.threadId ?? params.replyTo },
+              receipt: {
+                threadId:
+                  params.threadId ?? params.replyTo ?? (replyToMode === "off" ? undefined : "42"),
+              },
             },
             dryRun: false,
           };
@@ -991,7 +1059,7 @@ describe("message tool group thread replies", () => {
         currentChannelId: "123",
         currentMessagingTarget: "123",
         currentMessageId: "42",
-        replyToMode: "off",
+        replyToMode,
       });
       const participant = { agentId: "reviewer", name: "Reviewer" };
       await withGroupThreadTurn(
@@ -1008,13 +1076,16 @@ describe("message tool group thread replies", () => {
             { action: "edit", message: "Other edit", threadId: "42", messageId: "7" },
             { message: "Thread answer", threadId: "42" },
             { message: "Quoted answer", replyTo: "42" },
+            { message: "Plain answer" },
           ]) {
             await tool.execute("own-thread", { action: "send", target: "123", ...args });
           }
         },
       );
       expect(recordReply.mock.calls).toEqual(
-        counts ? [[{ text: "Thread answer" }], [{ text: "Quoted answer" }]] : [],
+        [...(counts ? ["Thread answer", "Quoted answer"] : []), "Plain answer"].map((text) => [
+          { text },
+        ]),
       );
       expect(delivered).toEqual(expect.arrayContaining(["Other thread", "Other edit"]));
       expect(delivered).toContain(counts ? "**Reviewer**\nThread answer" : "Thread answer");
