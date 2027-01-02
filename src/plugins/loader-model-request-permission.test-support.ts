@@ -30,7 +30,11 @@ it.each([
 
     expect(registry.typedHooks.map((entry) => entry.hookName)).toEqual(names);
     const warnings = registry.diagnostics.filter((entry) => entry.message.includes("typed hook"));
-    expect(warnings.map((entry) => entry.level)).toEqual(why ? ["warn"] : []);
+    const missingConversationGrant = _name === "true without conversation access";
+    expect(warnings.map((entry) => entry.level)).toEqual(
+      why ? [missingConversationGrant ? "error" : "warn"] : [],
+    );
+    expect(registry.blockedHooks).toHaveLength(why ? 1 : 0);
     if (why) {
       expect(warnings[0]?.message).toContain(why);
     }

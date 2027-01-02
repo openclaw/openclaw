@@ -205,9 +205,24 @@ A plugin can register hooks in two ways:
 plugin.
 
 A plugin that only has hooks must declare `activation.onCapabilities: ["hook"]` in
-`openclaw.plugin.json`. A non-bundled plugin can read conversations in its hooks only when
-you set `plugins.entries.<id>.hooks.allowConversationAccess: true`. See
-[Plugin hooks](/plugins/hooks#quick-start).
+`openclaw.plugin.json`. See [Plugin hooks](/plugins/hooks#quick-start).
+
+`api.on()` returns `void` even when registration is blocked. Check `Blocked hooks`
+in `openclaw plugins inspect <id> --runtime` for a fresh evaluation of the current
+files and config, or `Blocked plugin hooks` in `/status plugins` for the running Gateway.
+
+Non-bundled plugins need `plugins.entries.<id>.hooks.allowConversationAccess: true`
+or an approved `contracts.conversationAccess` capability for hooks that require
+conversation access, such as `before_agent_reply`. Missing both produces an error.
+An explicit `false` blocks those registrations with a warning, even for a bundled
+plugin. Hooks such as `session_end`, `before_compaction`, and `before_reset` can
+still register without access to conversation content.
+
+For `before_model_request`, the Gateway checks `allowModelRequest` first. It is off
+by default. For that hook, `agent_turn_prepare` and `before_prompt_build`, it checks
+`allowPromptModification` before conversation access. A refusal at either earlier
+check produces a warning instead of a missing-access error.
+`heartbeat_prompt_contribution` needs prompt modification, not conversation access.
 
 ## Verify the active Gateway
 
@@ -227,6 +242,7 @@ enable, disable, and uninstall apply their own changes. See [Reload](/cli/plugin
 | Symptom                                                        | Check                                                                                                                                      | Fix                                                                                                                              |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | Plugin appears in `plugins list` but runtime hooks do not run  | Use `openclaw plugins inspect <id> --runtime --json` and confirm the active Gateway with `gateway status --deep --require-rpc`             | Check activation errors; reload after source edits or repairs. For config changes, check reload mode and plugin restart prefixes |
+| A typed hook never fires                                       | Read `Blocked hooks` in `openclaw plugins inspect <id> --runtime` or `Blocked plugin hooks` in `/status plugins`                           | Review the named policy key or approve the declared conversation access if you trust the plugin                                  |
 | Duplicate channel or tool ownership diagnostics appear         | Run `openclaw plugins list --enabled --verbose`, inspect each suspected plugin with `--runtime --json`, and compare channel/tool ownership | Disable one owner, remove stale installs, or use manifest `preferOver` for intentional replacement                               |
 | Config says a plugin is missing                                | Check [Plugin inventory](/plugins/plugin-inventory) for whether it is bundled, official external, or source-only                           | Install the external package, enable the bundled plugin, or remove stale config                                                  |
 | Config is invalid during install                               | Read the validation message and run `openclaw doctor --fix` if it points to stale plugin state                                             | Doctor can quarantine invalid plugin config by disabling the entry and removing the invalid payload                              |

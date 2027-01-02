@@ -187,6 +187,9 @@ These keys grant a plugin more access. Set them only for plugins you trust:
 | `llm.allowAuthProfileOverride`  | `false`         | Let it use another auth profile.                                                                                                                                      |
 | `llm.allowAgentIdOverride`      | `false`         | Let it run completions as another agent.                                                                                                                              |
 
+If a hook cannot register because conversation access is missing, the Gateway reports an error.
+An explicit denial produces a warning. See [Plugin hooks](/tools/plugin#plugin-hooks) for how to inspect blocked registrations.
+
 In model lists, use the resolved `provider/model` ID, not a plugin alias. For example, list `kimi/kimi-for-coding`, not `kimi/k2p5`. `"*"` allows any model.
 
 Some plugins have settings that core features use. These keys are under `plugins.entries`:

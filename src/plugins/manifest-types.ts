@@ -50,6 +50,7 @@ export type PluginDiagnosticCode =
   | "configured-plugin-path-unavailable"
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
+  | "hook-registration-blocked"
   | "plugin-discovery-inspection-failed"
   | "plugin-install-path-missing"
   | "plugin-manifest-inspection-failed"

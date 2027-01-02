@@ -1,14 +1,7 @@
-import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  normalizeStringEntries,
-  uniqueValues,
-} from "@openclaw/normalization-core/string-normalization";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { registerContextEngineInRegistry } from "../context-engine/registry.js";
 import { DecisionProviderHost } from "../decisions/provider-host.js";
-import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
-import type { HookEntry } from "../hooks/types.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import type { AgentToolResultMiddleware } from "./agent-tool-result-middleware-types.js";
 import {
@@ -17,17 +10,12 @@ import {
   normalizeAgentToolResultMiddlewareRuntimeIds,
   normalizeAgentToolResultMiddlewareRuntimes,
 } from "./agent-tool-result-middleware.js";
-import {
-  resolveConversationAccessAllowed,
-  resolveModelRequestAllowed,
-  resolvePromptInjectionAllowed,
-} from "./hook-policy-decisions.js";
-import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
 import { registerPluginInteractiveHandlerInRegistry } from "./interactive-registry.js";
 import { recordPluginLoadDiagnostic } from "./load-diagnostics.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { hasHostDistributedToolEntry } from "./plugin-runtime-artifact-binding.js";
+import { createHookRegistrars } from "./registry-registrars-hooks.js";
 import { createHostRegistrars } from "./registry-registrars-host.js";
 import { createMemoryRegistrars } from "./registry-registrars-memory.js";
 import { createNetworkRegistrars } from "./registry-registrars-network.js";
@@ -46,34 +34,13 @@ import { defaultSlotIdForKey } from "./slots.js";
 import { normalizePluginToolContractNames, normalizePluginToolNames } from "./tool-contracts.js";
 import { normalizePluginToolMatcher } from "./tool-hook-matcher.js";
 import { inspectOpenDictionaryToolSchemas } from "./tool-schema-diagnostics.js";
-import {
-  isPluginHookAgentTrigger,
-  isPluginHookName,
-  isPluginHookReplyDispatchKind,
-  isPromptInjectionHookName,
-} from "./types.js";
 import type {
   OpenClawPluginApi,
   PluginRegistrationMode,
-  OpenClawPluginHookOptions,
   OpenClawPluginToolContext,
   OpenClawPluginToolFactory,
   OpenClawPluginToolOptions,
-  PluginHookHandlerMap,
-  PluginHookName,
-  PluginHookRegistrationOptions,
 } from "./types.js";
-
-function normalizeHookEligibility<T>(value: unknown, isEligible: (item: unknown) => item is T) {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const entries = Array.from(value);
-  if (entries.length === 0 || !entries.every(isEligible)) {
-    return undefined;
-  }
-  return uniqueValues(entries);
-}
 
 function canRegisterInstalledTrustedHook(record: PluginRecord): boolean {
   return record.origin === "bundled" || (record.enabled && record.explicitlyEnabled === true);
@@ -429,193 +396,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     });
   };
 
-  const registerHook = (
-    record: PluginRecord,
-    events: string | string[],
-    handler: InternalHookHandler,
-    opts: OpenClawPluginHookOptions | undefined,
-    config: OpenClawPluginApi["config"],
-    pluginConfig: unknown,
-  ) => {
-    const normalizedEvents = normalizeStringEntries(Array.isArray(events) ? events : [events]);
-    for (const event of normalizedEvents) {
-      if (isPluginHookName(event)) {
-        reportRegistrationWarning(
-          record,
-          `hook event "${event}" is dispatched by the typed hook runner only; ` +
-            `api.registerHook registrations for it are not invoked. ` +
-            `Use api.on("${event}", ...) instead.`,
-        );
-      }
-    }
-    const entry = opts?.entry ?? null;
-    const hookName = entry?.hook.name ?? opts?.name?.trim();
-    if (!hookName) {
-      throw new Error("hook registration missing name");
-    }
-    const existingHook = registry.hooks.find(
-      (entryLocal) => entryLocal.entry.hook.name === hookName,
-    );
-    if (existingHook) {
-      reportRegistrationError(
-        record,
-        `hook already registered: ${hookName} (${existingHook.pluginId})`,
-      );
-      return;
-    }
-    const description = entry?.hook.description ?? opts?.description ?? "";
-    const hookEntry: HookEntry = {
-      ...(entry ?? { frontmatter: {}, invocation: { enabled: true } }),
-      hook: {
-        ...(entry?.hook ?? {
-          filePath: record.source,
-          baseDir: path.dirname(record.source),
-          handlerPath: record.source,
-        }),
-        name: hookName,
-        description,
-        source: "openclaw-plugin",
-        pluginId: record.id,
-      },
-      metadata: { ...entry?.metadata, events: normalizedEvents },
-    };
-    record.hookNames.push(hookName);
-    registry.hooks.push({
-      pluginId: record.id,
-      entry: hookEntry,
-      events: normalizedEvents,
-      source: record.source,
-    });
-    const hookSystemEnabled = config?.hooks?.internal?.enabled !== false;
-    if (!hookSystemEnabled || opts?.register === false) {
-      return;
-    }
-    for (const event of normalizedEvents) {
-      const wrappedHandler: typeof handler = async (evt) => {
-        const context = evt.context;
-        const hadPluginConfig = Object.hasOwn(context, "pluginConfig");
-        const previousPluginConfig = context.pluginConfig;
-        context.pluginConfig = pluginConfig;
-        try {
-          return await handler({ ...evt, context });
-        } finally {
-          if (hadPluginConfig) {
-            context.pluginConfig = previousPluginConfig;
-          } else {
-            delete context.pluginConfig;
-          }
-        }
-      };
-      registry.legacyInternalHooks.push({
-        pluginId: record.id,
-        name: hookName,
-        event,
-        handler: wrappedHandler,
-      });
-    }
-  };
-
-  const registerTypedHook = <K extends PluginHookName>(
-    record: PluginRecord,
-    hookName: K,
-    handler: PluginHookHandlerMap[K],
-    opts?: PluginHookRegistrationOptions<K>,
-    policy?: PluginTypedHookPolicy,
-  ) => {
-    if (!isPluginHookName(hookName)) {
-      reportRegistrationWarning(record, `unknown typed hook "${String(hookName)}" ignored`);
-      return;
-    }
-    if (hookName === "before_model_request" && !resolveModelRequestAllowed(policy)) {
-      reportRegistrationWarning(
-        record,
-        `typed hook "before_model_request" ignored: it is off by default; set ` +
-          `plugins.entries.${record.id}.hooks.allowModelRequest=true to enable it`,
-      );
-      return;
-    }
-    if (!resolvePromptInjectionAllowed(policy) && isPromptInjectionHookName(hookName)) {
-      reportRegistrationWarning(
-        record,
-        `typed hook "${hookName}" blocked by plugins.entries.${record.id}.hooks.allowPromptModification=false`,
-      );
-      return;
-    }
-    const conversationAccessAllowed = resolveConversationAccessAllowed(
-      record.origin,
-      policy,
-      record.trust?.conversationAccessAccepted,
-    );
-    if (PLUGIN_HOOK_METADATA[hookName].conversationAccess && !conversationAccessAllowed) {
-      if (record.origin !== "bundled") {
-        reportRegistrationWarning(
-          record,
-          `typed hook "${hookName}" blocked because non-bundled plugins need conversation access: ` +
-            `declare contracts.conversationAccess ["read"] and approve the plugin's capabilities, ` +
-            `or set plugins.entries.${record.id}.hooks.allowConversationAccess=true`,
-        );
-        return;
-      }
-      reportRegistrationWarning(
-        record,
-        `typed hook "${hookName}" blocked by plugins.entries.${record.id}.hooks.allowConversationAccess=false`,
-      );
-      return;
-    }
-    const timeoutMs = resolveTypedHookTimeoutMs({ hookName, opts, policy });
-    const eligibleTriggers =
-      hookName === "before_agent_reply"
-        ? normalizeHookEligibility(opts?.eligibleTriggers, isPluginHookAgentTrigger)
-        : undefined;
-    const eligibleDispatchKinds =
-      hookName === "reply_dispatch"
-        ? normalizeHookEligibility(opts?.eligibleDispatchKinds, isPluginHookReplyDispatchKind)
-        : undefined;
-    const matcher =
-      hookName === "before_tool_call" || hookName === "after_tool_call"
-        ? normalizePluginToolMatcher(opts?.matcher)
-        : undefined;
-    if (opts?.matcher && hookName !== "before_tool_call" && hookName !== "after_tool_call") {
-      reportRegistrationWarning(record, `typed hook "${hookName}" ignores tool matcher`);
-    }
-    let priority: number | undefined;
-    if (opts?.priority !== undefined) {
-      if (typeof opts.priority === "number" && !Number.isNaN(opts.priority)) {
-        priority = opts.priority;
-      } else {
-        reportRegistrationWarning(record, `typed hook "${hookName}" ignores invalid priority`);
-      }
-    }
-    record.hookCount += 1;
-    registry.typedHooks.push({
-      pluginId: record.id,
-      ...(opts?.registrationId ? { registrationId: opts.registrationId } : {}),
-      hookName,
-      handler,
-      ...(matcher ? { matcher } : {}),
-      ...(priority !== undefined ? { priority } : {}),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(eligibleTriggers ? { eligibleTriggers } : {}),
-      ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" &&
-      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
-        ? { requiresToolAuthority: opts.requiresToolAuthority }
-        : {}),
-      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
-        ? { conversationAccessAllowed: true }
-        : {}),
-      source: record.source,
-    });
-  };
-
   return {
     registerDecisionProvider,
     registerInteractiveHandler,
     registerContextEngine,
     registerAgentToolResultMiddleware,
     registerTool,
-    registerHook,
-    registerTypedHook,
+    ...createHookRegistrars(state),
     ...createNetworkRegistrars(state),
     ...providers,
     ...createOperationRegistrars(state),

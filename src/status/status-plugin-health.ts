@@ -1,3 +1,4 @@
+import { isBlockedHookDiagnosticReported } from "../plugins/blocked-hook-diagnostics.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 
@@ -50,6 +51,19 @@ export type ChannelPluginFailureRecord = {
   source?: string;
 };
 
+/**
+ * A typed hook the plugin registry refused to register. `api.on()` returns void,
+ * so the owning plugin never learns it was refused and keeps behaving as if the
+ * handler is live; this section is where an operator or agent can check.
+ */
+export type BlockedPluginHookRecord = {
+  pluginId: string;
+  hookName: string;
+  reason: string;
+  severity: "warn" | "error";
+  message: string;
+};
+
 export type StatusPluginHealthSnapshot = {
   plugins: PluginHealthRecord[];
   diagnostics: PluginDiagnosticRecord[];
@@ -57,6 +71,7 @@ export type StatusPluginHealthSnapshot = {
   runtimeToolQuarantines?: RuntimeToolQuarantineRecord[];
   compatibilityNotices?: PluginCompatibilityHealthNotice[];
   channelPluginFailures?: ChannelPluginFailureRecord[];
+  blockedHooks?: BlockedPluginHookRecord[];
   runtimeLoadedPluginIds?: string[];
   shouldRunPluginIds?: string[];
   unregisteredMemoryEmbeddingProviders?: Array<{
@@ -121,6 +136,7 @@ export function mergeStatusPluginHealthSnapshots(
       [...(installed.compatibilityNotices ?? []), ...(runtime.compatibilityNotices ?? [])],
       (entry) => JSON.stringify([entry.pluginId, entry.severity, entry.code ?? "", entry.message]),
     ),
+    blockedHooks: [...(installed.blockedHooks ?? []), ...(runtime.blockedHooks ?? [])],
     runtimeLoadedPluginIds: runtime.runtimeLoadedPluginIds,
   };
 }
@@ -133,18 +149,33 @@ function hasDependencyIssue(plugin: PluginHealthRecord): boolean {
   );
 }
 
+function shouldSuppressChannelPluginDiagnostic(
+  diagnostic: PluginDiagnosticRecord,
+  channelPluginFailures: readonly ChannelPluginFailureRecord[],
+): boolean {
+  if (!isChannelPluginFailureDiagnostic(diagnostic)) {
+    return false;
+  }
+  // Only suppress when the failure is actually reported in the channel
+  // section; otherwise the diagnostic must still count as a problem.
+  return channelPluginFailures.some(
+    (failure) =>
+      failure.message === diagnostic.message &&
+      (failure.pluginId == null ||
+        diagnostic.pluginId == null ||
+        failure.pluginId === diagnostic.pluginId),
+  );
+}
+
 function getReportableDiagnostics(snapshot: StatusPluginHealthSnapshot): PluginDiagnosticRecord[] {
   const channelPluginFailures = snapshot.channelPluginFailures ?? [];
+  const blockedHooks = snapshot.blockedHooks ?? [];
   return snapshot.diagnostics.filter(
-    (diagnostic) =>
-      !isChannelPluginFailureDiagnostic(diagnostic) ||
-      !channelPluginFailures.some(
-        (failure) =>
-          failure.message === diagnostic.message &&
-          (failure.pluginId == null ||
-            diagnostic.pluginId == null ||
-            failure.pluginId === diagnostic.pluginId),
-      ),
+    (entry) =>
+      // Same rule as channel failures: only suppress when the blocked-hook section
+      // actually reports it, so a diagnostic without a matching record still counts.
+      !shouldSuppressChannelPluginDiagnostic(entry, channelPluginFailures) &&
+      !isBlockedHookDiagnosticReported(entry, blockedHooks),
   );
 }
 
@@ -165,11 +196,17 @@ export function isChannelPluginFailureDiagnostic(diagnostic: PluginDiagnosticRec
 export function formatCompactPluginHealthLine(
   snapshot: StatusPluginHealthSnapshot,
 ): string | undefined {
+  // Only the implicit refusal (severity "error") is a problem chip; hooks the
+  // operator deliberately denied are steady state and stay off the compact line.
+  const blockedHookErrors = (snapshot.blockedHooks ?? []).filter(
+    (entry) => entry.severity === "error",
+  ).length;
   const counts: Array<[number, string]> = [
     [snapshot.plugins.filter((plugin) => plugin.status === "error").length, "plugin error"],
     [snapshot.contextEngineQuarantines.length, "context engine quarantine"],
     [snapshot.runtimeToolQuarantines?.length ?? 0, "runtime tool quarantine"],
     [snapshot.channelPluginFailures?.length ?? 0, "channel plugin failure"],
+    [blockedHookErrors, "blocked hook"],
     [snapshot.plugins.filter(hasDependencyIssue).length, "dependency issue"],
     [countProblemDiagnostics(getReportableDiagnostics(snapshot)).errors, "diagnostic error"],
   ];
@@ -240,6 +277,13 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
   );
   const channelPluginFailures = (snapshot.channelPluginFailures ?? []).toSorted((left, right) =>
     byLocale(left.channelId, right.channelId),
+  );
+  // Errors first so the accidental refusals lead, then stable by plugin/hook.
+  const blockedHooks = (snapshot.blockedHooks ?? []).toSorted(
+    (left, right) =>
+      Number(right.severity === "error") - Number(left.severity === "error") ||
+      byLocale(left.pluginId, right.pluginId) ||
+      byLocale(left.hookName, right.hookName),
   );
   const unregisteredMemoryProviders = (
     snapshot.unregisteredMemoryEmbeddingProviders ?? []
@@ -329,6 +373,24 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
     const source = entry.source ? ` [${entry.source}]` : "";
     return `- ${entry.channelId}${plugin}${source}: ${entry.message}`;
   });
+
+  if (blockedHooks.length > 0) {
+    // The registry refused these registrations and api.on() could not tell the
+    // plugin, so this section is the only post-startup answer to "is any hook of
+    // mine refused?". The full message carries the config path and the remedy.
+    lines.push(
+      `Blocked plugin hooks: ${blockedHooks.length}`,
+      ...blockedHooks
+        .slice(0, 8)
+        .map(
+          (entry) =>
+            `- ${entry.severity.toUpperCase()} ${entry.pluginId} ${entry.hookName} [${entry.reason}]: ${entry.message}`,
+        ),
+    );
+    if (blockedHooks.length > 8) {
+      lines.push(`- +${blockedHooks.length - 8} more blocked hooks`);
+    }
+  }
 
   appendSection("Dependency issues", dependencyIssues, (plugin) => {
     const missing = plugin.dependencyStatus?.missing ?? [];
