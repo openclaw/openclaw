@@ -438,7 +438,7 @@ function observeWriteAdmission<T>(
 
 export function runOpenClawAgentWriteAdmission<T>(
   options: ScopedDatabase & {
-    resolveChatKeys?: () => Promise<readonly string[]>;
+    resolveChatKeys?: (contended: boolean) => Promise<readonly string[]>;
     priority?: "stop";
   },
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
@@ -574,7 +574,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
   readWriter?: PostgresWriterSelection | "history" | "stop",
-  resolveChatKeys?: () => Promise<readonly string[]>,
+  resolveChatKeys?: (contended: boolean) => Promise<readonly string[]>,
   sharedKeys?: readonly string[],
 ): Promise<T> {
   let queueKeys: readonly string[] | undefined = sharedKeys
@@ -627,7 +627,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           sharedKeys,
           resolveKeys:
             resolveChatKeys &&
-            (async () => {
+            (async (contended) => {
               const checkLookup = async () => {
                 signal?.throwIfAborted();
                 if (retained) {
@@ -637,7 +637,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 }
               };
               await checkLookup();
-              const resolved = await resolveChatKeys();
+              const resolved = await resolveChatKeys(contended);
               await checkLookup();
               return resolveWriterQueueKeys({ chatKeys: resolved }, concurrentBoardReads);
             }),

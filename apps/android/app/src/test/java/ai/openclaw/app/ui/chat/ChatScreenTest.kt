@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -193,6 +194,36 @@ class ChatScreenTest {
         "New chat"
       },
     )
+  }
+
+  @Test
+  fun openHeaderMenuKeepsRowLayoutSteadyWhileUpdatingLiveActions() {
+    var ran = ""
+    val staleContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val liveContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val opened =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "stale" }, enabled = false),
+        FoldAwareMenuItem("pin", "Pin", { ran = "pin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-stale" }, iconContent = staleContextIcon),
+        FoldAwareMenuItem("jump", "Jump to latest", { ran = "jump" }),
+      )
+    val latest =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "live" }, enabled = true),
+        FoldAwareMenuItem("pin", "Unpin", { ran = "unpin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-live" }, iconContent = liveContextIcon),
+        FoldAwareMenuItem("archive", "Archive", {}),
+      )
+    val stabilized = stabilizeChatHeaderMenuItems(opened, latest)
+    assertEquals(listOf("new-chat", "pin", "context", "jump"), stabilized.map { it.id })
+    assertEquals(listOf("New chat", "Pin", "Context", "Jump to latest"), stabilized.map { it.label })
+    assertEquals(listOf(true, false, true, false), stabilized.map { it.enabled })
+    assertEquals(liveContextIcon, stabilized[2].iconContent)
+    stabilized[0].onClick()
+    assertEquals("live", ran)
+    stabilized[1].onClick()
+    assertEquals("live", ran)
   }
 }
 

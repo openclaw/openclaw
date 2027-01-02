@@ -228,6 +228,9 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         let supportsInputCustody = await gateway.supportsServerCapability(
             .chatInputCustody,
             ifCurrentRoute: route) == true
+        let acceptsExpectedSession = await gateway.supportsServerCapability(
+            .chatSendRequireIdle,
+            ifCurrentRoute: route) == true
         let gatewaySupportsSettingsCAS = await gateway.supportsServerCapability(
             .sessionSettingsCAS,
             ifCurrentRoute: route) == true
@@ -267,6 +270,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     attachments: attachments,
                     replyToId: target.replyToId,
                     expectedLeafEntryID: target.expectedLeafEntryID,
+                    expectedSessionID: acceptsExpectedSession ? target.expectedSessionID : nil,
+                    mentions: target.mentions,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },

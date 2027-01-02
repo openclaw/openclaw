@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { waitForElement } from "./cron-assertions.test-support.ts";
 import {
   createContext,
   createGateway,
@@ -32,7 +33,7 @@ it("blocks saves until discovery and schema validation finish, then submits the 
   const page = createPage(context, { render: true });
   const button = (id: string) => getElement(page, `[data-test-id="cron-${id}"]`, HTMLButtonElement);
   expect(context.runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
-  button("new-task").click();
+  (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
   await page.settle();
   chooseSchedule(page, "event");
   page.patchForm({

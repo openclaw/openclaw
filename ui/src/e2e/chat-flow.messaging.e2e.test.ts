@@ -165,13 +165,17 @@ suite.define(() => {
       },
     });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const user = page.locator(".chat-group.user .chat-bubble");
-    const waiting = page.locator(".chat-queue__item");
-    const links = waiting.getByRole("button", { name: "Send now", exact: true });
+    const user = page.locator('.chat-group.user .chat-bubble:not([data-steering="true"])');
+    const waitingGroup = page.locator('.chat-group.user[data-steering="true"]');
+    const waiting = waitingGroup.locator('.chat-bubble[data-steering="true"]');
+    const links = waitingGroup.getByRole("button", { name: "Send now", exact: true });
     const link = links.first();
     await link.waitFor({ state: "visible" });
     await expectCount(links, 1);
+    await expectCount(waitingGroup, 1);
     await expectCount(waiting, 2);
+    await expectCount(waitingGroup.locator(".chat-send-status"), 1);
+    expect(await waitingGroup.locator(".chat-avatar").count()).toBeLessThanOrEqual(1);
     await expectCount(user, 0);
     const banner = page.locator(".chat-pending-inputs");
     const historyReads = async () => (await gateway.getRequests("chat.history")).length;
@@ -202,7 +206,8 @@ suite.define(() => {
     await gateway.waitForRequest("chat.steerNow", { after: 1 });
     await gateway.waitForRequest("chat.history", { after: reads });
     await expectCount(links, 0);
-    await expectCount(waiting.getByText("Steering…", { exact: true }), 2);
+    await expectCount(waitingGroup.locator(".chat-send-status"), 1);
+    await expectCount(waitingGroup.getByText("Steering…", { exact: true }), 2);
     await expectCount(banner, 0);
     await expectCount(user, 0);
     const [firstInput] = history.pendingInputs.items;

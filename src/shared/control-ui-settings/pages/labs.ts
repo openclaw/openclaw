@@ -6,6 +6,7 @@ export const LABS_SETTINGS = defineSettingsPage({
   settings: {
     "agents.defaults.experimental.decisionAssistance": { label: "Decision assistance" },
     "agents.defaults.experimental.usageRankedToolIndex": { label: "Usage-ranked tool index" },
+    "agents.defaults.experimental.skillWorkshopDecay": { label: "Skill Workshop usage decay" },
     "gateway.controlUi.experimental.composerPredictions.enabled": {
       label: "Composer predictions",
     },

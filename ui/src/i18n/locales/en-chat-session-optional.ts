@@ -26,8 +26,6 @@ const catalog = {
       contextReserve: "{tokens} tokens reserved outside this budget",
       contextFreeShort: "{tokens} free",
       contextReserveShort: "+{tokens} reserved",
-      contextInputShort: "in",
-      contextOutputShort: "out",
       contextSearch: "Search {category}",
       contextSearchCount: "Search {count} · {category}",
       contextSearchSkills: "Search {count} skills",

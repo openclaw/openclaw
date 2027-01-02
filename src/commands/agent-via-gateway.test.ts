@@ -346,11 +346,16 @@ afterEach(() => {
   }
 });
 
-it.each(["", "   "])("rejects blank --to %j before local or Gateway dispatch", async (to) => {
+it.each([
+  ["to", ""],
+  ["to", "   "],
+  ["model", ""],
+  ["model", "   "],
+] as const)("rejects blank --%s %j before local or Gateway dispatch", async (flag, value) => {
   for (const local of [false, true]) {
-    await expect(runText({ local, to })).rejects.toMatchObject({
+    await expect(runText({ local, [flag]: value })).rejects.toMatchObject({
       name: "ExpectedCliError",
-      message: "--to must not be blank",
+      message: `--${flag} must not be blank`,
     });
   }
   expectUncalled(callGateway, agentCommand);
@@ -973,6 +978,26 @@ it("resends an accepted message only to the chat that accepted it", async () => 
     sessionKey: "agent:main:restart",
     createSessionIfMissing: false,
   });
+});
+
+it("keeps the accepted chat and the time left when only an agent was named", async () => {
+  vi.useFakeTimers();
+  const lost = Object.assign(createGatewayNormalCloseError(), {
+    code: 1012,
+    requestDispatched: true,
+  });
+  callGateway.mockImplementationOnce(loseAcceptedTurn(lost));
+  callGateway.mockResolvedValueOnce(gatewaySuccessReply("saved reply"));
+
+  const startedAt = Date.now();
+  const run = runText({ agent: "main", timeout: "20" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await run;
+
+  expect(gatewayParams(0).sessionKey).toBeUndefined();
+  expect(gatewayParams(1)).toMatchObject({ agentId: "main", sessionKey: "agent:main:restart" });
+  const deadlines = callGateway.mock.calls.map(([request]) => request.startupDeadlineMs);
+  expect(deadlines).toEqual([undefined, startedAt + 20_000]);
 });
 
 it.each([1000, 1006, 1012])(

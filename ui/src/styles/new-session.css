@@ -1916,36 +1916,6 @@ span.new-session-page__select {
   }
 }
 
-[data-model-pending] .chat-controls__inline-select-chevron,
-[data-model-pending] .chat-controls__effort-picker--reserved > summary {
-  visibility: hidden;
-}
-
-[data-model-pending] .chat-controls__effort-picker--reserved {
-  position: relative;
-  display: block;
-  visibility: visible;
-}
-
-[data-model-pending] .chat-controls__effort-picker--reserved::after {
-  position: absolute;
-  inset: calc(50% - 4px) 25% auto;
-}
-
-[data-model-pending] .chat-controls__inline-select-label:empty,
-[data-model-pending] .chat-controls__effort-picker--reserved::after,
-.new-session-page__trigger[aria-busy="true"] > .new-session-page__trigger-label::before {
-  display: block;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--text) 12%, transparent);
-  content: "";
-}
-
-[data-model-pending] .chat-controls__inline-select-label:empty {
-  width: 6ch;
-}
-
 .new-session-page__context-tray {
   --new-session-tray-radius: var(--composer-radius);
   --new-session-tray-edge: 18px;

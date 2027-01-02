@@ -138,6 +138,19 @@ export function GatewayWordmarkText(props: {
   );
 }
 
+export function GatewaySidebarRows(): JSX.Element {
+  return (
+    <For each={[0, 1, 2, 3]}>
+      {() => (
+        <span class="sidebar-connection-skeleton__row">
+          <span />
+          <span />
+        </span>
+      )}
+    </For>
+  );
+}
+
 export function GatewaySidebarSkeleton(): JSX.Element {
   return (
     <div class="sidebar-connection-skeleton" aria-hidden="true">
@@ -146,14 +159,7 @@ export function GatewaySidebarSkeleton(): JSX.Element {
         <img class="sidebar-connection-skeleton__brand-dark" src={wordmarkLightText} alt="" />
       </span>
       <div class="sidebar-connection-skeleton__rows">
-        <For each={[0, 1, 2, 3]}>
-          {() => (
-            <span class="sidebar-connection-skeleton__row">
-              <span />
-              <span />
-            </span>
-          )}
-        </For>
+        <GatewaySidebarRows />
       </div>
     </div>
   );

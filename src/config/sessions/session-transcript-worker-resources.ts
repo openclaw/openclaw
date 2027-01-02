@@ -57,6 +57,7 @@ export type { SessionHistoryWorkerLane } from "./session-transcript-read-pools.j
 export type SessionDatabaseCleanup = { run: () => Promise<void> };
 
 export type SessionHistoryDatabaseTarget = OpenClawAgentDatabaseOptions & {
+  waitForCapacity?: false;
   requestedPaths?: readonly string[];
   readIdentity?: DatabasePathIdentity;
   readSourcePath?: string;

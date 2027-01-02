@@ -398,12 +398,15 @@ struct ChatProTab: View {
             incognito: false,
             owner: self.sideChatOwner)
         visit.model.opensSessionOnFirstSend { turn in
+            // The route is the one current at send time: a reconnect to the same owner keeps the draft.
+            let route = { () async -> GatewayNodeSessionRoute? in
+                let route = await ChatSideChat.route(
+                    on: self.appModel.operatorSession,
+                    gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+                    of: owner)
+                return self.sideChatOwner == owner && self.sideChatDraft?.opening === opening ? route : nil
+            }
             do {
-                // The route is the one current at send time: a reconnect to the same owner keeps the draft.
-                guard self.sideChatOwner == owner, let gateway = self.appModel.chatTranscriptCacheGatewayID,
-                      let route = await ChatSideChat.supportedRoute(
-                          on: self.appModel.operatorSession, gatewayID: gateway)
-                else { throw OpenClawChatTransportSendError.notDispatched }
                 return try await opening.open(turn) {
                     ChatSideChat.request(
                         target: target,
@@ -412,11 +415,25 @@ struct ChatProTab: View {
                         key: opening.key,
                         turn: turn)
                 } exists: { key in
-                    try await ChatSideChat.sessionExists(
+                    guard let route = await route() else { throw OpenClawChatTransportSendError.notDispatched }
+                    return try await ChatSideChat.sessionExists(
                         key, agentID: agentID, on: self.appModel.operatorSession, route: route)
+                } reconnected: { deadline in
+                    while self.sideChatOwner == owner, self.sideChatDraft?.opening === opening, deadline > .now {
+                        if await route() != nil { return true }
+                        do { try await Task.sleep(for: .milliseconds(500)) } catch { return false }
+                    }
+                    return false
                 } send: { request in
-                    try await self.appModel.operatorSession.request(
-                        request, ifCurrentRoute: route, distinguishPreDispatchRouteChange: true)
+                    guard let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                          let supported = await ChatSideChat.supportedRoute(
+                              on: self.appModel.operatorSession, gatewayID: gateway),
+                          await route() == supported else { throw OpenClawChatTransportSendError.notDispatched }
+                    return try await self.appModel.operatorSession.request(
+                        request,
+                        ifCurrentRoute: supported,
+                        distinguishPreDispatchRouteChange: true,
+                        reportSocketLoss: true)
                 }
             } catch let rejected as OpenClawChatOpeningTurnRejected {
                 self.appModel.toasts.post(.failure(rejected.message))
@@ -901,7 +918,7 @@ struct ChatProTab: View {
                     openSessionDashboard(target)
                 }
                 .environment(catalog)
-                .id(catalog.id)
+                .id(catalog.scope)
                 .chatEndPullHandoffLift()
                 .chatEndPullArrival()
             }
