@@ -1,12 +1,10 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { closeSync, mkdirSync, openSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { fixtureFileUrl, importFixtureHistory } from "./fixture-git.mts";
 
 const usage = `Usage: node scripts/perf/sandbox-projection-fetch-fixture.mjs --output <new-directory>
   [--files 62000] [--file-bytes 19050] [--revisions 750] [--updates 1000]
@@ -145,45 +143,15 @@ async function prepare(args) {
   git("config", "gc.auto", "0");
   git("config", "maintenance.auto", "false");
   git("config", "pack.threads", "1");
-  const logPath = path.join(root, "fast-import.log");
-  const log = openSync(logPath, "w");
-  try {
-    const child = spawn("git", ["-C", source, "fast-import", "--quiet"], {
-      env,
-      stdio: ["pipe", log, log],
-    });
-    const [input, exit] = await Promise.allSettled([
-      pipeline(fastImportRecords(args), child.stdin),
-      once(child, "close"),
-    ]);
-    if (exit.status === "rejected") {
-      throw exit.reason;
-    }
-    const [code, signal] = exit.value;
-    if (code !== 0) {
-      throw new Error(`fast-import failed (${signal ?? code}); inspect ${logPath}`);
-    }
-    if (input.status === "rejected") {
-      throw input.reason;
-    }
-  } finally {
-    closeSync(log);
-  }
+  await importFixtureHistory(root, source, env, fastImportRecords(args));
   git("checkout", "--quiet", "main");
   git("read-tree", "--reset", "-u", "HEAD");
-  const fetchUrl = pathToFileURL(source);
-  if (process.platform !== "win32") {
-    fetchUrl.pathname = fetchUrl.pathname.replace(
-      /[^a-zA-Z0-9%/_.~-]/gu,
-      (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
-  }
   const report = {
     source,
     base: git("rev-parse", "main"),
     heads: [1, 2, 3].map((n) => git("rev-parse", `pr-${n}`)),
     remote,
-    insteadOf: fetchUrl.href,
+    insteadOf: fixtureFileUrl(source),
     files: args.files,
     currentTreeBytes: args.files * args.fileBytes,
     historyRevisions: args.revisions,

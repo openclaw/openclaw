@@ -3616,6 +3616,26 @@ Run five interleaved A/B/A2 trials, each with a fresh output directory.
 The reference from commit `f5d0c194fcd1` supports this local Git fixture. The
 current publication transport requires HTTPS and refuses the fixture's file URL.
 
+## Publication fetch with a large ref set
+
+On macOS, use Git and the system `/usr/bin/time -l` to compare local fetches
+with and without a multi-pack index, commit graphs, pruned refs and three
+staging strategies. Choose a new directory beneath an existing parent.
+
+```sh
+node scripts/perf/publication-ref-completeness-fixture.mjs /path/to/new-root
+```
+
+The command generates a synthetic origin, a shallow partial clone in `base/`
+and 1,609 packs. Allow about 400 MiB for the finished fixture, plus working
+space. All transfers use local files. The command runs its own benchmark.
+The sequential fork benchmark above expects a different repository layout.
+
+`shape.json` records the starting Git state. `results.json` grows after each
+timed command and keeps earlier samples if one fails. A complete run produces
+40 fetches and three index or graph operations. Check the last JSON line for
+`"complete":true` and `"restoredRefsAndShallow":true` before comparing results.
+
 ## Publication transport spawn attribution
 
 `publication-spawn-measure.ts` measures the real `runPublicationCommand` transport
