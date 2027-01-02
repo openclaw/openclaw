@@ -63,6 +63,7 @@ import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js"
 import {
   resolveRegisteredSlackGroupToolPolicy,
   resolveSlackGroupRequireMention,
+  resolveSlackGroupSystemPrompt,
 } from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
@@ -303,6 +304,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
     groups: {
       resolveRequireMention: resolveSlackGroupRequireMention,
       resolveToolPolicy: resolveRegisteredSlackGroupToolPolicy,
+      resolveSystemPrompt: resolveSlackGroupSystemPrompt,
     },
     bindings: {
       compileConfiguredBinding: ({ conversationId }) =>

@@ -196,7 +196,9 @@ audit_app_async_frames() {
   app_archs="$(/usr/bin/lipo -archs "$executable")"
   case " $app_archs " in
     *" arm64 "*)
-      python3 "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.py" "$executable"
+      # Node rejects an ESM file URL with a literal backslash in its checkout path.
+      # This standalone audit imports only builtins, so it can read source on stdin.
+      node --input-type=module - "$executable" < "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.mjs"
       ;;
     *)
 

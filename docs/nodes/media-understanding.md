@@ -56,7 +56,7 @@ Per-capability (`image`/`audio`/`video`) keys:
 
 Individual `tools.media.models[]` entries can override prompts, limits, language hints, request settings, and provider options. Capability defaults also apply to auto-detected providers.
 
-For native Ollama image descriptions, including a text-only agent's `view_image` calls, point `tools.media.image.baseUrl` at the server that has the vision model; a `baseUrl` on the exact model entry wins. When the image server differs from the chat server, OpenClaw does not send the chat server's API key or headers. Set headers or `request.auth` with `mode: "authorization-bearer"` alongside the URL; model-entry auth overrides image-default auth.
+For native Ollama image descriptions, including a text-only agent's `view_image` calls, point `tools.media.image.baseUrl` at the server that has the vision model; a `baseUrl` on the exact model entry wins. When the image server differs from the chat server, OpenClaw does not send the chat server's API key or headers. Set headers or `request.auth` alongside the URL: use `mode: "authorization-bearer"` with `token`, or `mode: "header"` with `headerName`, `value`, and an optional `prefix`. Credential values accept a [SecretRef](/gateway/secrets). Named auth on the exact model entry takes precedence and is sent only to vision inference; managed-service readiness keeps its existing bearer and plain headers. Redirects to a different scheme, host, or port do not receive the named credential.
 
 ### Model entries
 

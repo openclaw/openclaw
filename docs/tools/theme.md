@@ -11,7 +11,7 @@ read_when:
 The `theme` tool lets an agent list, inspect, select, and create themes for the
 Control UI. For example, ask it to "make this look like an alien spacecraft."
 
-Themes change only the look of the Control UI, not the CLI or the native apps. The
+Themes change the look of the Control UI and the iOS app, not the CLI or the other native apps. The
 tool is part of the coding and messaging profiles and `group:ui`. It is not offered
 when `gateway.controlUi.enabled` is `false`. A theme is saved to your user profile,
 so the agent needs to know who asked. No browser has to be open.

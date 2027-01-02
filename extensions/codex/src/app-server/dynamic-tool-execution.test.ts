@@ -1,3 +1,4 @@
+import { createOpenClawCodingToolsAsync } from "openclaw/plugin-sdk/agent-harness";
 import {
   embeddedAgentLog,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -103,6 +104,27 @@ function expectFailedCall(
     result: { content: [{ type: "text", text: message }], details: { status, error: message } },
     isError: true,
   });
+}
+
+async function createRealAutomationsTool() {
+  const tools = await createOpenClawCodingToolsAsync({
+    sessionKey: "agent:main:main",
+    config: {
+      tools: { allow: ["automations"] },
+    },
+    toolConstructionPlan: {
+      includeBaseCodingTools: false,
+      includeShellTools: false,
+      includeChannelTools: false,
+      includeOpenClawTools: true,
+      includePluginTools: false,
+    },
+  });
+  const tool = tools.find((entry) => entry.name === "automations");
+  if (!tool) {
+    throw new Error("Expected automations tool");
+  }
+  return tool;
 }
 
 describe("dynamic tool execution helpers", () => {
@@ -445,21 +467,52 @@ describe("dynamic tool execution helpers", () => {
     }
   });
 
-  it("keeps the Gateway approval window for a short foreground command", async () => {
+  it("keeps each entered preparation, review, approval and command wait separate", async () => {
     vi.useFakeTimers();
-    const call = toolCall("gateway_exec", { command: "echo done", awaitResults: true });
+    const call = toolCall("gateway_exec", { command: "echo done" });
     const completed = textResponse("done");
+    const onTimeoutChanged = vi.fn();
     const toolBridge = {
-      availableTools: [createTool("gateway_exec", { getExecutionTimeoutMs: () => 20_000 })],
-      handleToolCall: () =>
-        new Promise<CodexDynamicToolCallResponse>((resolve) => {
-          setTimeout(() => resolve(completed), 61_000);
-        }),
+      availableTools: [createTool("gateway_exec")],
+      handleToolCall: async (
+        _call: CodexDynamicToolCallParams,
+        options?: Parameters<ExecutionOptions["toolBridge"]["handleToolCall"]>[1],
+      ) => {
+        for (const [budget, elapsed] of [
+          [120_000, 110_000],
+          [120_000, 100_000],
+          [120_000, 100_000],
+          [1_800_000, 1_780_000],
+          [50_000, 49_000],
+        ]) {
+          options?.onExecutionPhaseTimeoutMs?.(budget);
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, elapsed);
+          });
+          options?.onExecutionPhaseTimeoutMs?.(undefined);
+        }
+        return completed;
+      },
     };
     const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
-    const response = executeTool({ call, toolBridge, timeoutMs });
-    await vi.advanceTimersByTimeAsync(61_000);
+    expect(timeoutMs).toBe(90_000);
+    const response = executeTool({ call, toolBridge, timeoutMs, onTimeoutChanged });
+    await vi.advanceTimersByTimeAsync(2_139_000);
     await expect(response).resolves.toEqual(completed);
+    expect(onTimeoutChanged.mock.calls.flat()).toEqual([
+      150_000, 90_000, 150_000, 90_000, 150_000, 90_000, 1_830_000, 90_000, 90_000, 90_000,
+    ]);
+  });
+
+  it("still times out a stalled ordinary exec before entering a longer phase", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("gateway_exec", { command: "echo done" });
+    const toolBridge = { handleToolCall: pendingTool };
+    const onTimeout = vi.fn();
+    const response = executeTool({ call, toolBridge, timeoutMs: 90_000, onTimeout });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect((await response).success).toBe(false);
+    expect(onTimeout).toHaveBeenCalledExactlyOnceWith(90_000);
   });
 
   it("preserves foreground node execution with timeoutSeconds=900", async () => {
@@ -560,6 +613,127 @@ describe("dynamic tool execution helpers", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("uses the assembled automation budget only for valid runs", async () => {
+    const toolBridge = createBridge([await createRealAutomationsTool()]);
+    const run = { action: "run", jobId: "job-1", runMode: "force" };
+    for (const [args, expected] of [
+      [{ ...run, timeoutMs: 10_000 }, 100_000],
+      [run, 150_000],
+      [{ ...run, timeoutMs: 600_000 }, 690_000],
+      [{ ...run, timeoutMs: 600_001 }, 690_000],
+      [{ action: "list", timeoutMs: 10_000 }, 10_000],
+      [{ ...run, timeoutMs: 0 }, 90_000],
+    ] as const) {
+      const call = toolCall("automations", args);
+      expect(resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge })).toBe(
+        expected,
+      );
+    }
+  });
+
+  it.each([
+    [{ timeoutMs: 10_000 }, 10_120, 100_000],
+    [{}, 95_000, 150_000],
+  ] as const)("accepts a delayed automation acknowledgement (%j)", async (wait, delay, budget) => {
+    const tool = await createRealAutomationsTool();
+    const ack = { ok: true, enqueued: true, runId: "manual:job-1:1" };
+    vi.useFakeTimers();
+    const toolBridge = createBridge([
+      {
+        ...tool,
+        execute: async (_id, _args, signal) => {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, delay);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+              },
+              { once: true },
+            );
+          });
+          return textToolResult(JSON.stringify(ack), ack);
+        },
+      },
+    ]);
+    const call = toolCall("automations", {
+      action: "run",
+      jobId: "job-1",
+      runMode: "force",
+      ...wait,
+    });
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    expect(timeoutMs).toBe(budget);
+    const onTimeout = vi.fn();
+    const onAgentToolResult = vi.fn();
+    const pending = executeTool({ call, toolBridge, timeoutMs, onTimeout, onAgentToolResult });
+    await vi.advanceTimersByTimeAsync(delay);
+    const response = await pending;
+    expect(toCodexDynamicToolProtocolResponse(response)).toEqual(textResponse(JSON.stringify(ack)));
+    expect(response.diagnosticTerminalReason).toBeUndefined();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(onAgentToolResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolName: "automations", isError: false }),
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts a hung automations run cleanly when exceeding the full Gateway budget and grace", async () => {
+    const automations = await createRealAutomationsTool();
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    const toolBridge = createBridge([
+      {
+        ...automations,
+        execute: (_id, _args, signal) => {
+          capturedSignal = signal;
+          return pendingTool();
+        },
+      },
+    ]);
+    const call = toolCall("automations", {
+      action: "run",
+      jobId: "job-1",
+      runMode: "force",
+      timeoutMs: 10_000,
+    });
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    expect(timeoutMs).toBe(100_000);
+
+    const onTimeout = vi.fn();
+    const onAgentToolResult = vi.fn();
+    const responsePromise = executeTool({
+      call,
+      toolBridge,
+      timeoutMs,
+      onTimeout,
+      onAgentToolResult,
+    });
+
+    await vi.advanceTimersByTimeAsync(99_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await responsePromise;
+
+    expectFailedCall(
+      response,
+      onAgentToolResult,
+      "automations",
+      "OpenClaw dynamic tool call timed out after 100000ms while running tool automations.",
+      "timed_out",
+    );
+    expect(response).toMatchObject({
+      diagnosticTerminalReason: "timed_out",
+      executionStarted: true,
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("retains the concrete tool owner when timeout wins before a snapshot", async () => {
     const ownerKey = '["memory-lancedb","memory_store"]';
     const observeToolTerminal = vi.fn(uncertainTerminal);
@@ -626,6 +800,38 @@ describe("dynamic tool execution helpers", () => {
     expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
       contentItems: bridgeResponse.contentItems,
       success: false,
+    });
+  });
+
+  it("preserves process exit diagnostics from dynamic tool transcript details", async () => {
+    const details = {
+      status: "failed",
+      sessionId: "quiet-canyon",
+      exitReason: "exit",
+      exitCode: 17,
+      aggregated: "child stderr",
+    };
+    const response = await executeTool({
+      call: toolCall("process", { action: "poll", sessionId: "quiet-canyon" }),
+      toolBridge: {
+        handleToolCall: vi.fn(async () => ({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText" as const,
+              text: "child stderr\n\nProcess exited with code 17.",
+            },
+          ],
+          transcriptDetails: details,
+        })),
+      },
+      observeToolTerminal: createContractToolTerminalObserver("run-process-exit"),
+    });
+
+    expect(response.terminalResolution?.lastToolError?.terminalDiagnostic).toEqual({
+      kind: "process",
+      sessionId: "quiet-canyon",
+      reason: { kind: "exit", exitCode: 17 },
     });
   });
 

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { BoardWidgetAutoReviewInput } from "../infra/exec-auto-review.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { runWithToolExecutionPhaseTimeouts } from "../shared/tool-execution-phase-timeout.js";
 import { input, preparedModel, response } from "./exec-auto-review.test-support.js";
 import { createModelExecAutoReviewer as createProductionReviewer } from "./exec-auto-reviewer.js";
 import * as completionRuntime from "./simple-completion-runtime.js";
@@ -427,7 +428,12 @@ describe("createModelExecAutoReviewer", () => {
         reviewer: { timeoutMs: 5_000 },
       });
 
-      const result = reviewer(input);
+      const phaseUpdates = vi.fn();
+      const result = runWithToolExecutionPhaseTimeouts(
+        "review",
+        phaseUpdates,
+        async () => await reviewer(input),
+      );
       await vi.advanceTimersByTimeAsync(4_900);
       expect(complete).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(2_000);
@@ -437,6 +443,7 @@ describe("createModelExecAutoReviewer", () => {
         risk: "low",
         rationale: "read-only inspection",
       });
+      expect(phaseUpdates.mock.calls.flat()).toEqual([5_000, undefined, 5_000, undefined]);
     } finally {
       vi.useRealTimers();
     }

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import {
   readDatabasePathIdentity,
@@ -132,16 +133,26 @@ export async function withWorkerAdmission<T>(
         }, binding.attachment),
       }),
     };
-    await runOpenClawAgentWorkerWrite(options, () => execution.prepare(source, signal));
-    assertAdmission();
-    publishAlias?.(
-      execution.captureGenerationClaim().identity,
-      getOpenClawAgentDatabaseValidationForTransfer({
-        agentId,
-        path: identity.canonicalPath,
-        canonicalPath: identity.canonicalPath,
-      }),
+    const alias = await runOpenClawAgentWorkerWrite(
+      { admissionScope: { resource: "preparation" }, ...options },
+      async () => {
+        await execution.prepare(source, signal);
+        return publishAlias ? execution.captureGenerationClaim().identity : undefined;
+      },
+      undefined,
+      getDatabaseEngineInput("agent") ? signal : undefined,
     );
+    assertAdmission();
+    if (alias !== undefined) {
+      publishAlias?.(
+        alias,
+        getOpenClawAgentDatabaseValidationForTransfer({
+          agentId,
+          path: identity.canonicalPath,
+          canonicalPath: identity.canonicalPath,
+        }),
+      );
+    }
     return await run("worker");
   } finally {
     try {

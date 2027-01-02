@@ -113,6 +113,11 @@ export function readSessionActorMemoryHistoryQuery(
         kind: "around-id",
         ...query.input,
       });
+    case "session.history.by-ids":
+      return readSessionActorMemoryProjection(window, readScope, {
+        kind: "by-ids",
+        ...query.input,
+      });
     case "session.history.by-id":
       return readSessionActorMemoryProjection(window, readScope, { kind: "by-id", ...query.input });
     case "session.history.source":

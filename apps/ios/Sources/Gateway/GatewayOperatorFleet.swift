@@ -216,8 +216,10 @@ final class GatewayOperatorFleet {
             role: "operator",
             scopes: ["operator.read", "operator.write", "operator.talk.secrets"],
             caps: [
+                OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                OpenClawGatewayClientCapability.sessionEventFieldRefs,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
             commands: [],

@@ -15,6 +15,7 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
+import { SilentSettledTurnFinalizationError } from "../../harness/settled-turn-finalization-outcome.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   CUT_OFF_SUMMARY_NOTICE_TEXT,
@@ -40,6 +41,7 @@ import { resolveRuntimeModelAttempt } from "./backend.js";
 import { normalizeAssistantUsageForContext, resolveLatestCallUsage } from "./helpers.js";
 import {
   isSettledTurnCutOffByLengthLimit,
+  resolveEmptyFinalization,
   resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
@@ -186,6 +188,8 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
+    waitForModel: (retry: { reason: "timeout"; closing: true }) => Promise<boolean>;
+    onEmptyAnswer: () => void;
   };
 }) {
   const initial = input.initial;
@@ -241,12 +245,11 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   let finalizationOutcome: "answered" | "empty" | "failed" = "failed";
   let finalizerAnswered = false;
   try {
-    let finalization: Awaited<ReturnType<typeof runPreparedSettledTurnFinalization>>;
     let finalizationAttempt = 0;
     for (;;) {
       finalizationAttempt += 1;
       assertFinalizationActive();
-      const runFinalization = () =>
+      const runFinalization = (): ReturnType<typeof runPreparedSettledTurnFinalization> =>
         runPreparedSettledTurnFinalization({
           attempt: finalizationParams,
           settledAttempt: initial.attempt,
@@ -254,8 +257,16 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           prompt,
           createAttemptControls: input.finalization.createAttemptControls,
           abortSignal: input.finalization.abortSignal,
+        }).catch(async (error: unknown) => {
+          const silent = error instanceof SilentSettledTurnFinalizationError;
+          const retry = { reason: "timeout", idleTimedOut: true, closing: true } as const;
+          if (!silent || !(await input.finalization.waitForModel(retry))) {
+            throw error;
+          }
+          assertFinalizationActive();
+          return runFinalization();
         });
-      finalization = finalizationParams.sessionManager
+      const finalization = finalizationParams.sessionManager
         ? await withSessionManagerWriteAssertion(
             finalizationParams.sessionManager,
             assertFinalizationActive,
@@ -275,33 +286,31 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         carriedUsage: lastRunPromptUsage,
         transcriptFallback: undefined,
       }).latest;
-      if (
-        finalization.outcome === "empty" &&
-        shouldTreatEmptyAssistantReplyAsSilent({
+      if (finalizerAnswered) {
+        finalizationOutcome = "answered";
+        break;
+      }
+      const decision = resolveEmptyFinalization({
+        acceptableSilence: shouldTreatEmptyAssistantReplyAsSilent({
           terminalReplyExpectation: resolveReplyExpectation(runParams),
           payloadCount: 0,
           aborted: input.finalization.abortSignal.aborted,
           timedOut: isEmbeddedRunTerminalTimeout(initial.terminalState.outcome),
           attempt,
-        })
-      ) {
-        if (!preserveOriginalTerminal) {
-          finalization.outcome = "answered";
-        }
+        }),
+        preserveOriginalTerminal,
+        canRetry: finalizationAttempt < MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS,
+      });
+      if (decision !== "retry") {
+        finalizationOutcome = decision === "silent" ? "answered" : "empty";
         break;
       }
-      if (
-        finalization.outcome !== "empty" ||
-        finalizationAttempt >= MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS
-      ) {
-        break;
-      }
+      input.finalization.onEmptyAnswer();
       log.warn(
         `settled-turn finalization completed without a visible answer: ${describeRun()} — retrying ${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS - 1} with tools disabled`,
       );
     }
-    finalizationOutcome = finalization.outcome;
-    if (finalization.outcome === "empty") {
+    if (finalizationOutcome === "empty") {
       log.warn(
         `settled-turn finalization completed without a visible answer: ${describeRun()} attempts=${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS} — preserving failed recovery`,
       );

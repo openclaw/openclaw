@@ -80,13 +80,14 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(text.label, "“Summarize today’s calendar”")
         XCTAssertTrue(sheetRow.exists, "The sheet is still open under the toast")
         self.attachScreenshot(named: "toast-over-sheet")
-        // The capsule lies over the sheet's first row, Appearance, whose menu opens from the value at
-        // its trailing end. A touch on the capsule there must land on the toast, not open that menu.
+        // The capsule lies over the sheet's first row, Appearance. A touch on the capsule there must land on
+        // the toast, not open that page.
         let appearanceRow = app.descendants(matching: .any)["SettingsHub.Appearance"]
         XCTAssertTrue(appearanceRow.exists)
         let capsule = text.frame
-        XCTAssertTrue(capsule.intersects(appearanceRow.frame))
-        let overValue = CGVector(dx: capsule.maxX - 12, dy: (appearanceRow.frame.minY + capsule.maxY) / 2)
+        let overlap = capsule.intersection(appearanceRow.frame)
+        XCTAssertFalse(overlap.isEmpty)
+        let overValue = CGVector(dx: overlap.maxX - 12, dy: overlap.minY + overlap.height / 4)
         let onCapsule = CGVector(
             dx: (overValue.dx - capsule.minX) / capsule.width,
             dy: (overValue.dy - capsule.minY) / capsule.height)
@@ -107,11 +108,11 @@ extension OpenClawSnapshotUITests {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertFalse(app.buttons["System"].exists, "The touch stayed on the toast")
         XCTAssertTrue(sheetRow.exists, "The sheet is still on its root page")
-        // Control: once that toast leaves, and before the next one, a touch at the same place opens the menu.
+        // Control: once that toast leaves, and before the next one, a touch at the same place opens the page.
         XCTAssertTrue(poll(6) { !text.exists })
         app.coordinate(withNormalizedOffset: .zero).withOffset(overValue).tap()
         XCTAssertTrue(app.buttons["System"].waitForExistence(timeout: 3), "Without a toast the row gets the touch")
-        app.buttons["Dark"].tap()
+        app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["System"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(text.waitForNonExistence(timeout: 6))
 

@@ -1,4 +1,5 @@
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
+import type { StorageWait } from "../../config/sessions/storage-wait.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -18,6 +19,7 @@ import {
 type SessionManagerActorAppendAdmission = {
   actor: SessionActor;
   toolUsageRecorder?: RunToolUsageRecorder;
+  storageWait?: StorageWait;
   options: OpenClawAgentDatabaseOptions;
   assertCurrent(): void;
 };
@@ -35,7 +37,12 @@ export async function withSessionManagerAppend<T>(
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    return withSessionManagerWrite(manager, append, afterWriteAdmission);
+    return withSessionManagerWrite(
+      manager,
+      append,
+      afterWriteAdmission,
+      nativeMaintenance ? "store" : "transcript",
+    );
   }
   const { actor } = binding;
   const identity = { ...target };
@@ -57,7 +64,13 @@ export async function withSessionManagerAppend<T>(
       "session-manager.append",
       { assertCurrent, authorize: assertCurrent },
       async () =>
-        append({ actor, options, assertCurrent, toolUsageRecorder: binding.toolUsageRecorder }),
+        append({
+          actor,
+          options,
+          assertCurrent,
+          toolUsageRecorder: binding.toolUsageRecorder,
+          storageWait: binding.storageWait,
+        }),
     );
     return afterWriteAdmission ? afterWriteAdmission(written) : written;
   });

@@ -159,8 +159,13 @@ function runHooks(...args: string[]) {
   return program.parseAsync(["hooks", ...args], { from: "user" });
 }
 
-async function expectToggleFailure(command: string, identifier: string, message: string) {
-  await expect(runHooks(command, identifier)).rejects.toThrow("__exit__:1");
+async function expectToggleFailure(
+  command: string,
+  identifier: string,
+  message: string,
+  ...options: string[]
+) {
+  await expect(runHooks(command, identifier, ...options)).rejects.toThrow("__exit__:1");
   expect(capture.runtimeErrors.at(-1)).toBe(message);
   expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
 }
@@ -232,17 +237,21 @@ describe("hooks CLI metadata config keys", () => {
     );
   });
 
-  it("gives the recovery command for an unknown hook", async () => {
+  it("keeps the selected agent in the recovery command for an unknown hook", async () => {
+    configureExplicitFleet();
     mocks.buildWorkspaceHookStatus.mockReturnValue({ ...report, hooks: [] });
 
     await expectToggleFailure(
-      "enable",
+      "disable",
       "missing-hook",
-      'Error: Hook "missing-hook" not found. Run `openclaw hooks list` to see available hooks.',
+      'Error: Hook "missing-hook" not found. Run `openclaw hooks list --agent research` to see available hooks.',
+      "--agent",
+      "research",
     );
   });
 
   it("names missing requirements and the available install route", async () => {
+    configureExplicitFleet();
     const ineligibleHook: HookStatusEntry = {
       ...hook,
       requirementsSatisfied: false,
@@ -264,7 +273,9 @@ describe("hooks CLI metadata config keys", () => {
     await expectToggleFailure(
       "enable",
       "display-name",
-      'Error: Hook "display-name" is not eligible; missing bins: missing-bin; anyBins: missing-any-a, missing-any-b; env: MISSING_ENV; config: hooks.demo.enabled; os: linux. Install options: Install @openclaw/demo-hook (npm). Run `openclaw hooks info display-name` for details.',
+      'Error: Hook "display-name" is not eligible; missing bins: missing-bin; anyBins: missing-any-a, missing-any-b; env: MISSING_ENV; config: hooks.demo.enabled; os: linux. Install options: Install @openclaw/demo-hook (npm). Run `openclaw hooks info display-name --agent research` for details.',
+      "--agent",
+      "research",
     );
   });
 

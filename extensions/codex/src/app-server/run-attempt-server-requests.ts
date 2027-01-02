@@ -3,11 +3,10 @@ import {
   projectAgentToolActivity,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
-import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isCodexAppServerApprovalRequest } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
+import { createDynamicToolDeadline } from "./dynamic-tool-deadline.js";
 import { createCodexDynamicToolDiagnostics } from "./dynamic-tool-diagnostics.js";
 import {
   handleDynamicToolCallWithTimeout,
@@ -20,14 +19,14 @@ import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.j
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
-import type { JsonValue } from "./protocol.js";
+import { isJsonObject, type JsonValue } from "./protocol.js";
 import { readAudioReply } from "./read-audio.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
-import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { toTranscriptToolResult } from "./run-attempt-tools.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { waitForPromiseOrAbort } from "./timeout.js";
 import {
   isCodexCommandBearingToolCall,
   resolveCodexToolProgressDetailMode,
@@ -41,11 +40,12 @@ const DYNAMIC_TOOL_TERMINAL_DIAGNOSTIC_TYPES = [
   "tool.execution.blocked",
 ] as const;
 
+const PROCESS_TOOL_NAMES = new Set(["process", "gateway_process", "sandbox_process"]);
+
 export function createCodexAttemptServerRequestController(
   resources: StartedCodexAttemptResources,
   turnRuntime: CodexAttemptTurnState,
   lifecycle: CodexAttemptLifecycleController,
-  waitForNativeItems: CodexAttemptNotificationController["waitForNativeTerminalItems"],
 ) {
   const { prompt, state: resourceState, projectorRef, trajectoryRecorder } = resources;
   const { context } = prompt;
@@ -72,38 +72,13 @@ export function createCodexAttemptServerRequestController(
     emitExecutionPhaseOnce,
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
+    settlePluginRuntimeRefresh,
   } = lifecycle;
-  const executionDeadlines = new WeakMap<Promise<CodexDynamicToolRuntimeResponse>, number | null>();
-  let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
-  let refreshStopping = false;
-  const settlePluginRuntimeRefresh = async (turnId: string) => {
-    if (!params.pluginRuntimeRefreshPending?.()) {
-      return;
-    }
-    refreshDrain ??= createDeferred<void>();
-    state.pluginRuntimeRefreshStop = refreshDrain.promise;
-    if (!refreshStopping && pendingOpenClawDynamicToolCompletionIds.size === 0) {
-      refreshStopping = true;
-      state.pendingTerminalDynamicToolRelease = undefined;
-      turnRuntime.steeringQueueRef.current?.cancel();
-      void turnRuntime
-        .interruptTurn(turnId, { locallyCompleted: true })
-        .then(async (confirmed) => {
-          if (!confirmed) {
-            throw new Error("Plugin reload could not confirm the previous Codex turn stopped.");
-          }
-          await terminateCodexBackgroundTerminals(
-            resourceState.client,
-            resourceState.thread.threadId,
-            params.oneShotCliRun === true,
-            waitForNativeItems,
-          );
-        })
-        .then(refreshDrain.resolve, refreshDrain.reject)
-        .finally(turnRuntime.completeTurn);
-    }
-    await refreshDrain.promise;
-  };
+  const executionDeadlines = new WeakMap<
+    Promise<CodexDynamicToolRuntimeResponse>,
+    ReturnType<typeof createDynamicToolDeadline>
+  >();
+  const unawaitedCallIds = new Set<string>();
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
@@ -177,18 +152,26 @@ export function createCodexAttemptServerRequestController(
       if (!call || call.threadId !== resourceState.thread.threadId || call.turnId !== turnId) {
         return undefined;
       }
+      const pauses = call.tool === "sessions_yield";
+      if (pauses || PROCESS_TOOL_NAMES.has(call.tool)) {
+        unawaitedCallIds.add(call.callId);
+      }
+      if (pauses) {
+        setExecutionTimeoutMs?.(null);
+      }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
-        const deadline = executionDeadlines.get(replayedExecution);
-        if (deadline !== undefined) {
-          setExecutionTimeoutMs?.(
-            deadline === null ? null : Math.max(1, deadline - performance.now()),
-          );
-        }
+        const releaseDeadline = executionDeadlines
+          .get(replayedExecution)
+          ?.follow(setExecutionTimeoutMs);
         markCurrentTurnRequestProgress();
-        const response = await replayedExecution;
-        await settlePluginRuntimeRefresh(turnId);
-        return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        try {
+          const response = await replayedExecution;
+          await settlePluginRuntimeRefresh(turnId);
+          return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        } finally {
+          releaseDeadline?.();
+        }
       }
       const toolCallOrdinal = allocateCodexToolOutcomeOrdinal?.(call.callId);
       markCurrentTurnRequestProgress();
@@ -248,9 +231,10 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
-      const executionDeadline =
-        dynamicToolTimeoutMs === null ? null : performance.now() + dynamicToolTimeoutMs;
-      setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
+      const executionTimeout = createDynamicToolDeadline(pauses ? null : dynamicToolTimeoutMs);
+      if (!pauses) {
+        executionTimeout.follow(setExecutionTimeoutMs);
+      }
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
         call,
@@ -271,8 +255,12 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
-          if (call.tool === "sessions_yield") {
+          if (pauses) {
             await lifecycle.observeTerminalToolInput(call, signal);
+            const others = [...pendingOpenClawDynamicToolCompletionIds]
+              .filter((callId) => !unawaitedCallIds.has(callId))
+              .flatMap((callId) => openClawDynamicToolExecutions.get({ ...call, callId }) ?? []);
+            await waitForPromiseOrAbort(Promise.allSettled(others), signal);
           }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
@@ -289,16 +277,34 @@ export function createCodexAttemptServerRequestController(
                 suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
               }
             },
-            onTimeout: () => {
+            onTimeoutChanged: executionTimeout.update,
+            onTimeout: (timeoutMs) => {
               trajectoryRecorder?.recordEvent("tool.timeout", {
                 threadId: call.threadId,
                 turnId: call.turnId,
                 toolCallId: call.callId,
                 name: call.tool,
-                timeoutMs: dynamicToolTimeoutMs,
+                timeoutMs,
               });
             },
           });
+          if (
+            call.tool === "ask_user" &&
+            response.success &&
+            isJsonObject(response.transcriptDetails) &&
+            (response.transcriptDetails.status === "answered" ||
+              response.transcriptDetails.status === "ready_to_verify") &&
+            !signal.aborted
+          ) {
+            state.unconsumedUserInput.set(
+              call.callId,
+              JSON.stringify({
+                tool: call.tool,
+                arguments: call.arguments,
+                result: toCodexDynamicToolProtocolResponse(response),
+              }),
+            );
+          }
           if (
             call.tool !== "sessions_yield" &&
             call.tool !== "structured_output" &&
@@ -316,7 +322,7 @@ export function createCodexAttemptServerRequestController(
           await projector?.transcriptCheckpoint.flush();
           return response;
         });
-        executionDeadlines.set(execution, executionDeadline);
+        executionDeadlines.set(execution, executionTimeout);
         const response = await execution;
         const protocolResponse = toCodexDynamicToolProtocolResponse(response);
         if (!protocolResponse.success && toolCallOrdinal !== undefined) {
@@ -375,11 +381,8 @@ export function createCodexAttemptServerRequestController(
           diagnostics.terminal(response, toolDurationMs);
         }
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
-        if (params.pluginRuntimeRefreshPending?.()) {
-          await settlePluginRuntimeRefresh(turnId);
-        } else {
-          recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
-        }
+        recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
+        await settlePluginRuntimeRefresh(turnId);
         const audio = await toolBridge.readAudio?.consume(response, {
           signal,
           id: request.id,
@@ -399,6 +402,7 @@ export function createCodexAttemptServerRequestController(
         await settlePluginRuntimeRefresh(turnId);
         throw error;
       } finally {
+        executionTimeout.close();
         toolOutcomeOrdinals.delete(call.callId);
         unsubscribeToolDiagnosticObserver();
       }

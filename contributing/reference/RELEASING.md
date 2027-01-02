@@ -199,9 +199,15 @@ derives protected tooling tag/SHA from the parent. Both correlate npm/ClawHub
 children by exact parent run, attempt, and tooling identity. They stop for pending
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
-rerun, cancel, dispatch, or publication. A pending gate prints the next action:
-approve it now, except a fast-track run's initial `npm-release` gate, which a
-human release manager approves. Rate limits trigger extended backoff.
+rerun, cancel, dispatch, or publication. Rate limits trigger extended backoff.
+
+For resumed stable closeout after successful GitHub activation and separately
+verified Docker publication, **leave the duplicate `docker-release` gate waiting**
+until the closeout manifest is recorded. Do not approve, reject, or cancel it.
+The watcher reports pending environments, not proof of separate publication.
+Verify the exact runs before acting. Approve ordinary Docker and other eligible
+pending gates promptly and individually; a fast-track run's initial `npm-release`
+gate requires a human release manager.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |

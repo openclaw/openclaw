@@ -33,6 +33,23 @@ function isReadableByThisBuild(database: IncompatibleOpenClawDatabase): boolean 
   return database.readerFloor !== undefined && database.readerFloor <= database.supportedVersion;
 }
 
+export function dropReadableDatabases(schemas: {
+  incompatible: IncompatibleOpenClawDatabase[];
+}): string {
+  schemas.incompatible = schemas.incompatible.filter(
+    (database) => !isReadableByThisBuild(database),
+  );
+  const needed = (["state", "agent"] as const).flatMap((kind) => {
+    const floors = schemas.incompatible
+      .filter((database) => database.kind === kind)
+      .map((database) => database.readerFloor ?? database.foundVersion);
+    return floors.length > 0 ? [`${kind} schema ${Math.max(...floors)}`] : [];
+  });
+  return needed.length > 0
+    ? `\nGoing back needs a version that supports at least ${needed.join(" and ")}. The schema history pages list the release for each schema.`
+    : "";
+}
+
 function formatIncompatibleDatabase(database: IncompatibleOpenClawDatabase): string {
   const agent = database.agentId ? ` for agent ${database.agentId}` : "";
   const writer = isNewerSqliteWriterVersion(database.writerAppVersion)

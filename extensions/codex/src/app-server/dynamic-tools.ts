@@ -55,6 +55,11 @@ import {
   invalidateCodexComputerFrame,
   type CodexComputerContextEpoch,
 } from "./computer-context.js";
+import {
+  type ManagedComputerDeclaration,
+  prepareCodexComputerTarget,
+  retainManagedComputerDeclaration,
+} from "./computer-tool-catalog.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
 import {
@@ -134,6 +139,7 @@ export type CodexDynamicToolBridge = {
       onAgentToolResult?: EmbeddedRunAttemptParams["onAgentToolResult"];
       toolCallOrdinal?: number;
       retainExecutionSnapshot?: boolean;
+      onExecutionPhaseTimeoutMs?: (timeoutMs: number | undefined) => void;
     },
   ) => Promise<CodexDynamicToolRuntimeResponse>;
   consumeToolExecutionSnapshot?: (
@@ -154,6 +160,7 @@ export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
+  managedComputer?: ManagedComputerDeclaration;
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -181,9 +188,10 @@ export function createCodexDynamicToolBridge(params: {
     inheritedNames ?? new Set(registeredProjection.tools.map((entry) => entry.name));
   const finalized = finalizeCodexToolAvailability(
     availableProjection.tools.filter((entry) => registrationNames.has(entry.name)),
-    params.requireExactRegisteredDefinitions ? inheritedSpecs : undefined,
+    inheritedSpecs,
+    params.requireExactRegisteredDefinitions ? "exact" : "supervised",
   );
-  const availableTools = finalized.tools;
+  let availableTools = finalized.tools;
   const pluginLocalMediaTrustByToolName = new Map<string, ReadonlySet<string>>();
   for (const { name, tool } of availableTools) {
     const pluginMeta = getPluginToolMeta(tool);
@@ -215,8 +223,6 @@ export function createCodexDynamicToolBridge(params: {
     .map((entry) =>
       finalized.preparedNames.has(entry.name) ? (toolMap.get(entry.name) ?? entry) : entry,
     );
-  const registeredToolNames =
-    inheritedNames ?? new Set(registeredSpecTools.map((entry) => entry.name));
   const quarantinedTools = dedupeQuarantinedDynamicTools([
     ...availableProjection.quarantinedTools,
     ...registeredProjection.quarantinedTools,
@@ -255,7 +261,7 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
-  const specs =
+  const proposedSpecs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
@@ -269,8 +275,23 @@ export function createCodexDynamicToolBridge(params: {
   );
   const availableInheritedFunction = (spec: CodexDynamicToolFunctionSpec) => {
     const entry = toolMap.get(spec.name);
-    return entry ? [hasGatewayToolPolicy ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
+    const showLiveSchema = hasGatewayToolPolicy || spec.name === "computer";
+    return entry ? [showLiveSchema ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
   };
+  const specs =
+    !inheritedSpecs && params.managedComputer
+      ? retainManagedComputerDeclaration(
+          proposedSpecs,
+          toolMap,
+          params.managedComputer,
+          params.hookContext?.config,
+        )
+      : proposedSpecs;
+  if (specs !== proposedSpecs) {
+    availableTools = [...toolMap.values()];
+  }
+  const registeredToolNames =
+    inheritedNames ?? new Set(flattenCodexDynamicToolFunctions(specs).map((spec) => spec.name));
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
@@ -375,9 +396,13 @@ export function createCodexDynamicToolBridge(params: {
         boundaries: executionBoundaries,
         resultBound,
         retainExecutionSnapshot: options?.retainExecutionSnapshot,
+        onExecutionPhaseTimeoutMs: options?.onExecutionPhaseTimeoutMs,
         initialArguments: args,
         prepareArguments: (toolArgs, nativeArgumentsPrepared) => {
           const toolArgsRecord = nativeArgumentsPrepared ? toolArgs : args;
+          if (toolName === "computer") {
+            return prepareCodexComputerTarget(toolEntry, toolArgsRecord);
+          }
           if (toolName === "message" && isRecord(toolArgsRecord)) {
             return prepareCodexRemoteWorkspaceMessageMedia({
               args: toolArgsRecord,

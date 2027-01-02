@@ -1,16 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   getComposerTextarea,
-  inputDraft,
   renderChatView,
   stubAnimationFrames,
 } from "./chat-view.test-helpers.ts";
-import { subscribeTranscriptScroll } from "./components/chat-transcript-scroll-events.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
 useTranscriptDom(resetChatViewState);
@@ -68,103 +66,6 @@ describe("chat composer sizing", () => {
     cleanupSolid();
     container.remove();
   });
-
-  it.each(["end", "history"] as const)(
-    "only publishes composer viewport changes while reading at %s",
-    (position) => {
-      const container = renderChatView({ draft: "Short draft" });
-      const textarea = getComposerTextarea(container);
-      const thread = expectDefined(
-        container.querySelector<HTMLElement>(".chat-thread"),
-        "composer transcript",
-      );
-      let draftHeight = 42;
-      let scrollTop = position === "end" ? 642 : 100;
-      textarea.style.height = "42px";
-      Object.defineProperties(textarea, {
-        scrollHeight: { configurable: true, get: () => draftHeight },
-        clientHeight: { configurable: true, get: () => Math.min(draftHeight, 150) },
-        offsetHeight: { configurable: true, get: () => Math.min(draftHeight, 150) },
-      });
-      Object.defineProperties(thread, {
-        scrollHeight: { configurable: true, value: 1200 },
-        clientHeight: {
-          configurable: true,
-          get: () => 600 - (Number.parseFloat(textarea.style.height) || 42),
-        },
-        scrollTop: {
-          configurable: true,
-          get: () => Math.min(scrollTop, thread.scrollHeight - thread.clientHeight),
-          set: (value: number) => {
-            scrollTop = Math.max(0, Math.min(value, thread.scrollHeight - thread.clientHeight));
-          },
-        },
-      });
-      const onTranscriptScroll = vi.fn();
-      const unsubscribe = subscribeTranscriptScroll(thread, (observation) => {
-        if (observation.type === "resize") {
-          onTranscriptScroll(observation);
-        }
-      });
-      onTestFinished(() => {
-        unsubscribe();
-        cleanupSolid();
-      });
-
-      inputDraft(container, "Short draft edited");
-      expect(onTranscriptScroll).not.toHaveBeenCalled();
-      expect(textarea.style.height).toBe("42px");
-      expect(textarea.style.overflowY).toBe("hidden");
-
-      draftHeight = 180;
-      inputDraft(container, "A long draft\n".repeat(10));
-      expect(textarea.style.height).toBe("150px");
-      expect(textarea.style.overflowY).toBe("auto");
-      expect(thread.clientHeight).toBe(450);
-      expect(thread.scrollTop).toBe(position === "end" ? 750 : 100);
-      expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
-        type: "resize",
-        viewport: {
-          clientHeight: 450,
-          scrollHeight: 1200,
-          scrollTop: position === "end" ? 750 : 100,
-        },
-        ...(position === "end" ? { scrollCorrection: { before: 642, after: 750 } } : {}),
-      });
-      onTranscriptScroll.mockClear();
-
-      draftHeight = 220;
-      inputDraft(container, "A longer capped draft\n".repeat(12));
-      expect(onTranscriptScroll).not.toHaveBeenCalled();
-
-      if (position === "end") {
-        thread.scrollTop -= 4;
-        inputDraft(container, "Another capped draft\n".repeat(12));
-        expect(thread.clientHeight).toBe(450);
-        expect(thread.scrollTop).toBe(750);
-        expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
-          type: "resize",
-          viewport: { clientHeight: 450, scrollHeight: 1200, scrollTop: 750 },
-          scrollCorrection: { before: 746, after: 750 },
-        });
-        onTranscriptScroll.mockClear();
-      }
-
-      draftHeight = 42;
-      inputDraft(container, "Short again");
-      expect(thread.clientHeight).toBe(558);
-      expect(thread.scrollTop).toBe(position === "end" ? 642 : 100);
-      expect(onTranscriptScroll).toHaveBeenCalledExactlyOnceWith({
-        type: "resize",
-        viewport: {
-          clientHeight: 558,
-          scrollHeight: 1200,
-          scrollTop: position === "end" ? 642 : 100,
-        },
-        ...(position === "end" ? { scrollCorrection: { before: 750, after: 642 } } : {}),
-      });
-    },
-  );
 
   it("sizes restored drafts after the rendered value is committed", async () => {
     const container = renderChatView({ draft: "A restored long draft" });

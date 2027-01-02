@@ -29,6 +29,7 @@ import { readSessionWatchdogFailure } from "../sessions/session-controller.watch
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
@@ -359,6 +360,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
+      if (host === "gateway") {
+        await defaults?.sandbox?.settleWorkspace?.();
+        signal?.throwIfAborted();
+      }
       let workdir: string | undefined;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
@@ -413,6 +418,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
+      let commandWaitMs = defaultTimeoutSec * 1_000;
       try {
         if (elevatedRequested) {
           logInfo("exec: elevated command");
@@ -441,6 +447,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           );
         }
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
+        if (startsService && useSecretEgress && params.pty !== true) {
+          warnings.push(
+            secretEgressProxyRestrictsTraffic()
+              ? "This service uses the secret proxy, so a Gateway restart stops it."
+              : "This service uses the secret proxy, so a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false instead.",
+          );
+        }
         const durable =
           startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
@@ -555,6 +568,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           backgroundAvailable && !required && params.background !== true,
         );
         const timeoutSec = lifetime.killAfterSec;
+        if (timeoutSec !== null && timeoutSec > 0) {
+          commandWaitMs = timeoutSec * 1_000;
+        }
         returnAfterMs = lifetime.returnAfterMs;
         const deadlineSource =
           params.timeoutSeconds === undefined || returnAfterMs !== undefined
@@ -794,6 +810,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       releaseUserInterruption();
 
+      let waitPhase: Disposable | undefined;
       try {
         if (required && subagentSession) {
           run.session.requiredSubagentHandoff = true;
@@ -802,6 +819,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const canHandOff =
           !required ||
           (subagentSession !== undefined && (!needsExitWake || hasExitWake(run.session)));
+        waitPhase = enterToolExecutionPhaseTimeout(
+          canHandOff && yieldWindow !== null
+            ? Math.min(commandWaitMs, yieldWindow, returnAfterMs ?? yieldWindow)
+            : commandWaitMs,
+          toolCallId,
+        );
         if (!toolAborted && yieldWindow !== null && canHandOff) {
           if (yieldWindow === 0) {
             onYieldNow();
@@ -848,6 +871,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         }
         throw error;
       } finally {
+        waitPhase?.[Symbol.dispose]();
         cleanupToolRunListeners();
       }
     },

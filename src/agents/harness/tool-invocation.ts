@@ -3,6 +3,7 @@ import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import type { AgentToolResultMiddlewareEvent } from "../../plugins/agent-tool-result-middleware-types.js";
 import { classifyAgentToolSource } from "../../plugins/tool-metadata.js";
+import { runWithToolExecutionPhaseTimeouts } from "../../shared/tool-execution-phase-timeout.js";
 import { executeAgentToolGate } from "../agent-tool-availability.js";
 import {
   coerceToolExecutionArguments,
@@ -30,6 +31,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   signal: AbortSignal;
   boundaries: ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>;
   retainExecutionSnapshot?: boolean;
+  onExecutionPhaseTimeoutMs?: (timeoutMs: number | undefined) => void;
   initialArguments?: Record<string, unknown>;
   prepareArguments?: (args: unknown, nativeArgumentsPrepared: boolean) => unknown;
   assertCurrent?: () => void;
@@ -97,7 +99,12 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       params.assertCurrent?.();
       boundary.markDispatched();
       const shouldValidateArguments = params.shouldValidateArguments?.() ?? true;
-      const invokeTool = () => tool.execute(params.call.toolCallId, preparedArgs, params.signal);
+      const invokeTool = () =>
+        runWithToolExecutionPhaseTimeouts(
+          params.call.toolCallId,
+          params.onExecutionPhaseTimeoutMs,
+          () => tool.execute(params.call.toolCallId, preparedArgs, params.signal),
+        );
       rawResult = await (params.validateArguments && shouldValidateArguments
         ? runWithToolExecutionValidation(
             params.call.toolCallId,

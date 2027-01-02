@@ -158,6 +158,78 @@ describe("RequestClient", () => {
     },
   );
 
+  it.each(["route", "global"])(
+    "lets callbacks through a bot pause but respects their own %s limit",
+    async (scope) => {
+      vi.useFakeTimers({ now: 0 });
+      const callback = "/interactions/123/token/callback";
+      const other = "/interactions/456/token/callback";
+      const followUp = "/webhooks/123/token";
+      const sent: string[] = [];
+      const client = requestClient(async (input, init) => {
+        const path = new URL(new Request(input).url).pathname.slice("/api/v10".length);
+        sent.push(`${init?.method} ${path}`);
+        if (sent.length === 1) {
+          return rateLimitResponse(5, { "X-RateLimit-Global": "true" });
+        }
+        if (sent.length === 2) {
+          return scope === "route"
+            ? rateLimitResponse(0.05, { "X-RateLimit-Reset-After": "0.1" })
+            : rateLimitResponse(0.1, {}, true);
+        }
+        return createJsonResponse({});
+      });
+
+      const request = client.get(messagePath);
+      await vi.advanceTimersByTimeAsync(0);
+      const paused = [client.post(followUp), client.get(callback)];
+      const first = client.post(callback);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = client.post(other);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sent).toEqual([`GET ${messagePath}`, `POST ${callback}`, `POST ${other}`]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(4);
+      expect(sent.at(-1)).toBe(`POST ${callback}`);
+      await vi.advanceTimersByTimeAsync(4_899);
+      expect(sent).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([request, first, second, ...paused]);
+      expect(sent.slice(4).toSorted()).toEqual(
+        [`GET ${messagePath}`, `POST ${followUp}`, `GET ${callback}`].toSorted(),
+      );
+    },
+  );
+
+  it("keeps shared channel limits when a callback runs during a bot pause", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const release = createDeferred<void>();
+    const sent: number[] = [];
+    const fetch = vi
+      .fn(async (input: string | URL | Request) => {
+        if (!new Request(input).url.includes("/channels/")) {
+          return createJsonResponse({});
+        }
+        await release.promise;
+        sent.push(Date.now());
+        return bucketResponse("m1", sent.length <= 2 ? "1" : "0", { "X-RateLimit-Reset": "5" });
+      })
+      .mockResolvedValueOnce(rateLimitResponse(4, {}, true));
+    const client = requestClient(fetch);
+    const readBoth = () => Promise.all([client.get(messagePath), client.get(`${messagePath}/m1`)]);
+    const paused = client.get("/guilds/g1/roles");
+    const active = readBoth();
+    await vi.advanceTimersByTimeAsync(0);
+    release.resolve();
+    await active;
+    const callback = client.post("/interactions/123/token/callback");
+    await vi.advanceTimersByTimeAsync(0);
+    const queued = readBoth();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.all([paused, callback, queued]);
+    expect(sent).toEqual([0, 0, 4_000, 5_000]);
+  });
+
   it.each([
     { body: "9007199254741", header: "7", expected: 7 },
     { body: "1e3", header: "9007199254741", expected: 1 },
@@ -239,20 +311,33 @@ describe("RequestClient", () => {
     expect(form.get("payload_json")).toBeNull();
   });
 
-  it.each(["queued", "backoff", "pre-aborted"] as const)(
-    "settles %s caller cancellation without dispatching a later request",
-    async (mode) => {
+  it.each([
+    ["queued", "callerSignal", false],
+    ["queued", "signal", false],
+    ["queued", "signal", true],
+    ["queued", "callerSignal", true],
+    ["backoff", "callerSignal", false],
+    ["pre-aborted", "callerSignal", false],
+    ["pre-aborted", "signal", false],
+  ] as const)(
+    "settles %s cancellation from %s without a later request (both signals %s)",
+    async (mode, source, both) => {
       vi.useFakeTimers({ now: 0 });
       const controller = new AbortController();
+      const other = both ? new AbortController().signal : undefined;
+      const signals = {
+        signal: source === "signal" ? controller.signal : other,
+        callerSignal: source === "callerSignal" ? controller.signal : other,
+      };
       const fetch = vi.fn(async () => rateLimitResponse(120, { "Retry-After": "120" }));
       const rest = requestClient(fetch, {
         queueRequests: mode !== "backoff",
-        callerSignal: mode === "backoff" ? undefined : controller.signal,
+        ...(mode === "backoff" ? {} : signals),
       });
       const { request } = createDiscordClient({
         cfg: { channels: { discord: { token: "test-token" } } },
         rest,
-        callerSignal: controller.signal,
+        ...signals,
         retry: { attempts: 2, minDelayMs: 120_000, maxDelayMs: 120_000, jitter: 0 },
       });
       if (mode === "pre-aborted") {
@@ -267,6 +352,7 @@ describe("RequestClient", () => {
       controller.abort();
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(fetch).toHaveBeenCalledTimes(mode === "pre-aborted" ? 0 : 1);

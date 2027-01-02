@@ -15,6 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -27,6 +30,19 @@ class NodeApp : Application() {
 
   internal val toolDisplayConfig: ToolDisplayConfig by lazy {
     assets.open("tool-display.json").bufferedReader().use { ToolDisplayConfig.parse(it.readText()) }
+  }
+
+  internal val toolActivityLabels: Map<String, String> by lazy {
+    assets.open("tool-operations.json").bufferedReader().use {
+      Json
+        .parseToJsonElement(it.readText())
+        .jsonObject
+        .getValue("labels")
+        .jsonObject
+        .getValue("activity")
+        .jsonObject
+        .mapValues { entry -> entry.value.jsonPrimitive.content }
+    }
   }
 
   // System share senders can create overlapping Activity tasks; keep one bounded process queue.

@@ -13,7 +13,7 @@ import type {
 import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { publishSharedTranscript } from "./session-shared-fork.js";
 import { newTranscriptStorage } from "./transcript-storage-policy.js";
-import { isTranscriptV2 } from "./transcript-v2-read.js";
+import { canShareTranscript } from "./transcript-v2-convert.worker.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function forkSharedSessionAtMessage(
@@ -25,7 +25,7 @@ export function forkSharedSessionAtMessage(
   prepared?: SharedMessageCutPath,
 ): SessionMessageCutResult | undefined {
   const sourceSessionId = currentEntry.sessionId;
-  if (newTranscriptStorage() !== "v2" || !isTranscriptV2(database.db, sourceSessionId)) {
+  if (newTranscriptStorage() !== "v2" || !canShareTranscript(database.db, sourceSessionId)) {
     return undefined;
   }
   const source = readTranscriptContextVersionInTransaction(database, sourceSessionId);

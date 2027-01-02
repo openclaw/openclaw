@@ -125,6 +125,7 @@ final class IOSChatViewModelOwner {
             }
             viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
             viewModel.syncSession(to: appModel.chatSessionKey)
+            appModel.handOpenedMessage(to: viewModel)
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
             } else {
@@ -197,13 +198,22 @@ final class IOSChatViewModelOwner {
                 appModel?.focusChatSession(sessionKey)
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
+        viewModel.recentPageForSelection = { [weak appModel] key in
+            appModel?.liveRecentPage(for: key, ownerID: ownerID)
+        }
+        viewModel.confirmedRecentPage = { [weak appModel] key in
+            await appModel?.confirmedRecentPage(for: key, ownerID: ownerID)
+        }
         if let previousPresentation {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
+        appModel.handOpenedMessage(to: viewModel)
+        viewModel.agentPresentation = appModel.chatAgentPresentation()
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.onCurrentSessionArchived = { [weak appModel] in appModel?.openChatWasArchived() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

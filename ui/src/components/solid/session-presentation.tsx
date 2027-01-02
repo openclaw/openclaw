@@ -12,8 +12,7 @@ import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
 import {
-  childShowsParentWorking,
-  summarizeSidebarSessionAttention,
+  summarizeTeamSessionSlots,
   type SidebarRecentSession,
   type SidebarSessionAttention,
 } from "../app-sidebar-session-types.ts";
@@ -314,35 +313,6 @@ export function renderSessionOwnerAvatar(
   return <SessionOwnerAvatar owner={owner} />;
 }
 
-export function summarizeTeamSessionSlots(
-  rows: readonly SidebarRecentSession[],
-  includeChildren: boolean,
-) {
-  const attention = summarizeSidebarSessionAttention(
-    rows.flatMap((row) =>
-      includeChildren
-        ? [row.attention]
-        : [
-            row.ownAttention ?? row.attention,
-            ...(row.subagentSummary ? [row.subagentSummary.attention] : []),
-          ],
-    ),
-  );
-  let active = 0;
-  let queued = 0;
-  let unread = 0;
-  let failed = false;
-  for (const row of rows) {
-    const children = includeChildren ? row : row.subagentSummary;
-    const visuallyActive = row.isRunVisuallyActive ?? row.hasActiveRun;
-    active += Number(childShowsParentWorking(row)) + (children?.runningChildCount ?? 0);
-    queued += Number(visuallyActive && row.status === "queued") + (children?.queuedChildCount ?? 0);
-    unread += Number(row.unread) + (children?.unreadChildCount ?? 0);
-    failed ||= row.status === "failed" || row.status === "timeout";
-  }
-  return { attention, active, queued, unread, failed };
-}
-
 export type TeamSessionSlotsProps = {
   rows: readonly SidebarRecentSession[];
   includeChildren: boolean;
@@ -562,7 +532,13 @@ export function renderSessionLeadingState(props: {
       </Match>
     </Switch>
   );
-  const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
+  const unreadBadge = createMemo(
+    () =>
+      (session().unread ||
+        session().subagentSummary?.unreadHiddenRuns?.some((run) => run.isSideChat)) &&
+      !running() &&
+      !props.trailingState,
+  );
   const leadingIndicator = (
     <Show
       when={showGlyph()}

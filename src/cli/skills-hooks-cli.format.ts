@@ -29,8 +29,12 @@ export function formatInventoryListCommand(
   inventory: "skills" | "hooks",
   agentId?: string,
 ): string {
+  return formatInventoryCommand(`openclaw ${inventory} list`, agentId);
+}
+
+export function formatInventoryCommand(command: string, agentId?: string): string {
   const scope = agentId === undefined ? "" : ` --agent ${normalizeAgentId(agentId)}`;
-  return formatCliCommand(`openclaw ${inventory} list${scope}`);
+  return formatCliCommand(`${command}${scope}`);
 }
 
 export function formatCliStatusTable(params: {

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
-  requireValidExecTarget,
-} from "../infra/exec-approvals.js";
+import { requireValidExecTarget } from "../infra/exec-approvals.js";
 import { withEnv } from "../test-utils/env.js";
 import { resolveExecHost, resolveExecTarget } from "./bash-tools.exec-target.js";
 import { createExecTool } from "./bash-tools.js";
@@ -209,49 +206,27 @@ it("uses the exec default for foreground calls that cannot return a process hand
   expect(tool.getExecutionTimeoutMs?.({ ...args, timeoutSeconds: 25 })).toBeUndefined();
 });
 
-it("reserves Gateway approval time before the command or process handoff", () => {
-  const tool = createLazyExecTool({ host: "gateway", mode: "ask", timeoutSec: 300 });
-  const args = { command: "echo ready" };
-  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(
-    DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 300_000,
-  );
-  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(
-    DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 120_000,
-  );
-});
-
-it("allows paired-device preparation and approval before a sandbox command runs", () => {
-  const tool = createLazyExecTool({
-    host: "sandbox",
-    mode: "ask",
-    timeoutSec: 300,
+it.each([
+  { host: "gateway" as const, mode: "full" as const },
+  { host: "gateway" as const, mode: "ask" as const },
+  { host: "gateway" as const, mode: "auto" as const, reviewer: { timeoutMs: 60_000 } },
+  {
+    host: "sandbox" as const,
+    mode: "ask" as const,
     sandbox: {
       containerName: "paired",
       workspaceDir: "/w",
       containerWorkdir: "/w",
-      placement: true,
+      placement: true as const,
       placementNodeId: "device-a",
     },
-  });
-  const wait = withEnv({ OPENCLAW_TIMEOUTS: JSON.stringify({ "exec.node-prepare": 45_000 }) }, () =>
-    tool.getExecutionTimeoutMs?.({ command: "echo ready", awaitResults: true }),
-  );
-  expect(wait).toBe(45_000 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 300_000);
-});
-
-it("allows model preparation and review before human approval and a short yield", () => {
-  const tool = createLazyExecTool({
-    host: "gateway",
-    mode: "auto",
-    timeoutSec: 300,
-    reviewer: { timeoutMs: 60_000 },
-  });
+  },
+])("does not reserve unentered review or approval time (%j)", (defaults) => {
+  const tool = createLazyExecTool({ ...defaults, timeoutSec: 300 });
   const args = { command: "echo ready" };
-  const beforeLaunch = 60_000 + 60_000 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
-  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(
-    beforeLaunch + 300_000,
-  );
-  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 5_000 })).toBe(beforeLaunch + 5_000);
+  expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(120_000);
 });
 
 describe("foreground node exec wait budgets", () => {

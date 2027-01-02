@@ -1,4 +1,5 @@
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
+import { applyPathPrepend } from "../infra/path-prepend.js";
 import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
@@ -22,6 +23,7 @@ export type BashSandboxConfig = {
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  settleWorkspace?: () => Promise<void>;
   placement?: true;
   placementNodeId?: string;
 };
@@ -45,22 +47,29 @@ export function createBashSandboxConfig(
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    settleWorkspace: sandbox.workspaceSync?.settle,
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
   };
 }
 
+const DEFAULT_PATH =
+  process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 export function buildSandboxEnv(params: {
-  defaultPath: string;
+  defaultPath?: string;
+  pathPrepend?: string[];
   paramsEnv?: Record<string, string>;
   sandboxEnv?: Record<string, string>;
   containerWorkdir: string;
 }): Record<string, string> {
-  return Object.assign(
-    { PATH: params.defaultPath, HOME: params.containerWorkdir },
+  const env = Object.assign(
+    { PATH: params.defaultPath ?? DEFAULT_PATH, HOME: params.containerWorkdir },
     params.sandboxEnv,
     params.paramsEnv,
   );
+  applyPathPrepend(env, params.pathPrepend);
+  return env;
 }
 
 export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
@@ -91,6 +100,15 @@ export function clampWithDefault(
 export function readEnvInt(key: string, legacyKey?: string) {
   const raw = process.env[key] || (legacyKey ? process.env[legacyKey] : undefined);
   return parseStrictInteger(raw);
+}
+
+export function resolvePendingMaxOutputChars() {
+  return clampWithDefault(
+    readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
+    30_000,
+    1_000,
+    200_000,
+  );
 }
 
 export function chunkString(input: string) {
@@ -140,7 +158,12 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-export function deriveSessionName(command: string): string | undefined {
+type ProcessNameSource = { title?: string; mcpTask?: true };
+
+export function deriveSessionName(command: string, source?: ProcessNameSource): string | undefined {
+  if (!source?.mcpTask && source?.title) {
+    return source.title;
+  }
   const tokens = tokenizeCommand(command);
   const verb = tokens[0];
   if (!verb) {
@@ -157,10 +180,10 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
-export function formatProcessListLabel(command: string): string {
+export function formatProcessListLabel(command: string, source?: ProcessNameSource): string {
   const oneLine = command.replace(/\s+/g, " ").trim();
-  const name = deriveSessionName(oneLine);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+  const label = deriveSessionName(oneLine, source);
+  return label ? truncateMiddle(label, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

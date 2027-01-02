@@ -77,6 +77,17 @@ struct HostEnvSanitizerTests {
         #expect(env["BAD-KEY"] == inherited["BAD-KEY"])
     }
 
+    @Test(arguments: [false, true])
+    func `rsync shell request override is blocked but inherited operator setting remains`(shellWrapper: Bool) {
+        let env = HostEnvSanitizer.sanitize(
+            searchPaths: Self.searchPaths,
+            overrides: ["rsync_rsh": "/request/shell"],
+            shellWrapper: shellWrapper,
+            inherited: ["RSYNC_RSH": "/operator/shell"])
+        #expect(env["RSYNC_RSH"] == "/operator/shell")
+        #expect(env["rsync_rsh"] == nil)
+    }
+
     @Test func `sanitize blocks shell trace variables`() {
         let env = HostEnvSanitizer.sanitize(searchPaths: Self.searchPaths, overrides: [
             "SHELLOPTS": "xtrace",
@@ -86,6 +97,25 @@ struct HostEnvSanitizerTests {
         #expect(env["SHELLOPTS"] == nil)
         #expect(env["PS4"] == nil)
         #expect(env["OPENCLAW_TEST"] == "1")
+    }
+
+    @Test(arguments: [false, true])
+    func `piped commands only force color when requested`(shellWrapper: Bool) {
+        let inherited = ["FORCE_COLOR": "3", "NO_COLOR": "1"]
+        let env = HostEnvSanitizer.sanitize(
+            searchPaths: Self.searchPaths,
+            overrides: nil,
+            shellWrapper: shellWrapper,
+            inherited: inherited)
+        #expect(env["FORCE_COLOR"] == nil)
+        #expect(env["NO_COLOR"] == "1")
+
+        let explicit = HostEnvSanitizer.sanitize(
+            searchPaths: Self.searchPaths,
+            overrides: ["FORCE_COLOR": "2"],
+            shellWrapper: shellWrapper,
+            inherited: inherited)
+        #expect(explicit["FORCE_COLOR"] == "2")
     }
 
     @Test func `sanitize shell wrapper allows only explicit override keys`() {

@@ -35,7 +35,6 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
 import { displayPath } from "../utils.js";
 import { resolveOptionFromCommand } from "./cli-utils.js";
-import { formatCliCommand } from "./command-format.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatCliJsonFailure, rethrowExpectedCliError } from "./failure-output.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
@@ -48,6 +47,7 @@ import type { RunPluginUpdateCommandParams } from "./plugins-update-command.js";
 import {
   formatCliRequirements,
   formatCliStatusTable,
+  formatInventoryCommand,
   formatInventoryListCommand,
 } from "./skills-hooks-cli.format.js";
 
@@ -533,7 +533,7 @@ export function registerHooksCli(program: Command): void {
                     const hook = resolveHookSelection(report, name);
                     if (!hook) {
                       throw new Error(
-                        `Hook "${name}" not found. Run \`${formatCliCommand("openclaw hooks list")}\` to see available hooks.`,
+                        `Hook "${name}" not found. Run \`${formatInventoryListCommand("hooks", agentId)}\` to see available hooks.`,
                       );
                     }
                     if (hook.managedByPlugin) {
@@ -550,7 +550,7 @@ export function registerHooksCli(program: Command): void {
                           })}.`
                         : "";
                       throw new Error(
-                        `Hook "${name}" is not eligible; missing ${missing}.${installHint} Run \`${formatCliCommand(`openclaw hooks info ${name}`)}\` for details.`,
+                        `Hook "${name}" is not eligible; missing ${missing}.${installHint} Run \`${formatInventoryCommand(`openclaw hooks info ${name}`, agentId)}\` for details.`,
                       );
                     }
                     const entries = { ...config.hooks?.internal?.entries };

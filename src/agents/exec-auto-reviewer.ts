@@ -14,6 +14,7 @@ import type { Model } from "../llm/types.js";
 import { escapeModelSpecialTokensInJson } from "../security/external-content.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import { resolveAmbientOwnerAgentId } from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
@@ -278,6 +279,7 @@ async function raceWithReviewerTimeout<T>(
     signal?: AbortSignal;
   },
 ): Promise<T | typeof EXEC_REVIEWER_TIMEOUT> {
+  using _ = enterToolExecutionPhaseTimeout(params.timeoutMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<typeof EXEC_REVIEWER_TIMEOUT>((resolve) => {
     timer = setTimeout(() => {

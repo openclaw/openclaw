@@ -407,6 +407,9 @@ deprecated `appendCustomMessageEntry` return an empty string instead of the new 
 These hooks operate on OpenClaw-owned transcript writes. They do not rewrite
 Codex-native tool records; see
 [Codex transcript boundaries](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
+They also do not run on agent replies or tool results in
+[ACP](/tools/acp-agents), [Agents API](/plugins/agentsapi), and Muse chats, so do
+not rely on them to redact those.
 
 Tool results can include structured `details` for the UI, diagnostics, or your own
 metadata. The model does not see `details`, so put text it needs in `content`. Keep

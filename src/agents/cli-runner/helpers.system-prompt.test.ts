@@ -8,8 +8,10 @@ import { assembleScheduledAdmissionFacts } from "../../cron/execution-context-ad
 import { bindScheduledExecutionContext } from "../../cron/execution-context-registry.js";
 import { buildScheduledExecutionContext } from "../../cron/execution-context.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
 import * as projects from "../../projects/project-registry.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
@@ -71,6 +73,38 @@ describe("buildCliAgentSystemPrompt", () => {
       sessionKey: "agent:main:shared",
       sessionId: "shared-session",
     });
+  });
+
+  it("activates the workspace project key for project-tagged CLI bootstrap memory", async () => {
+    const workspaceDir = tempDirs.make("openclaw-cli-prompt-projects-");
+    await fs.mkdir(path.join(workspaceDir, ".git"));
+    vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(undefined);
+    const workspaceKey = `path:${workspaceDir}`;
+    const contextFiles = [
+      {
+        path: "MEMORY.md",
+        content: [
+          `- Workspace fact. <!-- project: ${workspaceKey} -->`,
+          "- Foreign fact. <!-- project: path:/somewhere/else -->",
+          "- Global fact.",
+        ].join("\n"),
+      },
+    ];
+    const prompt = await prepareCliSystemPrompt({
+      workspaceDir,
+      cwd: workspaceDir,
+      config: {},
+      agentId: "main",
+      sessionKey: "agent:main:direct:projects",
+      sessionId: "cli-project-session",
+      tools: [],
+      modelDisplay: "test/model",
+      contextFiles,
+    });
+
+    expect(prompt).toContain("Workspace fact.");
+    expect(prompt).toContain("Global fact.");
+    expect(prompt).not.toContain("Foreign fact.");
   });
 
   it("renders skills and the turn's model aliases when the run config is a clone", async () => {
@@ -219,6 +253,35 @@ describe("buildCliAgentSystemPrompt", () => {
 
     expect(prompt).toContain("No OpenClaw tool list is injected");
     expect(prompt).not.toContain("## Exec Approvals");
+  });
+
+  it("tells Claude CLI the callable tool names before the Tooling exact-name rule", async () => {
+    const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+      buildAnthropicCliBackend: () => CliBackendPlugin;
+    }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+    const tools = ["read", "memory_get"].map((name) => createStubTool(name));
+    const builtPrompt = await buildCliAgentSystemPrompt({
+      workspaceDir: "/tmp/openclaw",
+      tools,
+      modelDisplay: "claude-cli/sonnet",
+    });
+    const prompt = buildAnthropicCliBackend().transformSystemPrompt?.({
+      provider: "claude-cli",
+      modelId: "sonnet",
+      modelDisplay: "claude-cli/sonnet",
+      systemPrompt: builtPrompt,
+      openClawMcpToolNames: tools.map((tool) => tool.name),
+    });
+    const lines = prompt?.split("\n") ?? [];
+    const tooling = lines.indexOf("## Tooling");
+
+    expect(lines.slice(tooling, tooling + 4)).toEqual([
+      "## Tooling",
+      expect.stringContaining("For OpenClaw tools, call `mcp__openclaw__<name>`"),
+      "Tools allowed by policy. Call each by its exact name.",
+      "- read: Read files",
+    ]);
+    expect(lines).not.toContain("- memory_get");
   });
 
   it("distinguishes the CLI working directory from the agent workspace", async () => {

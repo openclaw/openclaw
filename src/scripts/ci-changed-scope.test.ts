@@ -39,6 +39,7 @@ it.each([
 
 it.each([
   "scripts/lib/macos-mlx-settings-manifest.mts",
+  "scripts/lib/macos-mlx-settings-source.mts",
   "scripts/lib/macos-mlx-settings-producer.mts",
   "test/scripts/macos-mlx-settings-producer.test.ts",
   "apps/macos/Sources/OpenClaw/AppProfile.swift",
@@ -135,6 +136,7 @@ it.each<[string | string[], string, boolean?]>([
   ["scripts/stage-openclaw-bun.sh", "Node Macos MacosNode"],
   ["scripts/lib/macos-mlx-settings-manifest.mts", "Node Macos MacosNode"],
   ["scripts/lib/macos-mlx-settings-producer.mts", "Node Macos MacosNode"],
+  ["scripts/lib/macos-mlx-settings-source.mts", "Node Macos MacosNode"],
   ["test/scripts/macos-mlx-settings-producer.test.ts", "Node Macos MacosNode"],
   ["skills/skill-creator/scripts/test_quick_validate.py", "Node SkillsPython"],
   [".pre-commit-config.yaml", "Node SkillsPython"],
@@ -142,6 +144,8 @@ it.each<[string | string[], string, boolean?]>([
   ["scripts/lib/ci-test-runtime.mts", "Node UiTests"],
   ["scripts/ci-xcodebuild.mjs", "Node IosBuild"],
   ["scripts/ci-xcodebuild.mjs.bak", "Node"],
+  ["scripts/ios-access-restart-proof.mjs", "Node IosBuild", false],
+  ["scripts/ios-access-restart-proof.mjs.bak", "Node"],
   ["scripts/install.ps1", "Node Windows"],
   ["scripts/install.sh", "Node"],
   [".github/workflows/install-smoke.yml", "Node"],

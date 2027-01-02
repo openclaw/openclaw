@@ -8,6 +8,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import {
+  resolveBaseConversationId,
   resolveSessionConversationRef,
   resolveSessionParentSessionKey,
   resolveSessionThreadInfo,
@@ -79,6 +80,10 @@ describe("loaded channel session grammar", () => {
     expect(resolveSessionConversationRef(telegramKey)).toEqual(
       conversation("telegram", "-100123:topic:77"),
     );
+    expect(fallback.calls).toBe(0);
+  });
+  it("does not look for a web chat plugin", () => {
+    expect(resolveBaseConversationId("webchat", "user:alice")).toBe("user:alice");
     expect(fallback.calls).toBe(0);
   });
   it("lets Feishu own parent candidates without inventing a thread", () => {

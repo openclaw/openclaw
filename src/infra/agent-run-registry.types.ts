@@ -32,8 +32,11 @@ export type AgentRunContext = {
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
+  harnessTraceparent?: string;
+  restartTraceparent?: string;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
+  subagentCompletionRunIds?: readonly string[];
   sessionEventDelivery?: false;
   privateParentCompletion?: true;
   sessionEventScheduledOrigin?: true;
@@ -57,9 +60,12 @@ export type AgentRunContext = {
   webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
+  abandonedCapacityWait?: true;
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  peerRunJoinable?: boolean;
+  peerRunJoined?: true;
   hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
@@ -79,6 +85,7 @@ export type AgentRunContext = {
       checks?: AutomationChecks;
     }
   >;
+  cronReport?: { jobId: string; runId?: string; withdrawn?: true };
   registeredAt?: number;
   executionActivity?: {
     tools: Array<{ id: string; name: string }>;

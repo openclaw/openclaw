@@ -6,6 +6,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../format-error.ts";
+import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import { showToast } from "../toast.ts";
 import type { Deletion, SessionDeletionOperationsHost } from "./session-deletions.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
@@ -97,6 +98,17 @@ function performSessionDelete(
         }
         return { deleted: false };
       }
+      if (
+        response.automationPause &&
+        response.automationPause.status !== "completed" &&
+        host.connection.isCurrent(scope)
+      ) {
+        showToast({
+          severity: "warning",
+          message: t("sessionsView.deleteAutomationUnverified"),
+          durationMs: null,
+        });
+      }
       host.confirm(deletion, target.key);
       return {
         deleted: true,
@@ -141,6 +153,35 @@ export async function runDeferredSessionDelete(
     return;
   }
   try {
+    if (isGatewayMethodAdvertised(host.snapshot(), "cron.list") === true) {
+      const target = deletion.target;
+      const page = await scope.client
+        .request<{ total: number }>("cron.list", {
+          sessionKey: target.key,
+          sessionAgentId: target.agentId,
+          sessionId: target.expectedSessionId,
+          includeDisabled: true,
+          compact: true,
+          limit: 1,
+        })
+        .catch(() => null);
+      if (!host.owns(deletion)) {
+        return;
+      }
+      if (!host.connection.isCurrent(scope) || page?.total !== 0) {
+        host.rollback(deletion);
+        if (host.connection.isCurrent(scope)) {
+          host.reportError(
+            t(
+              page
+                ? "sessionsView.deleteAutomationChanged"
+                : "sessionsView.deleteAutomationUnavailable",
+            ),
+          );
+        }
+        return;
+      }
+    }
     const outcome = await performSessionDelete(deletion, scope, true, host);
     if (outcome.worktreePreserved) {
       const { formatPreservedWorktreesNotice } = await import("./worktree-preservation.ts");
