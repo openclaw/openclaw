@@ -203,7 +203,9 @@ function shouldRecoverInterruptedUpdater(signal, result) {
   const finalizerTimedOut = !signal && result?.status === "error" &&
     result.reason === ${JSON.stringify(UPDATE_ACTIVATION_TIMEOUT_REASON)} && !result.recovery?.dataAtRisk;
   if (!signal && result && !finalizerTimedOut) return false;
-  return restorationArmed || readManagedHandoffGatewayStop()?.runId === params.runId;
+  if (restorationArmed) return true;
+  try { return readManagedHandoffGatewayStop()?.runId === params.runId; }
+  catch (error) { appendLog("could not read update history for interrupted recovery: " + String(error)); return false; }
 }
 
 // Post-core repair may advance the state schema past this helper's staged reader.

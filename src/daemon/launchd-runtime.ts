@@ -493,6 +493,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   preserveAutoStart?: boolean;
   preservedEnabled?: boolean;
   assertCurrent?: () => void;
+  beforeEffect?: () => void;
   deadline?: GatewayServiceControlArgs["deadline"];
   retryPendingTeardown?: boolean;
   replacement?: LaunchAgentReplacement;
@@ -510,7 +511,11 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     }
     params.assertCurrent?.();
     if (!enabled) {
-      const enable = await execLaunchctl(["enable", params.serviceTarget], params.deadline);
+      const enable = await execLaunchctl(
+        ["enable", params.serviceTarget],
+        params.deadline,
+        params.beforeEffect,
+      );
       if (enable.code !== 0) {
         throw new Error(`launchctl enable failed: ${formatLaunchctlResultDetail(enable)}`);
       }
@@ -544,7 +549,11 @@ export async function bootstrapLaunchAgentOrThrow(params: {
 
   if (!params.skipEnable) {
     params.assertCurrent?.();
-    const enable = await execLaunchctl(["enable", params.serviceTarget], params.deadline);
+    const enable = await execLaunchctl(
+      ["enable", params.serviceTarget],
+      params.deadline,
+      params.beforeEffect,
+    );
     if (enable.code === 0) {
       params.onMutation?.("enable");
     }
@@ -558,6 +567,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     const boot = await execLaunchctl(
       ["bootstrap", params.domain, params.plistPath],
       params.deadline,
+      params.beforeEffect,
     );
     if (boot.code === 0) {
       params.onMutation?.("bootstrap");
