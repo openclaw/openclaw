@@ -780,6 +780,46 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.runIf(process.platform === "linux").for([
+  ["state-only uninstall", true],
+  ["reset", true],
+  ["full uninstall", true],
+  ["state-only uninstall", false],
+] as const)(
+  "retains the selected release without a terminal shim during %s (managed: %s)",
+  async ([scope, managed]) => {
+    const state = await makeState();
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    const entry = await state.writeText(
+      "git-install/releases/current/openclaw/dist/index.js",
+      "gateway",
+    );
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    if (!managed) {
+      await fs.writeFile(launcher, "unmanaged");
+      await fs.unlink(path.join(prefix, "openclaw"));
+      await fs.writeFile(path.join(prefix, "releases", ".trial"), "invalid");
+    }
+    const contents = await fs.readFile(launcher);
+    const other = await state.writeText("remove-state", "remove");
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
+
+    if (managed && scope !== "full uninstall") {
+      expect(await fs.readFile(launcher)).toEqual(contents);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+      expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+    } else {
+      await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of [state.configPath, other]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
 async function readFiles(paths: readonly string[]): Promise<Buffer[]> {
   return Promise.all(paths.map((filePath) => fs.readFile(filePath)));
 }

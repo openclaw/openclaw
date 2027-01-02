@@ -31,6 +31,7 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -810,15 +811,27 @@ async function resolveStateCleanupWorkspaces(
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
   if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
-    const terminal = resolveGatewayTerminalCliInstallationPaths({
+    const env = {
       ...(cleanup.env ?? process.env),
       OPENCLAW_STATE_DIR: stateDir,
-    });
+    };
+    const terminal = resolveGatewayTerminalCliInstallationPaths(env);
     const installations = await (process.platform === "linux"
       ? terminal.catch(ignoreUnavailableLauncher)
       : terminal);
     for (const installation of installations ?? []) {
       paths.add(installation);
+    }
+    if (process.platform === "linux") {
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const prefix = resolveGitReleasePrefix(env);
+      if (
+        await isManagedReleaseLauncher(path.join(prefix, GIT_RELEASE_LAUNCHER), env).catch(
+          () => false,
+        )
+      ) {
+        paths.add(prefix);
+      }
     }
   }
   const launcher = path.join(stateDir, "bin", "openclaw");
