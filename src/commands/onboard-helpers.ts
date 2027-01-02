@@ -183,6 +183,14 @@ export function formatControlUiSshHint(params: {
   ].join("\n");
 }
 
+export function formatControlUiTunnelRetry(port: number, nextStep: string): string {
+  return [
+    "If the page does not load, start an SSH tunnel from your computer:",
+    terminalText`ssh -N -L ${port}:127.0.0.1:${port} <user>@<host>`,
+    nextStep,
+  ].join("\n");
+}
+
 export async function ensureWorkspaceAndSessions(
   workspaceDir: string,
   runtime: RuntimeEnv,

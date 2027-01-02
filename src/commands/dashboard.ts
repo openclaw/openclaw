@@ -4,7 +4,9 @@ import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { normalizeProfileName } from "../cli/profile-name.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { readConfigFileSnapshot } from "../config/config.js";
+import { isControlUiTunnelUrl } from "../gateway/control-ui-links.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
+import type { BrowserOpenResult } from "../infra/browser-open.js";
 import { copyToClipboard } from "../infra/clipboard.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import { isRemoteEnvironment } from "../infra/remote-env.js";
@@ -18,7 +20,11 @@ import {
   waitForControlUiDocument,
 } from "./control-ui-handoff.js";
 import { gatewayProbeResultSawGateway } from "./gateway-health-auth-diagnostic.js";
-import { detectBrowserOpenSupport, formatControlUiSshHint } from "./onboard-helpers.js";
+import {
+  detectBrowserOpenSupport,
+  formatControlUiSshHint,
+  formatControlUiTunnelRetry,
+} from "./onboard-helpers.js";
 
 const quietRuntime: RuntimeEnv = {
   log: () => {},
@@ -361,10 +367,10 @@ export async function dashboardCommand(
     copied ? "One-time browser pairing URL copied to clipboard." : "Copy to clipboard unavailable.",
   );
 
-  let opened = false;
+  let opened: BrowserOpenResult = false;
   let hint: string | undefined;
   if (!options.noOpen) {
-    const browserSupport = await detectBrowserOpenSupport();
+    const browserSupport = await detectBrowserOpenSupport({ localFile: true });
     const browser = browserSupport.ok ? await resolveControlUiBrowser() : { canOpen: false };
     if (browser.notice) {
       runtime.log(browser.notice);
@@ -374,12 +380,18 @@ export async function dashboardCommand(
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);
     }
-    if (!browserSupport.ok || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
-      hint = formatControlUiSshHint({
-        port,
-        basePath,
-        tlsEnabled: tlsConfig?.enabled === true,
-      });
+    const pairingUrl = copied ? "the copied one-time pairing URL" : "a fresh one-time pairing URL";
+    const noConfirmedOpener = opened === "unconfirmed" || !(await detectBrowserOpenSupport()).ok;
+    if (noConfirmedOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
+      hint = opened
+        ? isControlUiTunnelUrl(links.httpUrl)
+          ? formatControlUiTunnelRetry(port, `Then open ${pairingUrl}.`)
+          : `If the page does not load, open ${pairingUrl} on a device that can reach the Gateway address.`
+        : formatControlUiSshHint({
+            port,
+            basePath,
+            tlsEnabled: tlsConfig?.enabled === true,
+          });
     } else if (!browser.canOpen) {
       hint = copied
         ? "Automatic browser opening skipped. Open the copied one-time pairing URL in a compatible browser."
@@ -395,19 +407,18 @@ export async function dashboardCommand(
     hint = "Browser launch disabled (--no-open).";
   }
 
-  const handoffDeliveryFailed = !copied && !opened;
-
   if (opened) {
     runtime.log(
       "Opened the one-time browser pairing URL in your browser. Keep that tab to control OpenClaw.",
     );
-  } else if (hint) {
+  }
+  if (hint) {
     runtime.log(hint);
   }
 
-  if (handoffDeliveryFailed) {
+  if (!copied && (!opened || hint)) {
     runtime.log(
-      `One-time pairing URL not delivered. Run ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
+      `${opened ? "For a fresh one-time pairing URL, run" : "One-time pairing URL not delivered. Run"} ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
     );
     runtime.log("Treat `browserUrl` as a credential; do not share it in logs or support requests.");
   }

@@ -369,6 +369,7 @@ export const en = {
         "Open this URL in your browser:\n\n{url}\n\nWaiting for the dashboard to connect…",
       browserHandoffCopyTerminal:
         "Open this URL in your browser:\n\n{url}\n\nWaiting up to {duration} for the dashboard, then setup continues in this terminal.",
+      browserHandoffFallback: "If no page opened, use the link below.",
       browserHandoffOpening: "Opening the Control UI dashboard and waiting for it to connect…",
       browserHandoffReady: "Your browser is ready — I'll be in Settings.",
       browserHandoffTitle: "Continue in your browser",

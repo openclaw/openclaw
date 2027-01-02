@@ -217,6 +217,74 @@ it.each([false, true])(
   },
 );
 
+it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
+  detectBrowserOpenSupport.mockImplementation(async (options) => ({
+    ok: options?.localFile === true,
+  }));
+  openUrlPrivately.mockResolvedValue(false);
+
+  await dashboardCommand(runtime);
+
+  expect(openUrlPrivately).toHaveBeenCalledOnce();
+  expect(formatControlUiSshHint).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { copied: true, linuxOpener: false },
+  { copied: false, linuxOpener: false },
+  { copied: true, linuxOpener: true },
+])(
+  "keeps manual recovery after an unconfirmed Windows browser launch (%o)",
+  async ({ copied, linuxOpener }) => {
+    detectBrowserOpenSupport.mockImplementation(async (options) => ({
+      ok: linuxOpener || options?.localFile === true,
+    }));
+    openUrlPrivately.mockResolvedValue("unconfirmed");
+    copyToClipboard.mockResolvedValue(copied);
+
+    await dashboardCommand(runtime);
+
+    expect(formatControlUiSshHint).not.toHaveBeenCalled();
+    expect(output()).toContain("Opened the one-time browser pairing URL in your browser.");
+    expect(output()).toContain("ssh -N -L 18789:127.0.0.1:18789 <user>@<host>");
+    expect(output()).toContain(
+      copied
+        ? "Then open the copied one-time pairing URL."
+        : "Then open a fresh one-time pairing URL.",
+    );
+    expect(output().includes("dashboard --json --browser-only")).toBe(!copied);
+    expect(output()).not.toContain("not delivered");
+  },
+);
+
+it.each([
+  { host: "192.0.2.10", copied: true, tunnel: false },
+  { host: "192.0.2.10", copied: false, tunnel: false },
+  { host: "127.0.0.2", copied: true, tunnel: false },
+  { host: "127.0.0.1", copied: true, tunnel: true },
+])(
+  "offers a tunnel only when the pairing link goes through it (%o)",
+  async ({ host, copied, tunnel }) => {
+    mockSnapshot("abc", { tls: { enabled: true }, bind: "custom", customBindHost: host });
+    detectBrowserOpenSupport.mockImplementation(async (options) => ({
+      ok: options?.localFile === true,
+    }));
+    openUrlPrivately.mockResolvedValue("unconfirmed");
+    copyToClipboard.mockResolvedValue(copied);
+
+    await dashboardCommand(runtime);
+
+    expect(output()).toContain(`Dashboard URL: https://${host}:18789/`);
+    expect(output().includes("ssh -N -L 18789:127.0.0.1:18789")).toBe(tunnel);
+    expect(
+      output().includes(
+        `open ${copied ? "the copied" : "a fresh"} one-time pairing URL on a device that can reach the Gateway address.`,
+      ),
+    ).toBe(!tunnel);
+    expect(output().includes("dashboard --json --browser-only")).toBe(!copied);
+  },
+);
+
 it("reports opener failure without claiming the host has no GUI", async () => {
   mockSnapshot("shhhh");
   openUrlPrivately.mockResolvedValue(false);

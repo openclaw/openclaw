@@ -354,6 +354,7 @@ export const zh_CN = {
       browserHandoffCopy: "请在浏览器中打开此 URL：\n\n{url}\n\n正在等待仪表盘连接…",
       browserHandoffCopyTerminal:
         "请在浏览器中打开此 URL：\n\n{url}\n\n最多等待仪表盘 {duration}，之后设置将在此终端中继续。",
+      browserHandoffFallback: "如果没有打开页面，请使用下面的链接。",
       browserHandoffOpening: "正在打开 Control UI 仪表盘并等待连接…",
       browserHandoffReady: "浏览器已准备好 — 之后可以在设置中找到我。",
       browserHandoffTitle: "在浏览器中继续",

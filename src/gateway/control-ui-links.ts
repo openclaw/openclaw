@@ -46,6 +46,10 @@ export function resolveControlUiLinks(
   };
 }
 
+export function isControlUiTunnelUrl(httpUrl: string): boolean {
+  return new URL(httpUrl).hostname === "127.0.0.1";
+}
+
 export async function resolveAdvertisedControlUiLinks(
   params: ControlUiLinkParams,
 ): Promise<ControlUiLinks> {
