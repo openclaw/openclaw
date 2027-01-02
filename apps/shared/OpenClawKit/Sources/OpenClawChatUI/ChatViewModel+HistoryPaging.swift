@@ -70,6 +70,7 @@ extension OpenClawChatViewModel {
             }
             if let active = self.olderHistoryLoad {
                 _ = await active.task.value
+                failed = self.olderHistoryLoadFailed
                 continue
             }
             guard !failed, let cursor = self.historyOlderCursor else { return nil }

@@ -2214,7 +2214,7 @@ extension OpenClawChatView {
         guard let opened = self.openedMessage else { return }
         let followTarget = self.scroll.followTarget
         let messageID = await self.viewModel.loadHistory(through: opened.id)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.openedMessage == opened else { return }
         self.viewModel.openedMessage = nil
         guard let messageID, self.scroll.followTarget == followTarget else { return }
         if self.viewModel.messages.contains(where: { $0.id == messageID && $0.isInheritedContext }) {

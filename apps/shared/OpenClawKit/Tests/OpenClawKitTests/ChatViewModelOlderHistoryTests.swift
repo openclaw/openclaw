@@ -119,6 +119,28 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test(.timeLimit(.minutes(1))) @MainActor
+    func `an opened message does not repeat a page that was already loading and fails`() async throws {
+        let gate = OlderHistoryGate()
+        let (log, reader) = self.fixture(
+            newest: [historyPage([historyRow("recent", id: "m9", seq: 9)], olderCursor: "missing")],
+            older: [:],
+            gate: gate)
+        try #require(await reader.refreshHistoryAfterRun().applied)
+
+        let reading = Task { await reader.loadOlderHistory() }
+        while await log.cursors.isEmpty {
+            await Task.yield()
+        }
+        let opening = Task { await reader.loadHistory(through: "m1") }
+        await Task.yield()
+        await gate.open()
+
+        #expect(await opening.value == nil)
+        #expect(await reading.value == false)
+        #expect(await log.cursors == ["missing"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
     func `an opened message stops at a page that fails`() async throws {
         let (log, reader) = self.fixture(
             newest: [historyPage([historyRow("recent", id: "m9", seq: 9)], olderCursor: "missing")],
