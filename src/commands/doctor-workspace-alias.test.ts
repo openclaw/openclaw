@@ -22,6 +22,7 @@ import {
   createWorkspaceAliasMigrationRepair,
 } from "./doctor-workspace-alias.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
+import { renderTriagePrompt } from "./triage-prompt.js";
 
 let testState: OpenClawTestState | undefined;
 
@@ -137,10 +138,27 @@ it("shares one private snapshot across alias findings and rereads committed repa
     aliases.map(({ alias }) => ({
       checkId: "core/doctor/workspace-alias",
       severity: "warning",
-      fixHint: expect.stringContaining("doctor --fix"),
+      fixHint: expect.stringContaining("--fix --force"),
       message: expect.stringContaining(alias),
     })),
   );
+
+  const hint = first.findings[0]?.fixHint;
+  expect(hint).toContain("--profile");
+  expect(hint).toContain("--container");
+  expect(hint).toContain("even after `doctor`");
+  expect(hint).not.toContain("openclaw doctor");
+
+  const handoff = renderTriagePrompt({
+    findings: first.findings,
+    bundle: { kind: "skipped" },
+    redaction: { env: process.env, stateDir: testState!.stateDir },
+  });
+  const action = handoff.split("\n").find((line) => line.includes("Fix:"));
+  expect(action).toContain("doctor --fix");
+  expect(action).toContain("confirm");
+  expect(action).toContain("--profile");
+  expect(action).toContain("--container");
 
   const firstAlias = aliases[0]!.alias;
   expect(
@@ -162,7 +180,9 @@ it("requires explicit confirmation even when generated hashes match", async () =
   const { alias, original } = await repointAlias({ seedAttestedFile: true });
   const prompter = buildPrompter();
 
-  await expect(runWorkspaceRepair(buildAliasCfg(alias), prompter)).rejects.toThrow();
+  await expect(runWorkspaceRepair(buildAliasCfg(alias), prompter)).rejects.toThrow(
+    /--profile.*--container.*--fix --force/,
+  );
 
   expect(prompter.confirmAutoFix).not.toHaveBeenCalled();
   expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();
