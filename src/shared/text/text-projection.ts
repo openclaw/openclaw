@@ -11,7 +11,7 @@ import {
 import {
   collapseDuplicateParagraphs,
   createDuplicateParagraphProjector,
-  hasDuplicateParagraphCandidate,
+  createProtectedParagraphProbe,
 } from "./duplicate-paragraphs.js";
 import { stripLeadingEmptyLines } from "./strip-leading-empty-lines.js";
 import type {
@@ -35,7 +35,11 @@ type TextCheckpoint = {
 type CheckpointTransform = (
   text: string,
   settleBefore: number,
-  context: { contentStart: number; codeRegions: () => ReturnType<typeof findCodeRegions> },
+  context: {
+    contentStart: number;
+    codeRegions: () => ReturnType<typeof findCodeRegions>;
+    codeOwnership: () => ReturnType<ReturnType<typeof createCodeOwnershipResolver>> | undefined;
+  },
 ) => TextCheckpoint;
 export type TextFilter = {
   transform: (text: string) => string;
@@ -132,11 +136,13 @@ function createCheckpointTransform(project: CheckpointTransform) {
         boundary = findTextCheckpoint(text.slice(0, cap), references.length, resolveOwnership);
       }
     }
-    let regions: ReturnType<typeof findCodeRegions> | undefined;
+    let ownership: ReturnType<typeof resolveOwnership> | undefined;
+    const codeOwnership = () =>
+      /[`~\t]| {4}/u.test(text) ? (ownership ??= resolveOwnership(text)) : undefined;
     const result = project(text, boundary.offset, {
       contentStart: contextLength,
-      codeRegions: () =>
-        (regions ??= /[`~\t]| {4}/u.test(text) ? resolveOwnership(text).regions : []),
+      codeOwnership,
+      codeRegions: () => codeOwnership()?.regions ?? [],
     });
     if (result.retainedContext !== undefined) {
       boundary = { ...boundary, offset: result.retainStart, context: result.retainedContext };
@@ -460,12 +466,17 @@ export const duplicateParagraphTextFilter: TextFilter = {
     let fallback: TextProjector | undefined;
     let probe: TextProjector | undefined = createDuplicateParagraphProjector("probe");
     let duplicate = false;
+    const probeProtectedParagraphs = createProtectedParagraphProbe();
+    let followsList = false;
+    let extend: ((delta: string) => boolean) | undefined;
     const checkpoint = createConditionalTextProjector(
       collapseDuplicateParagraphs,
       () => true,
       (text, settleBefore, context) => {
-        const regions = context.codeRegions();
-        duplicate = hasDuplicateParagraphCandidate(text, regions);
+        const candidate = probeProtectedParagraphs(text, context.codeOwnership(), followsList);
+        extend = candidate.extend;
+        const regions = candidate.ranges;
+        duplicate = candidate.duplicate;
         let previousStart = context.contentStart;
         let paragraphStart = context.contentStart;
         let retainStart = context.contentStart;
@@ -480,17 +491,24 @@ export const duplicateParagraphTextFilter: TextFilter = {
           if (region && region.start < end) {
             continue;
           }
-          if (previousStart <= settleBefore) {
+          if (previousStart <= settleBefore && !/[ \t]/u.test(text.charAt(previousStart))) {
             retainStart = previousStart;
           }
           previousStart = paragraphStart;
           paragraphStart = end;
+        }
+        if (candidate.split) {
+          retainStart =
+            candidate.boundaries.findLast((start) => start < retainStart) ?? retainStart;
         }
         return {
           text,
           retainStart,
           retainedOutputStart: retainStart,
           retainedContext: "",
+          commit() {
+            followsList ||= candidate.boundaries.some((start) => start <= retainStart);
+          },
         };
       },
     );
@@ -515,6 +533,7 @@ export const duplicateParagraphTextFilter: TextFilter = {
     let scanned = 0;
     let visible = "";
     let deferred = 0;
+    let retained: TextProjectionUpdate["retained"];
     const projector: TextProjector = (input) => {
       if (input.delta === null) {
         protection = createProtectionScanState();
@@ -525,6 +544,16 @@ export const duplicateParagraphTextFilter: TextFilter = {
         const end = input.text.lastIndexOf("\n") + 1;
         advanceProtectionScanState(protection, input.text.slice(scanned, end));
         scanned = end;
+      }
+      if (input.delta !== null && !fence && extend?.(input.delta)) {
+        deferred += input.delta.length;
+        visible = input.text;
+        return retained
+          ? {
+              ...input,
+              retained: { prefix: retained.prefix, tail: visible.slice(retained.prefix.length) },
+            }
+          : input;
       }
       if (
         fence &&
@@ -544,6 +573,7 @@ export const duplicateParagraphTextFilter: TextFilter = {
           : input,
       );
       visible = result.text;
+      retained = result.retained;
       if (deferred) {
         deferred = 0;
         return { ...result, delta: null };

@@ -297,6 +297,14 @@ it.each([
   }
 });
 
+it("keeps the list context when previewing a duplicate after indented code", () => {
+  const first = "- A\n\n      code\n  -\n\n    - A";
+  const stream = project(text.duplicateParagraphTextFilter);
+  expect(stream.append(first).text).toBe(first);
+  expect(stream.append("\n\n   - A").text).toBe(first);
+  expect(stream.append("\n\n    - A").text).toBe(first);
+});
+
 it("rechecks earlier list images when a definition arrives after growing prose", () => {
   const first = "    log\n2. Build\n\n   - ![label `a  b`][id]";
   const pair = first + "\n\n    - ![label `a b`][id]";
@@ -316,6 +324,17 @@ it("resolves image references when a split definition title closes after the lis
   const stream = project(text.duplicateParagraphTextFilter);
   expect(stream.append(pair + title).text).toBe(pair + title);
   expectUpdate(stream.append('"'), first + title + '"', null);
+});
+
+it.each(['"', "'"])("rechecks image references after a long title closes with %s", (quote) => {
+  const first = "~~~text\n\nEcho\n\nEcho\n\n~~~\n\n![label `a  b`][id]";
+  const pair = first + "\n\n![label `a b`][id]";
+  const title = "\n\n[id]: /image " + quote;
+  const content = "x".repeat(2100);
+  const stream = project(text.duplicateParagraphTextFilter);
+  expectUpdate(stream.append(pair + title), pair + title);
+  expectUpdate(stream.append(content), pair + title + content, content);
+  expectUpdate(stream.append(quote), first + title + content + quote, null);
 });
 
 it.each(["1", "- 1", "1. - 1"])("preserves indented code after a split %s) marker", (marker) => {

@@ -254,26 +254,36 @@ it("releases buffered block whitespace when a nested marker starts indented code
   expect(block.append("\u00a0")).toEqual({ text: prefix + delta, delta });
 });
 
-it("bounds Markdown work as prose grows after images in ordered lists", () => {
-  const prefix = "    log\n2. Build\n\nProse.\n\n    log2\n\n~~~text\n\nEcho\n\nEcho\n\n~~~\n\n";
-  const streams = ["![label `a b`](/image)", "![label `a b`][id]"].map((image) => {
-    const stream = createTextProjection([duplicateParagraphTextFilter]);
-    const first = prefix + image + "\n\nNext ";
-    expect(stream.append(first).text).toBe(first);
-    return { stream, first };
-  });
-  const before = markdownOwnershipWork.scannedCharacters;
-  const chunk = "abcd";
-  for (let i = 0; i < 64; i++) {
-    for (const { stream, first } of streams) {
-      expect(stream.append(chunk)).toEqual({
-        text: first + chunk.repeat(i + 1),
-        delta: chunk,
-      });
+it.each([["abcd"], ["word. "], ["word", ".", " "]])(
+  "bounds Markdown work as prose grows after images in ordered lists %#",
+  (...chunks) => {
+    const prefix = "    log\n2. Build\n\nProse.\n\n    log2\n\n~~~text\n\nEcho\n\nEcho\n\n~~~\n\n";
+    const streams = ["![label `a b`](/image)", "![label `a b`][id]"].flatMap((image) =>
+      [false, true].map((duplicate) => {
+        const stream = createTextProjection([duplicateParagraphTextFilter]);
+        const first = prefix + (duplicate ? "Ready.\n\n" : "") + image + "\n\nNext ";
+        const source = duplicate ? first.replace("Ready.", "Ready.\n\nReady.") : first;
+        expect(stream.append(source).text).toBe(duplicate ? first.trimEnd() : first);
+        return { stream, first, duplicate };
+      }),
+    );
+    const before = markdownOwnershipWork.scannedCharacters;
+    using replace = vi.spyOn(RegExp.prototype, Symbol.replace);
+    let tail = "";
+    for (let i = 0; i < 64; i++) {
+      for (const chunk of chunks) {
+        tail += chunk;
+        for (const { stream, first, duplicate } of streams) {
+          const expected = duplicate ? (first + tail).trimEnd() : first + tail;
+          const delta = expected.slice(stream.text.length);
+          expect(stream.append(chunk)).toEqual({ text: expected, delta });
+        }
+      }
     }
-  }
-  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
-});
+    expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+    expect(replace.mock.calls.some(([value]) => value.includes("2. Build"))).toBe(false);
+  },
+);
 
 it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
   "buffers whitespace without rescanning settled prose %#",

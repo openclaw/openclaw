@@ -38,10 +38,27 @@ export function createCodeRegionScan() {
     const tail = text.slice(offset);
     const ownership = findCodeOwnership(tail);
     const retain = ownership.definitions.length ? 0 : ownership.retainStart;
-    const lineStart =
+    let lineStart =
       retain === 0
         ? 0
         : Math.max(tail.lastIndexOf("\n", retain - 1), tail.lastIndexOf("\r", retain - 1)) + 1;
+    if (lineStart) {
+      const line = tail.slice(lineStart);
+      const adjacent = !/\r?\n[ \t]*\r?\n$/u.test(tail.slice(0, lineStart));
+      const afterCode = ownership.regions.some(
+        (region) =>
+          region.block &&
+          region.end < lineStart &&
+          lineStart - region.end <= 2 &&
+          /^\r?\n$/u.test(tail.slice(region.end, lineStart)),
+      );
+      if (
+        /^(?: {4}| {0,3}\t)/u.test(line) ||
+        (adjacent && (!line.includes("\n") || (afterCode && !/^(?:~~~|```)/u.test(line))))
+      ) {
+        lineStart = 0;
+      }
+    }
     for (const region of ownership.regions) {
       region.start += offset;
       region.end += offset;
@@ -265,6 +282,9 @@ export function canReuseMarkdownOwnershipForAppend(
   }
 
   let suffixStart = Math.max(0, previousText.length - 2005);
+  if (ownership.retainStart < suffixStart && /["')>]/u.test(appended)) {
+    suffixStart = ownership.retainStart;
+  }
   const unresolvedImageCodeStart = ownership.unresolvedImageCodeStart;
   if (unresolvedImageCodeStart !== undefined && /[>\r\n]/u.test(appended)) {
     forEachReferenceDefinitionCandidate(previousText, (definitionStart) => {
