@@ -20,6 +20,7 @@ interface BrowserPanelViewportHost {
 }
 
 const VIEWPORT_RESIZE_DELAY_MS = 300;
+const RESIZE_RETRY_DELAYS_MS = [1500, 3000];
 const MIN_VIEWPORT_DIMENSION = 100;
 const MAX_VIEWPORT_DIMENSION = 8192;
 
@@ -32,6 +33,8 @@ export class BrowserPanelViewportOwner {
     remoteWidth: number | undefined;
     remoteHeight: number | undefined;
     acknowledged: boolean;
+    retries: number;
+    failedAt: number;
   } | null = null;
   private resizing = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,7 +69,7 @@ export class BrowserPanelViewportOwner {
     this.schedule();
   }
 
-  private schedule(): void {
+  private schedule(delay = VIEWPORT_RESIZE_DELAY_MS): void {
     if (
       !this.controller.canAutoResizeViewport ||
       this.controller.native.activeTab ||
@@ -111,6 +114,7 @@ export class BrowserPanelViewportOwner {
         this.lastResize = null;
         return;
       }
+      let retries = 0;
       const previous = this.lastResize;
       if (
         previous?.targetId === targetId &&
@@ -120,9 +124,22 @@ export class BrowserPanelViewportOwner {
         previous.remoteWidth === remoteWidth &&
         previous.remoteHeight === remoteHeight
       ) {
-        return;
+        // A failed resize may leave the stream at the old size indefinitely.
+        // Allow late frames to acknowledge it, but bound retries for a fixed-size browser.
+        const backoff = RESIZE_RETRY_DELAYS_MS[previous.retries];
+        if (!previous.failedAt || backoff === undefined) {
+          return;
+        }
+        const remaining = previous.failedAt + backoff - Date.now();
+        if (remaining > 0) {
+          this.schedule(remaining);
+          return;
+        }
+        retries = previous.retries + 1;
       }
       const request = {
+        retries,
+        failedAt: 0,
         targetId,
         width,
         height,
@@ -137,12 +154,14 @@ export class BrowserPanelViewportOwner {
         .then((current) => {
           if (current) {
             this.controller.stream.resize(true);
+          } else {
+            request.failedAt = Date.now();
           }
         })
         .finally(() => {
           this.resizing = false;
           this.schedule();
         });
-    }, VIEWPORT_RESIZE_DELAY_MS);
+    }, delay);
   }
 }

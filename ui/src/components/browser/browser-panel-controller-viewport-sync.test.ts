@@ -104,3 +104,32 @@ it("re-syncs a revisited tab after its document changed size elsewhere", async (
   expect(resizes.at(-1)).toEqual({ kind: "resize", targetId, width: 700, height: 500 });
   expect(resizes.filter((body) => body?.targetId === targetId)).toHaveLength(2);
 });
+
+it.each([true, false])(
+  "bounds retries after a lost viewport resize (recovers=%s)",
+  async (recovers) => {
+    let attempts = 0;
+    const { controller, actions } = scenario(
+      {
+        "/screenshot": () => screenshot(targetId),
+        evaluate: () => (recovers && attempts >= 2 ? metrics(640, 800) : metrics(1280, 600)),
+        resize: () => {
+          attempts++;
+          if (!recovers || attempts === 1) {
+            throw new Error("Resize failed");
+          }
+          return { ok: true };
+        },
+      },
+      targetId,
+    );
+    await controller.refreshView(targetId);
+    controller.handleViewportResize(640, 800);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(actions("resize")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(actions("resize")).toHaveLength(recovers ? 2 : 3);
+    expect(controller.view?.metrics?.cssHeight).toBe(recovers ? 800 : 600);
+    controller.suspendView();
+  },
+);
