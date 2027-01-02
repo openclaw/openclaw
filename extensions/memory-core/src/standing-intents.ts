@@ -92,6 +92,14 @@ async function isMissingSqliteAgentDatabase(path: string): Promise<boolean> {
   return getDatabaseEngineInput("agent") === undefined && !(await pathEntryExists(path));
 }
 
+function executeStandingIntent(
+  params: { agentId: string; assertCurrent?: () => void },
+  command: {
+    type: "match";
+    prepareInput: () => StandingIntentOperations["match"]["input"] | undefined;
+  },
+  options?: DatabaseOptions,
+): Promise<StandingIntentOperations["match"]["output"]>;
 function executeStandingIntent<Key extends keyof StandingIntentOperations>(
   params: { agentId: string; assertCurrent?: () => void },
   command: { type: Key; input: StandingIntentOperations[Key]["input"] },
@@ -99,7 +107,9 @@ function executeStandingIntent<Key extends keyof StandingIntentOperations>(
 ): Promise<StandingIntentOperations[Key]["output"]>;
 async function executeStandingIntent(
   params: { agentId: string; assertCurrent?: () => void },
-  command: SqliteWorkerCommand<StandingIntentOperations>,
+  command:
+    | SqliteWorkerCommand<StandingIntentOperations>
+    | { type: "match"; prepareInput: () => StandingIntentOperations["match"]["input"] | undefined },
   options: DatabaseOptions = captureMemoryAgentDatabaseOptions(params.agentId),
 ): Promise<StandingIntentOperations[keyof StandingIntentOperations]["output"]> {
   const assertCurrent = params.assertCurrent;
@@ -113,7 +123,17 @@ async function executeStandingIntent(
       if (command.type === "match" && facts?.empty) {
         return [];
       }
-      if (command.type === "sweep" && (await isMissingSqliteAgentDatabase(options.path))) {
+      const resolvedCommand: SqliteWorkerCommand<StandingIntentOperations> | undefined =
+        "prepareInput" in command
+          ? (() => {
+              const input = command.prepareInput();
+              return input ? { type: "match", input } : undefined;
+            })()
+          : command;
+      if (!resolvedCommand) {
+        return [];
+      }
+      if (resolvedCommand.type === "sweep" && (await isMissingSqliteAgentDatabase(options.path))) {
         assertCurrent?.();
         if (facts) {
           facts.empty = true;
@@ -134,7 +154,7 @@ async function executeStandingIntent(
       );
       try {
         await worker.prepare();
-        const result = await worker.execute(command, () => assertCurrent?.());
+        const result = await worker.execute(resolvedCommand, () => assertCurrent?.());
         if (facts) {
           facts.empty = result.nextDueAt === Infinity;
         }
@@ -293,6 +313,11 @@ export async function matchStandingIntents(params: {
   nowMs?: number;
   assertCurrent?: () => void;
 }): Promise<StandingIntent[]> {
-  const input = prepareStandingIntentMatch(params);
-  return input ? executeStandingIntent(params, { type: "match", input }) : [];
+  if (!/\S/.test(params.prompt)) {
+    return [];
+  }
+  return executeStandingIntent(params, {
+    type: "match",
+    prepareInput: () => prepareStandingIntentMatch(params),
+  });
 }

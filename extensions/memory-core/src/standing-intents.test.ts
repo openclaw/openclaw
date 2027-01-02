@@ -14,7 +14,10 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareStandingIntentMatch } from "./standing-intents-model.js";
+import {
+  prepareStandingIntentMatch,
+  STANDING_INTENT_FTS_MAX_TERMS,
+} from "./standing-intents-model.js";
 import { createStandingIntentExecutor } from "./standing-intents-tool.js";
 import {
   buildStandingIntentContext,
@@ -393,6 +396,27 @@ describe("standing intents", () => {
       fireCount: 1,
       lastFiredAt: 1_000,
     });
+  });
+
+  it("matches late armed intents in large prompts without building an oversized FTS query", async () => {
+    for (let index = 0; index < 35; index += 1) {
+      await createKeywordIntent(`decoy_token_${index}`, { nowMs: index });
+    }
+    const asciiIntent = await createKeywordIntent("late_ascii_signal", { maxFires: 1, nowMs: 100 });
+    const cjkIntent = await createKeywordIntent("部署检查", { maxFires: 1, nowMs: 101 });
+    const largePrefix = Array.from(
+      { length: STANDING_INTENT_FTS_MAX_TERMS + 20 },
+      (_, index) => `tok${index}`,
+    ).join(" ");
+    const largePrompt = `${largePrefix} late_ascii_signal`;
+    expect(prepareStandingIntentMatch({ prompt: "small prompt" })?.ftsQuery).toBeDefined();
+    const prepared = prepareStandingIntentMatch({ prompt: largePrompt });
+    expect(prepared?.ftsQuery).toBeUndefined();
+    expect(prepared?.promptText).toBe("");
+    expect(await matchIds({ prompt: largePrompt, nowMs: 1_000 })).toStrictEqual([asciiIntent.id]);
+    expect(await matchIds({ prompt: `${largePrefix} 今天做部署检查`, nowMs: 1_001 })).toStrictEqual(
+      [cjkIntent.id],
+    );
   });
 
   it.each([

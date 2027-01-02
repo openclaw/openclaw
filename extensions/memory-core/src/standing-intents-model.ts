@@ -168,8 +168,21 @@ export function parseStoredTriggerKeywords(value: string): string[] {
   }
 }
 
-function tokenizeNormalizedIntentText(text: string): string[] {
-  return text.match(/[\p{L}\p{N}_-]+/gu) ?? [];
+const NON_ASCII_RE = /[\u0080-\uffff]/;
+const ASCII_INTENT_TOKEN_RE = /[a-z0-9_-]+/g;
+const UNICODE_INTENT_TOKEN_RE = /[\p{L}\p{N}_-]+/gu;
+
+export const STANDING_INTENT_FTS_MAX_TERMS = 64;
+export const STANDING_INTENT_FTS_MAX_CHARS = 2_048;
+
+function normalizeIntentText(text: string): { text: string; ascii: boolean } {
+  const ascii = !NON_ASCII_RE.test(text);
+  const lowered = text.toLowerCase();
+  return { text: ascii ? lowered : lowered.normalize("NFC"), ascii };
+}
+
+function tokenizeNormalizedIntentText(text: string, ascii = false): string[] {
+  return text.match(ascii ? ASCII_INTENT_TOKEN_RE : UNICODE_INTENT_TOKEN_RE) ?? [];
 }
 
 const UNSPACED_SCRIPT_TERM =
@@ -184,19 +197,36 @@ export function triggerKeywordMatchesPrompt(
   promptTokens: ReadonlySet<string>,
   promptText: string,
 ): boolean {
-  const terms = tokenizeNormalizedIntentText(keyword.toLowerCase().normalize("NFC"));
+  const normalized = normalizeIntentText(keyword);
+  const terms = tokenizeNormalizedIntentText(normalized.text, normalized.ascii);
   return (
     terms.length > 0 &&
     terms.every((term) =>
-      UNSPACED_SCRIPT_TERM.test(term) ? promptText.includes(term) : promptTokens.has(term),
+      !normalized.ascii && UNSPACED_SCRIPT_TERM.test(term)
+        ? promptText.includes(term)
+        : promptTokens.has(term),
     )
   );
+}
+
+export function shouldUseStandingIntentFtsQuery(promptTokens: readonly string[]): boolean {
+  if (promptTokens.length > STANDING_INTENT_FTS_MAX_TERMS) {
+    return false;
+  }
+  let totalChars = 0;
+  for (const token of promptTokens) {
+    totalChars += token.length;
+    if (totalChars > STANDING_INTENT_FTS_MAX_CHARS) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export type StandingIntentMatchInput = {
   promptTokens: string[];
   promptText: string;
-  ftsQuery: import("openclaw/plugin-sdk/database-engine-worker-runtime").TextQuery;
+  ftsQuery?: import("openclaw/plugin-sdk/database-engine-worker-runtime").TextQuery;
   channelScopes: string[];
   senderScope?: string;
   nowMs?: number;
@@ -210,8 +240,10 @@ export function prepareStandingIntentMatch(params: {
   senderId?: string;
   nowMs?: number;
 }): StandingIntentMatchInput | undefined {
-  const promptText = params.prompt.toLowerCase().normalize("NFC");
-  const promptTokens = [...new Set(tokenizeNormalizedIntentText(promptText))];
+  const normalized = normalizeIntentText(params.prompt);
+  const promptTokens = [
+    ...new Set(tokenizeNormalizedIntentText(normalized.text, normalized.ascii)),
+  ];
   if (promptTokens.length === 0) {
     return undefined;
   }
@@ -242,10 +274,17 @@ export function prepareStandingIntentMatch(params: {
           senderId,
         })
       : undefined;
+  const ftsQuery = shouldUseStandingIntentFtsQuery(promptTokens)
+    ? ({
+        kind: "any",
+        clauses: promptTokens.map((text) => ({ kind: "phrase", text })),
+      } satisfies StandingIntentMatchInput["ftsQuery"])
+    : undefined;
   return {
     promptTokens,
-    promptText,
-    ftsQuery: { kind: "any", clauses: promptTokens.map((text) => ({ kind: "phrase", text })) },
+    promptText:
+      !normalized.ascii && needsLiteralIntentCandidates(normalized.text) ? normalized.text : "",
+    ...(ftsQuery ? { ftsQuery } : {}),
     channelScopes,
     senderScope: storedSenderScope,
     nowMs: params.nowMs,

@@ -16,6 +16,7 @@ import {
   parseStoredTriggerKeywords,
   readKnownCreatorSender,
   rowToIntent,
+  shouldUseStandingIntentFtsQuery,
   standingIntentsFitContext,
   triggerKeywordMatchesPrompt,
   type StandingIntent,
@@ -205,11 +206,6 @@ export function matchStandingIntentsInDatabase(
     return [];
   }
   const kysely = getNodeSqliteKysely<StandingIntentMatchDatabase>(db);
-  const search = admitStoreSearch(db, standingIntentSearchSchema(db));
-  if (!search.fullText) {
-    throw new Error(search.diagnostics.join("; "));
-  }
-  const candidatePassCount = needsLiteralIntentCandidates(params.promptText) ? 2 : 1;
   let scopedCandidatesQuery = kysely
     .selectFrom("standing_intents as intent")
     .selectAll("intent")
@@ -231,19 +227,34 @@ export function matchStandingIntentsInDatabase(
           )
         : scopedCandidatesQuery.where(column, "is", null);
   }
-  const indexedCandidatesQuery = (
-    isPostgresSqlConnection(db)
-      ? scopedCandidatesQuery
-      : scopedCandidatesQuery.innerJoin(
-          "standing_intents_fts as fts",
-          "fts.rowid",
-          "intent.intent_key",
-        )
-  ).where(search.fullText.match(search.text.intents!, ftsQuery));
+  const useIndexedQuery =
+    ftsQuery !== undefined && shouldUseStandingIntentFtsQuery(params.promptTokens);
+  const indexedCandidatesQuery = (() => {
+    if (!useIndexedQuery) {
+      return undefined;
+    }
+    const search = admitStoreSearch(db, standingIntentSearchSchema(db));
+    if (!search.fullText) {
+      throw new Error(search.diagnostics.join("; "));
+    }
+    return (
+      isPostgresSqlConnection(db)
+        ? scopedCandidatesQuery
+        : scopedCandidatesQuery.innerJoin(
+            "standing_intents_fts as fts",
+            "fts.rowid",
+            "intent.intent_key",
+          )
+    ).where(search.fullText.match(search.text.intents!, ftsQuery));
+  })();
+  const candidatePasses = indexedCandidatesQuery
+    ? needsLiteralIntentCandidates(params.promptText)
+      ? [indexedCandidatesQuery, scopedCandidatesQuery]
+      : [indexedCandidatesQuery]
+    : [scopedCandidatesQuery];
   const fired: StandingIntent[] = [];
   let scannedCandidates = 0;
-  for (let pass = 0; pass < candidatePassCount; pass++) {
-    const candidatesQuery = pass === 0 ? indexedCandidatesQuery : scopedCandidatesQuery;
+  for (const candidatesQuery of candidatePasses) {
     let cursor: { createdAt: number; id: string } | undefined;
     while (
       fired.length < INTENT_INJECTION_MAX_COUNT &&
@@ -262,28 +273,31 @@ export function matchStandingIntentsInDatabase(
           ]),
         );
       }
+      const batchLimit = useIndexedQuery
+        ? Math.min(
+            INTENT_MATCH_CANDIDATE_BATCH_SIZE,
+            INTENT_MATCH_CANDIDATE_LIMIT - scannedCandidates,
+          )
+        : INTENT_MATCH_CANDIDATE_BATCH_SIZE;
       const candidates = executeSqliteQuerySync(
         db,
-        pageQuery
-          .orderBy("intent.created_at", "asc")
-          .orderBy("intent.id", "asc")
-          .limit(
-            Math.min(
-              INTENT_MATCH_CANDIDATE_BATCH_SIZE,
-              INTENT_MATCH_CANDIDATE_LIMIT - scannedCandidates,
-            ),
-          ),
+        pageQuery.orderBy("intent.created_at", "asc").orderBy("intent.id", "asc").limit(batchLimit),
       ).rows;
       if (candidates.length === 0) {
         break;
       }
       const lastCandidate = candidates.at(-1);
-      scannedCandidates += candidates.length;
+      if (useIndexedQuery) {
+        scannedCandidates += candidates.length;
+      }
       cursor = lastCandidate
         ? { createdAt: lastCandidate.created_at, id: lastCandidate.id }
         : cursor;
       for (const current of candidates) {
-        if (fired.length >= INTENT_INJECTION_MAX_COUNT) {
+        if (
+          fired.length >= INTENT_INJECTION_MAX_COUNT ||
+          scannedCandidates >= INTENT_MATCH_CANDIDATE_LIMIT
+        ) {
           break;
         }
         if (
@@ -293,6 +307,9 @@ export function matchStandingIntentsInDatabase(
           !triggerMatchesPrompt(current, promptTokens, params.promptText)
         ) {
           continue;
+        }
+        if (!useIndexedQuery) {
+          scannedCandidates += 1;
         }
         const nextFireCount = current.fire_count + 1;
         const firedState = {
@@ -315,7 +332,7 @@ export function matchStandingIntentsInDatabase(
         );
         fired.push(firedIntent);
       }
-      if (candidates.length < INTENT_MATCH_CANDIDATE_BATCH_SIZE) {
+      if (candidates.length < batchLimit) {
         break;
       }
     }
