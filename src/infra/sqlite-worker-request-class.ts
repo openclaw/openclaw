@@ -327,7 +327,6 @@ const coreCommands = new Set([
 ]);
 
 const projectionCommands = new Map([
-  ["preflight", "transcript-projection.preflight"],
   ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],

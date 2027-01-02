@@ -18,6 +18,7 @@ import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
 const STATE_DIR_CHECK_TIMEOUT_MS = 3_000;
@@ -28,8 +29,10 @@ export type CliGatewayStateDirOutcome =
   | { kind: "warn"; message: string }
   | { kind: "refuse"; message: string };
 
-export const GATEWAY_SERVICE_PATHS_UNVERIFIED =
-  "Installed Gateway service state and config paths could not be verified. Inspect the service environment with `openclaw gateway status --deep` before repairing plugin state.";
+export function formatGatewayServicePathsUnverified() {
+  const status = formatRecoveryCommand("openclaw gateway status --deep");
+  return `Installed Gateway service state and config paths could not be verified. Inspect the service environment with \`${status}\` before repairing plugin state.`;
+}
 
 export async function inspectInstalledGatewayStatePaths(
   timeoutMs = STATE_DIR_CHECK_TIMEOUT_MS,
@@ -165,7 +168,7 @@ export async function checkCliGatewayStateDir(params: {
   const servicePaths = await inspectInstalledGatewayStatePaths();
   signal?.throwIfAborted();
   if (servicePaths.kind === "unknown") {
-    return { kind: "warn", message: GATEWAY_SERVICE_PATHS_UNVERIFIED };
+    return { kind: "warn", message: formatGatewayServicePathsUnverified() };
   }
   if (servicePaths.kind === "known") {
     const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);

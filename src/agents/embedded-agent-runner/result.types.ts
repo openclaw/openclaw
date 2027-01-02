@@ -142,10 +142,7 @@ export type EmbeddedAgentRunMeta = {
   providerStarted?: boolean;
   modelFallbackTranscriptToModel?: string;
   ultrafastFallbackNotice?: "transcript" | "live";
-  modelFallbackStopReason?:
-    | "agent_run_terminal_timeout"
-    | "idle_timeout_circuit_breaker"
-    | "provider_review_continuation";
+  modelFallbackStopReason?: "agent_run_terminal_timeout" | "provider_review_continuation";
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
   intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
   terminalReply?: AgentRunTerminalReplySnapshot;

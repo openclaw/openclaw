@@ -93,14 +93,15 @@ function installBrowserMocks() {
     detach: sessionDetach,
   });
   const newCDPSession = vi.fn(async () => session);
+  const newPage = vi.fn(async () => {
+    openPages.push(page);
+    return page;
+  });
   const context = {
     browser: () => browser,
     pages: () => openPages,
     on: vi.fn(),
-    newPage: vi.fn(async () => {
-      openPages.push(page);
-      return page;
-    }),
+    newPage,
     newCDPSession,
   } as unknown as import("playwright-core").BrowserContext;
   const page = {
@@ -124,6 +125,8 @@ function installBrowserMocks() {
   connectOverCdpSpy.mockResolvedValue(browser);
   getChromeWebSocketEndpointSpy.mockImplementation(async (url) => ({ url }));
   return {
+    browser,
+    newPage,
     pageGoto,
     page,
     pageUrl,
@@ -147,6 +150,36 @@ let f: ReturnType<typeof installBrowserMocks>;
 function create(opts: Partial<Parameters<typeof createPageViaPlaywright>[0]> = {}) {
   return createPageViaPlaywright({ cdpPolicy: {}, cdpUrl, url: publicUrl, ...opts });
 }
+function prepareAudioPageMock() {
+  Object.assign(f.page, {
+    exposeBinding: vi.fn(async () => {}),
+    addInitScript: vi.fn(async () => {}),
+    frames: () => [],
+  });
+}
+
+it("opens an agent-muted headed Chromium page in the background", async () => {
+  prepareAudioPageMock();
+  await create({ url: "about:blank", muted: true });
+  expect(f.newPage.mock.calls).toEqual([[{ background: true }]]);
+});
+
+it.each([
+  { name: "manual panel open", options: { muted: false } },
+  { name: "headless agent open", options: { muted: true, headless: true } },
+  { name: "isolated agent open", options: { muted: true, isolatedContext: true } },
+  { name: "other engine", options: { muted: true, engine: "lightpanda" } },
+] as const)("keeps the existing page creation for $name", async ({ options }) => {
+  prepareAudioPageMock();
+  Object.assign(f.page.context(), {
+    addInitScript: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  });
+  Object.assign(f.browser, { newContext: vi.fn(async () => f.page.context()) });
+  await create({ url: "about:blank", ...options });
+  expect(f.newPage.mock.calls).toEqual([[]]);
+});
+
 function getPage(targetId?: string) {
   return getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId });
 }
@@ -675,7 +708,7 @@ describe("pw-session selected-page interaction request guard", () => {
       async () => {
         await Promise.all([
           dispatch({ url: "http://127.0.0.1:18080/first", route: firstRoute }),
-          dispatch({ frame: {}, url: "http://127.0.0.1:18080/second", route: secondRoute }),
+          dispatch({ url: "http://127.0.0.1:18080/second", route: secondRoute }),
         ]);
         throw new Error("locator detached");
       },

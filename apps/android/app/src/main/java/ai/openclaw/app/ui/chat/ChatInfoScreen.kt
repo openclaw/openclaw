@@ -14,7 +14,6 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSectionLabel
-import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -473,7 +471,5 @@ private fun ChatInfoContextSheet(
   onDismiss: () -> Unit,
 ) {
   val messages by viewModel.chatMessages.collectAsState()
-  ClawSheet(title = nativeString("Context"), onDismissRequest = onDismiss) {
-    Box(Modifier.heightIn(max = 480.dp)) { ChatContextPopoverContent(usage, messages) }
-  }
+  ChatContextSheet(viewModel, onDismiss = onDismiss)
 }

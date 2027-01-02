@@ -38,7 +38,7 @@ internal fun ChatMessageExcerpt(
   text: String,
   photo: (@Composable () -> Unit)? = null,
 ) {
-  val excerpt = remember(text) { text.replace(Regex("\\s+"), " ").trim() }
+  val excerpt = remember(text) { chatMarkdownExcerpt(text) }
   val style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp)
   Row(
     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 14.dp),

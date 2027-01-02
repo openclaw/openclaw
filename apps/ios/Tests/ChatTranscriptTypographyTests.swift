@@ -34,8 +34,7 @@ private struct SourceLine: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: .init(name: "Retired", link: self.link),
-            sharingChanges: self.changes,
-            showsAssistantAvatar: false)
+            sharingChanges: self.changes)
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
@@ -132,7 +131,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)

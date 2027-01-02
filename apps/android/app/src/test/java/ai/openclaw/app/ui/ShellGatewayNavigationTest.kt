@@ -19,9 +19,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -30,7 +28,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -100,23 +97,22 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithContentDescription("Search settings").performClick()
       composeRule.waitForIdle()
       composeRule.onNode(hasSetTextAction()).performTextReplacement("Providers")
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
+      val searchResults = hasTestTag("search-results")
       val providersResult =
         composeRule.onNode(
-          hasText("Providers & Models") and hasClickAction() and hasAnyAncestor(searchResults),
+          hasText("Providers & models") and hasClickAction() and hasAnyAncestor(searchResults),
         )
-      providersResult.performScrollTo()
       providersResult.performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertIsDisplayed()
 
       composeRule.onNodeWithTag("sidebar-gateway-control").performClick()
       composeRule.waitForIdle()
       if (gatewayCount > 1) {
-        composeRule.onNodeWithText("Manage Gateways").performClick()
+        composeRule.onNodeWithText("Manage").performClick()
         composeRule.waitForIdle()
       }
-      composeRule.onNodeWithText("Connection between this phone and OpenClaw.").assertIsDisplayed()
+      composeRule.onNodeWithText("Scan QR code").assertIsDisplayed()
       composeRule.runOnIdle {
         assertNull(model.requestedHomeDestination.value)
         assertNull(model.requestedSettingsRoute.value)
@@ -127,7 +123,7 @@ class ShellGatewayNavigationTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
       }
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertIsDisplayed()
 
       // A plain Settings tab request must still clear the previous detail origin.
       composeRule.runOnIdle { model.requestHomeDestination(HomeDestination.Settings) }
@@ -136,7 +132,7 @@ class ShellGatewayNavigationTest {
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.waitForIdle()
       composeRule.onNodeWithText("Recent sessions").assertIsDisplayed()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertDoesNotExist()
     } finally {
       composeRule.runOnIdle { mounted.value = false }
       models.clear()
