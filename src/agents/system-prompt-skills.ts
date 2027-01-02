@@ -84,7 +84,7 @@ export function buildSkillsSection(params: {
           ]
         : []),
       "Reuse complete skill text still in context; reread if missing, truncated or changed.",
-      "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
+      "Read each skill the task needs, such as shared rules plus a matching procedure, general rules first; skip alternatives that add nothing; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],

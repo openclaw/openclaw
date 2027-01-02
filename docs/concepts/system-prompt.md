@@ -128,7 +128,9 @@ time zone. See [Date & Time](/date-time).
 ## Skills
 
 The prompt lists the skills your agent can use, and the agent reads a skill only when it
-needs it. With `skills_search` available, the list has names only. In Code Mode with skill
+needs it. When a task needs more than one, such as shared rules plus a matching procedure,
+the agent is told to read each of them, general rules first, and to skip alternatives that
+add nothing. With `skills_search` available, the list has names only. In Code Mode with skill
 search, the list is left out and the agent searches instead.
 
 A skill is listed when its requirements are met, its plugin is enabled, and the agent's
