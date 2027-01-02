@@ -82,8 +82,6 @@ export function getSlashCommandTitle(
   return key ? translate(key) : undefined;
 }
 
-type LocalArgChoice = string | { value: string; label: string };
-
 type CommandLike = {
   key: string;
   name: string;
@@ -211,28 +209,18 @@ const COMMAND_OVERRIDES: Partial<
   },
 };
 
-function choiceToValue(command: CommandLike, argName: string, choice: LocalArgChoice): string {
-  const value = typeof choice === "string" ? choice : choice.value;
-  return command.formatArgs?.({ [argName]: value }) ?? value;
-}
-
 function getArgOptions(command: CommandLike): string[] | undefined {
   const firstArg = command.args?.[0];
   if (!firstArg || !Array.isArray(firstArg.choices)) {
     return undefined;
   }
   const options = firstArg.choices
-    .map((choice) => choiceToValue(command, firstArg.name, choice))
+    .map((choice) => {
+      const value = typeof choice === "string" ? choice : choice.value;
+      return command.formatArgs?.({ [firstArg.name]: value }) ?? value;
+    })
     .filter(Boolean);
   return options.length ? options : undefined;
-}
-
-function mapTier(command: CommandLike): SlashCommandTier {
-  const raw = command.tier;
-  if (raw === "essential" || raw === "standard" || raw === "power") {
-    return raw;
-  }
-  return "standard";
 }
 
 function toSlashCommand(command: CommandLike, source: "local" | "remote"): SlashCommandDef | null {
@@ -246,10 +234,8 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     key: command.key,
     name,
     aliases: (command.aliases ?? [])
-      .map((alias) => alias.trim())
-      .filter(Boolean)
-      .map((alias) => (alias.startsWith("/") ? alias.slice(1) : alias))
-      .filter((alias) => alias !== name),
+      .map((alias) => alias.trim().replace(/^\//u, ""))
+      .filter((alias) => alias && alias !== name),
     description: command.description,
     args: command.args?.length
       ? command.args.map((arg) => (arg.required ? `<${arg.name}>` : `[${arg.name}]`)).join(" ")
@@ -266,7 +252,10 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    tier: source === "local" ? mapTier(command) : "standard",
+    tier:
+      source === "local" && (command.tier === "essential" || command.tier === "power")
+        ? command.tier
+        : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
     ...(command.skillReferenceable !== undefined
@@ -317,87 +306,73 @@ export function replaceSlashCommands(next: SlashCommandDef[]) {
   }
 }
 
-const RESTART_GATED_COMMAND_KEYS = new Set(["restart", "update"]);
+const RESTART_GATED = new Set(["restart", "update"]);
 
 export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCommandDef[] {
   const local = buildFallbackSlashCommands();
-  const reservedLocalNames = new Set<string>();
+  const reserved = new Set<string>();
   for (const command of local) {
-    reservedLocalNames.add(normalizeLowercaseStringOrEmpty(command.name));
-    for (const alias of command.aliases ?? []) {
-      const normalized = normalizeSlashIdentifier(alias);
+    for (const raw of [command.name, ...(command.aliases ?? [])]) {
+      const normalized = normalizeSlashIdentifier(raw);
       if (normalized) {
-        reservedLocalNames.add(normalized);
+        reserved.add(normalized);
       }
     }
   }
-  const advertisedNativeNames = new Set<string>();
+  const nativeNames = new Set<string>();
+  const deduped = new Map<string, SlashCommandDef>();
   for (const entry of entries) {
-    if (entry.source !== "native") {
+    if (entry.source === "native") {
+      for (const raw of [entry.name, ...(entry.textAliases ?? [])]) {
+        const normalized = normalizeSlashIdentifier(raw);
+        if (normalized) {
+          nativeNames.add(normalized);
+        }
+      }
+    }
+  }
+  for (const command of local) {
+    const key = normalizeLowercaseStringOrEmpty(command.name);
+    if (key && !deduped.has(key) && (!RESTART_GATED.has(command.key) || nativeNames.has(key))) {
+      deduped.set(key, command);
+    }
+  }
+  for (const entry of entries) {
+    const aliases = (entry.textAliases ?? [])
+      .map(normalizeSlashIdentifier)
+      .filter((alias): alias is string => alias !== null && !reserved.has(alias));
+    const primaryName = aliases[0] ?? normalizeSlashIdentifier(entry.name);
+    if (!primaryName || reserved.has(primaryName) || deduped.has(primaryName)) {
       continue;
     }
-    const primary = normalizeSlashIdentifier(entry.name);
-    if (primary) {
-      advertisedNativeNames.add(primary);
-    }
-    for (const alias of entry.textAliases ?? []) {
-      const normalized = normalizeSlashIdentifier(alias);
-      if (normalized) {
-        advertisedNativeNames.add(normalized);
-      }
-    }
-  }
-  const visibleLocal = local.filter(
-    (command) =>
-      !RESTART_GATED_COMMAND_KEYS.has(command.key) ||
-      advertisedNativeNames.has(normalizeLowercaseStringOrEmpty(command.name)),
-  );
-  const mapped = entries
-    .map<CommandLike | null>((entry) => {
-      const aliases = (entry.textAliases ?? [])
-        .map(normalizeSlashIdentifier)
-        .filter((alias): alias is string => Boolean(alias))
-        .filter((alias) => !reservedLocalNames.has(alias));
-      const primaryName = aliases[0] ?? normalizeSlashIdentifier(entry.name);
-      if (!primaryName || reservedLocalNames.has(primaryName)) {
-        return null;
-      }
-      const args = entry.args?.map((arg) => ({
-        name: arg.name,
-        required: arg.required,
-        choices: arg.dynamic ? [] : arg.choices?.filter((choice) => choice.value),
-      }));
-      return {
+    const converted = toSlashCommand(
+      {
         key: primaryName,
         name: primaryName,
         aliases: aliases.map((alias) => `/${alias}`),
         description: entry.description,
-        args,
+        args: entry.args?.map((arg) => ({
+          name: arg.name,
+          required: arg.required,
+          choices: arg.dynamic ? [] : arg.choices?.filter((choice) => choice.value),
+        })),
         category: entry.category,
         source: entry.source,
         skillDisplayName: entry.skillDisplayName?.trim() || undefined,
         skillReferenceable: entry.skillReferenceable,
         clientPresentation: entry.source === "plugin" ? entry.clientPresentation : undefined,
-      };
-    })
-    .filter((command): command is CommandLike => command !== null)
-    .map((command) => toSlashCommand(command, "remote"))
-    .filter((command): command is SlashCommandDef => command !== null);
-  const deduped = new Map<string, SlashCommandDef>();
-  for (const command of [...visibleLocal, ...mapped]) {
-    const key = normalizeLowercaseStringOrEmpty(command.name);
-    if (!key || deduped.has(key)) {
-      continue;
+      },
+      "remote",
+    );
+    if (converted) {
+      deduped.set(primaryName, converted);
     }
-    deduped.set(key, command);
   }
   return Array.from(deduped.values());
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = buildFallbackSlashCommands();
-const FALLBACK_RESTART_GATED_COMMANDS: readonly SlashCommandDef[] = SLASH_COMMANDS.filter(
-  (command) => RESTART_GATED_COMMAND_KEYS.has(command.key),
-);
+const FALLBACK_RESTART = SLASH_COMMANDS.filter((cmd) => RESTART_GATED.has(cmd.key));
 
 const CATEGORY_ORDER: SlashCommandCategory[] = ["session", "model", "tools", "agents"];
 
@@ -565,17 +540,6 @@ type ParsedSlashCommand = {
   args: string;
 };
 
-function findSlashCommand(
-  commands: readonly SlashCommandDef[],
-  normalizedName: string,
-): SlashCommandDef | undefined {
-  return commands.find(
-    (cmd) =>
-      cmd.name === normalizedName ||
-      cmd.aliases?.some((alias) => normalizeLowercaseStringOrEmpty(alias) === normalizedName),
-  );
-}
-
 export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) {
@@ -596,9 +560,11 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   }
 
   const normalizedName = normalizeLowercaseStringOrEmpty(name);
-  const command =
-    findSlashCommand(SLASH_COMMANDS, normalizedName) ??
-    findSlashCommand(FALLBACK_RESTART_GATED_COMMANDS, normalizedName);
+  const command = [...SLASH_COMMANDS, ...FALLBACK_RESTART].find(
+    (cmd) =>
+      cmd.name === normalizedName ||
+      cmd.aliases?.some((alias) => normalizeLowercaseStringOrEmpty(alias) === normalizedName),
+  );
   if (!command) {
     return null;
   }
