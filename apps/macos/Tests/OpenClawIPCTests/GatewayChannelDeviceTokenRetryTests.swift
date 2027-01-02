@@ -117,8 +117,166 @@ private final class TrustedDeviceRetryGatewaySession: WebSocketSessioning, Gatew
     }
 }
 
+enum DeviceTokenRetryTransportFailure: CaseIterable, Sendable {
+    case connectSend
+    case connectResponse
+}
+
+/// Rejects the rotated shared token, loses the socket during the first device-token retry,
+/// and accepts only connects that present the stored device token.
+private final class TransportLossDeviceRetryGatewaySession: WebSocketSessioning, @unchecked Sendable {
+    private let lock = NSLock()
+    private let recorder: ConnectAuthRecorder
+    private let failure: DeviceTokenRetryTransportFailure
+    private let storedDeviceToken: String
+    let released = AsyncTestGate()
+    private var makeCount = 0
+
+    init(recorder: ConnectAuthRecorder, failure: DeviceTokenRetryTransportFailure, storedDeviceToken: String) {
+        self.recorder = recorder
+        self.failure = failure
+        self.storedDeviceToken = storedDeviceToken
+    }
+
+    deinit { self.released.open() }
+
+    func makeWebSocketTask(url: URL) -> WebSocketTaskBox {
+        self.makeWebSocketTask(request: URLRequest(url: url))
+    }
+
+    func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
+        _ = request
+        let attemptIndex = self.lock.withDeviceRetryLock { () -> Int in
+            let current = self.makeCount
+            self.makeCount += 1
+            return current
+        }
+        let recorder = self.recorder
+        let failure = self.failure
+        let storedDeviceToken = self.storedDeviceToken
+        let task = GatewayTestWebSocketTask(
+            sendHook: { _, message, sendIndex in
+                guard sendIndex == 0 else { return }
+                recorder.append(from: message)
+                if attemptIndex == 1, failure == .connectSend {
+                    throw URLError(.networkConnectionLost)
+                }
+            },
+            receiveHook: { task, receiveIndex in
+                if receiveIndex == 0 {
+                    return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                }
+                if attemptIndex == 1, failure == .connectResponse {
+                    throw URLError(.networkConnectionLost)
+                }
+                let id = task.snapshotConnectRequestID() ?? "connect"
+                if recorder.auth(at: attemptIndex)?["deviceToken"] as? String == storedDeviceToken {
+                    return .data(GatewayWebSocketTestSupport.connectOkData(id: id))
+                }
+                return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
+                    id: id,
+                    detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+                    canRetryWithDeviceToken: attemptIndex < 3))
+            })
+        return WebSocketTaskBox(task: task)
+    }
+}
+
 @Suite(.serialized)
 struct GatewayChannelDeviceTokenRetryTests {
+    @Test func `only the granting mismatch shortens device-token retry backoff`() throws {
+        var backoff = GatewayConnectFailureBackoff()
+        func expectDelay(_ delay: Duration, after error: any Error) throws {
+            let before = ContinuousClock.now
+            backoff.record(error: error, pendingDeviceTokenRetry: true, supportedProtocols: 4...4)
+            let after = ContinuousClock.now
+            let deadline = try #require(backoff.deadline)
+            #expect(((before + delay)...(after + delay)).contains(deadline))
+        }
+
+        let mismatch = GatewayConnectAuthError(
+            message: "gateway auth rejected",
+            detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+            canRetryWithDeviceToken: true)
+        try expectDelay(.milliseconds(250), after: mismatch)
+        try expectDelay(.milliseconds(1000), after: URLError(.networkConnectionLost))
+    }
+
+    @Test(.testWaitLimit, arguments: DeviceTokenRetryTransportFailure.allCases, [false, true])
+    func `device-token retry after transport loss recovers with the stored token or pauses without it`(
+        failure: DeviceTokenRetryTransportFailure,
+        removeStoredToken: Bool) async throws
+    {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = ConnectAuthRecorder()
+        let released = try await DeviceIdentityStore.withStateDirectory(tempDir) {
+            let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+            let storedDeviceToken = "stored-device-token"
+            _ = DeviceAuthStore.storeToken(
+                deviceId: deviceID,
+                role: "operator",
+                token: storedDeviceToken)
+
+            let recoveryFinished = AsyncTestGate()
+            let session = TransportLossDeviceRetryGatewaySession(
+                recorder: recorder,
+                failure: failure,
+                storedDeviceToken: storedDeviceToken)
+            let channel = try GatewayChannelActor(
+                url: #require(URL(string: "ws://127.0.0.1:18789")),
+                token: "rotated-shared-token",
+                session: WebSocketSessionBox(session: session),
+                connectOptions: GatewayConnectOptions(
+                    role: "operator",
+                    scopes: ["operator.read"],
+                    caps: [],
+                    commands: [],
+                    permissions: [:],
+                    clientId: "openclaw-macos-test",
+                    clientMode: "ui",
+                    clientDisplayName: "macOS Test",
+                    includeDeviceIdentity: true),
+                disconnectHandler: { _, generation in
+                    if removeStoredToken, generation == 2 {
+                        DeviceAuthStore.clearToken(
+                            deviceId: deviceID,
+                            role: "operator",
+                            observedToken: storedDeviceToken)
+                    }
+                },
+                networkPathUpdates: nil)
+            await channel._test_setConnectFailureBackoffWaitHandler {}
+            await channel._test_setConnectRunFinishedHandler {
+                if recorder.auth(at: 2) != nil { recoveryFinished.open() }
+            }
+
+            do {
+                await #expect(throws: GatewayConnectAuthError.self) {
+                    try await channel.connect()
+                }
+                try await recoveryFinished.wait("automatic recovery handshake")
+                let connected = await channel.currentConnectionGeneration() != nil
+                #expect(connected == !removeStoredToken)
+                if connected { await channel.shutdown() }
+
+                #expect(recorder.auth(at: 1)?["deviceToken"] as? String == storedDeviceToken)
+                let recoveryAuth = try #require(recorder.auth(at: 2))
+                #expect(recoveryAuth["token"] as? String == "rotated-shared-token")
+                #expect(recoveryAuth["deviceToken"] as? String == (removeStoredToken ? nil : storedDeviceToken))
+            } catch {
+                await channel.shutdown()
+                throw error
+            }
+            return session.released
+        }
+        try await released.wait("automatic reconnect loop to release the socket session")
+        #expect(recorder.auth(at: 3) == nil)
+    }
+
     @Test func `device-token-only auth binding changes after token rotation`() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
