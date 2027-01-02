@@ -555,7 +555,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const epoch = gatewayBinding.epoch;
     const queued = kind === "nodes" ? state.nodesLoading : state.devicesLoading;
     const setRead = kind === "nodes" ? setNodesRead : setDevicesRead;
-    const onSettled = () => {
+    const presentRead = () => {
       if (state === dataState && !inventoryPresented) {
         inventoryReads.add(kind);
         setRead(null);
@@ -563,7 +563,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       }
     };
     const load = kind === "nodes" ? loadNodes : loadDevices;
-    const result = runPageTask((current) => load(current, { quiet, onSettled }));
+    const result = runPageTask((current) => load(current, { quiet, onSettled: presentRead }));
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
       setRead(receipt);
