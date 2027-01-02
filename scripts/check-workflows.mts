@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -20,6 +20,7 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   type ConfiguredHook,
+  configuredPreCommitHome,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -667,13 +668,13 @@ function runHookRunner(
   temporaryPrek?: ReturnType<typeof installedPrek>,
 ) {
   const { tool, configText } = plan;
+  const preCommit = (command: string) => ({
+    hooks: plan.caches,
+    defaultPython: () => defaultPreCommitPython(command, env),
+    check: plan.kind === "stock" && tool === "actionlint" ? hasPinnedActionlint : undefined,
+  });
   const invoke = (runner: PreCommitRunner) => {
-    const preCommit = {
-      hooks: plan.caches,
-      defaultPython: () => defaultPreCommitPython(runner.command, env),
-      check: plan.kind === "stock" && tool === "actionlint" ? hasPinnedActionlint : undefined,
-    };
-    return withConfiguredHook(configText, preCommit, ({ home, file }) => {
+    return withConfiguredHook(configText, preCommit(runner.command), ({ home, file }) => {
       env.PRE_COMMIT_HOME = home;
       const args = [...runner.args, "run", "--config", file, tool, "--files"];
       if (plan.kind === "stock") {
@@ -686,14 +687,13 @@ function runHookRunner(
       run(runner.command, [...args, ...selected], env);
     });
   };
-  if (installed) {
+  const cached =
+    temporaryPrek && configuredPreCommitHome(preCommit(installed?.command ?? "python3"));
+  if (installed && (!temporaryPrek || cached)) {
     return invoke(installed);
   }
   const local = plan.kind === "stock" && tool === "actionlint" ? temporaryPrek : installedPrek(env);
-  if (
-    !local ||
-    (temporaryPrek && env.PRE_COMMIT_HOME && existsSync(join(env.PRE_COMMIT_HOME, "db.db")))
-  ) {
+  if (!local || cached) {
     const unavailable = bootstrapPreCommit(tool, env, invoke);
     if (!unavailable) {
       return;

@@ -1862,7 +1862,10 @@ function hasHookInstallation(dir: string) {
   );
 }
 
-function configuredPreCommitHome({ hooks, defaultPython, check }: PreCommitPlan, home?: string) {
+export function configuredPreCommitHome(
+  { hooks, defaultPython, check }: PreCommitPlan,
+  home?: string,
+) {
   const first = hooks[0];
   if (!first) {
     return undefined;

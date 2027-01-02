@@ -2343,6 +2343,8 @@ describe("check-workflows", () => {
           },
           { phase: "stock-prek-no-python", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-no-store", status: 7, calls: ["version", "scan"] },
+          { phase: "stock-prek-empty", status: 0, calls: ["version", "scan"] },
+          { phase: "stock-prek-stale", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-venv", status: 0, calls: ["version", "venv", "scan"] },
           { phase: "stock-prek-pip", status: 0, calls: ["version", "venv", "pip", "scan"] },
           { phase: "stock-prek-signal", status: 1, calls: ["version", "venv", "pip"] },
@@ -2405,8 +2407,27 @@ describe("check-workflows", () => {
       mkdirSync(home, { mode: 0o700 });
       if (phase !== "stock-prek-no-store") {
         const index = new DatabaseSync(path.join(home, "db.db"));
-        index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
-        index.close();
+        try {
+          index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+          if (phase !== "stock-prek-empty") {
+            const settings = parse(config) as {
+              repos: { repo: string; rev: string; hooks: { id: string }[] }[];
+            };
+            const repo = settings.repos.find((item) =>
+              item.hooks.some((hook) => hook.id === tool),
+            )!;
+            const checkout = path.join(realpathSync(home), "repo-actionlint");
+            mkdirSync(path.join(checkout, ".git"), { recursive: true, mode: 0o700 });
+            writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
+            writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), stringify([{ id: tool }]));
+            writeCommand(temp, "git", ['/bin/cat "$4/.git/HEAD"']);
+            index
+              .prepare("INSERT INTO repos VALUES (?, ?, ?)")
+              .run(repo.repo, phase === "stock-prek-stale" ? "older" : repo.rev, checkout);
+          }
+        } finally {
+          index.close();
+        }
       }
       writeCommand(temp, "pnpm", ["echo unexpected >> calls", "exit 99"]);
     } else if (npm) {
