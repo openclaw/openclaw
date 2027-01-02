@@ -111,8 +111,7 @@ function resolveDeferredReceiver(
   const paced =
     job.pacing && !preservesOccurrence && job.state.runningScheduleChangeId === undefined;
   const useActualSlot =
-    hookAction === "wake" &&
-    (runningAtMs !== undefined || (job.state.lastRunAtMs !== undefined && !preserveEveryAnchor));
+    runningAtMs !== undefined || (job.state.lastRunAtMs !== undefined && !preserveEveryAnchor);
   const schedule =
     job.schedule.kind === "every"
       ? {

@@ -74,19 +74,21 @@ async function replacementFixture(options?: {
   sameGeneration?: boolean;
   missingAdmissionConfig?: boolean;
 }) {
-  const retired = new PluginInstance("discord");
+  const retired = options?.sameGeneration ? undefined : new PluginInstance("discord");
   const registryFor = (pluginId: string, plugin: unknown, config?: OpenClawConfig) =>
     createTestRegistry([{ pluginId, source: "test", plugin }], config ? { config } : undefined);
-  const old = registryFor(
-    "discord",
-    retired.wrap({
-      ...createChannelTestPluginBase({ id: "discord" }),
-      get id() {
-        return "discord";
-      },
-    }),
-    options?.missingAdmissionConfig ? undefined : cfg,
-  );
+  const old = retired
+    ? registryFor(
+        "discord",
+        retired.wrap({
+          ...createChannelTestPluginBase({ id: "discord" }),
+          get id() {
+            return "discord";
+          },
+        }),
+        options?.missingAdmissionConfig ? undefined : cfg,
+      )
+    : undefined;
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) => ({
     messageId: "accepted-final",
   }));
@@ -106,18 +108,22 @@ async function replacementFixture(options?: {
       },
     },
   });
-  if (!options?.newChannel) {
+  if (old && !options?.newChannel) {
     old.channels.push(...current.channels);
   }
   setConfig(current, cfg);
   const publication: { current: typeof current | undefined } = { current };
   const owner = { current: () => publication.current };
-  bindPluginRegistryGatewayOwner(old, owner);
+  if (old) {
+    bindPluginRegistryGatewayOwner(old, owner);
+  }
   bindPluginRegistryGatewayOwner(current, owner);
   const turn = createTestRegistry([]);
-  bindPluginRegistryGatewayOwner(turn, owner, options?.sameGeneration ? current : old);
+  bindPluginRegistryGatewayOwner(turn, owner, old ?? current);
   setActivePluginRegistry(createTestRegistry([]));
-  await retired.dispose();
+  if (retired) {
+    await retired.dispose();
+  }
   const request: DurableInboundReplyDeliveryParams = {
     cfg,
     channel: "telegram",

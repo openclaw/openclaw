@@ -154,7 +154,8 @@ and refresh the list right before you act.
 
 ### Read a transcript
 
-`sessions_history` reads one session.
+`sessions_history` reads a session. For completed automations, see
+[run history](/automation/cron-jobs/managing-jobs#run-history).
 
 | Parameter                | Meaning                                                                                                                             |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -167,10 +168,10 @@ and refresh the list right before you act.
 | `pendingBefore`          | Older pending inputs, from `nextBefore`.                                                                                            |
 | `maxChars`               | Text per field, 1 to 64000 (default 4000).                                                                                          |
 
-A response is at most 80 KiB. A message that is too large becomes
+Responses are limited to 80 KiB. Oversized messages become
 `[sessions_history omitted: message too large]`. `truncated`, `droppedMessages`,
-`contentTruncated`, and `contentRedacted` show what was left out. If a page fails
-because it is over 8 MiB, use a smaller `limit`.
+`contentTruncated`, and `contentRedacted` describe omissions. If a page exceeds
+8 MiB, use a smaller `limit`.
 
 <Warning>
 Text is returned as it was saved, including tool results and any credentials in them.
@@ -372,7 +373,7 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can 
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | No text, or the target replied directly.                                                                           |
 | `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
-| `note`               | Queued in the active run, not read yet. Do not resend.                                                             |
+| `note`               | Queued in the active run, not read yet. Do not resend while it runs.                                               |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 

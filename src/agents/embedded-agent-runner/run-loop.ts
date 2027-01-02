@@ -13,6 +13,7 @@ import {
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { runWithAgentHarnessUserInputContinuation } from "../harness/user-input-continuation.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
@@ -31,7 +32,10 @@ import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
 import { createAttemptCarryover } from "./run/attempt-result.js";
-import { resolveCurrentAttemptAssistant } from "./run/attempt-terminal-evidence.js";
+import {
+  didModelStaySilent,
+  resolveCurrentAttemptAssistant,
+} from "./run/attempt-terminal-evidence.js";
 import { hasCodexAppServerRecoveryRetryBudget } from "./run/codex-app-server-recovery.js";
 import { createEmbeddedRunCompactionRuntime } from "./run/compaction-runtime.js";
 import { admitEmbeddedContextEngine } from "./run/context-engine-admission.js";
@@ -189,7 +193,6 @@ export async function runPreparedEmbeddedLoop(
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
   }
-  const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
     params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
@@ -354,6 +357,7 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      let unconsumedUserInput: readonly string[] | undefined;
       const dispatchHandoff = nextHandoff;
       nextHandoff = undefined;
       try {
@@ -362,6 +366,7 @@ export async function runPreparedEmbeddedLoop(
             {
               permissionChange: permissionChanges.forAttempt(),
               summaryFallback: contextRecoveryState.takeSummaryFallback(),
+              rejectedPrompt: contextRecoveryState.rejectedPrompt,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -414,7 +419,13 @@ export async function runPreparedEmbeddedLoop(
           );
         dispatch = await withProviderRateLimitRetryDeadline(
           failoverRetryController.sharedTpmRetryDeadline,
-          () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+          () =>
+            runWithAgentHarnessUserInputContinuation(
+              (acceptedInput) => {
+                unconsumedUserInput = acceptedInput;
+              },
+              () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
+            ),
         );
       } catch (error) {
         accounting.close();
@@ -501,7 +512,6 @@ export async function runPreparedEmbeddedLoop(
           bootstrapPromptWarningSignaturesSeen,
           usageAccumulator,
           lastRunPromptUsage,
-          idleTimeoutBreakerState,
           contextRecoveryState,
           replayState: accumulatedReplayState,
           lastRetryFailoverReason,
@@ -514,9 +524,6 @@ export async function runPreparedEmbeddedLoop(
         );
         if (continuation) {
           return providerReview.finish(continuation);
-        }
-        if (normalizedAttempt.action === "complete") {
-          return providerReview.finish(normalizedAttempt.result);
         }
         bootstrapPromptWarningSignaturesSeen =
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
@@ -545,6 +552,7 @@ export async function runPreparedEmbeddedLoop(
         } = normalizedAttempt;
         const recovery = await recoverEmbeddedRunAttempt({
           runInput: admittedRunInput,
+          unconsumedUserInput,
           preparedRuntime,
           runtime,
           normalizedAttempt,
@@ -608,7 +616,10 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+          if (
+            unconsumedUserInput?.length ||
+            (attempt.requestBoundaryCompacted && attempt.answerSegments?.length)
+          ) {
             refresh.retainAttempt(attempt);
           }
           if (recovery.authRetryPending) {
@@ -616,6 +627,9 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
+          if (didModelStaySilent(attempt)) {
+            recordRunRetry(runRetryBudget, "progress_continuation");
+          }
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;

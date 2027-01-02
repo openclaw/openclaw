@@ -2,10 +2,14 @@ import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "ope
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
-import type { CodexServerNotification, RpcRequest } from "./protocol.js";
+import type { CodexServerNotification, JsonValue, RpcRequest } from "./protocol.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-type ServerRequestHandler = (request: RpcRequest, signal: AbortSignal) => unknown;
+type ServerRequestHandler = (
+  request: RpcRequest,
+  signal: AbortSignal,
+  setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
+) => Promise<JsonValue | undefined> | JsonValue | undefined;
 type NotificationHandler = (notification: CodexServerNotification) => Promise<void> | void;
 
 export function userMessage(text: string, timestamp: number) {
@@ -228,9 +232,10 @@ export function createFakeCodexAppServerClient(
       this: void,
       serverRequest: RpcRequest,
       signal = new AbortController().signal,
+      setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
     ) {
       for (const handler of requestHandlers) {
-        const result = await handler(serverRequest, signal);
+        const result = await handler(serverRequest, signal, setExecutionTimeoutMs);
         if (result !== undefined) {
           return result;
         }

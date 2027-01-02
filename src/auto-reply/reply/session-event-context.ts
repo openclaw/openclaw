@@ -241,6 +241,7 @@ export function buildSessionEventContext(params: {
     | "sourceTurnId"
     | "internalPluginId"
     | "sourceRunId"
+    | "sharedRuns"
     | "completedToolCall"
     | "mcpTask"
     | "scheduledAutomation"
@@ -297,7 +298,7 @@ export function buildSessionEventContext(params: {
             runId: createCronExecutionId(automation.job.id, automation.job.state.runningAtMs),
             sourceSessionKey: sessionKey,
           }
-        : options.sourceRunId
+        : options.sourceRunId && !options.sharedRuns
           ? { runId: options.sourceRunId }
           : {}),
     },

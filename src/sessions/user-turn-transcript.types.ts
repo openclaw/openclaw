@@ -115,6 +115,7 @@ export type CreateUserTurnTranscriptRecorderParams = {
   pendingInputRequestFingerprint?: string;
   reclaimCancelledSourceTurn?: boolean;
   trackInputCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   pendingInputReplaySourceSessionKeys?: readonly string[];
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
   input?: UserTurnInput;
@@ -180,6 +181,7 @@ export type UserTurnTranscriptRecorder = {
       "input_id" | "request_hash" | "message_json"
     > & { failedTask?: true };
     retryCancelled?: boolean;
+    replacesIdempotencyKey?: string;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
     assertCurrent: () => void;
@@ -195,7 +197,7 @@ export type UserTurnTranscriptRecorder = {
   ) => Promise<AgentRunTerminalOutcome | undefined>;
   getPendingInputMessage?: () => PersistedUserTurnMessage | undefined;
   isPendingInputConsumed?: () => boolean;
-  validateCommittedReplay?: () => Promise<void>;
+  validateCommittedReplay?: () => Promise<string | undefined>;
   withPendingInput?: <T>(run: () => T) => T;
   withPendingInputCurrent?: <T>(run: () => T) => Promise<Awaited<T>>;
   assertPendingInputLifetimeCurrent?: () => void;

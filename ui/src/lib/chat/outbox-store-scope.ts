@@ -41,11 +41,13 @@ type RecoveryHost = {
   connected?: boolean;
   settings?: { gatewayUrl?: string | null };
 };
+export function outboxStorageScopeKey(host: RecoveryHost, owner: string): string {
+  return JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner]);
+}
+
 export function outboxStorageScope(host: RecoveryHost): string | undefined {
   const owner = readOfflineStorageScope(host);
-  return owner
-    ? JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner])
-    : undefined;
+  return owner ? outboxStorageScopeKey(host, owner) : undefined;
 }
 
 export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
