@@ -1908,6 +1908,20 @@ prepend_path_dir() {
     refresh_shell_command_cache
 }
 
+bash_login_rc_path() {
+    if [[ -r "$HOME/.bash_profile" ]]; then
+        echo "$HOME/.bash_profile"
+    elif [[ -r "$HOME/.bash_login" ]]; then
+        echo "$HOME/.bash_login"
+    else
+        echo "$HOME/.profile"
+    fi
+}
+
+fish_config_dir() {
+    echo "${XDG_CONFIG_HOME:-$HOME/.config}/fish"
+}
+
 persist_shell_path_prepend() {
     local dir="${1%/}"
     if [[ -z "$dir" ]]; then
@@ -1917,12 +1931,8 @@ persist_shell_path_prepend() {
     local path_expr="${2:-$dir}"
     local shell_name="${SHELL:-}"
     shell_name="${shell_name##*/}"
-    local bash_login_rc="$HOME/.profile"
-    if [[ -r "$HOME/.bash_profile" ]]; then
-        bash_login_rc="$HOME/.bash_profile"
-    elif [[ -r "$HOME/.bash_login" ]]; then
-        bash_login_rc="$HOME/.bash_login"
-    fi
+    local bash_login_rc
+    bash_login_rc="$(bash_login_rc_path)"
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
     local targets=()
@@ -3053,11 +3063,43 @@ warn_shell_path_missing_dir() {
     if [[ -n "$shadowing_claw" && -x "$dir/openclaw" && "$shadowing_claw" != "$dir/openclaw" ]]; then
         echo "  Until then, openclaw in this shell runs a different install: ${shadowing_claw}"
     fi
-    echo "  For future shells, check your shell startup file."
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
+    local bash_login_rc
+    bash_login_rc="$(bash_login_rc_path)"
+    local fish_root
+    fish_root="$(fish_config_dir)"
+    local -a fish_files=("$fish_root/config.fish" "$fish_root/conf.d/openclaw.fish")
+    local -a startup_files
+    case "$shell_name" in
+        bash) startup_files=("$HOME/.bashrc" "$bash_login_rc") ;;
+        zsh) startup_files=("$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile") ;;
+        fish) startup_files=("${fish_files[@]}") ;;
+        *) startup_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "${fish_files[@]}") ;;
+    esac
+    case "$shell_name" in
+        zsh)
+            echo "  For future shells, make sure the same line is in ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR), after any line that sets PATH."
+            if [[ -f "$zsh_rc_dir/.zlogin" ]]; then
+                printf '  Login shells read %s after .zshrc. If it sets PATH, add the same line at its end too.\n' "$zsh_rc_dir/.zlogin"
+            fi
+            ;;
+        bash)
+            echo "  For future shells, make sure the same line is in ~/.bashrc and ~/${bash_login_rc##*/}, after any line that sets PATH."
+            ;;
+        fish)
+            if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+                echo "  For future shells, make sure the same line is in ${fish_root}/config.fish, after any line that sets PATH."
+            else
+                echo "  For future shells, make sure the same line is in ~/.config/fish/config.fish, after any line that sets PATH."
+            fi
+            ;;
+        *)
+            echo "  For future shells, check your shell startup file."
+            ;;
+    esac
     local rc
-    for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "$HOME/.config/fish/conf.d/openclaw.fish"; do
+    for rc in "${startup_files[@]}"; do
         if [[ -f "$rc" ]] && {
             grep -Fq "$dir" "$rc" || grep -Fq "$dir_home_form" "$rc" ||
                 { [[ -n "$managed_node_bin" ]] && { grep -Fq "$managed_node_bin" "$rc" || grep -Fq "$managed_node_home_form" "$rc"; }; }

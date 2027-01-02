@@ -2879,6 +2879,7 @@ EOF
       const env = {
         HOME: home,
         ZDOTDIR: zdotdir ? profileDir : undefined,
+        XDG_CONFIG_HOME: undefined,
         PATH: "/usr/bin:/bin",
         SHELL: `/bin/${shell}`,
         BASH_ENV: "",
@@ -4423,7 +4424,6 @@ SH
     {
       name: "inactive zsh profile",
       profiles: { ".zshrc": 'export PATH="$HOME/npm-prefix/bin:$PATH"\n' },
-      hint: ".zshrc",
     },
     {
       name: "shadowed login profile",
@@ -4431,7 +4431,6 @@ SH
         ".bash_profile": "# active\n",
         ".profile": 'export PATH="$HOME/npm-prefix/bin:$PATH"\n',
       },
-      hint: ".profile",
     },
     {
       name: "later PATH reset",
@@ -4441,6 +4440,7 @@ SH
       hint: ".bashrc",
     },
     { name: "no profile", profiles: {} },
+    { name: "login profile without the directory", profiles: { ".bash_profile": "# active\n" } },
     {
       name: "quoted prefix",
       profiles: {},
@@ -4451,6 +4451,7 @@ SH
   it.each(pathWarningCases)(
     "gives a working PATH remedy after a writable npm prefix with $name",
     ({ profiles, hint, prefix }) => {
+      const loginProfile = ".bash_profile" in profiles ? ".bash_profile" : ".profile";
       const tmp = tempDirs.make("openclaw-install-path-warning-");
       const home = join(tmp, "home space");
       const npmPrefix = join(home, prefix ?? "npm-prefix");
@@ -4510,10 +4511,13 @@ SH
       ]);
       if (hint) {
         expect(result.stdout).toContain(
-          `If your shell reads ${join(home, hint)} and it adds this directory to PATH, reloading it may help.`,
+          `  For future shells, make sure the same line is in ~/.bashrc and ~/${loginProfile}, after any line that sets PATH.\n  If your shell reads ${join(home, hint)} and it adds this directory to PATH, reloading it may help.`,
         );
       } else {
         expect(result.stdout).not.toContain("reloading it may help");
+        expect(result.stdout).toContain(
+          `  For future shells, make sure the same line is in ~/.bashrc and ~/${loginProfile}, after any line that sets PATH.`,
+        );
       }
       expect(result.stdout).not.toMatch(/(^|run: )source |^ {4}source /m);
       const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
@@ -4526,6 +4530,42 @@ SH
       });
       expect(direct.status, direct.stdout + direct.stderr).toBe(0);
       expect(direct.stdout).toBe(`${join(bin, "openclaw")}\nfixture-openclaw\n`);
+      for (const [name, content] of Object.entries(profiles)) {
+        expect(readFileSync(join(home, name), "utf8")).toBe(content);
+      }
+      expect(existsSync(join(home, ".bashrc"))).toBe(".bashrc" in profiles);
+      for (const file of [".bashrc", loginProfile]) {
+        writeFileSync(join(home, file), `${command}\n`, { flag: "a" });
+      }
+      const verifyCli = "command -v openclaw && openclaw --version";
+      for (const file of [".bashrc", loginProfile]) {
+        const shellArgs =
+          file === ".bashrc"
+            ? ["-ic", verifyCli]
+            : [
+                "--noprofile",
+                "--norc",
+                "-lic",
+                `source "$1" && ${verifyCli}`,
+                "bash",
+                join(home, file),
+              ];
+        const fresh = spawnSync("/bin/bash", shellArgs, {
+          cwd: home,
+          env: { HOME: home, PATH: "/usr/bin:/bin", TERM: "dumb" },
+          encoding: "utf8",
+        });
+        expect(fresh.status, fresh.stdout + fresh.stderr).toBe(0);
+        expect(fresh.stdout.endsWith(`${join(bin, "openclaw")}\nfixture-openclaw\n`)).toBe(true);
+      }
+      for (const file of [".bashrc", loginProfile]) {
+        const original = profiles[file];
+        if (original === undefined) {
+          rmSync(join(home, file));
+        } else {
+          writeFileSync(join(home, file), original);
+        }
+      }
       if (prefix) {
         const interactive = spawnSync("/bin/bash", ["--noprofile", "--norc", "-i"], {
           encoding: "utf8",
@@ -4551,13 +4591,24 @@ SH
     chmodSync(join(bin, "openclaw"), 0o755);
     const result = runSuccessfulInstall(
       `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
-      { HOME: home, PATH: "/usr/bin:/bin", SHELL: `/bin/${shell}`, NVM_DIR: "" },
+      {
+        HOME: home,
+        PATH: "/usr/bin:/bin",
+        SHELL: `/bin/${shell}`,
+        NVM_DIR: "",
+        XDG_CONFIG_HOME: undefined,
+      },
     );
     expect(result.stdout).toContain("PATH missing user-local bin dir");
     expect(result.stdout).not.toContain("source ");
     const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
     expect(command).toBeTruthy();
     expect(command).toMatch(shell === "fish" ? /^set -gx PATH / : /^export PATH=/);
+    expect(result.stdout).toContain(
+      shell === "fish"
+        ? "  For future shells, make sure the same line is in ~/.config/fish/config.fish, after any line that sets PATH."
+        : "  For future shells, make sure the same line is in ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR), after any line that sets PATH.",
+    );
     const executable = runInstallShell(`command -v ${shell}`);
     if (executable.status === 0) {
       const direct = spawnSync(
@@ -4571,6 +4622,88 @@ SH
       );
       expect(direct.status, direct.stdout + direct.stderr).toBe(0);
       expect(direct.stdout).toBe(`${join(bin, "openclaw")}\nfixture-openclaw\n`);
+    }
+  });
+
+  it("names the zsh startup file when only a Bash profile mentions the directory", () => {
+    const result = runSuccessfulInstall(
+      [
+        `source "${SCRIPT_PATH}"`,
+        'mkdir -p "$HOME/.local/bin"',
+        'printf \'export PATH="$HOME/.local/bin:$PATH"\\n\' > "$HOME/.bashrc"',
+        'warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"',
+      ].join("\n"),
+      { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "" },
+    );
+    expect(result.stdout).toContain(
+      "  For future shells, make sure the same line is in ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR), after any line that sets PATH.",
+    );
+    expect(result.stdout).not.toContain("reloading it may help");
+  });
+
+  it.each([
+    ["resets PATH", "export PATH=/usr/bin:/bin\n", true],
+    ["resets PATH in a file it sources", 'source "$HOME/.login-env"\n', true],
+    ["leaves PATH alone", "echo welcome\n", false],
+    ["does not exist", undefined, false],
+  ])("points to a zsh login file that runs after .zshrc when it %s", (_name, zlogin, resets) => {
+    const home = tempDirs.make("openclaw-install-zlogin-");
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
+    chmodSync(join(bin, "openclaw"), 0o755);
+    writeFileSync(join(home, ".login-env"), "export PATH=/usr/bin:/bin\n");
+    if (zlogin !== undefined) {
+      writeFileSync(join(home, ".zlogin"), zlogin);
+    }
+    const result = runSuccessfulInstall(
+      `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
+      { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "", ZDOTDIR: undefined },
+    );
+    const hint = `  Login shells read ${join(home, ".zlogin")} after .zshrc. If it sets PATH, add the same line at its end too.`;
+    expect(result.stdout.includes(hint)).toBe(zlogin !== undefined);
+    const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(command).toBeTruthy();
+    const zsh = runInstallShell("command -v zsh");
+    if (zsh.status !== 0) {
+      return;
+    }
+    const loginShell = () =>
+      spawnSync(zsh.stdout.trim(), ["-lic", "command -v openclaw"], {
+        encoding: "utf8",
+        env: { HOME: home, PATH: "/usr/bin:/bin" },
+      });
+    writeFileSync(join(home, ".zshrc"), `${command}\n`);
+    expect(loginShell().status).toBe(resets ? 1 : 0);
+    if (zlogin !== undefined) {
+      writeFileSync(join(home, ".zlogin"), `${zlogin}${command}\n`);
+      const fixed = loginShell();
+      expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0);
+      expect(fixed.stdout.trim().split("\n").at(-1)).toBe(join(bin, "openclaw"));
+    }
+  });
+
+  it.each([
+    ["ignores a stale default fish file", ".config/fish/conf.d/openclaw.fish", false],
+    ["finds the active fish config", "xdg/fish/config.fish", true],
+  ])("uses the active fish config directory: %s", (_name, file, found) => {
+    const result = runSuccessfulInstall(
+      [
+        `source "${SCRIPT_PATH}"`,
+        'mkdir -p "$HOME/.local/bin" "$(dirname "$HOME/$PROFILE_FILE")"',
+        'printf \'fish_add_path -- "%s"\\n\' "$HOME/.local/bin" > "$HOME/$PROFILE_FILE"',
+        'XDG_CONFIG_HOME="$HOME/xdg" warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"',
+      ].join("\n"),
+      { PATH: "/usr/bin:/bin", SHELL: "/bin/fish", NVM_DIR: "", PROFILE_FILE: file },
+    );
+    expect(result.stdout).toMatch(
+      /make sure the same line is in \/.+\/xdg\/fish\/config\.fish, after any line that sets PATH\.\n/,
+    );
+    const xdgConfig = result.stdout.match(/If your shell reads (.+) and it adds/)?.[1];
+    if (found) {
+      expect(xdgConfig?.endsWith("/xdg/fish/config.fish")).toBe(true);
+    } else {
+      expect(result.stdout).not.toContain("reloading it may help");
     }
   });
 
