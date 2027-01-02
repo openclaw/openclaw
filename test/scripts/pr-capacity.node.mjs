@@ -364,6 +364,15 @@ describe("read-only maintainer queue", () => {
     const h = harness(102, 11);
     assert.equal((await h.read()).protectedNumbers.length, 10);
     blockCi(h.rows.get(101), now);
+    h.rows.get(101).reviewDecision = "CHANGES_REQUESTED";
+    h.rows.get(101).reviews.push({
+      id: "previous-head",
+      databaseId: 7,
+      author: { __typename: "User", id: 999, login: "reviewer" },
+      state: "CHANGES_REQUESTED",
+      submittedAt: "2026-12-17T00:00:00Z",
+      commit: { oid: "f".repeat(40) },
+    });
     for (const [number, label, handoff, hold] of [
       [102, "status: needs maintainer proof decision", "needs_maintainer_proof_decision", "proof"],
       [103, "status: ⏳ waiting on maintainer", "waiting_on_maintainer", "maintainer_decision"],
@@ -373,8 +382,13 @@ describe("read-only maintainer queue", () => {
       item.timeline[0].label.name = item.pr.labels[0].name = label;
       item.comments[0].body = item.comments[0].body
         .replace("verdict:pass", "verdict:needs-human")
-        .replace(" -->", ` handoff=${handoff} hold=${hold} findings=0 -->`)
+        .replaceAll(item.pr.updated_at, now)
+        .replace(
+          " -->",
+          ` handoff=${handoff} handoff_since=${item.pr.updated_at} hold=${hold} findings=0 -->`,
+        )
         .replace("state:ready", "state:blocked");
+      item.comments[0].updated_at = now;
     }
     const [first, last] = await scan(h);
     assert.partialDeepStrictEqual(first, {
@@ -412,6 +426,7 @@ describe("read-only maintainer queue", () => {
       last.rows[1].evidence[0],
       "https://github.com/openclaw/openclaw/pull/102#issuecomment-10200",
     );
+    assert.equal(last.rows[1].since, "2026-12-12T00:00:00.000Z");
     assert.deepEqual(h.writes, []);
   });
 
@@ -522,6 +537,8 @@ describe("read-only maintainer queue", () => {
       (await scan(h))[0].rows.map((row) => row.days),
       [2, 2],
     );
+    h.rows.get(2).reviews = [];
+    assert.equal((await scan(h))[0].rows[1]?.days, 2);
   });
 
   it("only defers for a verified writer on this head and resurfaces at midnight UTC without resetting age", async () => {
