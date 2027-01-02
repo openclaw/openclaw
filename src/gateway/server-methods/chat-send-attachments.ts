@@ -184,7 +184,10 @@ export async function prepareChatSendAttachments(params: {
             });
             return imageSupport.value;
           };
-          const parsed = await parseMessageWithAttachments(inboundMessage, normalizedAttachments, {
+          const attachments = admission.claimedImage
+            ? [admission.claimedImage.attachment]
+            : normalizedAttachments;
+          const parsed = await parseMessageWithAttachments(inboundMessage, attachments, {
             claimVideo: async (id) =>
               (await import("../chat-video-upload.js")).claimChatVideo(
                 params.client,
@@ -258,7 +261,7 @@ export async function prepareChatSendAttachments(params: {
     }
     await discardPreparedInboundMedia(offloadedRefs);
     if (aborted) {
-      finishAbortedChatSend();
+      finishAbortedChatSend("preparing");
       return { ok: false as const };
     }
     cleanupAdmittedRun();

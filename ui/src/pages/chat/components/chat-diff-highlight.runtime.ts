@@ -56,12 +56,19 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
       if (!part.lines.length) {
         return;
       }
+      const sameLanguagePath = part.oldPath === part.path;
+      const sharedSupport = sameLanguagePath ? await loadCodeLanguage(part.path) : undefined;
       for (const excluded of ["add", "del"]) {
-        const support = await loadCodeLanguage(excluded === "add" ? part.oldPath : part.path);
+        const side = part.lines.filter((line) => line.kind !== excluded);
+        if (side.length === 0) {
+          continue;
+        }
+        const support = sameLanguagePath
+          ? sharedSupport
+          : await loadCodeLanguage(excluded === "add" ? part.oldPath : part.path);
         if (!support) {
           continue;
         }
-        const side = part.lines.filter((line) => line.kind !== excluded);
         const code = side.map((line) => line.text).join("\n");
         const tokens: DiffHighlightToken[][] = [[]];
         const tree = support.language.parser.parse(code);

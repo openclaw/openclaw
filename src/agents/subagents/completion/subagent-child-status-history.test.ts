@@ -34,6 +34,7 @@ import {
 } from "../registry/subagent-control-kill.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
+import { settledCompletions } from "../registry/subagent-requester-settle-identity.js";
 import { findSubagentStopMarks, isSubagentStartStopped } from "../registry/subagent-stop-mark.js";
 import {
   restoreSavedChildStatuses,
@@ -149,7 +150,7 @@ async function appendPriorReport(scope: RequesterScope, content: string, display
 const refusal =
   "This Daybreak program is not advertised for the current account, model, and runtime.";
 
-async function expectIdleParentNotice(scope: RequesterScope) {
+async function expectIdleParentNotice(scope: RequesterScope, label?: string) {
   const [notice, ...extra] = await customRows(scope, "subagent-completion-notice");
   expect(extra).toEqual([]);
   expect(notice).toMatchObject({
@@ -161,6 +162,9 @@ async function expectIdleParentNotice(scope: RequesterScope) {
     runId: "announce:subagent-status:child-run:1",
     waiting: false,
     childSessionKey: "agent:main:subagent:parser",
+    completions: [
+      { runId: "child-run", sessionKey: "agent:main:subagent:parser", ...(label ? { label } : {}) },
+    ],
   });
   const [status] = await customRows(scope, "subagent-completion");
   expect(status).toMatchObject({ display: false });
@@ -181,7 +185,7 @@ it("tells an idle parent's chat that a refused child result missed it, without t
       entries: [child],
       outcome: { delivered: false, path: "direct", error: refusal },
     });
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
   }));
 
 it.each([
@@ -211,6 +215,34 @@ it.each([
     );
   }),
 );
+
+it.each([
+  ["Gateway stopped", "killed"],
+  ["Gateway stopped responding", "failed"],
+])("saves a child that ended with %j as %s", (error, outcome) => {
+  const child = completedChild({
+    agentId: "main",
+    sessionId: "parent",
+    sessionKey: "agent:main:main",
+    storePath: "",
+  });
+  child.endedReason = "subagent-error";
+  child.execution = { ...child.execution, outcome: { status: "error", error } };
+  expect(settledCompletions([child])).toMatchObject([{ outcome }]);
+});
+
+it("saves that OpenClaw lost track of a child", () => {
+  const child = {
+    ...completedChild({
+      agentId: "main",
+      sessionId: "parent",
+      sessionKey: "agent:main:main",
+      storePath: "",
+    }),
+    endedReason: "gateway-restart" as const,
+  };
+  expect(settledCompletions([child])).toMatchObject([{ outcome: "interrupted" }]);
+});
 
 it("saves an expired announce without exposing the task or implying an AI service sign-in failure", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
@@ -261,6 +293,13 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
       expect(notice?.details).toEqual({
         runId: "announce:subagent-status:child-run:1",
         waiting: false,
+        ...(kind === "delete"
+          ? {
+              completions: [
+                { runId: child.runId, sessionKey: child.childSessionKey, label: "Fix the parser" },
+              ],
+            }
+          : {}),
       });
       const [saved] = await customRows(scope, "subagent-completion");
       expect(saved?.content).toContain("PARSER FIXED");
@@ -687,7 +726,7 @@ it.each([1, 2])(
       const settle = settleSubagentCompletionInHistory({ subagent: child });
       if (generation === 1) {
         await expect(settle).resolves.toBe(true);
-        await expectIdleParentNotice(scope);
+        await expectIdleParentNotice(scope, "Fix the parser");
         expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
       } else {
         await expect(settle).rejects.toThrow("Subagent completion delivery generation changed");
@@ -726,7 +765,7 @@ it("keeps a newer delivery pending when a saved child status is restored", () =>
       status: "pending",
       generation: 2,
     });
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
   }));
 
@@ -786,7 +825,7 @@ it.for(["missing", "current", "stable"])("recovers once with a %s notice", (noti
         { content: stable },
       ]);
     } else {
-      await expectIdleParentNotice(scope);
+      await expectIdleParentNotice(scope, "Fix the parser");
     }
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
   }),
@@ -966,7 +1005,7 @@ it("holds a child's status until the running parent's turn ends", () =>
     expect(owed?.requesterSettleWake).toBeDefined();
 
     await driver.sweep();
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
   }));
 
 it("delivers a status held for a running parent after a Gateway restart", () =>
@@ -1001,7 +1040,7 @@ it("delivers a status held for a running parent after a Gateway restart", () =>
     const restored = subagentRuns.get(child.runId)!;
     expect(await settleSubagentCompletionInHistory({ subagent: restored })).toBe(true);
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
   }));
 
 it("defers while the same active turn still owns the prior parent session", () =>
@@ -1144,7 +1183,7 @@ it("settles history when only another agent holds the recorded requester ID", ()
     await withSessionTurn(other, async () => {
       expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe(true);
     });
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
   }));
 
 it("still tells an idle parent when another agent's session shares its raw key", () =>
@@ -1160,7 +1199,7 @@ it("still tells an idle parent when another agent's session shares its raw key",
         outcome: { delivered: false, path: "direct", error: refusal },
       }),
     );
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, "Fix the parser");
   }));
 
 it("adds no row when the completion turn took the result", () =>
@@ -1271,6 +1310,18 @@ it.each([false, true])("only notifies for unresolved batch siblings (waiting=%s)
     expect(notices[0]?.details).toEqual({
       runId: isRecord(saved?.details) && saved.details.runId,
       waiting,
+      ...(waiting
+        ? {}
+        : {
+            completions: [
+              {
+                runId: unresolved.runId,
+                sessionKey: unresolved.childSessionKey,
+                label: "Fix the parser",
+                outcome: "failed",
+              },
+            ],
+          }),
     });
   }),
 );
@@ -1302,6 +1353,14 @@ it("appends a failed child's status once to an idle parent and keeps it after co
       runId: "announce:subagent-status:child-run:1",
       waiting: false,
       childSessionKey: child.childSessionKey,
+      completions: [
+        {
+          runId: child.runId,
+          sessionKey: child.childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+        },
+      ],
     });
 
     const next = { role: "user" as const, content: "Any news?", timestamp: 3 };

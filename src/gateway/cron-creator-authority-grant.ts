@@ -73,6 +73,9 @@ export function recordCronDashboardReadOrigin(
 ): void {
   dashboardReadCreators.set(scope, source);
 }
+export function getCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope) {
+  return dashboardReadCreators.get(scope);
+}
 function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
   return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
     ? { kind: "control-ui" }
@@ -99,7 +102,10 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+  >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -112,6 +118,7 @@ export function createCronCreatorAuthorityRunScope(
     ...(managementEntitlement ? { managementEntitlement } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalScopes ? { personalScopes: personal.personalScopes } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
@@ -223,6 +230,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       capturesRuntimeAuthority: boolean;
       callerScopedCreation?: true;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       personalEditsOnly?: true;
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
@@ -250,6 +258,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalScopes ? { personalScopes: scope.personalScopes } : {}),
     ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||

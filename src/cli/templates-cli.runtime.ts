@@ -309,8 +309,12 @@ async function runTemplatesAddFromSource(
     request.mode === "preview" ? { observe: false } : undefined,
   );
   if (!listedMcpServers.ok) {
-    runtime.error(listedMcpServers.error);
-    runtime.exit(1);
+    emitTemplateFailure(opts.json, sanitizeTerminalText(listedMcpServers.error), {
+      schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
+      stability: TEMPLATE_OUTPUT_STABILITY,
+      ok: false,
+      error: { code: "config_unavailable", message: listedMcpServers.error },
+    });
     return;
   }
   const existingAgentIds = listAgentIds(config);
@@ -522,10 +526,25 @@ async function runTemplatesAddFromSource(
           });
         });
         if (applied.agentRetained && applied.status !== "complete") {
-          await seedDeferredWorkspaceDefaults(
-            plan.agent.workspace,
-            getRuntimeConfig().agents?.defaults,
-          );
+          try {
+            await seedDeferredWorkspaceDefaults(
+              plan.agent.workspace,
+              getRuntimeConfig().agents?.defaults,
+            );
+          } catch (error) {
+            const detail = sanitizeTerminalText(
+              error instanceof Error ? error.message : String(error),
+            );
+            return {
+              ...applied,
+              error: {
+                code: applied.error?.code ?? "add_failed",
+                message: [applied.error?.message, `Workspace setup failed: ${detail}`]
+                  .filter(Boolean)
+                  .join(" "),
+              },
+            };
+          }
         }
         return applied;
       },

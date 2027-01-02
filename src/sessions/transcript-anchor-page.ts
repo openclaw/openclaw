@@ -9,6 +9,7 @@ export type TranscriptRecentReadLimits = {
 
 export type TranscriptAnchorPageOptions = {
   messageId: string;
+  historical?: true;
   closedResetInterval?: boolean;
   maxMessages: number;
   maxBytes?: number;

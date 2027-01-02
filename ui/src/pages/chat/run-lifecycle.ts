@@ -3,6 +3,8 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import { isExcludedFromModelReplay } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import {
@@ -12,16 +14,19 @@ import {
 } from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import {
   accumulatedStreamText,
-  type ChatQueueItem,
   type ChatReplyTarget,
   type ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
+import { isSessionAwaitingResult, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
@@ -34,6 +39,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
 import {
+  chatAbortRunIds,
   chatAbortTargetSession,
   currentChatAbortIntent,
   requestChatAbort,
@@ -68,20 +74,49 @@ import {
 
 const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
 
+registerChatSystemNoticeEnglish();
+
 export type ChatHistoryRunObservation = {
   runId: string;
   sessionId: string;
   isCurrent: () => boolean;
 };
 
+function latestTurnEntry(messages: readonly unknown[]) {
+  return messages.findLast((entry) => !isExcludedFromModelReplay(entry));
+}
+
 export function chatFailureRunId(
   error: ChatRunError | null | undefined,
   session: GatewaySessionRow | undefined,
+  messages?: readonly unknown[],
 ) {
   return (
     error?.runId ??
-    (session?.status === "failed" || session?.status === "timeout" ? session.lastRunId : undefined)
+    (session?.status === "failed" || session?.status === "timeout"
+      ? (session.lastRunId ?? (messages && readRunFailureNotice(latestTurnEntry(messages))?.runId))
+      : undefined)
   );
+}
+
+export function canRetryChatRun(messages: readonly unknown[], runId: string) {
+  for (const entry of messages.toReversed()) {
+    const receipt = readRunFailureNotice(entry);
+    if (receipt?.runId === runId) {
+      return true;
+    }
+    if (receipt || isExcludedFromModelReplay(entry)) {
+      continue;
+    }
+    const identity = readChatThreadMessageIdentity(entry);
+    if (identity?.role === "assistant" && identity.runId === runId) {
+      return false;
+    }
+    if (isRealUserInput(entry)) {
+      return !identity?.runId || identity.runId === runId;
+    }
+  }
+  return false;
 }
 
 export type ChatRunUiStatus = {
@@ -144,14 +179,17 @@ type ReconcileOptions = {
 };
 
 type ChatAbortRunState = ChatAbortTargetState & {
+  chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
+  chatStopIntent?: ChatAbortIntent;
   client: GatewayBrowserClient | null;
   connected: boolean;
   lastError?: string | null;
   chatError?: string | null;
   chatRunError?: ChatRunError | null;
-  chatQueue?: readonly ChatQueueItem[];
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
-  refreshCurrentChat?: () => Promise<void>;
+  refreshCurrentChat?: (options?: {
+    awaitHistory?: boolean;
+  }) => Promise<void | "refreshed" | { error: string }>;
 };
 
 type TalkStopSettlement = (stoppedRunId: string | null, result: ChatAbortRequestResult) => void;
@@ -271,6 +309,18 @@ export function hasDirectSessionRun(host: SessionRunHost): boolean {
   return hasSessionRun(host, false);
 }
 
+export function hasOpenSessionTurn(host: SessionRunHost): boolean {
+  const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  return (
+    hasDirectSessionRun(host) ||
+    host.sessionsResult?.sessions.some(
+      (session) =>
+        isSessionAwaitingResult(session) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
+    ) === true
+  );
+}
+
 export function hasAbortableSessionRun(host: SessionRunHost): boolean {
   return hasSessionRun(host, true);
 }
@@ -283,27 +333,35 @@ type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);
-  const pendingRunId = state.chatQueue?.find(
-    (item) => item.sendState === "sending" && item.sendRunId,
-  )?.sendRunId;
-  const runId = state.chatRunId ?? pendingRunId ?? null;
+  const session = chatAbortTargetSession(state, intent);
+  const runIds = chatAbortRunIds(state, intent.activeRunIds ? session?.activeRunIds : undefined);
+  const covered = intent.activeRunIds;
+  const sameTurn = covered
+    ? runIds.every((id) => covered.includes(id))
+    : runIds.length === 1 && runIds[0] === intent.runId;
   const terminal = state.lastLocalTerminalReconcile;
   const terminalConversation = terminal
     ? resolveUiConversationIdentity(state, terminal.sessionKey, terminal.agentId)
     : undefined;
   const ownsTerminal =
     intent.runId !== null &&
-    runId === null &&
+    runIds.length === 0 &&
     terminal?.runId === intent.runId &&
     terminalConversation?.sessionKey === intent.conversation.sessionKey &&
     terminalConversation.agentId === intent.conversation.agentId;
   return (
     state.client === intent.sourceClient &&
+    (!intent.sessionId || !session?.sessionId || intent.sessionId === session.sessionId) &&
     conversation.sessionKey === intent.conversation.sessionKey &&
     conversation.agentId === intent.conversation.agentId &&
-    (runId === intent.runId || ownsTerminal) &&
+    (sameTurn || ownsTerminal) &&
     scopedAgentParamsForSession(state, state.sessionKey).agentId === intent.agentId
   );
+}
+
+export function isChatStopping(state: ChatAbortRunState): boolean {
+  const intent = state.chatStopIntent;
+  return Boolean(intent && ownsChatAbortIntent(state, intent));
 }
 
 async function settleChatAbortResponse(
@@ -331,7 +389,19 @@ async function settleChatAbortResponse(
       }
     } else {
       if (result.refreshHistory && state.connected) {
-        await state.refreshCurrentChat?.();
+        const refresh = await state.refreshCurrentChat?.({ awaitHistory: true });
+        if (
+          refresh &&
+          !result.stopped &&
+          isChatStopping(state) &&
+          state.chatStopIntent === intent &&
+          (state.chatRunId || chatAbortTargetSession(state, intent)?.hasActiveRun)
+        ) {
+          setChatError(
+            state,
+            refresh === "refreshed" ? t("chat.pendingInputs.noActiveRun") : refresh.error,
+          );
+        }
       }
       stopTiming?.finish("ok");
     }
@@ -351,13 +421,42 @@ async function abortChatRun(
   if (!client || !state.connected) {
     return false;
   }
-  const captured = intent ?? currentChatAbortIntent(state, client);
-  const target = scope ? { ...captured, runId: null } : captured;
+  if (!intent && isChatStopping(state) && (!scope || state.chatStopIntent?.activeRunIds)) {
+    return false;
+  }
+  const captured = intent ?? currentChatAbortIntent(state, client, scope);
+  const pauseQueued =
+    (scope === "session" || captured.sessionStop === true) &&
+    isGatewayCapabilityAdvertised(state, "session-queue-control") === true;
+  const target = scope ? { ...captured, runId: null, pauseQueued } : { ...captured, pauseQueued };
   const onSettled = beginTalkStop?.(target.runId);
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
-  const result = await requestChatAbort(client, { ...target, userInitiated: true });
-  onSettled?.(target.runId, result);
-  return settleChatAbortResponse(state, captured, result, stopTiming);
+  const hadWaiting = Boolean(state.chatPendingInputs?.queuedCount);
+  if (!intent) {
+    state.chatStopIntent = captured;
+  }
+  try {
+    const result = await requestChatAbort(client, { ...target, userInitiated: true });
+    onSettled?.(target.runId, result);
+    const settled = await settleChatAbortResponse(state, captured, result, stopTiming);
+    const open = resolveUiConversationIdentity(state, state.sessionKey);
+    if (
+      result.ok &&
+      result.stopped &&
+      (result.queueNotPaused || !pauseQueued) &&
+      hadWaiting &&
+      state.client === client &&
+      open.sessionKey === captured.conversation.sessionKey &&
+      open.agentId === captured.conversation.agentId
+    ) {
+      setChatError(state, t("chat.queue.notPaused"));
+    }
+    return settled;
+  } finally {
+    if (state.chatStopIntent === captured) {
+      state.chatStopIntent = undefined;
+    }
+  }
 }
 
 export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boolean> {
@@ -422,13 +521,18 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
-  setChatQueuePaused(host, true, scope);
+  const pauseSaved = setChatQueuePaused(host, true, scope);
+  if (!pauseSaved) {
+    setChatError(host, t("chat.queue.pauseNotSaved"));
+  }
   const disconnectedIntent =
     !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;
   const pendingAbort =
     disconnectedIntent?.runId && disconnectedIntent.recoveryScope ? disconnectedIntent : null;
   if (!host.connected && !pendingAbort) {
-    setChatError(host, t("chat.questions.disconnected"));
+    if (pauseSaved) {
+      setChatError(host, t("chat.questions.disconnected"));
+    }
     return;
   }
   if (!opts?.preserveDraft) {
@@ -438,7 +542,7 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.composerDraftChanged?.();
   }
   if (pendingAbort) {
-    host.pendingAbort = pendingAbort;
+    host.pendingAbort = opts?.scope ? { ...pendingAbort, sessionStop: true } : pendingAbort;
     return;
   }
   await abortChatRun(host, undefined, opts?.scope, (runId) =>

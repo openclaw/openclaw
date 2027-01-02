@@ -39,6 +39,7 @@ import {
   pluginSessionMenuActions,
   runControlUiPluginAction,
 } from "../plugins/control-ui-actions.ts";
+import type { AgentCreateDraft } from "./agent-create-dialog.tsx";
 import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
@@ -53,7 +54,7 @@ import {
 } from "./app-sidebar-session-menu-renderers.tsx";
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { markableHiddenRuns, sessionMenuReasons } from "./session-menu-access.ts";
 import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
@@ -81,6 +82,8 @@ export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
   export: "AgentCreateDialog",
 });
+
+const agentDrafts = new WeakMap<SidebarMenus, AgentCreateDraft>();
 
 registerAgentCreationEnglish();
 
@@ -275,19 +278,30 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            draft={agentDrafts.get(menus)}
             onBrowseTemplates={
               (view.enabledRouteIds?.includes("templates") ?? true)
                 ? () => {
+                    agentDrafts.delete(menus);
                     projected.closeAgentCreateDialog();
                     view.onNavigate?.("templates");
                   }
                 : undefined
             }
-            onCancel={() => projected.closeAgentCreateDialog()}
+            onCancel={() => {
+              agentDrafts.delete(menus);
+              projected.closeAgentCreateDialog();
+            }}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
+              agentDrafts.delete(menus);
               void retryControlUiImport(() => import("../app/create-agent.ts"))
-                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
+                .then(({ createApplicationAgent }) =>
+                  createApplicationAgent(context, identity, (error) => {
+                    agentDrafts.set(menus, { ...identity, error });
+                    projected.openAgentCreateDialog();
+                  }),
+                )
                 .catch((error: unknown) =>
                   showToast({
                     severity: "error",
@@ -410,7 +424,7 @@ function renderSidebarMenus(
         const deleteAllowed = createMemo(() => canDeleteSessionRows(rows(), mainKey()));
         const allUnread = createMemo(() =>
           rows().every(
-            (row) => row.unread || (row.subagentSummary?.unreadHiddenRuns?.length ?? 0) > 0,
+            (row) => row.unread || markableHiddenRuns(context()?.gateway.snapshot, row).length > 0,
           ),
         );
         const allArchived = createMemo(() => rows().every((row) => row.archived === true));
@@ -539,7 +553,12 @@ function renderSidebarMenus(
             onAction={(action: SessionMenuAction) => {
               const actionContext = context();
               const actionSignal = pluginActionSignal();
-              const batch = batchRows();
+              const batch =
+                batchRows() ??
+                (action.kind === "toggle-unread" &&
+                session().subagentSummary?.unreadHiddenRuns?.length
+                  ? [session()]
+                  : null);
               if (batch) {
                 void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
                 return;

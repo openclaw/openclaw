@@ -66,6 +66,7 @@ export type ChatEvent = {
   deltaText?: string;
   replace?: boolean;
   errorMessage?: string;
+  stopReason?: string;
   localModelMayStillBeFinishing?: boolean;
 };
 
@@ -221,6 +222,7 @@ export type TuiStateAccess = {
   currentSessionId: string | null;
   sessionGeneration?: number;
   sessionProjection?: SessionProjectionState;
+  liveTerminalErrors?: ReadonlyMap<string, string>;
   activeChatRunId: string | null;
   pendingSubmit: TuiPendingSubmit | null;
   historyLoaded: boolean;

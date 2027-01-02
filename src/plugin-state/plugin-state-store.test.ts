@@ -715,7 +715,7 @@ describe("plugin-state-store.errors", () => {
     await withOpenClawTestState({ label: "plugin-state-explicit-read-path" }, async (state) => {
       const explicitPath = join(state.stateDir, "explicit.sqlite");
       const database = new DatabaseSync(explicitPath);
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       database.close();
       const read = vi.fn(() => undefined);
       expect(explicitPath).not.toBe(resolveOpenClawStateSqlitePath(state.env));

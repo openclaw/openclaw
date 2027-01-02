@@ -73,15 +73,11 @@ export async function buildDiscordNativeInteractionContext(params: {
   const conversationLabel = isDirectMessage
     ? (context.user.globalName ?? context.user.username)
     : channelId;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
+  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
     buildDiscordInboundAccessContext({
       ...context,
-      accountId,
-      parentId: threadParentId,
       channelTopic,
       isGuild,
-      senderName: context.user.globalName ?? context.user.username,
-      senderUsername: context.user.username,
     });
 
   const conversation = {
@@ -169,7 +165,6 @@ export async function buildDiscordNativeInteractionContext(params: {
     },
     message: { rawBody: context.prompt },
     access: {
-      toolPolicy,
       mentions: { canDetectMention: true, wasMentioned: true },
       commands: { authorized: context.commandAuthorized },
     },
@@ -186,6 +181,11 @@ export async function buildDiscordNativeInteractionContext(params: {
       CommandSource: "native",
       GroupSubject: isGuild ? guildName : undefined,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: isThreadChannel
+        ? (channelContext.threadParentName ?? "")
+        : isGuild
+          ? channelContext.channelName
+          : undefined,
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
     },

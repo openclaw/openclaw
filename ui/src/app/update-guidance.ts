@@ -14,6 +14,8 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
   "no-upstream": "updates.failureReasons.noUpstream",
   "not-git-install": "updates.failureReasons.notGitInstall",
   "not-openclaw-root": "updates.failureReasons.notOpenclawRoot",
+  "installation-unclassified": "updates.failureReasons.installationUnclassified",
+  "prefix-not-writable": "updates.failureReasons.prefixNotWritable",
   "deps-install-failed": "updates.failureReasons.depsInstallFailed",
   "build-failed": "updates.failureReasons.buildFailed",
   "build-dirty": "updates.failureReasons.buildDirty",

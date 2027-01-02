@@ -145,17 +145,28 @@ it("indexes real edits, deletion and root replacement, then joins every subscrip
     ...files,
   ];
   expect(rows.all()).toEqual(expected([{ path: "memory/note.md", text: "Amethyst sentinel." }]));
-  const idle = () =>
-    (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+  const internals = manager as unknown as {
+    awaitManagerIdle(): Promise<void>;
+    syncBackground(params: { reason: string }): Promise<void>;
+  };
+  const idle = () => internals.awaitManagerIdle();
+  const syncBackground = internals.syncBackground.bind(manager);
   const flush = async (files: Array<{ path: string; text: string }>) => {
+    const synced = createDeferred<void>();
+    vi.spyOn(internals, "syncBackground").mockImplementationOnce((params) => {
+      const sync = syncBackground(params);
+      synced.resolve(sync);
+      return sync;
+    });
     await Promise.all(
       subscriptions
         .filter((entry) => entry.health().state !== "closed")
         .map((entry) => entry.reconcile()),
     );
     await vi.advanceTimersByTimeAsync(debounceMs);
-    await vi.waitFor(() => expect(rows.all()).toEqual(expected(files)));
+    await synced.promise;
     await idle();
+    expect(rows.all()).toEqual(expected(files));
   };
   await bootstrap.promise;
   await vi.advanceTimersByTimeAsync(debounceMs);

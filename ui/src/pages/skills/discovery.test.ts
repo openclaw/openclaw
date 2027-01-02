@@ -384,8 +384,14 @@ describe("unified skill discovery", () => {
     container.querySelector<HTMLButtonElement>(".plugin-catalog-chip")!.click();
     flush();
     onCategoryChange.mockClear();
-    renderDiscovery({ ...props, connected: false, readCategories: () => null }, container);
+    const disconnected = { ...props, connected: false, readCategories: () => null };
+    renderDiscovery(disconnected, container);
+    expect(container.textContent).not.toContain("Not connected to the Gateway.");
     expect(shelfText(container)).not.toBe("");
+    renderDiscovery({ ...disconnected, offlineStable: true }, container);
+    expect(container.querySelector(".plugin-catalog-chips + [role=status]")?.textContent).toContain(
+      "Not connected to the Gateway.",
+    );
     const categories = [beta, alpha, { slug: "empty", label: "Empty" }];
     renderDiscovery({ ...props, readCategories: () => ({ categories }) }, container);
     expect(shelfText(container)).not.toBe("");

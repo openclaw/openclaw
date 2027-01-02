@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
@@ -10,6 +17,7 @@ import {
 } from "./service.failure-alert.test-helpers.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
+import { runPostPersistCronNotifications } from "./service/store.js";
 import { authorCronRunCompletion } from "./service/timer-job-runner.js";
 import { applyOutcomeToAuthoritativeJob } from "./service/timer-outcomes.js";
 import * as cronReads from "./store/read-only.js";
@@ -94,6 +102,91 @@ function applyOutcome(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["delivered", "not-delivered"] as const)(
+    "describes a previous %s notification in a terminal owner repair brief",
+    (previousStatus) =>
+      withRepair(async (f) => {
+        const alertFailed = previousStatus === "not-delivered";
+        f.sendCronFailureAlert.mockImplementationOnce(async ({ onDeliverySettled }) => {
+          await onDeliverySettled({
+            delivered: false,
+            status: "not-delivered",
+            error: "No configured channels",
+          });
+        });
+        f.runScriptJob.mockResolvedValue({
+          status: "error",
+          error: "Invalid automation input",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        const job = await f.addJob("retained one-shot", {
+          ...owned,
+          schedule: oneShot(),
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+          failureAlert: alertFailed
+            ? { ...owned.failureAlert, channel: "telegram" }
+            : owned.failureAlert,
+          payload: { kind: "script", script: "json({})" },
+        });
+
+        await f.cron.run(job.id, "force");
+        await vi.waitFor(() =>
+          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+            previousStatus,
+          ),
+        );
+        expectNotifications(f, alertFailed ? 0 : 1, alertFailed ? 1 : 0);
+        vi.setSystemTime(Date.now() + 60_000);
+        await f.cron.update(job.id, {
+          enabled: true,
+          schedule: oneShot(),
+          ...(alertFailed ? { failureAlert: { channel: null } } : {}),
+        });
+
+        f.runScriptJob.mockResolvedValueOnce({
+          status: "error",
+          error: "Workspace unavailable",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, alertFailed ? 1 : 2, alertFailed ? 1 : 0);
+        const brief = f.runCronFailureRepair.mock.lastCall?.[0].message;
+        expect(brief).toContain("will not run again (now disabled)");
+        expect(brief).toContain(`Previous failure notification outcome: ${previousStatus}.`);
+        expect(brief).toContain(
+          "Last error:\n<prompt-data>\nWorkspace unavailable\n</prompt-data>",
+        );
+        if (alertFailed) {
+          expect(brief).toContain(
+            "Failure alert delivery error:\n<prompt-data>\nNo configured channels\n</prompt-data>",
+          );
+        }
+      }),
+  );
+
+  it(
+    "alerts once while the owner's access is missing",
+    repairCase(async (f) => {
+      f.runIsolatedAgentJob.mockResolvedValue({
+        status: "error",
+        error: operatorRefusalText("role-denies", "run this automation"),
+        executionStarted: false,
+      });
+      const job = await f.addJob("waiting for access", {
+        ...owned,
+        schedule: { kind: "every", everyMs: 60_000 },
+        failureAlert: {},
+      });
+      for (let run = 0; run < 3; run++) {
+        await f.cron.run(job.id, "force");
+        vi.setSystemTime(Date.now() + 60_000);
+      }
+      expectNotifications(f, 0, 1);
+      expect(f.cron.getJob(job.id)?.enabled).toBe(true);
+    }),
+  );
+
   it(
     "preserves the preceding failure cause across an effectful cancellation",
     repairCase(async (f) => {
@@ -399,6 +492,51 @@ describe("CronService failure repair", () => {
     ]);
   });
 
+  it("traces a quiet check repair at the check time, not the previous success", async ({
+    onTestFinished,
+  }) => {
+    const { job, deferredNotifications } = applyOutcome(
+      {
+        trigger: { script: "check" },
+        failureAlert: { after: 1 },
+        state: { lastRunAtMs: runningAtMs - 60_000, lastDurationMs: 42, lastRunStatus: "ok" },
+      },
+      {
+        status: "ok",
+        triggerEval: {
+          fired: false,
+          stateChanged: false,
+          checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+        },
+      },
+    );
+    const record =
+      vi.fn<(trace: DiagnosticTraceContext, start: number, duration: number) => void>();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => {},
+        recordCronFailure: record,
+        resolveTraceContext: (trace) => trace,
+      }),
+    );
+    const state = createCronRegressionState({ storePath: "unused", runIsolatedAgentJob: vi.fn() });
+    state.store = { version: 1, jobs: [job] };
+    let repair: DiagnosticTraceContext | undefined;
+    state.deps.runCronFailureRepair = async () => {
+      repair = getActiveDiagnosticTraceContext();
+    };
+    await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      runningAtMs,
+      1_000,
+      "check",
+      job.id,
+    );
+    const parent = record.mock.calls[0]![0];
+    expect(repair).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
+  });
+
   it("rearms only the check verified by a scheduled run", () => {
     const failed = { id: "replies", requestRepair: "Reader stopped" };
     const run = (
@@ -608,11 +746,9 @@ describe("CronService failure repair", () => {
             error: "missing creator channel",
             errorClassification: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
             failureNotificationDetail: {
               kind: "missing-creator-channel",
-              requiresGatewayAuthorization: false,
             },
           },
         },
@@ -634,7 +770,7 @@ describe("CronService failure repair", () => {
           }
           expectNotifications(f, 0, Number(inherited), 1);
           expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
-            expect.stringContaining('toolsAllowMode to "exact"'),
+            expect.stringContaining("ask the agent to save this automation's tools again"),
             expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
           );
           const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
@@ -805,6 +941,39 @@ describe("CronService failure repair", () => {
             );
           }
         }),
+    );
+
+    it(
+      "settles an earlier alert while scheduled retries defer the next alert",
+      repairCase(async (f) => {
+        f.runIsolatedAgentJob.mockResolvedValue({
+          status: "error",
+          error: "HTTP 503 Service Unavailable",
+        });
+        const job = await f.addJob("outage sync", {
+          ...hourly,
+          delivery: { mode: "none" },
+          failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron", after: 1 },
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 0, 1, 0);
+        const pending = alertCallArg(f.sendCronFailureAlert);
+        vi.setSystemTime(Date.now() + 1_000);
+        await f.cron.update(job.id, {
+          schedule: { kind: "every", everyMs: 7_200_000, anchorMs: Date.now() + 4_000 },
+        });
+        await runDue(f.cron, job.id);
+        expect(f.cron.getJob(job.id)?.state).toMatchObject({
+          consecutiveErrors: 2,
+          nextRunAtMs: Date.now() + 60_000,
+        });
+        await pending.onDeliverySettled({ delivered: false, status: "not-delivered" });
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 2, 1);
+      }),
     );
 
     it(

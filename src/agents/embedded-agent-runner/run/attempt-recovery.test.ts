@@ -4,10 +4,11 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { APIError } from "openai/core/error";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import {
   clearAgentRunContext,
   getAgentRunContext,
@@ -52,9 +53,25 @@ import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
+const compactionMocks = vi.hoisted(() => ({
+  compactEmbeddedRunForRecovery:
+    vi.fn<typeof import("./compaction-runtime.js").compactEmbeddedRunForRecovery>(),
+}));
+vi.mock("./compaction-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./compaction-runtime.js")>();
+  compactionMocks.compactEmbeddedRunForRecovery.mockImplementation(
+    actual.compactEmbeddedRunForRecovery,
+  );
+  return { ...actual, ...compactionMocks };
+});
+
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
-  sleepWithAbort: vi.fn(async () => {}),
+  sleepWithAbort: vi.fn(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }),
 }));
 
 // mock-isolation: the machine running the tests cannot be taken offline.
@@ -696,6 +713,34 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(continueFromCurrentTranscript).not.toHaveBeenCalled();
   });
 
+  it("hands the failed login of a summary to the reply", async () => {
+    vi.mocked(compactionMocks.compactEmbeddedRunForRecovery, {
+      partial: true,
+    }).mockResolvedValueOnce({
+      result: {
+        ok: false,
+        compacted: false,
+        reason: "401 Incorrect API key provided",
+        failure: { reason: "auth", provider: "summary-login", rawError: "401 Incorrect API key" },
+      },
+      previousSessionId: undefined,
+    });
+    const { recovery } = await recoverAfterTransportDrop({
+      errorMessage: "400 Your input exceeds the context window of this model",
+      compactionEnabled: true,
+      diagnostics: [],
+      assertRecoveryActive: () => {},
+    });
+    assert(recovery.action === "complete");
+    const payload = recovery.result.payloads?.[0];
+    assert.isDefined(payload);
+    expect(payload.text).toContain("summary-login");
+    expect(getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+      reason: "auth",
+      rawError: "401 Incorrect API key",
+    });
+  });
+
   it.each([false, true])(
     "recovers the completed overflow with replaySafe=%s",
     async (replaySafe) => {
@@ -1141,6 +1186,158 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  describe("temporary provider failure after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const overloaded = {
+      errorMessage: "503 server_is_overloaded; Retry-After: 320",
+      diagnostics: [],
+      content: [],
+      fallbackConfigured: true,
+      isFinalFallbackAttempt: false,
+    } satisfies TransportDropScenario;
+    const nvidiaRejection = (detail: string): TransportDropScenario => {
+      const errorBody = JSON.stringify({ detail });
+      return {
+        assistant: buildEmbeddedRunnerAssistant({
+          provider: "nvidia",
+          stopReason: "error",
+          errorMessage: `400 ${errorBody}`,
+          errorBody,
+        }),
+      };
+    };
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it.each<[string, TransportDropScenario, string]>([
+      ["an overload with a long stated wait", {}, "overloaded"],
+      [
+        "an outage the provider reports as HTTP 400",
+        nvidiaRejection("Function id 'sample': DEGRADED function cannot be invoked"),
+        "server_error",
+      ],
+      [
+        "a server error without retries",
+        { errorMessage: "500 internal server error", retryAvailable: false },
+        "server_error",
+      ],
+      [
+        "a dropped connection without retries",
+        { errorMessage: "WebSocket error", diagnostics: undefined, retryAvailable: false },
+        "timeout",
+      ],
+      ...settledEffectsOwingReply.map(
+        ([name, priorEffects]): [string, TransportDropScenario, string] => [
+          name,
+          { priorEffects },
+          "overloaded",
+        ],
+      ),
+    ])("hands the transcript to the next model after %s", async (_name, scenario, reason) => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, ...scenario });
+      expect(fixture.recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason,
+      });
+    });
+
+    it("continues from the recorded results when another account takes over", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...overloaded,
+        nextProfileAvailable: true,
+      });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+      });
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    });
+
+    it("hands off a thrown overload", async () => {
+      await expect(
+        recoverAfterTransportDrop({
+          ...overloaded,
+          ...promptError(providerError({ "retry-after": "320" }, "server_is_overloaded", 503)),
+        }),
+      ).rejects.toMatchObject({ reason: "overloaded" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+    });
+
+    it.each([
+      { delivery: "owed", continuation: "model_fallback" },
+      { delivery: "delivered", continuation: undefined },
+    ] as const)(
+      "after a short overload retry, respects a reply that is $delivery",
+      async ({ delivery, continuation }) => {
+        const fixture = await recoverAfterTransportDrop({
+          ...overloaded,
+          errorMessage: "503 server_is_overloaded; Retry-After: 2",
+          providerRetryMaxRetries: 1,
+          ...(delivery === "delivered" ? { resolveReplyDelivery: async () => delivery } : {}),
+        });
+        expect(fixture.recovery.action).toBe("retry");
+        expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+        fixture.attempt.currentAttemptReplayMetadata = {
+          hadPotentialSideEffects: false,
+          replaySafe: true,
+        };
+        const retried = await fixture.recover();
+        expect(retried.action).toBe("proceed");
+        expect("settledToolContinuation" in retried && retried.settledToolContinuation).toBe(
+          continuation ?? false,
+        );
+        expect(Boolean(getAgentRunContext(runId)?.transcriptContinuation)).toBe(
+          continuation !== undefined,
+        );
+      },
+    );
+
+    it("moves on instead of using a configured long wait when a backup can continue", async () => {
+      const longWait = { ...overloaded, providerRetryMaxDelayMs: 900_000 };
+      expect((await recoverAfterTransportDrop(longWait)).recovery.action).toBe("proceed");
+      const solo = await recoverAfterTransportDrop({ ...longWait, fallbackConfigured: false });
+      expect(solo.recovery.action).toBe("retry");
+    });
+
+    it("keeps an ordinary replay after read-only tools", async () => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, replaySafe: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "overloaded",
+      });
+    });
+
+    it("does not hand off while this run's command is running", async () => {
+      backgroundCommand(runId);
+      expectNoContinuation(await recoverAfterTransportDrop(overloaded));
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ...settledEffectsCoveringReply,
+      ["Code Mode work is paused", { codeModeSuspended: true }],
+      ["an answer was already written", { postToolAnswer: "The note was saved." }],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+      ["the request is malformed", { errorMessage: "400 invalid request: bad schema" }],
+      [
+        "the same provider rejects a malformed request",
+        nvidiaRejection("Invalid schema for function 'lookup': parameters must be an object"),
+      ],
+    ])("keeps the surfaced error when %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...overloaded, ...scenario });
+      expect(fixture.recovery).not.toHaveProperty("settledToolContinuation", "model_fallback");
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
   describe("silent model after settled tool work", () => {
     const runId = "run:transport-drop";
     const silent = {
@@ -1164,8 +1361,20 @@ describe("recoverEmbeddedRunAttempt", () => {
     beforeEach(() => registerAgentRunContext(runId, {}));
     afterEach(() => clearAgentRunContext(runId));
 
-    it("retries once, then hands the settled transcript to the next model", async () => {
-      const fixture = await recoverAfterTransportDrop(silent);
+    const requestTimedOut = {
+      errorMessage: "Request timed out.",
+      content: [],
+      diagnostics: [],
+    } satisfies TransportDropScenario;
+
+    it.each<[string, TransportDropScenario]>([
+      ["the silence limit", silent],
+      [
+        "the configured request time",
+        { ...requestTimedOut, fallbackConfigured: true, isFinalFallbackAttempt: false },
+      ],
+    ])("retries once after %s, then hands over to the next model", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop(scenario);
       expect(fixture.recovery.action).toBe("retry");
       fixture.recovery = await fixture.recover();
       expect(fixture.recovery).toEqual({
@@ -1173,7 +1382,7 @@ describe("recoverEmbeddedRunAttempt", () => {
         settledToolContinuation: "model_fallback",
       });
       expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: true });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
         name: "FailoverError",
         reason: "timeout",
@@ -1183,6 +1392,21 @@ describe("recoverEmbeddedRunAttempt", () => {
     it("skips the retry when it would use the time reserved for the next model", async () => {
       const { recovery } = await recoverAfterTransportDrop({ ...silent, runTimeoutMs: 1_000 });
       expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
+    });
+
+    it("does not switch models once the reply was delivered, even after a retry", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...silent,
+        providerRetryMaxRetries: 0,
+        resolveReplyDelivery: async () => "delivered",
+      });
+      expectNoContinuation(fixture);
+      fixture.attempt.currentAttemptReplayMetadata = {
+        hadPotentialSideEffects: false,
+        replaySafe: true,
+      };
+      expect(await fixture.recover()).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
     });
 
     it("waits for an ordinary background command but not for a started service", async () => {
@@ -1198,12 +1422,69 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
-    it.each<[string, Partial<TransportDropScenario>, number]>([
-      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
-      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
-      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
-    ])("bounds requests with %s", async (_name, scenario, requests) => {
-      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    it.each<[string, TransportDropScenario]>([
+      ["the silence limit", silent],
+      ["the configured request time", requestTimedOut],
+    ])("bounds requests with an explicit retry count after %s", async (_name, scenario) => {
+      expect((await countRequests({ ...scenario, providerRetryMaxRetries: 4 })).requests).toBe(5);
+    });
+
+    it.each<[string, TransportDropScenario, boolean]>([
+      ["nothing came back", silent, false],
+      [
+        "an empty text block came back",
+        { ...silent, content: [{ type: "text", text: "" }] },
+        false,
+      ],
+      [
+        "part of an answer came back",
+        { ...silent, content: [{ type: "text", text: "Half" }] },
+        true,
+      ],
+    ])("only tells the model to carry on if %s", async (_name, scenario, unsettledTail) => {
+      const fixture = await recoverAfterTransportDrop(scenario);
+      expect(fixture.recovery).toMatchObject({ action: "retry", silentModel: true });
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ unsettledTail }),
+      );
+    });
+
+    it("waits as long as the provider asks when it reports the timeout itself", async () => {
+      await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out.; Retry-After: 8 seconds",
+      });
+      expect(vi.mocked(sleepWithAbort).mock.calls[0]?.[0]).toBeGreaterThanOrEqual(8_000);
+    });
+
+    it("does not wait for a silent model when the provider reports a rate limit", async () => {
+      const { onAgentEvent } = await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out. Rate limit exceeded.",
+      });
+      expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain('"silent"');
+    });
+
+    it("keeps the ordinary retries after a request timeout when only the retry window is set", async () => {
+      const startedAt = Date.now();
+      let elapsedMs = 0;
+      const sleep = vi.mocked(sleepWithAbort).getMockImplementation()!;
+      const now = vi.spyOn(Date, "now").mockImplementation(() => startedAt + elapsedMs);
+      const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.mocked(sleepWithAbort).mockImplementation(async (ms) => {
+        elapsedMs += ms;
+      });
+      try {
+        const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
+        const { requests } = await countRequests(scenario);
+        expect({ requests, elapsedMs }).toEqual({ requests: 8, elapsedMs: 45_500 });
+      } finally {
+        now.mockRestore();
+        monotonic.mockRestore();
+        random.mockRestore();
+        vi.mocked(sleepWithAbort).mockImplementation(sleep);
+      }
     });
 
     it.each<[string, TransportDropScenario]>([
@@ -1483,6 +1764,35 @@ describe("recoverEmbeddedRunAttempt", () => {
     ],
     ["visible partial response", { content: [{ type: "text", text: "Partial" }] }],
     [
+      "configured request time without any answer",
+      { errorMessage: "Request timed out.", content: [], diagnostics: [] },
+    ],
+    [
+      "configured header time without any answer",
+      {
+        errorMessage: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+        errorCode: "openclaw.provider_headers_timeout",
+        content: [],
+        diagnostics: [],
+      },
+    ],
+    [
+      "configured request time after a started tool call",
+      {
+        errorMessage: "Request timed out.",
+        content: [{ type: "toolCall", id: "call_started", name: "exec", arguments: {} }],
+        diagnostics: [],
+      },
+    ],
+    [
+      "configured request time after partial text",
+      {
+        errorMessage: "Request timed out.",
+        content: [{ type: "text", text: "Partial" }],
+        diagnostics: [],
+      },
+    ],
+    [
       "terminal provider prompt error",
       {
         terminal: {
@@ -1497,23 +1807,27 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     ],
   ])("continues the existing transcript after %s", async (_label, scenario) => {
+    const silent = scenario.terminal?.kind === "timeout" || scenario.content?.length === 0;
     const fixture = await recoverAfterTransportDrop(scenario);
     expect(fixture.recovery).toMatchObject({
       action: "retry",
-      ...(scenario.terminal?.kind === "timeout" ? { lastRetryFailoverReason: "timeout" } : {}),
+      ...(silent ? { lastRetryFailoverReason: "timeout" } : {}),
     });
-    expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(silent ? 0 : 1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
-      unsettledTail: true,
+      unsettledTail: scenario.content?.length !== 0,
       transcript: fixture.attempt.messagesSnapshot,
     });
     expectNoProfileFailure(fixture);
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "run_status",
-        data: expect.objectContaining({ phase: "retrying", retryAttempt: 1 }),
+        data: expect.objectContaining({
+          phase: "retrying",
+          ...(silent ? { reason: "silent" } : { retryAttempt: 1 }),
+        }),
       }),
     );
   });

@@ -393,6 +393,13 @@ export async function prepareReplyAgentTurn<TConfigured>(
         }
         assertAdmissionCurrent();
         Object.assign(queued, refresh?.edited);
+        if (
+          queued.messageId !== queuedSource.messageId &&
+          queued.run.messageThreadId !== undefined &&
+          queued.run.messageThreadId === queuedSource.messageId
+        ) {
+          queued.run = { ...queued.run, messageThreadId: queued.originatingThreadId };
+        }
       }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
@@ -467,7 +474,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           };
         }
         const refreshedInboundContext = refreshActiveGoalContext(
-          params.queued.currentInboundContext,
+          turn.queued.currentInboundContext,
           entry,
         );
         turn.sendPolicy = resolveTurnSendPolicy(entry, turn.queued);

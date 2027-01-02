@@ -42,7 +42,13 @@ describe("convertMarkdownTables", () => {
     expect(rendered.endsWith(references)).toBe(true);
   });
 
+  it("skips an empty header-only table between paragraphs in native bullet mode", () => {
+    const input = "Before\n\n| | |\n| --- | --- |\n\nAfter";
+    expect(ir.markdownToIR(input, { tableMode: "bullets" }).text).toBe("Before\n\nAfter");
+  });
+
   it.each([
+    ["| Owner | Due |\n| --- | --- |", "• Owner\n• Due"],
     ["| A |\n| --- |\n| x |\n| y |", "• A: x\n\n• A: y"],
     ["| A | B |\n| --- | --- |\n| x | 1 |\n| | |\n| y | 2 |", "**x**\n• B: 1\n\n\n**y**\n• B: 2"],
   ])("preserves existing bullet spacing: %s", (input, expected) => {
@@ -65,6 +71,17 @@ describe("convertMarkdownTables", () => {
     const { text, styles } = ir.markdownToIR(rendered);
     expect(text).toBe(`${visible}\n• Price: 4`);
     expect(styles).toEqual([{ style: "bold", start: 0, end: visible.length }]);
+  });
+
+  it("keeps a trailing backslash inside the bold row label", () => {
+    const rendered = convertMarkdownTables(
+      "| Путь | Тип |\n| --- | --- |\n| C:\\Temp\\ | Файлы |",
+      "bullets",
+    );
+    const html = toHtml(rendered);
+
+    expect(html.match(/<strong>.*?<\/strong>/gu)).toEqual(["<strong>C:\\Temp\\</strong>"]);
+    expect(html).toContain("• Тип: Файлы");
   });
 
   it("preserves neighboring emphasis, code, escaped stars, and reference keys in a bold label", () => {

@@ -140,6 +140,13 @@ describe("Google Live consult result scheduling", () => {
     ]);
   });
 
+  it("does not ask Gemini to respond when an answered follow-up closes", async () => {
+    const results = await connectBridge();
+    callConsult("follow-up");
+    results.submit("follow-up", { status: "already_delivered", reason: "steered_follow_up" });
+    expect(sentScheduling()).toEqual([["follow-up", "SILENT", undefined]]);
+  });
+
   it("counts speech that follows the call in the same turn", async () => {
     const results = await connectBridge();
     callConsult("consult-call");

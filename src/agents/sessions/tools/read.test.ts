@@ -238,6 +238,20 @@ console.log("headless-read-ok");`,
     expect(onReadAudio).not.toHaveBeenCalled();
   });
 
+  it("explains how to open a WebM container instead of paging it as text", async () => {
+    const header = Buffer.from(
+      "1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102",
+      "hex",
+    );
+    const name = "recording.bin";
+    const { tool } = await fileFixture(name, Buffer.concat([header, Buffer.alloc(1024 * 1024)]));
+    const text = textContent(await executeRead(tool, { path: name }));
+    expect(text.length).toBeLessThan(200);
+    expect(text).toBe(
+      "Read cannot open this media container as text [video/webm]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.",
+    );
+  });
+
   it("streams text when the attachment prefix ends inside a UTF-8 character", async () => {
     const { tool } = await fileFixture(
       "split.txt",
@@ -437,6 +451,25 @@ console.log("headless-read-ok");`,
       expect(result.details.kind).toBe("text");
     },
   );
+
+  it.each([0, 5_000])("does not decode ZIP archive bytes with %i extra lines", async (padding) => {
+    const zip = new JSZip();
+    zip.file("notes.txt", "hello from the archive\n");
+    if (padding) {
+      zip.file("padding.txt", "synthetic archive line\n".repeat(padding));
+    }
+    const bytes = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+    const { tool } = await fileFixture("archive.bin", bytes);
+    const result = await executeRead(tool, { path: "archive.bin" });
+    const preview = textContent(result);
+    const notice =
+      "Skipped binary archive [application/zip]. List or extract its files with an archive tool.";
+    expect({
+      start: preview.slice(0, notice.length),
+      bytes: Buffer.byteLength(preview),
+      hasMemberText: preview.includes("hello from the archive"),
+    }).toEqual({ start: notice, bytes: Buffer.byteLength(notice), hasMemberText: false });
+  });
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
     const { tool } = await fileFixture(

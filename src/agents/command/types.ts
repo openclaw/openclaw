@@ -38,9 +38,11 @@ import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js"
 export type ImageContent = Pick<LlmImageContent, "type" | "data" | "mimeType">;
 
 export type AgentRunContext = {
+  currentInboundEventKind?: "user_request";
   messageChannel?: string;
   accountId?: string;
   groupId?: string | null;
+  groupParentId?: string;
   groupChannel?: string | null;
   groupSpace?: string | null;
   currentChannelId?: string;
@@ -131,6 +133,7 @@ export type AgentCommandOpts = {
   runId?: string;
   lifecycleGeneration?: string;
   onExecutionStarted?: () => unknown;
+  getQueueDeadlineAtMs?: () => number | undefined;
   extraSystemPrompt?: string;
   extraSystemPromptTurnContext?: { start: number; text: string };
   silentReplyPromptMode?: SilentReplyPromptMode;
@@ -218,6 +221,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
   messageActionTurnCapability: undefined,
+  getQueueDeadlineAtMs: undefined,
   onAdmittedRunContext: undefined,
   onPostAdmittedRunContext: undefined,
   beforeTerminalDelivery: undefined,

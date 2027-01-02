@@ -188,6 +188,7 @@ function hasTrustedClawHubSourceAuthority(
 
 type TrustedSourceLinkedOfficialNpmInstall = {
   expectedIntegrity?: string;
+  replacedNpmVersions?: string[];
   npmSpec: string;
   pluginId: string;
   replacementPluginId?: string;
@@ -202,7 +203,11 @@ function resolveOfficialNpmInstallIdentity(params: {
   replaceNpmPackage?: true;
 }): TrustedSourceLinkedOfficialNpmInstall {
   const pluginId = resolveOfficialExternalPluginId(params.entry) ?? params.requestPluginId;
+  const replacedNpmVersions = resolveOfficialExternalPluginInstall(
+    params.entry,
+  )?.replacedNpmVersions;
   return {
+    ...(replacedNpmVersions ? { replacedNpmVersions } : {}),
     ...(params.expectedIntegrity ? { expectedIntegrity: params.expectedIntegrity } : {}),
     npmSpec: params.npmSpec,
     pluginId,

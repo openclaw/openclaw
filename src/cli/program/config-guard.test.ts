@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
@@ -250,7 +250,8 @@ describe("ensureConfigReady", () => {
       await expect(guard("gateway start")).rejects.toBe(unknown);
       expect(readRuntime).not.toHaveBeenCalled();
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.ppid });
+      const unrelatedPid = 999_999_999;
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: unrelatedPid });
       await expect(guard("gateway start")).rejects.toBe(held);
       resetConfigGuardStateForTests();
       readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
@@ -691,6 +692,7 @@ describe("ensureConfigReady", () => {
     const commands = [...errorOutput(commandRuntime).matchAll(/^(?:Fix|Inspect): (.+)$/gm)];
     expect(commands).toHaveLength(2);
     for (const [, command] of commands) {
+      assert.isDefined(command);
       const env = { ...shell };
       const parsed = parseCliProfileArgs(["node", ...command.split(" ")]);
       if (!parsed.ok) {

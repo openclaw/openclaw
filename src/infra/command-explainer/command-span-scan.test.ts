@@ -48,6 +48,14 @@ describe("commandSpanHasSeparator", () => {
     ).toBe(false);
   });
 
+  it.each(["${HOME}", "$(printf x)", "$((2+3))"])("keeps %s in the word before a hash", (word) => {
+    const source = "[ a = " + word;
+    const ranges = maskParts(source, word);
+    expect(commandSpanHasSeparator(source + "# || other ]", ranges)).toBe(true);
+    expect(commandSpanHasSeparator(source + "# > out ]", ranges, true)).toBe(true);
+    expect(commandSpanHasSeparator(source + " # || ignored", ranges)).toBe(false);
+  });
+
   it.each([
     "echo $(a; b)",
     "echo `a; b`",
