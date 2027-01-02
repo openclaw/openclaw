@@ -7,8 +7,8 @@ import {
   type JsonValue,
 } from "./protocol.js";
 
-const CODEX_TURN_ABORT_MARKER_START = "<turn_aborted>";
-const CODEX_TURN_ABORT_MARKER_END = "</turn_aborted>";
+export const CODEX_TURN_ABORT_MARKER_START = "<turn_aborted>";
+export const CODEX_TURN_ABORT_MARKER_END = "</turn_aborted>";
 
 export function updateActiveTurnItemIds(
   notification: CodexServerNotification,

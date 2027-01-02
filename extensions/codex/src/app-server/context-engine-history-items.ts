@@ -50,6 +50,19 @@ export function reserveCodexHistoryBudget(promptBudget: PromptBudget | undefined
   };
 }
 
+export const HISTORY_ROW_SEPARATOR = "\n\n";
+
+export function renderCodexHistoryRow(message: AgentMessage, mediaPrepared = false) {
+  return {
+    label: `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`,
+    body: renderMessageBody(message, {
+      maxTextPartChars: Infinity,
+      toolPayloadMode: "preserve",
+      mediaPrepared,
+    }),
+  };
+}
+
 function appendHistoryItems(items: JsonValue[], text: string, images?: ImageContent[]) {
   for (const input of buildCodexUserInput(text, images)) {
     if (input.type === "text") {
@@ -110,15 +123,12 @@ export async function buildCodexSelectedHistoryItems(params: {
   let used = 0;
   let hasMessage = false;
   for (const message of projectCodexModelHistory(params.messages)) {
-    const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
-    const body = renderMessageBody(message, {
-      maxTextPartChars: Infinity,
-      toolPayloadMode: "preserve",
-      mediaPrepared:
-        (message.role === "user" || message.role === "assistant") &&
+    const { label, body } = renderCodexHistoryRow(
+      message,
+      (message.role === "user" || message.role === "assistant") &&
         params.prepareFileContext !== undefined,
-    });
-    const separator = hasMessage ? "\n\n" : "";
+    );
+    const separator = hasMessage ? HISTORY_ROW_SEPARATOR : "";
     const remaining = maxChars - used - separator.length - label.length - body.length;
     if (body && remaining < 0) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
