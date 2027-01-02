@@ -5,13 +5,10 @@ import { loadCodeLanguage } from "../../../components/code-language.ts";
 import type { DiffSyntaxFold } from "../../../lib/chat/session-diff-folds.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 
-// Syntax is optional decoration; keep oversized/minified diffs readable without
-// synchronously parsing an unbounded source string on the UI thread.
 const MAX_HIGHLIGHT_CHARS = 120_000;
 
 export type DiffHighlightToken = { text: string; classes: string };
 
-// A retained disclosure marker is transparent only when its complete numbered context follows it.
 function isRevealedGap(lines: readonly DiffLine[], index: number): boolean {
   const gap = lines[index]?.gap;
   if (!gap || gap.count < 1 || gap.count > lines.length - index - 1) {
@@ -59,15 +56,19 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
       if (!part.lines.length) {
         return;
       }
-      // Parse each side independently so deleted comments/strings cannot color
-      // added code. Renames retain each language; shared context uses the new side.
-      // A gap starts a new parse: omitted source is unknown.
+      const sameLanguagePath = part.oldPath === part.path;
+      const sharedSupport = sameLanguagePath ? await loadCodeLanguage(part.path) : undefined;
       for (const excluded of ["add", "del"]) {
-        const support = await loadCodeLanguage(excluded === "add" ? part.oldPath : part.path);
+        const side = part.lines.filter((line) => line.kind !== excluded);
+        if (side.length === 0) {
+          continue;
+        }
+        const support = sameLanguagePath
+          ? sharedSupport
+          : await loadCodeLanguage(excluded === "add" ? part.oldPath : part.path);
         if (!support) {
           continue;
         }
-        const side = part.lines.filter((line) => line.kind !== excluded);
         const code = side.map((line) => line.text).join("\n");
         const tokens: DiffHighlightToken[][] = [[]];
         const tree = support.language.parser.parse(code);
@@ -98,7 +99,6 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
             }
           },
         });
-        // Recovery nodes cannot certify a complete block in a partial hunk.
         errors.sort((a, b) => a - b);
         for (const candidate of candidates) {
           let low = 0,
@@ -114,10 +114,7 @@ export async function analyzeDiffSyntax(lines: readonly DiffLine[], path: string
           if (low < errors.length && errors[low]! <= candidate.nodeTo) {
             continue;
           }
-          // We remove whole DOM rows, not text spans. Do not conceal a sibling
-          // statement or an enclosing delimiter that shares the closing line.
           const endLine = state.doc.lineAt(candidate.nodeTo);
-          // A zero-width dedent can end a body at the next physical line.
           const nodeEnd =
             candidate.nodeTo > 0 && candidate.nodeTo === endLine.from
               ? candidate.nodeTo - 1

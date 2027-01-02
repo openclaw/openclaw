@@ -1,6 +1,7 @@
 import { channel } from "node:diagnostics_channel";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   readSqliteDatabaseScopedWriteToken,
   readSqliteDatabaseWriteTokenForPath,
@@ -117,9 +118,7 @@ it("fills historical active facts exactly and resumes without rereading covered 
     expect(first.rowsFilled).toBeGreaterThan(0);
     expect(first.rowsFilled).toBeLessThanOrEqual(16);
     expect(first.done).toBe(false);
-    // Losing the process cursor starts an index-only coverage scan, not another payload fill.
     const openStore = workerStores.openOpenClawAgentSqliteWorkerStoreV2;
-    // The first write can wait on worker boot and IO before its reply lands.
     let chargedMs = 27_000;
     const open = vi
       .spyOn(workerStores, "openOpenClawAgentSqliteWorkerStoreV2")
@@ -140,9 +139,7 @@ it("fills historical active facts exactly and resumes without rereading covered 
     });
     try {
       await resume.runBatch();
-      // A contended write yields a bounded pause, not 20x its charge.
       expect((await resume.runBatch()).delayMs).toBe(30_000);
-      // A short native transaction still charges the writer's preparation/reply occupancy.
       expect((await resume.runBatch()).delayMs).toBeGreaterThanOrEqual(2_000);
       while (!(await resume.runBatch()).complete) {
         signal.throwIfAborted();
@@ -178,7 +175,6 @@ it("probes covered windows without a writer and stops at the first uncovered row
           )
           .get(f.scope.sessionId, seq) as { active_position: number }
       ).active_position;
-    // Ordinary writers already filled every fact: one probe retires the session.
     expect(probe(f.db(), cursor)).toMatchObject({ done: true, uncovered: false });
     f.write(({ db }) =>
       db
@@ -190,7 +186,6 @@ it("probes covered windows without a writer and stops at the first uncovered row
     expect(probe(f.db(), cursor)).toEqual(
       expect.objectContaining({ done: false, uncovered: true, afterPosition: position(24) }),
     );
-    // The write batch picks up exactly where the probe stopped.
     const filled = f.drain(position(24));
     expect(filled).toMatchObject({ done: true, rowsFilled: 15 });
     expect(probe(f.db(), cursor)).toMatchObject({ done: true, uncovered: false });
@@ -226,8 +221,7 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
       { assertCurrent, assertReadable: assertCurrent },
     );
     expect((await actor.read(authority)).entry?.sessionId).toBe("covered-a");
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let held: Promise<void> | undefined;
     let append: ReturnType<typeof actor.appendTranscriptEvent> | undefined;
     const resume = createSessionTranscriptFactsBackfill({
@@ -240,11 +234,8 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
       diagnostic.subscribe(observe);
       expect((await resume.runBatch()).complete).toBe(false);
       expect(reservations).toEqual([]);
-      held = runOpenClawAgentWorkerWrite(f.scope, async () => {
-        entered.resolve();
-        await release.promise;
-      });
-      await withinTest(entered.promise, signal);
+      held = runOpenClawAgentWorkerWrite(f.scope, enteredGate.wait);
+      await withinTest(enteredGate.entered, signal);
       append = actor.appendTranscriptEvent(
         {
           commandId: "foreground-append",
@@ -268,13 +259,13 @@ it("finishes covered probes without reserving the writer ahead of a queued actor
         result = await withinTest(resume.runBatch(), signal);
       } while (!result.complete);
       expect(reservations).toEqual([]);
-      release.resolve();
+      enteredGate.release();
       await held;
       const appended = await append;
       expect(appended, JSON.stringify(appended)).toMatchObject({ kind: "committed" });
     } finally {
       diagnostic.unsubscribe(observe);
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled([held, append]);
       await resume.close();
       await actor.release();
@@ -364,8 +355,6 @@ it("uses current payloads after interleaved rewrites and appends and never resur
       seq: 40,
       serialized_bytes: Buffer.byteLength(JSON.stringify(appended)) + 1,
     });
-    // A later rewrite of an already visited position clears its fact; a fresh pass
-    // must fill the replacement, without trusting the old in-memory cursor.
     const sessionToken = f.sessionToken();
     expect(sessionToken).toBeDefined();
     f.write((database) =>

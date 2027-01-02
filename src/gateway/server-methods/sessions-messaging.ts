@@ -14,6 +14,7 @@ import { invalidSessionRequest } from "../session-request-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { prepareDeletedAgentSessionCheck } from "../session-utils.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
+import { hasChatPhotoReference } from "./attachment-normalize.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
@@ -23,6 +24,7 @@ import {
 } from "./session-mutation-guards.js";
 import { sessionCreateHandlers } from "./sessions-create.js";
 import { isAgentMainSessionKey, requireSessionKey } from "./sessions-shared.js";
+import { sessionSteerActiveHandlers } from "./sessions-steer-active.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -178,8 +180,6 @@ async function handleSessionSend(
     allowPendingWorkspace: true,
   });
   if (archivedSessionError) {
-    // An explicit retry may already have a terminal chat.send result. Let the
-    // owning handler replay that result before it applies the archive guard.
     if (explicitIdempotencyKey) {
       await dispatchChatSend(respond);
       return;
@@ -200,7 +200,10 @@ async function handleSessionSend(
     }
   }
   if (!entry?.sessionId && queueMode !== "interrupt" && isAgentMainSessionKey(cfg, canonicalKey)) {
-    // Sending to an empty agent main session should create it; steering still requires an active row.
+    if (p.attachments?.some(hasChatPhotoReference)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Send a new chat's first photo inline.");
+      return;
+    }
     const created = await createAgentMainSessionForSend(options, canonicalKey);
     if (!created.ok) {
       respond(false, undefined, created.error);
@@ -231,6 +234,7 @@ async function handleSessionSend(
 }
 
 export const sessionMessagingHandlers: GatewayRequestHandlers = {
+  ...sessionSteerActiveHandlers,
   "sessions.send": (options) => handleSessionSend("sessions.send", options),
   "sessions.steer": (options) => handleSessionSend("sessions.steer", options),
 };

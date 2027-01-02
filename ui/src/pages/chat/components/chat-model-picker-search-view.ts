@@ -1,52 +1,92 @@
-import { createMemo, createProjection, createSignal, createStore, onSettled } from "solid-js";
+import {
+  createMemo,
+  createProjection,
+  createSignal,
+  createStore,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import {
-  chatModelSearchState,
+  focusModelSearch,
   type createChatModelSearch,
   type ChatModelSearchCatalog,
   type ChatModelSearchRow,
   type ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
 
+const acpProviderTabs = new Map([
+  ["acp-copilot", "github-copilot"],
+  ["acp-opencode", "opencode"],
+  ["acp-qwen", "qwen"],
+  ["acp-vibe", "mistral"],
+]);
+
+export const modelProviderTab = (provider: string) => acpProviderTabs.get(provider) ?? provider;
+
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 
+const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 } as const;
+const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string): number | null {
-  const name = normalizeSearch(row.name);
-  if (name.startsWith(query)) {
+function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
+  const reference = normalizeSearch(row.reference);
+  if (row.modelId !== undefined && reference === query && reference.includes("/")) {
     return 0;
   }
-  if (name.includes(query)) {
+  const name = normalizeSearch(row.name);
+  if (
+    name === query ||
+    (row.catalogName && normalizeSearch(row.catalogName) === query) ||
+    reference === query ||
+    (row.modelId && normalizeSearch(row.modelId) === query)
+  ) {
     return 1;
   }
-  if (row.keywords && normalizeSearch(row.keywords).includes(query)) {
+  if (name.startsWith(query)) {
     return 2;
+  }
+  if (name.includes(query)) {
+    return 3;
+  }
+  const keywords = normalizeSearch(row.keywords ?? "");
+  if (keywords.includes(query)) {
+    return 4;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
   if (providerLabel.startsWith(query)) {
-    return 3;
+    return 5;
   }
   if (providerLabel.includes(query)) {
-    return 4;
+    return 6;
   }
-  return normalizeSearch(row.reference).includes(query) ? 5 : null;
+  if (reference.includes(query)) {
+    return 7;
+  }
+  if (terms.length > 1) {
+    const text = [name, keywords, providerLabel, reference].join(" ");
+    if (terms.every((term) => text.includes(term))) {
+      return 8;
+    }
+  }
+  return null;
 }
 
-/** The retained lazy panel owns ranking, disclosure, row focus, and shortcuts. */
 export function createChatModelSearchView(
   search: ReturnType<typeof createChatModelSearch>,
   read: () => ChatModelSearchCatalog,
   reveal: (key: string) => void,
+  status?: ChatModelSearchView["status"],
 ) {
   const query = search.query;
-  const listId = search.listId;
+  const prefix = `chat-model-picker-${createUniqueId()}`;
+  const optionId = (key: string) => `${prefix}-option-${encodeURIComponent(key)}`;
+  const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
   const scope = createMemo(() => ({ active: read().activeProvider, providers: read().providers }), {
     equals: (a, b) => a.active === b.active && a.providers.join("\0") === b.providers.join("\0"),
   });
-  // Closing and selection reset provider defaults; catalog refreshes retain each surviving choice.
   const [disclosure, updateDisclosure] = createStore<{
     active: string | undefined;
     selected?: string;
@@ -70,14 +110,17 @@ export function createChatModelSearchView(
     },
     { active: undefined, groups: {} },
   );
-  const providerOpen = (provider: string) => disclosure.selected === provider;
+  const providerOpen = (provider: string) =>
+    disclosure.selected !== undefined &&
+    modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());
-      const buckets: ChatModelSearchRow[][] = [[], [], [], [], [], []];
+      const terms = term.split(/\s+/u);
+      const buckets: ChatModelSearchRow[][] = [];
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term)
+          ? modelMatchRank(row, term, terms)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&
@@ -87,12 +130,16 @@ export function createChatModelSearchView(
             ? 0
             : null;
         if (score !== null) {
-          buckets[score]!.push(row);
+          const bucket = term
+            ? score * preferenceCount +
+              preferenceRanks[row.disabled ? "ordinary" : (row.preference ?? "ordinary")]
+            : 0;
+          (buckets[bucket] ??= []).push(row);
         }
       }
       const ranked: SearchMatch[] = [];
       for (const bucket of buckets) {
-        for (const row of bucket) {
+        for (const row of bucket ?? []) {
           ranked.push({ row, rank: ranked.length });
         }
       }
@@ -104,7 +151,6 @@ export function createChatModelSearchView(
     },
   );
   const selectable = createMemo(() => matches().filter(({ row }) => !row.disabled));
-  // Browsing providers is neutral; typing or arrow navigation establishes a highlight.
   const [highlighted, highlight] = createSignal<string | undefined>((previous) => {
     const rows = selectable();
     return (
@@ -112,7 +158,6 @@ export function createChatModelSearchView(
       (query().trim() ? rows[0]?.row.key : undefined)
     );
   });
-  // A highlight move changes only its old and new rows, including offscreen choices.
   const highlightedRows = createProjection<Record<string, true | undefined>>(() => {
     const key = highlighted();
     return key === undefined ? {} : { [key]: true };
@@ -141,36 +186,58 @@ export function createChatModelSearchView(
     return states;
   });
   const filtering = createMemo(() => Boolean(query().trim()));
+  const elements = new Map<string, HTMLElement>();
+  let focusRow: string | undefined;
+  let selectRow: string | undefined;
   const view = {
-    focusSearch(this: void) {
-      const details = state.details;
-      if (state.pendingSearchFocus === undefined || !details) {
-        return;
-      }
-      if (
-        !details.isConnected ||
-        !details.open ||
-        details.ownerDocument.activeElement !== state.pendingSearchFocus
-      ) {
-        state.pendingSearchFocus = undefined;
-      } else if (state.input?.isConnected) {
-        state.pendingSearchFocus = undefined;
-        state.input.focus({ preventScroll: true });
-      }
+    open: search.open,
+    listId,
+    optionId,
+    activeDescendant() {
+      const key = highlighted();
+      return key ? optionId(key) : undefined;
     },
-    inputRef() {
-      return elementRef<HTMLInputElement>((element) => {
-        state.input = element;
-        queueMicrotask(view.focusSearch);
-        return () => {
-          if (state.input === element) {
-            state.input = undefined;
-          }
-        };
+    resetHighlight() {
+      selectRow = undefined;
+      highlight(undefined);
+      onSettled(() => {
+        const key = highlighted();
+        if (key) {
+          reveal(key);
+        }
       });
     },
+    navigate(keys: readonly string[]): void {
+      const rows = selectable();
+      let active = highlighted();
+      for (const key of keys) {
+        if (key === "Enter") {
+          if (active) {
+            const option = elements.get(active);
+            if (option) {
+              option.click();
+            } else {
+              selectRow = active;
+            }
+          }
+          return;
+        }
+        const index = rows.findIndex(({ row }) =>
+          active === undefined ? row.selected : row.key === active,
+        );
+        const down = key === "ArrowDown";
+        const offset = down ? 1 : rows.length - 1;
+        const next =
+          rows[index < 0 ? (down ? 0 : rows.length - 1) : (index + offset) % rows.length];
+        if (next) {
+          active = next.row.key;
+          highlight(active);
+          reveal(active);
+        }
+      }
+    },
+    status,
     closeAfterSelection(event: MouseEvent) {
-      // Option buttons live inside the picker overlay; its summary lives outside it.
       if (event.currentTarget instanceof Element) {
         findOverlayParent(event.currentTarget)?.request(false);
       }
@@ -179,21 +246,29 @@ export function createChatModelSearchView(
       }
     },
     onPickerKeydown: handleModelPickerKeydown,
+    focusOnRowMount(key: string) {
+      focusRow = key;
+    },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {
-        // The keyed row keeps this identity for its mounted lifetime.
         const initialKey = readKey();
-        state.rows.set(initialKey, element);
-        if (state.focusRow === initialKey) {
-          state.focusRow = undefined;
+        elements.set(initialKey, element);
+        if (selectRow === initialKey) {
+          selectRow = undefined;
+          if (state.input === element.ownerDocument.activeElement && state.details?.open) {
+            element.click();
+          }
+        }
+        if (focusRow === initialKey) {
+          focusRow = undefined;
           if (state.details?.open) {
             element.focus({ preventScroll: true });
           }
         }
         return () => {
-          if (state.rows.get(initialKey) === element) {
-            state.rows.delete(initialKey);
+          if (elements.get(initialKey) === element) {
+            elements.delete(initialKey);
           }
         };
       });
@@ -218,7 +293,13 @@ export function createChatModelSearchView(
         draft.selected = provider;
       });
     },
-    resetProvider() {
+    reset(closed: boolean) {
+      focusRow = undefined;
+      selectRow = undefined;
+      highlight(undefined);
+      if (!closed) {
+        return;
+      }
       const current = scope();
       updateDisclosure((draft) => {
         draft.selected = current.active ?? current.providers[0];
@@ -226,41 +307,45 @@ export function createChatModelSearchView(
     },
     expandMore(provider: string, event: MouseEvent) {
       event.stopPropagation();
-      const state = chatModelSearchState(event.currentTarget);
-      const hadFocus = event.currentTarget === state?.details?.ownerDocument.activeElement;
+      const hadFocus = event.currentTarget === state.details?.ownerDocument.activeElement;
       updateDisclosure((draft) => {
         draft.groups[provider]!.more = true;
       });
-      if (hadFocus && state) {
+      if (hadFocus) {
         onSettled(() => {
           const next = selectable().find(({ row }) => row.provider === provider && row.more);
           if (next) {
-            // The ref completes keyboard focus when a virtual row mounts.
-            state.focusRow = next.row.key;
+            focusRow = next.row.key;
             reveal(next.row.key);
-            const element = state.rows.get(next.row.key);
+            const element = elements.get(next.row.key);
             if (element) {
-              state.focusRow = undefined;
+              focusRow = undefined;
               element.focus({ preventScroll: true });
             }
           } else {
-            state.input?.focus({ preventScroll: true });
+            focusModelSearch(state.input);
           }
         });
       }
     },
   };
   const state = search.bindView(view);
+  onSettled(() => {
+    const keys = state.pendingKeys;
+    state.pendingKeys = undefined;
+    if (keys && state.input === document.activeElement) {
+      view.navigate(keys);
+    }
+  });
   onSettled(() =>
     state.details
       ? registerMenuShortcuts(state.details, () => {
           const items = selectable()
             .slice(0, 9)
             .flatMap(({ row }, index) => {
-              const element = state.rows.get(row.key);
+              const element = elements.get(row.key);
               return row.hasShortcut && element ? [{ element, key: String(index + 1) }] : [];
             });
-          // The document-level typing handler must leave search activation to this picker.
           if (state.input) {
             items.push({ element: state.input, key: "/" });
           }
@@ -271,58 +356,12 @@ export function createChatModelSearchView(
   return view;
 }
 
-export function updateModelSearch(input: HTMLInputElement): void {
-  const state = chatModelSearchState(input);
-  if (state) {
-    state.setQuery(input.value);
-    state.view?.highlight(undefined);
-  }
-}
-
-export function handleModelSearchKeydown(event: KeyboardEvent): void {
-  if (
-    event.isComposing ||
-    event.keyCode === 229 ||
-    !["Enter", "ArrowDown", "ArrowUp"].includes(event.key)
-  ) {
-    return;
-  }
-  const state = chatModelSearchState(event.currentTarget);
-  const view = state?.view;
-  const rows = view?.selectable() ?? [];
-  if (!state || !view || !rows.length) {
-    return;
-  }
-  event.preventDefault();
-  if (event.key === "Enter") {
-    const key = view.highlighted();
-    if (key) {
-      state.rows.get(key)?.click();
-    }
-    return;
-  }
-  const highlighted = view.highlighted();
-  const index = rows.findIndex(({ row }) =>
-    highlighted === undefined ? row.selected : row.key === highlighted,
-  );
-  const offset = event.key === "ArrowDown" ? 1 : rows.length - 1;
-  const next =
-    rows[
-      index < 0 ? (event.key === "ArrowDown" ? 0 : rows.length - 1) : (index + offset) % rows.length
-    ];
-  if (next) {
-    view.highlight(next.row.key);
-    view.reveal(next.row.key);
-  }
-}
-
 function handleModelPickerKeydown(event: KeyboardEvent): void {
-  const state = chatModelSearchState(event.currentTarget);
-  const details = state?.details;
+  const details = event.currentTarget;
   if (
-    !state ||
+    !(details instanceof HTMLDetailsElement) ||
     event.defaultPrevented ||
-    !details?.open ||
+    !details.open ||
     event.isComposing ||
     event.keyCode === 229 ||
     event.metaKey ||

@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   baseParams,
@@ -17,14 +16,16 @@ import {
 } from "./setup-apply.test-harness.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
 import * as configModule from "../config/config.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import { VERSION } from "../version.js";
 import { projectInferenceRoute } from "./inference-route.js";
 import { applySystemAgentSetup } from "./setup-apply.js";
 
@@ -88,7 +89,11 @@ function persistedReads(
 }
 
 describe("applySystemAgentSetup transaction boundaries", () => {
-  beforeEach(resetSetupApplyMocks);
+  beforeEach(() => {
+    resetSetupApplyMocks();
+    vi.stubEnv("OPENCLAW_PROFILE", "");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+  });
 
   it("rejects a config created after the initial inference check before writing", async () => {
     mocks.state.initialSnapshot = snapshot("present", {}, { agents: { entries: { main: {} } } });
@@ -478,6 +483,19 @@ describe("applySystemAgentSetup transaction boundaries", () => {
     expect(mocks.waitForGatewayReachable).not.toHaveBeenCalled();
   });
 
+  it("points a container-blocked service install at the foreground gateway", async () => {
+    const gateway = { status: "skipped", reason: "container-host" } as const;
+    mocks.ensureGatewayService.mockResolvedValueOnce({ gateway });
+    const result = await apply({ surface: "cli" });
+
+    expect(result.gateway).toEqual(gateway);
+    expect(result.lines).toContain(
+      "Gateway: service installation skipped. Run `openclaw gateway run` to start it in the foreground.",
+    );
+    expect(result.lines.join("\n")).not.toContain("start gateway");
+    expect(mocks.waitForGatewayReachable).not.toHaveBeenCalled();
+  });
+
   it.each(["linux", "win32"] as const)(
     "uses the %s readiness budget after service installation",
     async (platform) => {
@@ -494,6 +512,35 @@ describe("applySystemAgentSetup transaction boundaries", () => {
       });
     },
   );
+
+  it("npx skipped service installation prints a runnable foreground command", async () => {
+    const root = testTempDirs.make("openclaw-setup-entrypoint-");
+    const entrypoint = path.join(
+      root,
+      ".npm",
+      "_npx",
+      "testhash",
+      "node_modules",
+      "openclaw",
+      "openclaw.mjs",
+    );
+    await fs.mkdir(path.dirname(entrypoint), { recursive: true });
+    await fs.writeFile(entrypoint, "");
+    const originalArgv = [...process.argv];
+    process.argv = [process.execPath, await fs.realpath(entrypoint)];
+    onTestFinished(() => {
+      process.argv = originalArgv;
+    });
+    expect(await isDisposableEntrypoint(process.argv[1]!)).toBe(true);
+
+    const gateway = { status: "skipped", reason: "explicit" };
+    mocks.ensureGatewayService.mockResolvedValueOnce({ gateway });
+    const result = await apply({ surface: "cli", installDaemon: false });
+
+    expect(result.lines).toContain(
+      `Gateway: service installation skipped. Run \`npx openclaw@${VERSION} gateway run\` to start it in the foreground.`,
+    );
+  });
 
   it("keeps setup incomplete when the installed gateway never becomes reachable", async () => {
     mocks.ensureGatewayService.mockResolvedValueOnce({

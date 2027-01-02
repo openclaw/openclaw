@@ -1,9 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Synthetic Git-only benchmark; run: node --import ./scripts/tsx.mjs scripts/perf/agent-git-probes.mts --scratch-parent <directory>
-// Historical blobs: add --history-blobs --commits 600 --baseline-shim <saved-shim>;
-// --pickaxe selects range-wide content search; --history-repository uses an existing complete Git fixture.
-// --bounded-history exercises the unscoped pickaxe budget with fixed-size historical blobs.
-// --aa-only/--ab-only split controls from comparisons; --warm hydrates before measurement.
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -20,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { AGENT_GIT_SHIM } from "../../src/infra/agent-git-shim.ts";
+import { installAgentGitShim } from "../../src/infra/agent-git-shim-install.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -125,7 +120,7 @@ try {
       : `Synthetic fixture: ${files} files, ${commits} history commits; ${root}`,
   );
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "git"), AGENT_GIT_SHIM, { mode: 0o755 });
+  await installAgentGitShim(bin, env.PATH ?? "");
   if (sharedShallow || historyBlobs) {
     mkdirSync(baselineBin);
     writeFileSync(path.join(baselineBin, "git"), readFileSync(baselineShimPath), { mode: 0o755 });
@@ -164,7 +159,6 @@ try {
     template,
   ]);
   const base = git(template, ["rev-parse", "HEAD"]);
-  // One materialized production-sized workspace; each sample gets isolated private Git metadata.
   if (historyRepository) {
     mkdirSync(workspace);
   } else {
@@ -509,7 +503,9 @@ try {
           sharedShallow || historyBlobs
             ? createHash("sha256").update(readFileSync(baselineShimPath)).digest("hex")
             : undefined,
-        shimSha256: createHash("sha256").update(AGENT_GIT_SHIM).digest("hex"),
+        shimSha256: createHash("sha256")
+          .update(readFileSync(path.join(bin, "git")))
+          .digest("hex"),
         platform: process.platform,
         cpuScope:
           process.platform === "darwin"

@@ -246,8 +246,18 @@ async function seedActiveLease(
 }
 
 describe("createAcpxRuntimeService", () => {
-  it.each(["absent", "occupied", "move-failed", "marker-failed", "destination-unreadable"])(
-    "preserves legacy sessions at startup with a %s destination",
+  const legacyStateLayouts = [
+    "absent",
+    "occupied",
+    "mixed",
+    "foreign-session",
+    "foreign-only",
+    "move-failed",
+    "marker-failed",
+    "destination-unreadable",
+  ];
+  it.each(legacyStateLayouts)(
+    "preserves legacy sessions and workspace files at startup with a %s layout",
     async (scenario) => {
       const ctx = createServiceContext(testWorkspace.dir);
       const legacy = path.join(testWorkspace.dir, "state");
@@ -271,9 +281,20 @@ describe("createAcpxRuntimeService", () => {
           updated_at: "2026-09-01T00:00:00.000Z",
         }),
       );
-      await fs.writeFile(path.join(legacy, "retained-history.bin"), "opaque history");
+      const cursor = path.join(legacy, scenario === "mixed" ? "my-job" : "sessions", "cursor.json");
+      const mixed = scenario === "mixed" || scenario === "foreign-session";
+      if (mixed || scenario === "foreign-only") {
+        await fs.mkdir(path.dirname(cursor), { recursive: true });
+        await fs.writeFile(cursor, '{"lastProcessed":41}');
+      }
+      if (scenario === "mixed") {
+        await fs.writeFile(path.join(legacy, "retained-history.bin"), "opaque history");
+      }
       const original = await createFileSessionStore({ stateDir: legacy }).load(recordId);
       expect(original?.acpSessionId).toBe("upstream-retained");
+      if (scenario === "foreign-only") {
+        await fs.unlink(recordPath);
+      }
       if (scenario === "occupied") {
         await fs.mkdir(destination, { recursive: true });
         await fs.writeFile(path.join(destination, "existing"), "do not overwrite");
@@ -281,7 +302,7 @@ describe("createAcpxRuntimeService", () => {
       if (scenario === "move-failed") {
         const rename = fs.rename.bind(fs);
         vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
-          if (source === legacy) {
+          if (source === path.join(legacy, "sessions")) {
             throw Object.assign(new Error("fixture move failure"), {
               code: "EACCES",
             });
@@ -331,8 +352,13 @@ describe("createAcpxRuntimeService", () => {
       });
       try {
         await service.start(ctx);
-        const retained = scenario === "move-failed";
+        const retained = mixed || scenario === "move-failed";
         expect(selected()).toBe(retained ? legacy : destination);
+        if (scenario === "foreign-only") {
+          expect(await fs.readFile(cursor, "utf8")).toBe('{"lastProcessed":41}');
+          expect(selected()).toBe(destination);
+          return;
+        }
         if (scenario === "occupied") {
           expect(await fs.readFile(recordPath, "utf8")).toContain("upstream-retained");
           expect(await fs.readFile(path.join(destination, "existing"), "utf8")).toBe(
@@ -342,9 +368,11 @@ describe("createAcpxRuntimeService", () => {
           expect(await createFileSessionStore({ stateDir: selected() }).load(recordId)).toEqual(
             original,
           );
-          expect(await fs.readFile(path.join(selected(), "retained-history.bin"), "utf8")).toBe(
-            "opaque history",
-          );
+          if (scenario === "mixed") {
+            expect(await fs.readFile(path.join(selected(), "retained-history.bin"), "utf8")).toBe(
+              "opaque history",
+            );
+          }
         }
         if (!retained && scenario !== "occupied" && scenario !== "destination-unreadable") {
           await expect(fs.stat(legacy)).rejects.toMatchObject({ code: "ENOENT" });
@@ -352,16 +380,30 @@ describe("createAcpxRuntimeService", () => {
             expect.stringContaining("Migrated ACPX session state"),
           );
         }
-        if (scenario === "move-failed") {
-          expect(ctx.logger.warn).toHaveBeenCalledWith(
-            expect.stringContaining("plugins.entries.acpx.config.stateDir"),
-          );
-        }
-        if (scenario === "move-failed") {
+        if (retained) {
+          if (mixed) {
+            expect(ctx.logger.info).toHaveBeenCalledWith(
+              expect.stringContaining("Nothing was moved"),
+            );
+          } else {
+            expect(ctx.logger.warn).toHaveBeenCalledWith(
+              expect.stringContaining("plugins.entries.acpx.config.stateDir"),
+            );
+          }
           await service.stop?.(ctx);
           await fs.writeFile(path.join(destination, "adapter-wrapper"), "generated wrapper");
+          if (mixed) {
+            await fs.mkdir(path.join(destination, "sessions"));
+            await fs.writeFile(path.join(destination, "sessions", "other-job.json"), "{}");
+          }
           await service.start(ctx);
           expect(selected()).toBe(legacy);
+          if (mixed) {
+            expect(await fs.readFile(cursor, "utf8")).toBe('{"lastProcessed":41}');
+            expect(await createFileSessionStore({ stateDir: selected() }).load(recordId)).toEqual(
+              original,
+            );
+          }
         }
         if (scenario === "marker-failed") {
           expect(ctx.logger.warn).toHaveBeenCalledWith(
@@ -451,7 +493,6 @@ describe("createAcpxRuntimeService", () => {
       resolved = true;
     });
     await probeStarted.promise;
-    // Let a premature startup return settle while the probe remains blocked.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -677,6 +718,74 @@ describe("createAcpxRuntimeService", () => {
       await service.stop?.(ctx);
     }
   });
+
+  it.each([
+    ["enforce", undefined, ["open-old", "closed-recent"], false],
+    ["warn", "warn" as const, ["closed-old", "open-old", "closed-recent"], false],
+    ["promoted inspection", undefined, ["open-old", "closed-recent"], true],
+  ])(
+    "prunes closed ACPX records past the current session.maintenance.pruneAfter in %s mode",
+    async (_label, mode, kept, inspected) => {
+      const ctx = createServiceContext(testWorkspace.dir);
+      ctx.config = { session: { maintenance: { pruneAfter: "7d" } } };
+      const sessions = path.join(ctx.stateDir, "acpx", "sessions");
+      await fs.mkdir(sessions, { recursive: true });
+      const day = 24 * 60 * 60 * 1000;
+      const seed = async (id: string, closedDaysAgo: number | undefined, usedDaysAgo: number) => {
+        const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * day).toISOString();
+        await fs.writeFile(
+          path.join(sessions, `${encodeURIComponent(id)}.json`),
+          JSON.stringify({
+            schema: "acpx.session.v1",
+            acpx_record_id: id,
+            acp_session_id: `upstream-${id}`,
+            agent_command: "fixture",
+            cwd: testWorkspace.dir,
+            name: id,
+            created_at: iso(usedDaysAgo),
+            last_used_at: iso(usedDaysAgo),
+            last_seq: 0,
+            messages: [],
+            updated_at: iso(usedDaysAgo),
+            ...(closedDaysAgo !== undefined && { closed: true, closed_at: iso(closedDaysAgo) }),
+          }),
+        );
+      };
+      await seed("closed-old", 8, 9);
+      await seed("open-old", undefined, 30);
+      await seed("closed-recent", 1, 9);
+      const prune = vi.spyOn(
+        Object.getPrototypeOf(createFileSessionStore({ stateDir: sessions })),
+        "prune",
+      );
+      const service = createAcpxRuntimeService(ctx, {
+        pluginConfig: {},
+        probeAtStartup: false,
+        getSessionMaintenance: () => ({ pruneAfter: "7d", ...(mode && { mode }) }),
+        ...(inspected && { startupPurpose: "inspection" as const }),
+      });
+      await service.start(ctx);
+      if (inspected) {
+        expect(prune).not.toHaveBeenCalled();
+        await service.promote(ctx);
+      }
+      await Promise.all(prune.mock.results.map((result) => result.value));
+      expect(prune).toHaveBeenCalledTimes(mode === undefined ? 1 : 0);
+      const remaining = async () =>
+        (await fs.readdir(sessions))
+          .filter((name) => name.endsWith(".json"))
+          .map((name) => decodeURIComponent(name.slice(0, -5)))
+          .toSorted();
+      expect(await remaining()).toEqual(kept.toSorted());
+      if (mode === undefined) {
+        await vi.waitFor(() =>
+          expect(ctx.logger.info).toHaveBeenCalledWith("pruned 1 closed ACPX session records"),
+        );
+      }
+      prune.mockRestore();
+      await service.stop?.(ctx);
+    },
+  );
 
   it("can skip the embedded runtime backend via env", async () => {
     vi.stubEnv("OPENCLAW_SKIP_ACPX_RUNTIME", "1");

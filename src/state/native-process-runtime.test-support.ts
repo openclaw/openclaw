@@ -2,13 +2,13 @@ import { createTestEntrypoint } from "../infra/runtime-entrypoint.test-support.t
 
 const entrypoint = createTestEntrypoint(import.meta.url, "state");
 
-// Native state probes share the invocation's compiled graph before starting child deadlines.
 export const stateNativeProcessEntrypoints = {
   localOnboarding: entrypoint("local-onboarding-state.test-support"),
   agentDatabaseCrash: entrypoint("openclaw-agent-db-crash.test-support"),
   canonicalReceipt: entrypoint("openclaw-agent-canonical-validation-receipt.test-support"),
   agentDatabase: entrypoint("openclaw-agent-db"),
   stateDatabase: entrypoint("openclaw-state-db"),
+  postgresStateDatabase: entrypoint("openclaw-state-db.postgres.test-support"),
   maintenanceScope: entrypoint("openclaw-state-db-async-lifecycle"),
   stateDatabaseCache: entrypoint("openclaw-state-db-cache"),
   stateLease: entrypoint("openclaw-state-lease"),

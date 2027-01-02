@@ -1,8 +1,10 @@
 import type { Command } from "commander";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import {
   formatCliOperatorError,
   isExpectedCliError,
   ReportedCliCommandError,
+  shouldShowDebugDetails,
 } from "./failure-output.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 export { formatErrorMessage } from "../infra/errors.js";
@@ -43,7 +45,6 @@ export async function runCommandWithRuntime(
   try {
     await action();
   } catch (err) {
-    // Keep help imports lazy while completed commands reach the cleanup and output-drain owner.
     const { ExitError } = await import("../runtime.js");
     if (err instanceof ExitError || isExpectedCliError(err)) {
       throw err;
@@ -53,7 +54,12 @@ export async function runCommandWithRuntime(
       if (onError) {
         onError(err);
       } else {
-        runtime.error(formatCliOperatorError(err));
+        const secretFailure = shouldShowDebugDetails() ? undefined : readCommandSecretFailure(err);
+        runtime.error(
+          secretFailure && secretFailure.gateway !== "failed"
+            ? secretFailure.reason
+            : formatCliOperatorError(err),
+        );
         if (!jsonOutput) {
           runtime.exit(1);
         }

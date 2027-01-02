@@ -1,8 +1,7 @@
-// Gateway Protocol schemas for DM sender access requests.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
+import { NonEmptyString, UserProfileIdSchema } from "./primitives.js";
 
 const CliPairingAccountIdSchema = Type.String({ minLength: 1, pattern: "\\S" });
 
@@ -29,7 +28,6 @@ const ChannelPairingRequestSchema = closedObject({
   notifySupported: Type.Boolean(),
 });
 
-/** Lists pending DM sender access requests for pairing-policy channel accounts. */
 export const ChannelsPairingListParamsSchema = Type.Union([
   closedObject({
     channel: Type.Optional(NonEmptyString),
@@ -51,7 +49,6 @@ const ChannelPairingCliRequestSchema = closedObject({
   meta: Type.Optional(Type.Record(Type.String(), Type.String())),
 });
 
-/** Capability-qualified CLI results retain codes; ordinary UI results never expose them. */
 export const ChannelsPairingCliListResultSchema = Type.Array(ChannelPairingCliRequestSchema);
 export const ChannelsPairingCodeApproveResultSchema = Type.Union([
   closedObject({ id: NonEmptyString, entry: ChannelPairingCliRequestSchema }),
@@ -68,7 +65,6 @@ export const ChannelsPairingListResultSchema = closedObject({
   }),
 });
 
-/** Approves one pending DM sender request. */
 export const ChannelsPairingApproveParamsSchema = Type.Union([
   closedObject({
     channel: NonEmptyString,
@@ -76,6 +72,7 @@ export const ChannelsPairingApproveParamsSchema = Type.Union([
     requestId: NonEmptyString,
     notify: Type.Optional(Type.Boolean()),
     bootstrapCommandOwner: Type.Optional(Type.Boolean()),
+    linkProfileId: Type.Optional(UserProfileIdSchema),
   }),
   closedObject({
     channel: NonEmptyString,
@@ -92,9 +89,11 @@ export const ChannelsPairingApproveResultSchema = closedObject({
   commandOwnerBootstrap: Type.String({
     enum: ["not-requested", "configured", "already-configured", "unavailable"],
   }),
+  identityLink: Type.String({
+    enum: ["not-requested", "linked", "linked-elsewhere", "unavailable"],
+  }),
 });
 
-/** Dismisses one pending request without permanently blocking the sender. */
 export const ChannelsPairingDismissParamsSchema = closedObject({
   channel: NonEmptyString,
   accountId: NonEmptyString,

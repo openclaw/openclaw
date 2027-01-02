@@ -1,5 +1,3 @@
-// Covers agent delivery planning from explicit inputs, session history,
-// turn-source overrides, and route-aware target normalization.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -128,21 +126,31 @@ beforeEach(() => {
   mocks.resolveOutboundChannelPlugin.mockReset();
   mocks.resolveOutboundChannelPlugin.mockReturnValue(null);
   mocks.resolveChannelTarget.mockReset();
-  mocks.resolveChannelTarget.mockImplementation(async (params: { input: string }) => ({
-    ok: true,
-    target: {
-      to: params.input,
-      kind: "group",
-      source: "normalized",
-      resolutionSource: "normalized",
-    },
-  }));
   mocks.resolveOutboundTarget.mockReset();
   mocks.resolveOutboundTarget.mockReturnValue({ ok: true, to: "+1999" });
   mocks.resolveOutboundSessionRoute.mockReset();
   mocks.resolveOutboundSessionRoute.mockResolvedValue(null);
   mocks.resolveSessionDeliveryTarget.mockClear();
 });
+
+function mockSessionRoutePlugin() {
+  mocks.resolveOutboundChannelPlugin.mockReturnValue({
+    config: { listAccountIds: () => [] },
+    messaging: { resolveOutboundSessionRoute: vi.fn() },
+  });
+}
+
+function mockReservedTelegramTarget() {
+  const reservedError = new Error('Reserved target "current" for Telegram');
+  mocks.resolveOutboundChannelPlugin.mockReturnValue({
+    messaging: { resolveOutboundSessionRoute: vi.fn(), targetResolver: {} },
+  });
+  mocks.resolveOutboundTarget.mockReturnValueOnce({
+    ok: false,
+    error: reservedError,
+  });
+  return reservedError;
+}
 
 async function buildDeliveryPlan(
   params: Omit<
@@ -299,11 +307,37 @@ describe("agent delivery helpers", () => {
     });
   });
 
-  it("rejects best-effort plugin routes for explicit recipient sessions", async () => {
-    mocks.resolveOutboundChannelPlugin.mockReturnValue({
-      config: { listAccountIds: () => [] },
-      messaging: { resolveOutboundSessionRoute: vi.fn() },
+  it.each([
+    "agent:main:main",
+    "agent:main:main:thread:1001:42",
+    "agent:main:dashboard:shared-work",
+    "agent:main:discord:channel:shared-work",
+  ])("resolves explicitly bound conversation recipients to %s", async (sessionKey) => {
+    mockSessionRoutePlugin();
+    mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
+      sessionKey,
+      baseSessionKey: sessionKey,
+      recipientSessionExact: true,
+      sessionKeySource: "conversation-binding",
+      peer: { kind: "group", id: "-1001:topic:88" },
+      chatType: "group",
+      from: "telegram:group:-1001:topic:88",
+      to: "-1001:topic:88",
+      threadId: "88",
     });
+    const result = await resolveAgentExplicitRecipientSession({
+      cfg: {},
+      agentId: "main",
+      channel: "telegram",
+      to: "-1001:topic:88",
+      accountId: "work",
+    });
+    expect(result).toMatchObject({ sessionKey, accountId: "work", threadId: "88" });
+    expect(result.error).toBeUndefined();
+  });
+
+  it("rejects best-effort plugin routes for explicit recipient sessions", async () => {
+    mockSessionRoutePlugin();
     mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
       sessionKey: "agent:main:main",
       baseSessionKey: "agent:main:main",
@@ -338,50 +372,31 @@ describe("agent delivery helpers", () => {
           },
         ],
       },
-      accepted: false,
     },
     {
       name: "rejects aliases outside the configured main session key",
       cfg: { session: { mainKey: "work" } },
-      accepted: false,
     },
-  ] satisfies Array<{ name: string; cfg: OpenClawConfig; accepted: boolean }>)(
-    "$name",
-    async ({ cfg, accepted }) => {
-      mocks.resolveOutboundChannelPlugin.mockReturnValue({
-        config: { listAccountIds: () => [] },
-        messaging: { resolveOutboundSessionRoute: vi.fn() },
-      });
-      mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
-        sessionKey: "agent:ops:main",
-        baseSessionKey: "agent:ops:main",
-        recipientSessionExact: "direct-alias",
-        peer: { kind: "direct", id: "username:alice.01" },
-        chatType: "direct",
-        from: "signal:username:alice.01",
-        to: "username:alice.01",
-      });
-      const result = await resolveAgentExplicitRecipientSession({
-        cfg,
-        agentId: "ops",
-        channel: "signal",
-        to: "username:alice.01",
-      });
-      if (accepted) {
-        expect(result).toMatchObject({
-          sessionKey: "agent:ops:main",
-          channel: "signal",
-          to: "username:alice.01",
-        });
-        expect(result.error).toBeUndefined();
-      } else {
-        expect(result.sessionKey).toBeUndefined();
-        expect(result.error?.message).toBe(
-          'Unable to resolve a session route for channel "signal"',
-        );
-      }
-    },
-  );
+  ] satisfies Array<{ name: string; cfg: OpenClawConfig }>)("$name", async ({ cfg }) => {
+    mockSessionRoutePlugin();
+    mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
+      sessionKey: "agent:ops:main",
+      baseSessionKey: "agent:ops:main",
+      recipientSessionExact: "direct-alias",
+      peer: { kind: "direct", id: "username:alice.01" },
+      chatType: "direct",
+      from: "signal:username:alice.01",
+      to: "username:alice.01",
+    });
+    const result = await resolveAgentExplicitRecipientSession({
+      cfg,
+      agentId: "ops",
+      channel: "signal",
+      to: "username:alice.01",
+    });
+    expect(result.sessionKey).toBeUndefined();
+    expect(result.error?.message).toBe('Unable to resolve a session route for channel "signal"');
+  });
 
   it("accepts stable outbound-only identities that stay isolated from main", async () => {
     const plugin = {
@@ -430,10 +445,7 @@ describe("agent delivery helpers", () => {
   });
 
   it("rejects outbound-only identities outside the real provider namespace", async () => {
-    mocks.resolveOutboundChannelPlugin.mockReturnValue({
-      config: { listAccountIds: () => [] },
-      messaging: { resolveOutboundSessionRoute: vi.fn() },
-    });
+    mockSessionRoutePlugin();
     mocks.resolveOutboundTarget.mockReturnValueOnce({ ok: true, to: "42" });
     mocks.resolveOutboundSessionRoute.mockResolvedValueOnce({
       sessionKey: "agent:ops:synthetic:direct:42",
@@ -477,22 +489,13 @@ describe("agent delivery helpers", () => {
   });
 
   it("keeps reserved explicit target errors when directory-capable resolution misses", async () => {
-    const reservedError = new Error('Reserved target "current" for Telegram');
-    mocks.resolveOutboundChannelPlugin.mockReturnValue({
-      messaging: { resolveOutboundSessionRoute: vi.fn(), targetResolver: {} },
-    });
-    mocks.resolveOutboundTarget.mockReturnValueOnce({
-      ok: false,
-      error: reservedError,
-    });
+    const reservedError = mockReservedTelegramTarget();
     mocks.resolveChannelTarget.mockResolvedValueOnce({
       ok: false,
       error: reservedError,
     });
 
-    const plan = await resolveAgentDeliveryPlanWithSessionRoute({
-      cfg: {} as OpenClawConfig,
-      agentId: "agent",
+    const plan = await buildDeliveryPlan({
       sessionEntry: undefined,
       requestedChannel: "telegram",
       explicitTo: "current",
@@ -516,13 +519,7 @@ describe("agent delivery helpers", () => {
   });
 
   it("keeps directory-resolved reserved explicit targets when session-route canonicalization misses", async () => {
-    mocks.resolveOutboundChannelPlugin.mockReturnValue({
-      messaging: { resolveOutboundSessionRoute: vi.fn(), targetResolver: {} },
-    });
-    mocks.resolveOutboundTarget.mockReturnValueOnce({
-      ok: false,
-      error: new Error('Reserved target "current" for Telegram'),
-    });
+    mockReservedTelegramTarget();
     mocks.resolveChannelTarget.mockResolvedValueOnce({
       ok: true,
       target: {
@@ -534,9 +531,7 @@ describe("agent delivery helpers", () => {
     });
     mocks.resolveOutboundSessionRoute.mockResolvedValueOnce(null);
 
-    const plan = await resolveAgentDeliveryPlanWithSessionRoute({
-      cfg: {} as OpenClawConfig,
-      agentId: "agent",
+    const plan = await buildDeliveryPlan({
       currentSessionKey: "agent:main",
       sessionEntry: undefined,
       requestedChannel: "telegram",
@@ -598,9 +593,7 @@ describe("agent delivery helpers", () => {
     });
     mocks.resolveOutboundSessionRoute.mockRejectedValueOnce(new Error("route lookup failed"));
 
-    const plan = await resolveAgentDeliveryPlanWithSessionRoute({
-      cfg: {} as OpenClawConfig,
-      agentId: "agent",
+    const plan = await buildDeliveryPlan({
       sessionEntry: undefined,
       requestedChannel: "workspace",
       explicitTo: "channel:C123",

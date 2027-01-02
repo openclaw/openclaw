@@ -4,10 +4,10 @@ import { buildProactiveSubagentOrchestrationSection } from "./ultra-orchestratio
 const spawnOnly = [
   "## Proactive Sub-Agent Orchestration",
   "Ultra active for this turn. Plan the work, carry it through, and verify the result before replying.",
-  "Use `sessions_spawn` when independent work improves speed/quality.",
-  "- Parallelize independent investigation, implementation, verification.",
-  "- Simple/tightly coupled stays local.",
-  "- Give bounded objectives; synthesize results before replying.",
+  "Use `sessions_spawn` when independent work improves speed or quality.",
+  "- Parallelize independent investigation, implementation, and verification.",
+  "- Keep simple or tightly coupled work local.",
+  "- Give each child a bounded objective, and synthesize results before replying.",
   "",
 ];
 
@@ -44,7 +44,7 @@ describe("Ultra orchestration guidance", () => {
         nativeDelegationTools,
       })[2],
     ).toBe(
-      "Use `sessions_spawn` or native `Agent` or native `Workflow` when independent work improves speed/quality.",
+      "Use `sessions_spawn` or native `Agent` or native `Workflow` when independent work improves speed or quality.",
     );
     const nativeOnly = buildProactiveSubagentOrchestrationSection({
       enabled: true,
@@ -52,7 +52,9 @@ describe("Ultra orchestration guidance", () => {
       nativeDelegationTools: ["Agent"],
     });
     expect(nativeOnly[0]).toBe("## Proactive Sub-Agent Orchestration");
-    expect(nativeOnly[2]).toBe("Use native `Agent` when independent work improves speed/quality.");
+    expect(nativeOnly[2]).toBe(
+      "Use native `Agent` when independent work improves speed or quality.",
+    );
   });
 
   it("stays empty when Ultra is off", () => {

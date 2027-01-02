@@ -33,8 +33,14 @@ function state() {
 }
 
 const accounts = [
-  { accountId: "default", available: false, senderIds: [] },
-  { accountId: "community", available: true, senderIds: [] },
+  { channelId: "discord", label: "Discord", accountId: "default", available: false, senderIds: [] },
+  {
+    channelId: "discord",
+    label: "Discord",
+    accountId: "community",
+    available: true,
+    senderIds: [],
+  },
 ];
 
 it("selects an available account on initial profile load instead of the unavailable default", async () => {

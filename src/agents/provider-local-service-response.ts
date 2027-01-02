@@ -6,7 +6,6 @@ import { redactProviderResponseErrorText } from "./provider-request-header-redac
 
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 
-/** Preserve SDK status/retry handling while enriching an owned service's JSON error. */
 export async function withLocalServiceResponseDiagnostics(
   response: Response,
   tail: string,
@@ -29,7 +28,6 @@ export async function withLocalServiceResponseDiagnostics(
     if (!error || typeof error.message !== "string") {
       return response;
     }
-    // The SDK exposes a 4K message prefix. Keep the latest stderr inside that window.
     const message = redactProviderResponseErrorText(error.message, requestHeaders ?? {});
     const recentTail =
       tail.length > 2048 ? `; recent stderr: ${truncateUtf8Suffix(tail, 2000)}` : tail;
@@ -45,11 +43,9 @@ export async function withLocalServiceResponseDiagnostics(
       statusText: response.statusText,
       headers,
     });
-    // A capture tee can keep cancellation pending; never delay the SDK's error.
     void response.body.cancel().catch(() => undefined);
     return enhanced;
   } catch {
-    // Malformed or failed bodies retain the SDK's original error handling.
     return response;
   }
 }

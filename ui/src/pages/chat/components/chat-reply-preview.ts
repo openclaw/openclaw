@@ -1,11 +1,10 @@
-// Reply-preview resolution: memoized quoted-source previews served from
-// already-loaded transcript rows first, then page-carried quoted originals.
+import type { NormalizedMessage } from "../../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { resolveMessageReplyText } from "./chat-message-markdown-view.tsx";
+import { extractMessageMediaText } from "./chat-message-media-projection.ts";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
@@ -16,10 +15,6 @@ export type LoadedReplySource = {
   senderLabel: string;
 };
 
-/**
- * How the Gateway answered a lookup without a message: not yet (`pending`), the
- * original is inaccessible (`missing`), or it exists but is too large (`oversized`).
- */
 export type ReplyMessageStatus = "pending" | "missing" | "oversized";
 
 const STATUS_PREVIEWS = {
@@ -37,13 +32,20 @@ type ReplyPreviewProps = Omit<
   userId?: string | null;
   userName?: string | null;
   senderAgentAvatars?: ReadonlyMap<string, string | null>;
-  // The thread's full accessor passes through; only read and status are used.
   replyMessageAccess?: {
     read: (messageId: string) => unknown;
     status?: (messageId: string) => ReplyMessageStatus | undefined;
     [key: string]: unknown;
   };
 };
+
+export function resolveMessageReplyText(
+  message: unknown,
+  normalizedMessage: NormalizedMessage,
+  markdown: string,
+): string {
+  return markdown || extractMessageMediaText(message, normalizedMessage.content);
+}
 
 function projectResolvedReplyPreview(
   message: unknown,
@@ -54,7 +56,6 @@ function projectResolvedReplyPreview(
   const { normalizedMessage: normalized, displayMarkdown } = prepareChatMessageRender(message);
   const text = resolveMessageReplyText(message, normalized, displayMarkdown);
   const persistedId = persistedMessageEntryId(message);
-  // A persisted original names its author even when it has no text (image-only, etc.).
   if (!text && !persistedId) {
     return undefined;
   }
@@ -64,12 +65,6 @@ function projectResolvedReplyPreview(
   };
   const sourceMessageId = persistedId ?? replyToId;
   const isAssistant = normalizeRoleForGrouping(normalized.role) === "assistant";
-  // Another agent's original reaches this session only with its session
-  // provenance; transcript sender metadata never carries an agent identity.
-  // Only an original without that provenance is the viewing agent's own.
-  // A session's agent-written opening is a user row whose sender the
-  // normalizer derived from that same provenance.
-  // A session's agent-written opening is a user row with an agent sender.
   const openingAgentId =
     !isAssistant && normalized.sender?.identity?.type === "agent"
       ? normalized.sender.identity.id
@@ -78,8 +73,6 @@ function projectResolvedReplyPreview(
   const agentId =
     openingAgentId ?? normalized.senderSession?.agentId ?? props.currentAgentId ?? DEFAULT_AGENT_ID;
   const isCurrentAgent = agentId === (props.currentAgentId ?? DEFAULT_AGENT_ID);
-  // Another agent's original is named by that agent, never by the viewing
-  // agent's name; an agent without a display name leaves the author unknown.
   const senderLabel =
     isAssistant && !isCurrentAgent
       ? normalized.senderLabel?.trim() ||

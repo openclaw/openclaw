@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTelegramAccount, resolveTelegramAccountConfig } from "./accounts.js";
 
-/** Preserve the inbound bot, including credentials resolved outside the config snapshot. */
 export function prepareTelegramFinalDeliveryConfig(
   cfg: OpenClawConfig,
   accountId: string,
@@ -31,8 +30,6 @@ export function prepareTelegramFinalDeliveryConfig(
       : (Object.keys(accounts ?? {}).find(
           (candidateKey) => normalizeAccountId(candidateKey) === account.accountId,
         ) ?? account.accountId);
-  // Resolve once, then pin that exact credential for every part of this send.
-  // A token file or environment change during async preparation cannot select another bot.
   return {
     ...cfg,
     channels: {

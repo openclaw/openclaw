@@ -40,6 +40,7 @@ import { rethrowExpectedCliError } from "./failure-output.js";
 import { addGatewayClientOptions, resolveGatewayRpcOptionsWithLocalPort } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ExecPolicyPresetName = "yolo" | "cautious" | "deny-all";
 
@@ -97,7 +98,6 @@ async function runExecPolicyAction(
     await action();
   } catch (err) {
     const message = formatExecPolicyError(err);
-    // The root failure handler owns the JSON envelope; exiting here would leave stdout empty.
     if (opts.json) {
       rethrowExpectedCliError(err);
       const failure = new ExpectedCliError({
@@ -117,7 +117,6 @@ function sanitizeExecPolicyTableCell(value: string): string {
   return sanitizeExecApprovalDisplayText(sanitizeTerminalText(value));
 }
 
-/** Sanitize each cell line on its own so the table, not a value, supplies the line breaks. */
 function formatExecPolicyTableLines(...lines: string[]): string {
   return lines.map(sanitizeExecPolicyTableCell).join("\n");
 }
@@ -374,6 +373,7 @@ export function registerExecPolicyCli(program: Command) {
     .command("exec-policy")
     .description("Show or synchronize requested exec policy with host approvals")
     .addHelpText("after", () => formatDocsHelp("/cli/approvals"));
+  applyParentDefaultHelpAction(execPolicy.helpCommand(true));
 
   addGatewayClientOptions(
     execPolicy

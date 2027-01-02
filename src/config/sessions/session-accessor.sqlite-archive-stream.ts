@@ -1,9 +1,7 @@
-// Allow records above the RPC page budget without unbounded parsing amplification.
 export const MAX_TASK_ARCHIVE_RECORD_BYTES = 8 * 1024 * 1024;
 const TASK_ARCHIVE_RECORD_CAPACITY_ERROR =
   "Archived transcript is unavailable because a record exceeds the task-history read capacity.";
 
-/** Decode framed JSONL/multiline records before yielding; the caller owns strict JSON validation. */
 export async function* readTranscriptArchiveRecords(
   source: AsyncIterable<Uint8Array>,
   maxRecordBytes?: number,
@@ -22,9 +20,6 @@ export async function* readTranscriptArchiveRecords(
     let nextNewline = -1;
     for (let index = 0; index < chunk.byteLength; index += 1) {
       if (quoted && !escaped) {
-        // Ordinary string bytes cannot change framing. Search for only the next
-        // delimiter, escape, or invalid raw newline. Retain each search result so
-        // dense delimiters cannot repeatedly scan the rest of the chunk.
         if (nextQuote < index) {
           const found = chunk.indexOf(34, index);
           nextQuote = found < 0 ? chunk.byteLength : found;
@@ -48,7 +43,6 @@ export async function* readTranscriptArchiveRecords(
       const byte = chunk[index];
       if (byte === 10 && (depth <= 0 || quoted)) {
         if (hasContent) {
-          // The parser needs a string, not an isolated copy of bytes already in one chunk.
           if (fragments.length === 0) {
             yield chunk.toString("utf8", start, index);
           } else {

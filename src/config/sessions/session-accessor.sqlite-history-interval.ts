@@ -1,11 +1,15 @@
 import { sql, type Expression, type RawBuilder, type SqlBool } from "kysely";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
-import { SOURCE_PAGE_MAX_BYTES } from "../../gateway/session-transcript-source-pages.js";
+import {
+  resolveTranscriptStandInThresholdBytes,
+  SOURCE_PAGE_MAX_BYTES,
+} from "../../gateway/session-transcript-source-pages.js";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
@@ -19,10 +23,14 @@ import {
 } from "./session-accessor.sqlite-closed-reset-interval.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
-import { findUnindexedActiveTranscriptEntry } from "./session-accessor.sqlite-history-navigation.js";
+import {
+  findUnindexedActiveTranscriptEntry,
+  iterateUnindexedActiveTranscriptNavigation,
+} from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
+  readSnapshotEventStandIns,
   selectActiveTranscriptIdentityRows,
   type SessionTranscriptMessageAnchorPage,
   type CurrentTranscriptProjection,
@@ -34,7 +42,6 @@ import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js"
 import { readTranscriptPayload, transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
-/** Select display slots without loading custom content or details into history metadata. */
 export function isVisibleHistoryNonMessageEventSql(
   type: Expression<string | null>,
   display: Expression<number>,
@@ -65,15 +72,13 @@ function selectHistoricalDisplayEvents(
   const active = getActiveTranscriptKysely(projection.database).selectFrom(
     "session_transcript_active_events as active",
   );
-  const identity =
-    // Without statistics, the covering event-type index can scan the session for every row.
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom("transcript_event_identities")
-      .select(["session_id", "seq", "event_type"])
-      .modifyEnd(
-        engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
-      )
-      .as("identity");
+  const identity = getActiveTranscriptKysely(projection.database)
+    .selectFrom("transcript_event_identities")
+    .select(["session_id", "seq", "event_type"])
+    .modifyEnd(
+      engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
+    )
+    .as("identity");
   const withIdentity = projection.hasUnindexedPrefix
     ? active.leftJoin(identity, (join) =>
         join
@@ -125,10 +130,7 @@ function selectHistoricalDisplayEvents(
     );
 }
 
-function selectDisplayableActiveEventById(
-  projection: CurrentTranscriptProjection,
-  eventId: string,
-) {
+function selectDisplayableActiveEvents(projection: CurrentTranscriptProjection) {
   return selectActiveTranscriptIdentityRows(projection.database)
     .innerJoin("transcript_events as event", (join) =>
       join
@@ -143,7 +145,6 @@ function selectDisplayableActiveEventById(
       historyNavigationValidSql(projection.database.db).as("navigation_valid"),
     ])
     .where("identity.session_id", "=", projection.resolved.sessionId)
-    .where("identity.event_id", "=", eventId)
     .where((eb) =>
       eb.or([
         eb("active.message_position", "is not", null),
@@ -157,72 +158,113 @@ function selectDisplayableActiveEventById(
     );
 }
 
-export function readDisplayableActiveEventById(
+export type DisplayableActiveEvent = {
+  event_seq: number;
+  active_position: number;
+  message_position: number | null;
+  event_type: string | null;
+  event_json: string;
+};
+
+type SelectedEvent = Omit<DisplayableActiveEvent, "event_json"> & { serialized_bytes: number };
+
+export function readDisplayableActiveEventsById(
   projection: CurrentTranscriptProjection,
-  eventId: string,
+  eventIds: readonly string[],
   maxBytes?: number,
 ) {
-  const indexed = executeSqliteQueryTakeFirstSync(
+  const query = selectDisplayableActiveEvents(projection).select([
+    "identity.event_id",
+    transcriptEventReadBytesSql("event").as("serialized_bytes"),
+  ]);
+  const indexed = executeSqliteQuerySync(
     projection.database.db,
-    selectDisplayableActiveEventById(projection, eventId).select(
-      transcriptEventReadBytesSql("event").as("serialized_bytes"),
-    ),
-  );
-  assertTranscriptNavigationValid(indexed?.navigation_valid);
-  if (indexed) {
-    if (maxBytes !== undefined && indexed.serialized_bytes > maxBytes) {
-      return undefined;
+    eventIds.length === 1
+      ? query.where("identity.event_id", "=", eventIds[0]!)
+      : query.where("identity.event_id", "in", sqliteStringSet(eventIds)),
+  ).rows;
+  const missing = new Set(eventIds);
+  const selected = new Map<string, SelectedEvent>();
+  for (const row of indexed) {
+    if (row.event_id === null || !missing.delete(row.event_id)) {
+      continue;
     }
-    const event = readSnapshotEventRows(projection, [indexed.event_seq])[0];
-    return event ? { ...indexed, event_json: readTranscriptPayload(event) } : undefined;
+    assertTranscriptNavigationValid(row.navigation_valid);
+    if (maxBytes === undefined || row.serialized_bytes <= maxBytes) {
+      selected.set(row.event_id, row);
+    }
   }
-  const unindexed = findUnindexedActiveTranscriptEntry(projection, eventId);
-  if (
-    !unindexed ||
-    (unindexed.message_position === null && !isVisibleHistoryNonMessageEvent(unindexed.event))
-  ) {
-    return undefined;
-  }
-  if (maxBytes !== undefined && unindexed.serialized_bytes - 1 > maxBytes) {
-    return undefined;
-  }
-  const event = readSnapshotEventRows(projection, [unindexed.event_seq])[0];
-  return event
-    ? {
-        event_seq: unindexed.event_seq,
-        active_position: unindexed.active_position,
-        message_position: unindexed.message_position,
-        event_type: typeof unindexed.event.type === "string" ? unindexed.event.type : null,
-        event_json: readTranscriptPayload(event),
+  if (projection.hasUnindexedPrefix && missing.size === 1) {
+    const [onlyId] = missing;
+    const row = findUnindexedActiveTranscriptEntry(projection, onlyId!);
+    if (
+      row &&
+      (row.message_position !== null || isVisibleHistoryNonMessageEvent(row.event)) &&
+      (maxBytes === undefined || row.serialized_bytes - 1 <= maxBytes)
+    ) {
+      selected.set(onlyId!, {
+        event_seq: row.event_seq,
+        serialized_bytes: row.serialized_bytes - 1,
+        active_position: row.active_position,
+        message_position: row.message_position,
+        event_type: typeof row.event.type === "string" ? row.event.type : null,
+      });
+    }
+  } else if (projection.hasUnindexedPrefix && missing.size) {
+    for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
+      eventIds: [...missing],
+    })) {
+      const id = typeof row.event.id === "string" ? row.event.id.trim() : undefined;
+      if (id === undefined || !missing.delete(id)) {
+        continue;
       }
-    : undefined;
+      if (
+        (row.message_position !== null || isVisibleHistoryNonMessageEvent(row.event)) &&
+        (maxBytes === undefined || row.serialized_bytes - 1 <= maxBytes)
+      ) {
+        selected.set(id, {
+          event_seq: row.event_seq,
+          serialized_bytes: row.serialized_bytes - 1,
+          active_position: row.active_position,
+          message_position: row.message_position,
+          event_type: typeof row.event.type === "string" ? row.event.type : null,
+        });
+      }
+      if (!missing.size) {
+        break;
+      }
+    }
+  }
+  return selected;
+}
+
+export function materializeDisplayableActiveEvents(
+  projection: CurrentTranscriptProjection,
+  selected: ReadonlyMap<string, SelectedEvent>,
+  ids: readonly string[],
+) {
+  const bySeq = new Map<number, string>();
+  for (const id of ids) {
+    const row = selected.get(id);
+    if (row) {
+      bySeq.set(row.event_seq, id);
+    }
+  }
+  const results = new Map<string, DisplayableActiveEvent>();
+  if (bySeq.size) {
+    for (const event of readSnapshotEventRows(projection, [...bySeq.keys()])) {
+      const id = bySeq.get(event.seq)!;
+      results.set(id, { ...selected.get(id)!, event_json: readTranscriptPayload(event) });
+    }
+  }
+  return results;
 }
 
 export function readDisplayableActiveEventMetadataById(
   projection: CurrentTranscriptProjection,
   eventId: string,
 ) {
-  const indexed = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    selectDisplayableActiveEventById(projection, eventId),
-  );
-  assertTranscriptNavigationValid(indexed?.navigation_valid);
-  if (indexed) {
-    return indexed;
-  }
-  const unindexed = findUnindexedActiveTranscriptEntry(projection, eventId);
-  if (
-    !unindexed ||
-    (unindexed.message_position === null && !isVisibleHistoryNonMessageEvent(unindexed.event))
-  ) {
-    return undefined;
-  }
-  return {
-    event_seq: unindexed.event_seq,
-    active_position: unindexed.active_position,
-    message_position: unindexed.message_position,
-    event_type: typeof unindexed.event.type === "string" ? unindexed.event.type : null,
-  };
+  return readDisplayableActiveEventsById(projection, [eventId]).get(eventId);
 }
 
 function countHistoricalDisplayEvents(
@@ -260,7 +302,6 @@ function readHistoricalDisplayEventRange(
     eb(transcriptEventReadBytesSql("event"), "+", 1).as("serialized_bytes"),
   ]);
   const olderCount = Math.max(0, anchor.displayPosition - start);
-  // The anchor already identifies the physical position; visit only its selected neighbors.
   const older =
     olderCount === 0
       ? []
@@ -286,41 +327,45 @@ function readHistoricalDisplayEventRange(
     assertTranscriptNavigationValid(row.navigation_valid);
     return Object.assign(row, { displaySeq: start + index + 1 });
   });
-  // Size the contiguous anchor window before loading event bodies.
   const limit = Math.min(
     SOURCE_PAGE_MAX_BYTES,
     Math.max(1_024, Math.floor(maxBytes ?? SOURCE_PAGE_MAX_BYTES)),
   );
+  const standInAboveBytes = resolveTranscriptStandInThresholdBytes(limit);
   const selectedRange = boundHistoryAnchorPageRange(
     { readStart: 0, endExclusive: ranged.length, hasOverreadContext: false, offset: 0 },
     anchorOptions ? anchor.displayPosition - start : ranged.length - 1,
     limit,
     (position) => ranged[position]!.serialized_bytes,
-    anchorOptions !== undefined && maxBytes === undefined,
+    false,
+    standInAboveBytes,
   );
   const selected = ranged.slice(selectedRange.start, selectedRange.endExclusive);
   if (selected.length === 0) {
     return [];
   }
-  const payloads = readSnapshotEventRows(
+  const standIns = readSnapshotEventStandIns(
     projection,
-    selected.map((row) => row.event_seq),
+    selected.filter((row) => row.serialized_bytes > standInAboveBytes).map((row) => row.event_seq),
   );
+  const whole = selected.filter((row) => row.serialized_bytes <= standInAboveBytes);
+  const payloads =
+    whole.length === 0
+      ? []
+      : readSnapshotEventRows(
+          projection,
+          whole.map((row) => row.event_seq),
+        );
   const payloadBySeq = new Map(payloads.map((row) => [row.seq, readTranscriptPayload(row)]));
   return positionTranscriptDisplayEvents(
     projection,
     displaySource,
     selected.flatMap((row) => {
       const eventJson = payloadBySeq.get(row.event_seq);
-      return eventJson === undefined
-        ? []
-        : [
-            {
-              event: parseStoredTranscriptEvent(eventJson),
-              eventSeq: row.event_seq,
-              seq: row.displaySeq,
-            },
-          ];
+      const event =
+        standIns.get(row.event_seq) ??
+        (eventJson === undefined ? undefined : parseStoredTranscriptEvent(eventJson));
+      return event === undefined ? [] : [{ event, eventSeq: row.event_seq, seq: row.displaySeq }];
     }),
   );
 }
@@ -340,7 +385,7 @@ function resolveClosedResetIntervalForDisplayable(
 
 export function resolveHistoricalHistoryEvent(
   projection: CurrentTranscriptProjection,
-  row: NonNullable<ReturnType<typeof readDisplayableActiveEventById>>,
+  row: DisplayableActiveEvent,
 ): SessionTranscriptMessageEvent | undefined {
   const interval = resolveClosedResetIntervalForDisplayable(projection, row);
   if (!interval) {
@@ -355,7 +400,7 @@ export function resolveHistoricalHistoryEvent(
 
 export function readHistoricalHistoryPrecedingEvent(
   projection: CurrentTranscriptProjection,
-  row: NonNullable<ReturnType<typeof readDisplayableActiveEventById>>,
+  row: DisplayableActiveEvent,
   event: SessionTranscriptMessageEvent,
 ): SessionTranscriptMessageEvent | undefined {
   const interval = resolveClosedResetIntervalForDisplayable(projection, row);
@@ -410,6 +455,7 @@ export function readHistoricalHistoryAnchorPage(
   );
   return {
     events,
+    historical: true,
     found: true,
     hasOverreadContext: range.hasOverreadContext && events[0]?.seq === range.readStart + 1,
     offset: total - (events.at(-1)?.seq ?? range.endExclusive),

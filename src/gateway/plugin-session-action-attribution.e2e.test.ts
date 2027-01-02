@@ -108,7 +108,6 @@ it("keeps registered session-action attribution in WS diagnostics outside authen
       setGatewayWsLogStyle("full");
       setLoggerOverride({ level: "silent", consoleLevel: "info" });
       loggingState.rawConsole = { log: output, info: output, warn: output, error: output };
-      // Observe decoded network frames; the native send path can bypass ws.send.
       const messages = vi.spyOn(WebSocket.prototype, "emit");
       const responseLines = () =>
         output.mock.calls
@@ -241,7 +240,6 @@ it("keeps registered session-action attribution in WS diagnostics outside authen
       expect(responseLines()[0]).not.toContain(privateValue);
     },
     async () => {
-      // A timed-out startup still owns late success or failure until acquisition settles.
       try {
         await acquisition;
       } catch (error) {

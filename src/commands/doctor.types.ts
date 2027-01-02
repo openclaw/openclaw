@@ -1,16 +1,14 @@
 import type { DoctorModelReplacement } from "./doctor/shared/model-replacement.js";
 
 export type DoctorOptions = {
-  /** The executable's own Doctor reports a stalled exit; embedded recovery keeps running. */
   watchExitAfterComplete?: boolean;
   modelReplacements?: readonly DoctorModelReplacement[];
-  /** Internal copy-and-swap handoff; credential reads and repairs still use the private copy. */
-  stateUpgradeLiveStateDir?: string;
   workspaceSuggestions?: boolean;
   yes?: boolean;
   nonInteractive?: boolean;
   deep?: boolean;
-  fullIntegrityCheck?: boolean;
+  /** Live integrity scope; only the explicit `openclaw doctor` command sets it. */
+  integrityCheck?: "quick" | "full";
   repair?: boolean;
   force?: boolean;
   generateGatewayToken?: boolean;

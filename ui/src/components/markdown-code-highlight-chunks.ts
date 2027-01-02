@@ -9,7 +9,6 @@ export type CodeHighlightReply = {
   highlighted: boolean;
 };
 
-/** Split generated hljs markup without splitting lexical state or escaped characters. */
 export function splitCodeHighlightHtml(html: string) {
   const chunks: CodeHighlightChunk[] = [];
   const scopes: string[] = [];
@@ -28,8 +27,6 @@ export function splitCodeHighlightHtml(html: string) {
     spans = scopes.length;
     from = offset;
   };
-  // The highlighter emits only span/class markup and these five HTML escapes.
-  // Every chunk still passes the existing DOMPurify boundary on the main thread.
   for (const [part] of html.matchAll(
     /<span class="[^"]*">|<\/span>|&(?:amp|lt|gt|quot|#x27);|[\s\S]/gu,
   )) {

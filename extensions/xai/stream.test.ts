@@ -154,14 +154,36 @@ describe("xai stream wrappers", () => {
     expect(payload.include).toEqual(["file_search_call.results", "reasoning.encrypted_content"]);
   });
 
-  it.each([
+  it.each<
+    [
+      string,
+      "max" | "xhigh" | "off",
+      { effort: string; summary?: string } | undefined,
+      Model<"openai-responses">["compat"]?,
+    ]
+  >([
+    ["grok-5-beta", "max", { effort: "max", summary: "auto" }],
+    ["grok-5-beta", "max", undefined, { supportsReasoningEffort: false }],
+    ["grok-5-beta", "max", undefined, { supportedReasoningEfforts: [] }],
+    [
+      "grok-5-beta",
+      "max",
+      { effort: "high", summary: "auto" },
+      { supportedReasoningEfforts: ["low", "medium", "high"] },
+    ],
     ["grok-4.7", "xhigh", { effort: "xhigh", summary: "auto" }],
     ["grok-4.3", "off", { effort: "none" }],
     ["grok-4.20-0309-reasoning", "off", undefined],
-  ] as const)(
-    "preserves %s %s at the final xAI Responses payload boundary",
-    async (modelId, thinking, expectedReasoning) => {
-      const model = applyXaiRuntimeModelCompat(xaiModel({ id: modelId, baseUrl: XAI_BASE_URL }));
+  ])(
+    "preserves %s %s at the final xAI Responses payload boundary (%#)",
+    async (modelId, thinking, expectedReasoning, compat) => {
+      const model = applyXaiRuntimeModelCompat(
+        xaiModel({
+          id: modelId,
+          baseUrl: compat ? "https://cli-chat-proxy.grok.com/v1" : XAI_BASE_URL,
+          ...(compat ? { contextWindow: 256000, compat } : {}),
+        }),
+      );
       const wrapped = wrapXaiProviderStream({
         provider: "xai",
         modelId,
@@ -241,7 +263,6 @@ describe("xai stream wrappers", () => {
     ];
     const next = project([...history, ...nextTurns]);
 
-    // Compare the actual serialized message prefix, including the image bytes.
     expect(JSON.stringify(next.slice(0, first.length))).toBe(JSON.stringify(first));
     expect(first.slice(-group.length - 1)).toEqual([
       { ...result, output: "Read image" },
@@ -251,7 +272,6 @@ describe("xai stream wrappers", () => {
     expect(next.at(-1)).toEqual(imageMessage(group.length + 1, image));
     expect(project(next)).toEqual(next);
 
-    // Compaction replaces old history; the retained tail establishes a fresh prefix.
     const compactedHistory = [message("user", "Summary: the first files were read."), ...nextTurns];
     const compacted = project(compactedHistory);
     expect(compacted.at(-1)).toEqual(first.at(-1));

@@ -28,7 +28,6 @@ import { readPluginModelCatalogsInWorker } from "./plugin-model-catalog-read.js"
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog-read.types.js";
 import type { PluginModelCatalogCredentialOperations } from "./plugin-model-catalog.worker.js";
 
-/** The canonical executor owns preparation, publication, and custody settlement. */
 export async function withPluginModelCatalogWorker<T>(
   options: OpenClawAgentDatabaseOptions,
   prepare: boolean,
@@ -36,7 +35,11 @@ export async function withPluginModelCatalogWorker<T>(
     scope: Pick<SqliteWorkerStore<PluginModelCatalogCredentialOperations>, "execute">,
   ) => Promise<T>,
 ): Promise<T> {
-  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(
+    options,
+    {},
+    prepare ? "inherit" : undefined,
+  );
   let worker: OpenClawAgentSqliteWorkerStore<PluginModelCatalogCredentialOperations> | undefined;
   try {
     if (prepare) {
@@ -67,7 +70,6 @@ export async function withPluginModelCatalogWorker<T>(
   }
 }
 
-/** Preparation retains read authority through worker settlement, without admitting a writer. */
 export async function loadPersistedPluginModelCatalogs(
   agentDir: string,
   pluginIds?: readonly string[],

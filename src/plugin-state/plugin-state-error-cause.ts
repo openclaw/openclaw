@@ -10,7 +10,6 @@ export type PluginStateErrorCause<Canonical = never> =
       errors?: Array<PluginStateErrorCause<Canonical> | undefined>;
     };
 
-// The wire and log share one bounded field policy; only the worker retains canonical identity.
 export function capturePluginStateErrorCause<Canonical = never>(
   value: unknown,
   encodeCanonical?: (value: unknown) => Canonical | undefined,
@@ -48,7 +47,6 @@ export function capturePluginStateErrorCause<Canonical = never>(
   return {
     name,
     message,
-    // Nested `code` fields are OAuth secrets to the structured log redactor.
     ...(typeof code === "string" || typeof code === "number" ? { errorCode: code } : {}),
     ...(typeof errcode === "number" ? { errcode } : {}),
     ...(typeof errno === "number" ? { errno } : {}),

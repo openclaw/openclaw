@@ -42,15 +42,12 @@ export type PluginTypedHookPolicy = {
 };
 
 type PluginRegistrationCapabilities = {
-  /** Broad registry writes that discovery and live activation both need. */
   capabilityHandlers: boolean;
-  /** Setup-runtime may publish pre-listen gateway surfaces without full activation. */
   setupRuntimeHandlers: boolean;
-  /** Runtime channel registration is suppressed for setup-only and tool discovery loads. */
   runtimeChannel: boolean;
+  memoryBackend: boolean;
 };
 
-/** Decode the public mode once so domain registrars do not repeat string checks. */
 export function resolvePluginRegistrationCapabilities(
   mode: import("./types.js").PluginRegistrationMode,
 ): PluginRegistrationCapabilities {
@@ -59,6 +56,7 @@ export function resolvePluginRegistrationCapabilities(
     capabilityHandlers,
     setupRuntimeHandlers: mode === "setup-runtime",
     runtimeChannel: mode !== "setup-only" && mode !== "tool-discovery",
+    memoryBackend: mode === "memory-backend",
   };
 }
 
@@ -82,7 +80,6 @@ function createRegistration<T extends object>(
   return {
     pluginId: record.id,
     pluginName: record.name,
-    // Normalizers and host gates create new callables after API argument wrapping.
     ...(getPluginInstance(record)?.[ownership](contribution) ?? contribution),
     source: record.source,
     rootDir: record.rootDir,

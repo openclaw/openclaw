@@ -12,7 +12,6 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-// Root and watch must share the external package's module registry.
 vi.mock("@openclaw/fs-safe/watch", async () => {
   const { createRequire } = await import("node:module");
   return { ...createRequire(import.meta.url)("@openclaw/fs-safe/watch") };
@@ -136,7 +135,6 @@ describe("developer source observation", () => {
     invalidate!({ reason: "overflow" });
     await repository.reconcile();
     expect(onChange).not.toHaveBeenCalled();
-    // Reconciliation does not join the observer's pending overflow read.
     const nextPackage = path.join(cwd, "package.json.next");
     await fs.writeFile(nextPackage, '{"private":true}');
     await fs.rename(nextPackage, pkg);
@@ -294,7 +292,6 @@ describe("developer source discovery", () => {
     expect(authorities(reused)).toEqual(authorities(first!));
   });
 
-  // Windows junction creation normalizes parent components before storing the target.
   it.skipIf(process.platform === "win32")(
     "resolves symlink parents and retains dangling prefixes",
     async () => {

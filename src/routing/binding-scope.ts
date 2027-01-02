@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { AgentRouteBinding } from "../config/types.agents.js";
 import { normalizeAccountId, normalizeAgentId } from "./session-key.js";
@@ -17,12 +18,33 @@ export function normalizeRouteBindingRoles(value: string[] | null | undefined): 
   return Array.isArray(value) && value.length > 0 ? value : null;
 }
 
+export type NormalizedPeerConstraint =
+  | { state: "none" }
+  | { state: "invalid" }
+  | { state: "wildcard-kind"; kind: ChatType }
+  | { state: "valid"; kind: ChatType; id: string };
+
+export function normalizePeerConstraint(
+  peer: { kind?: string; id?: string } | undefined,
+): NormalizedPeerConstraint {
+  if (!peer) {
+    return { state: "none" };
+  }
+  const kind = normalizeChatType(peer.kind);
+  const id = normalizeRouteBindingId(peer.id);
+  if (!kind || !id) {
+    return { state: "invalid" };
+  }
+  if (id === "*") {
+    return { state: "wildcard-kind", kind };
+  }
+  return { state: "valid", kind, id };
+}
+
 export function normalizeRouteBindingChannelId(raw?: string | null): string | null {
   return normalizeChatChannelId(raw) || normalizeLowercaseStringOrEmpty(raw) || null;
 }
 
-// Convert a binding match into the same canonical ids used by session routing.
-// Diagnostics include implicit defaults; outbound account selection requires explicit bindings.
 export function resolveNormalizedRouteBindingMatch(
   binding: AgentRouteBinding,
   options?: { includeImplicitDefaultAccount?: boolean },
@@ -72,14 +94,10 @@ function hasAnyRouteBindingRole(
   if (hasRoleLookup(memberRoleIds)) {
     return roles.some((role) => memberRoleIds.has(role));
   }
-  // Most callers pass a Set, but arrays/iterables from channel adapters are
-  // accepted to avoid forcing allocation at every routing call site.
   const memberRoleIdSet = new Set(memberRoleIds);
   return roles.some((role) => memberRoleIdSet.has(role));
 }
 
-// Route binding scopes constrain a configured agent/account binding to a guild,
-// team, group space, and optionally channel/platform role ids.
 export function routeBindingScopeMatches(
   constraint: {
     guildId?: string | null;

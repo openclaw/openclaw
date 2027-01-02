@@ -9,7 +9,6 @@ export function waitForFixtureReceipt(
   signal: AbortSignal,
   message: string,
 ) {
-  // The socket receipt may lag settlement; the child's file is durable readiness evidence.
   const requireFile = (error: unknown) => {
     if (!existsSync(file)) {
       throw error;

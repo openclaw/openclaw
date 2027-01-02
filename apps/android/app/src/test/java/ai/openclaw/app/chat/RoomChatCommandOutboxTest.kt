@@ -50,6 +50,7 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxEnqueueResult =
     enqueue(
       gatewayId = gatewayId,
@@ -61,6 +62,7 @@ class RoomChatCommandOutboxTest {
       idempotencyKey = idempotencyKey,
       attachments = attachments,
       gatedEpoch = gatedEpoch,
+      mentions = mentions,
     )
 
   private suspend fun ChatCommandOutbox.enqueueQueued(
@@ -73,6 +75,7 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxItem =
     (
       enqueueResult(
@@ -85,6 +88,7 @@ class RoomChatCommandOutboxTest {
         idempotencyKey = idempotencyKey,
         attachments = attachments,
         gatedEpoch = gatedEpoch,
+        mentions = mentions,
       ) as ChatOutboxEnqueueResult.Queued
     ).item
 
@@ -114,6 +118,7 @@ class RoomChatCommandOutboxTest {
     activeLeafEntryId: String? = null,
     branchLeafEntryIds: Set<String> = emptySet(),
     activeTranscriptEntryIds: Set<String> = emptySet(),
+    gatewayChecksLeaf: Boolean = false,
   ): Boolean =
     reconcileBranchScope(
       gatewayId = "gateway-a",
@@ -122,6 +127,7 @@ class RoomChatCommandOutboxTest {
       activeLeafEntryId = activeLeafEntryId,
       activeTranscriptEntryIds = activeTranscriptEntryIds,
       lastError = OUTBOX_BRANCH_CHANGED_ERROR,
+      gatewayChecksLeaf = gatewayChecksLeaf,
     ) != null
 
   private suspend fun insertLegacyCommand(
@@ -290,6 +296,34 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun onlyAResendCanClaimAnAcceptedRow() =
+    runTest {
+      val row = store.enqueueQueued("accepted", nowMs = 10)
+      store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1")
+      store.updateStatusIfAttempt(row.id, row.attemptVersion, ChatOutboxStatus.Accepted, retryCount = 0, lastError = null)
+
+      assertEquals(0, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1"))
+      assertEquals(0, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 1, lastError = null, sentSessionId = "session-2"))
+      assertEquals(1, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 1, lastError = null, sentSessionId = "session-1"))
+    }
+
+  @Test
+  fun restartKeepsAnInterruptedRowForItsReceiptOnlyWhenItsSessionIsKnown() =
+    runTest {
+      val known = store.enqueueQueued("known", nowMs = 10)
+      store.claimForSendingIfAttempt(known.id, known.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1")
+      val unknown = store.enqueueQueued("unknown", nowMs = 20)
+      store.claimForSendingIfAttempt(unknown.id, unknown.attemptVersion, retryCount = 0, lastError = null)
+
+      store.failSendingAfterRestart()
+
+      val byId = store.load("gateway-a").associateBy { it.id }
+      assertEquals(ChatOutboxStatus.Accepted, byId.getValue(known.id).status)
+      assertEquals("session-1", byId.getValue(known.id).sentSessionId)
+      assertEquals(ChatOutboxStatus.Failed, byId.getValue(unknown.id).status)
+    }
+
+  @Test
   fun failSendingAfterRestartKeepsInterruptedRowsVisibleForExplicitRetry() =
     runTest {
       val interrupted = store.enqueueQueued("interrupted", nowMs = 10)
@@ -436,6 +470,19 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun branchChangePreservesPermanentSizeFailure() =
+    runTest {
+      val row = store.enqueueQueued("too large", nowMs = 10)
+      store.updateStatusIfAttempt(row.id, row.attemptVersion, ChatOutboxStatus.Failed, 0, OUTBOX_TOO_LARGE_ERROR)
+      store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
+
+      val reloaded = store.load("gateway-a").single()
+      assertEquals(OUTBOX_TOO_LARGE_ERROR, reloaded.lastError)
+      assertFalse(reloaded.canRetry)
+      assertEquals(0, store.requeueCurrent(reloaded, nowMs = 20))
+    }
+
+  @Test
   fun parkedAcceptedRetryMintsFreshIdentityButQueuedRetryKeepsIdentity() =
     runTest {
       val scope = ChatOutboxScope("main", "main")
@@ -464,14 +511,15 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun freshRetryIdentityKeepsAttachmentMetadataAndChunksReachable() =
+  fun freshRetryIdentityKeepsAttachmentsAndMentionedPeople() =
     runTest {
       val bytes = ByteArray(OUTBOX_ATTACHMENT_CHUNK_BYTES + 17) { (it % 251).toByte() }
       val queued =
         store.enqueueQueued(
-          text = "attachment retry",
+          text = "@Sam retry",
           nowMs = 10,
           attachments = listOf(payload(bytes, fileName = "proof.jpg")),
+          mentions = listOf(ChatHumanMention("sam-1", 0, 4)),
         )
       store.updateStatusIfAttempt(queued.id, 1, ChatOutboxStatus.Accepted, 0, null)
       store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
@@ -482,6 +530,7 @@ class RoomChatCommandOutboxTest {
         store.requeueCurrent(parked, nowMs = 20, replacementId = "fresh-attachment-id"),
       )
 
+      assertEquals(listOf(ChatHumanMention("sam-1", 0, 4)), store.load("gateway-a").single().mentions)
       val loaded = store.loadAttachments("fresh-attachment-id").single()
       assertEquals("proof.jpg", loaded.attachment.fileName)
       assertTrue(bytes.contentEquals(loaded.bytes))
@@ -759,6 +808,12 @@ class RoomChatCommandOutboxTest {
       )
       assertEquals(ChatOutboxStatus.Queued, store.load("gateway-a").single { it.id == advancingRow.id }.status)
 
+      val afterAdvance = requireNotNull(store.branchState("gateway-a", advancingScope))
+      assertTrue(store.reconcile(advancingScope, afterAdvance, activeLeafEntryId = "unseen", gatewayChecksLeaf = true))
+      val waiting = store.load("gateway-a").single { it.id == advancingRow.id }
+      assertEquals(ChatOutboxStatus.Queued, waiting.status)
+      assertEquals("leaf-new", store.branchState("gateway-a", advancingScope)?.lastActiveLeafEntryId)
+
       val switchedScope = ChatOutboxScope("switched", "main")
       val initialSwitch = requireNotNull(store.branchState("gateway-a", switchedScope))
       assertTrue(store.recordTranscriptTip("gateway-a", switchedScope, "leaf-a", initialSwitch))
@@ -771,6 +826,7 @@ class RoomChatCommandOutboxTest {
           activeLeafEntryId = "leaf-b",
           branchLeafEntryIds = setOf("leaf-a", "leaf-b"),
           activeTranscriptEntryIds = setOf("leaf-b"),
+          gatewayChecksLeaf = true,
         ),
       )
       assertEquals(ChatOutboxStatus.Failed, store.load("gateway-a").single { it.id == switchedRow.id }.status)
@@ -966,7 +1022,7 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun videoCommandsUseServerAttachmentCapWithoutRaisingOtherMediaCaps() =
+  fun videoCommandsUseFrameAttachmentCapWithoutRaisingOtherMediaCaps() =
     runTest {
       val aboveDefaultCap = ByteArray((OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES + 1L).toInt())
       val video =
@@ -981,10 +1037,33 @@ class RoomChatCommandOutboxTest {
           nowMs = 11,
           attachments = listOf(payload(aboveDefaultCap, type = "file", mimeType = "application/pdf")),
         )
+      val oversizedVideo =
+        store.enqueueResult(
+          text = "too large for one WebSocket message",
+          nowMs = 12,
+          attachments = listOf(payload(ByteArray(13 * 1024 * 1024), type = "video", mimeType = "video/mp4")),
+        )
 
       assertTrue(video is ChatOutboxEnqueueResult.Queued)
       assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, document)
-      assertEquals(20L * 1024L * 1024L, OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, oversizedVideo)
+    }
+
+  @Test
+  fun mixedAttachmentsShareTheVideoBudget() =
+    runTest {
+      val video = payload(ByteArray(8 * 1024 * 1024), type = "video", mimeType = "video/mp4")
+      val remaining = 12_386_304 - video.bytes.size
+
+      suspend fun enqueue(bytes: Int) =
+        store.enqueueResult(
+          text = "mixed budget",
+          nowMs = 10,
+          attachments = listOf(video, payload(ByteArray(bytes), type = "file", mimeType = "application/pdf")),
+        )
+
+      assertTrue(enqueue(remaining) is ChatOutboxEnqueueResult.Queued)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, enqueue(remaining + 1))
     }
 
   @Test
@@ -1040,7 +1119,7 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun conditionalDeleteNeverRemovesAClaimedRow() =
+  fun conditionalDeleteAndEditNeverTouchAClaimedRow() =
     runTest {
       val first = store.enqueueQueued(text = "delete queued", nowMs = 1, idempotencyKey = "rollback-receipt")
       assertTrue(store.wasAdmitted("rollback-receipt"))
@@ -1048,10 +1127,31 @@ class RoomChatCommandOutboxTest {
       assertTrue(store.load("gateway-a").isEmpty())
       assertFalse(store.wasAdmitted("rollback-receipt"))
 
-      val claimed = store.enqueueQueued(text = "already claimed", nowMs = 2)
-      assertEquals(1, store.claimForSendingIfAttempt(claimed.id, claimed.attemptVersion, retryCount = 0, lastError = null))
-      assertFalse(store.deleteIfQueued(claimed.id))
+      val loaded = store.enqueueQueued(text = "old caption", nowMs = 2, attachments = listOf(payload(byteArrayOf(1, 2))))
+      assertTrue(store.updateQueuedText(loaded.id, "new caption", gatedEpoch = null))
+      // A dispatcher that read the old caption cannot claim the edited message with it.
+      assertEquals(0, store.claimForSendingIfAttempt(loaded.id, loaded.attemptVersion, retryCount = 0, lastError = null))
+      val edited = store.load("gateway-a").single()
+      assertEquals("new caption", edited.text)
+      assertEquals(loaded.attachments, edited.attachments)
+
+      assertEquals(1, store.claimForSendingIfAttempt(edited.id, edited.attemptVersion, retryCount = 0, lastError = null))
+      assertFalse(store.deleteIfQueued(edited.id))
+      assertFalse(store.updateQueuedText(edited.id, "too late", gatedEpoch = null))
+      assertEquals("new caption", store.load("gateway-a").single().text)
       assertEquals(ChatOutboxStatus.Sending, store.load("gateway-a").single().status)
+    }
+
+  @Test
+  fun editingAQueuedMessageKeepsNamingTheSamePersonUntilTheNameChanges() =
+    runTest {
+      val queued = store.enqueueQueued(text = "Ask @Sam", nowMs = 1, mentions = listOf(ChatHumanMention("sam-1", 4, 8)))
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Sam", gatedEpoch = null))
+      assertEquals(listOf(ChatHumanMention("sam-1", 11, 15)), store.load("gateway-a").single().mentions)
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Kim", gatedEpoch = null))
+      assertEquals(emptyList<ChatHumanMention>(), store.load("gateway-a").single().mentions)
     }
 
   @Test
@@ -1206,6 +1306,36 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun retryOnlyRenewsTheSelectedMessage() =
+    runTest {
+      store.enqueueQueued("A", nowMs = 10)
+      store.enqueueQueued("B", nowMs = 20)
+      store.expireStale("gateway-a", nowMs = 10 + OUTBOX_EXPIRY_MS)
+      val (a, b) = store.load("gateway-a")
+      assertEquals(ChatOutboxStatus.Queued, b.status)
+      assertEquals(1, store.requeueCurrent(a, nowMs = 10 + OUTBOX_EXPIRY_MS))
+      store.expireStale("gateway-a", nowMs = 20 + OUTBOX_EXPIRY_MS)
+
+      val rows = store.load("gateway-a").associateBy { it.id }
+      assertEquals(ChatOutboxStatus.Queued, rows.getValue(a.id).status)
+      assertEquals(OUTBOX_EXPIRED_ERROR, rows.getValue(b.id).lastError)
+    }
+
+  @Test
+  fun retryingTwoExpiredMessagesInOrderKeepsTheirSendOrder() =
+    runTest {
+      store.enqueueQueued("A", nowMs = 10)
+      store.enqueueQueued("B", nowMs = 20)
+      val now = 20 + OUTBOX_EXPIRY_MS
+      store.expireStale("gateway-a", nowMs = now)
+      val (a, b) = store.load("gateway-a")
+      assertEquals(1, store.requeueCurrent(a, nowMs = now))
+      assertEquals(1, store.requeueCurrent(b, nowMs = now + 1))
+
+      assertEquals(listOf("A", "B"), store.load("gateway-a").filter { it.status == ChatOutboxStatus.Queued }.map { it.text })
+    }
+
+  @Test
   fun requeueForRetryKeepsSameSessionQueuedSuccessorsBehindTheRetriedRow() =
     runTest {
       val head = store.enqueueQueued("head", nowMs = 10)
@@ -1216,11 +1346,10 @@ class RoomChatCommandOutboxTest {
       val failed = store.load("gateway-a").single { it.id == head.id }
       assertEquals(1, store.requeueCurrent(failed, nowMs = 1_000_000_000L))
 
-      val byId = store.load("gateway-a").associateBy { it.id }
-      // The retried head still precedes its session successor; unrelated sessions keep position.
-      assertTrue(byId.getValue(head.id).createdAtMs < byId.getValue(tail.id).createdAtMs)
-      assertEquals(ChatOutboxStatus.Queued, byId.getValue(tail.id).status)
-      assertEquals(30L, byId.getValue(other.id).createdAtMs)
+      val rows = store.load("gateway-a")
+      assertEquals(listOf(other.id, head.id, tail.id), rows.map { it.id })
+      assertEquals(ChatOutboxStatus.Queued, rows.last().status)
+      assertEquals(30L, rows.first().createdAtMs)
     }
 
   @Test

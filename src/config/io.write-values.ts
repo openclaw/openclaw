@@ -1,10 +1,15 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
-import { withOpenClawIdAccessAllowed } from "../gateway/openclaw-id/access-plugin.js";
+import { normalizedStdioLaunch, sameMcpStdioLaunch } from "../agents/mcp-stdio.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
+import { getConfigValueAtPath } from "./config-paths.js";
 import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from "./env-preserve.js";
 import { resolveConfigEnvVars } from "./env-substitution.js";
+import {
+  collectChangedConfigPaths,
+  resolveIncludeWriteBoundary,
+} from "./include-write-boundary.js";
 import { coerceConfig, resolveConfigForRead } from "./io.read-helpers.js";
 import type { ConfigWriteInputBasis, ConfigWriteOptions } from "./io.types.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -20,7 +25,6 @@ export type ConfigWriteSourceProjectionParams = {
   explicitSetValueSource?: unknown;
 };
 
-/** Keep reference identity for persistence separate from values used by physical owners. */
 export function prepareProjectedConfigWriteValues(
   params: {
     snapshot: ConfigFileSnapshot;
@@ -44,8 +48,6 @@ export function prepareProjectedConfigWriteValues(
     expectedConfigPath: params.writeOptions?.expectedConfigPath,
     envSnapshotForRestore: params.writeOptions?.envSnapshotForRestore,
   });
-  // Incoming values belong to the acquisition read. The locked snapshot still
-  // owns the baseline and current-env resolution used by physical owners.
   const inputSource = inputEnv
     ? resolveConfigEnvVars(authored, inputEnv, { onMissing: () => {} })
     : source;
@@ -71,29 +73,106 @@ export function prepareProjectedConfigWriteValues(
       ),
     );
   };
-  // Only an authored off→on write consents to feature dependencies. Reads and
-  // watcher reloads never run this transform; existing installations use Doctor.
   const nextConfig =
     !isOpenClawIdEnabled(snapshot.sourceConfig.gateway?.openclawId) &&
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
-      ? withMissingMemberRolePresets(withOpenClawIdAccessAllowed(params.nextConfig))
+      ? withMissingMemberRolePresets(params.nextConfig)
       : params.nextConfig;
-  const authoredConfig = restore(nextConfig, params.explicitSetPaths, inputSource);
+  const restored = restore(nextConfig, params.explicitSetPaths, inputSource);
   const resolution = resolveConfigForRead(
-    authoredConfig,
+    restored,
     createConfigRuntimeEnvBase(source, params.env),
     params.lowerPrecedenceEnv,
   );
-  const resolvedConfig = coerceConfig(resolution.resolvedConfigRaw);
+  const candidate = coerceConfig(resolution.resolvedConfigRaw);
+  const authoredSourceConfig = restore(snapshot.sourceConfig);
+  const previous = snapshot.sourceConfig.mcp;
+  let writePath: readonly string[] | undefined;
+  const canClearTarget = (name: string) => {
+    if (!snapshot.includeProvenance?.length) {
+      return true;
+    }
+    if (snapshot.includeProvenance.some((entry) => entry.shadowedMcpTraceTargets?.includes(name))) {
+      return false;
+    }
+    writePath ??=
+      resolveIncludeWriteBoundary({
+        provenance: snapshot.includeProvenance,
+        changed: collectChangedConfigPaths(authoredSourceConfig, restored),
+      })?.boundaryPath ?? [];
+    if (writePath.length > 0) {
+      return writePath.length === 1 && writePath[0] === "mcp";
+    }
+    const root = coerceConfig(snapshot.parsed);
+    if (typeof getConfigValueAtPath(root, ["mcp", "traceContextTargets", name]) !== "string") {
+      return false;
+    }
+    if (
+      !sameMcpStdioLaunch(authoredSourceConfig.mcp?.servers?.[name], restored.mcp?.servers?.[name])
+    ) {
+      return true;
+    }
+    const before = normalizedStdioLaunch(previous?.servers?.[name]);
+    const after = normalizedStdioLaunch(candidate.mcp?.servers?.[name]);
+    return collectChangedConfigPaths(before, after).paths.some((path) => {
+      const authoredValue = getConfigValueAtPath(root, ["mcp", "servers", name, ...path]);
+      if (!Array.isArray(authoredValue)) {
+        return typeof authoredValue === "string";
+      }
+      return authoredValue.some((arg, index) => {
+        const fromEnd = index - authoredValue.length;
+        return typeof arg === "string" && before?.args.at(fromEnd) !== after?.args.at(fromEnd);
+      });
+    });
+  };
+  const revoked = Object.entries(previous?.traceContextTargets ?? {}).flatMap(([name, target]) => {
+    if (
+      typeof target !== "string" ||
+      !target.startsWith("stdio:") ||
+      candidate.mcp?.traceContextTargets?.[name] !== target ||
+      !normalizedStdioLaunch(previous?.servers?.[name])
+    ) {
+      return [];
+    }
+    return sameMcpStdioLaunch(previous?.servers?.[name], candidate.mcp.servers?.[name]) ||
+      !canClearTarget(name)
+      ? []
+      : [name];
+  });
+  const keepCurrentGrants = (config: OpenClawConfig) => {
+    if (!revoked.length || !config.mcp?.traceContextTargets) {
+      return config;
+    }
+    const targets = { ...config.mcp.traceContextTargets };
+    for (const name of revoked) {
+      delete targets[name];
+    }
+    const mcp = { ...config.mcp };
+    if (
+      Object.keys(targets).length ||
+      snapshot.includeProvenance?.some(
+        ({ path }) => path.length === 2 && path[0] === "mcp" && path[1] === "traceContextTargets",
+      )
+    ) {
+      mcp.traceContextTargets = targets;
+    } else {
+      delete mcp.traceContextTargets;
+    }
+    return { ...config, mcp };
+  };
+  const authoredConfig = keepCurrentGrants(restored);
+  const resolvedConfig = keepCurrentGrants(candidate);
   setConfigResolutionFacts(resolvedConfig, resolution.resolutionFacts);
   return {
     authoredConfig,
     resolutionEnv: resolution.envSnapshotForRestore,
     explicitSetValueSource: params.explicitSetValueSource
-      ? restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource)
+      ? keepCurrentGrants(
+          restore(params.explicitSetValueSource, params.explicitSetPaths, inputSource),
+        )
       : authoredConfig,
     resolvedConfig,
-    authoredSourceConfig: restore(snapshot.sourceConfig),
+    authoredSourceConfig,
     authoredRuntimeConfig: restore(snapshot.runtimeConfig),
   };
 }

@@ -1,9 +1,4 @@
 import { serialize } from "node:v8";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  createCliHistoryOwnerProbe,
-  runWithCliHistoryWriter,
-} from "../../config/sessions/cli-history-boundary.js";
 import { persistCompactionBoundaryWithSessionEntryInWorker } from "../../config/sessions/session-accessor.sqlite-compaction.js";
 import { readStagedConversationPublications } from "../../config/sessions/session-accessor.sqlite-conversation-publication.js";
 import { ensureSessionEntryInTransaction } from "../../config/sessions/session-accessor.sqlite-initial-entry.js";
@@ -11,7 +6,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import { readTranscriptMutationAtSync } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import { transcriptWriteKeys } from "../../config/sessions/session-actor-command.js";
 import { assertCanonicalSessionKeyWrite } from "../../config/sessions/session-canonical-row.js";
 import {
   boundSessionEntryMetadataReceipts,
@@ -68,7 +63,6 @@ import { runWithMetadataMessageAdmission } from "./session-manager-message-admis
 import type { SessionManagerAuthorityPublication } from "./session-manager-publication.js";
 import { readSessionManagerReload } from "./session-manager-reload.kernel.js";
 
-/** Borrow the canonical actor's connection; this domain never opens or closes a database. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   nativeContext: {
@@ -78,33 +72,6 @@ export function bindSqliteWorkerBackend(
   },
 ): Omit<SqliteWorkerBackend<SessionMetadataWorkerOperations>, "close"> & { close(): undefined } {
   let entryChanges: readonly SessionRowChange[] = [];
-  // The current command's owner probe. It rides on the single transaction admission, so the
-  // host answers before the transaction writes; an unanswered probe never confirms the owner.
-  let ownerProbe: ReturnType<typeof createCliHistoryOwnerProbe> | undefined;
-  const withOwnerProbe = (
-    stage: "transaction" | "commit",
-    restriction: AgentDatabaseAdmissionRestriction | undefined,
-  ): AgentDatabaseAdmissionRestriction | undefined => {
-    const probe = stage === "transaction" ? ownerProbe : undefined;
-    if (!probe) {
-      return restriction;
-    }
-    return (request, dispatch) => {
-      const attach = (restricted: typeof request) =>
-        dispatch({
-          ...restricted,
-          facts: {
-            ...(isRecord(restricted.facts) ? restricted.facts : {}),
-            cliHistoryOwnerProbe: probe.fact,
-          },
-        });
-      if (restriction) {
-        restriction(request, attach);
-      } else {
-        attach(request);
-      }
-    };
-  };
   const context = {
     ...nativeContext,
     checkMessage: (facts: unknown) =>
@@ -112,7 +79,7 @@ export function bindSqliteWorkerBackend(
         requestSqliteWorkerOperationAdmission({ stage: "prepare", facts }),
       ),
     admit(stage: "transaction" | "commit", domainRestriction?: AgentDatabaseAdmissionRestriction) {
-      const restriction = withOwnerProbe(stage, domainRestriction);
+      const restriction = domainRestriction;
       const transcriptPublication =
         stage === "commit"
           ? (readStagedSessionTranscriptAuthority({ db: context.database }) ?? [])
@@ -155,8 +122,6 @@ export function bindSqliteWorkerBackend(
   const execute = (
     command: SqliteWorkerCommand<SessionMetadataOperations>,
   ): SessionMetadataWorkerOperations[keyof SessionMetadataWorkerOperations]["output"] => {
-    // Database execution already carries the captured host environment. Command payloads
-    // must not transport process.env or its non-cloneable Windows semantics proxy.
     const scope = { ...command.input.scope, env: getSqliteWorkerStateContext().environment };
     const resolved = resolveSqliteTranscriptScope(scope);
     const options = toDatabaseOptions(resolved);
@@ -169,9 +134,6 @@ export function bindSqliteWorkerBackend(
     scope.storePath = context.databasePath;
     resolved.path = context.databasePath;
     options.path = context.databasePath;
-    if (command.type === "session.metadata.mutation") {
-      return { ok: true, value: readTranscriptMutationAtSync(scope) };
-    }
     assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);
     if (command.type === "session.transcript.compactionBoundary") {
       return {
@@ -204,6 +166,11 @@ export function bindSqliteWorkerBackend(
         value: { ...result.value, pendingInputReceipt: result.pendingInputReceipt },
       };
     }
+    const postgresSessionKey = transcriptWriteKeys(
+      resolved.sessionKey,
+      resolved.sessionId,
+      command.type === "session.metadata.initialize" ? command.input.entry.label : undefined,
+    );
     if (command.type === "session.transcript.appendMessage") {
       const result = runWithMetadataMessageAdmission(context, command.input, (admit) =>
         runOpenClawAgentWriteTransaction<
@@ -219,7 +186,7 @@ export function bindSqliteWorkerBackend(
             return { ok: true, value };
           },
           options,
-          { operationLabel: command.type },
+          { operationLabel: command.type, postgresSessionKey },
         ),
       );
       if (result.value.ok) {
@@ -268,6 +235,7 @@ export function bindSqliteWorkerBackend(
           options,
           {
             operationLabel: command.type,
+            postgresSessionKey,
             diagnosticContext: {
               sessionId: scope.sessionId,
               eventType: event?.type,
@@ -295,10 +263,8 @@ export function bindSqliteWorkerBackend(
             readSessionManagerReload(scope, view.limits, view.admission !== undefined),
           ),
         };
-        // Detect view serialization failure while the small committed receipt is still retained.
         serialize(outcome);
       } catch (error) {
-        // This transaction already committed. Preserve its receipt across read failure.
         outcome.value.reload = {
           ok: false,
           error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
@@ -311,42 +277,21 @@ export function bindSqliteWorkerBackend(
     bindSqliteWorkerDatabase<SessionMetadataWorkerOperations>(context.database, {
       execute(command) {
         try {
-          const cliWriter =
-            command.type === "session.transcript.appendMessage" ||
-            command.type === "session.metadata.append"
-              ? command.input.cliWriter
-              : undefined;
-          // Coverage takes the host's live owner check from this command's transaction admission.
-          ownerProbe = cliWriter?.confirmOwner ? createCliHistoryOwnerProbe() : undefined;
-          const probe = ownerProbe;
-          return runWithCliHistoryWriter(
-            cliWriter
-              ? {
-                  ...cliWriter,
-                  ...(probe ? { confirmsOwner: probe.holds } : {}),
-                  target: { ...command.input.scope, storePath: context.databasePath },
-                  // Host liveness is composed into both transaction and commit grants.
-                  assertCurrent: backend.assertOpen,
-                  assertReadable: backend.assertOpen,
-                }
-              : undefined,
-            () =>
-              captureSessionRowChanges(context.database, (changes) => {
-                entryChanges = changes;
-                try {
-                  return withSqliteDatabaseWriteScope(
-                    context.database,
-                    [
-                      command.input.scope.sessionKey,
-                      sqliteSessionIdWriteScope(command.input.scope.sessionId),
-                    ],
-                    () => execute(command),
-                  );
-                } finally {
-                  entryChanges = [];
-                }
-              }).result,
-          );
+          return captureSessionRowChanges(context.database, (changes) => {
+            entryChanges = changes;
+            try {
+              return withSqliteDatabaseWriteScope(
+                context.database,
+                [
+                  command.input.scope.sessionKey,
+                  sqliteSessionIdWriteScope(command.input.scope.sessionId),
+                ],
+                () => execute(command),
+              );
+            } finally {
+              entryChanges = [];
+            }
+          }).result;
         } catch (error) {
           if (error instanceof SessionTranscriptWriterClaimReboundError) {
             const refusal = parseTranscriptAppendRefusal(error.cause);
@@ -356,8 +301,6 @@ export function bindSqliteWorkerBackend(
             return { ok: false, refusal };
           }
           throw error;
-        } finally {
-          ownerProbe = undefined;
         }
       },
     });

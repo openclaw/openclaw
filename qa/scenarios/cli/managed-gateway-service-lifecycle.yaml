@@ -22,7 +22,7 @@ scenario:
     - docs/cli/gateway.md
     - docs/install/updating.md
     - docs/gateway/troubleshooting.md
-    - docs/reference/test.md
+    - contributing/reference/test.md
   codeRefs:
     - test/e2e/qa-lab/runtime/managed-gateway-service-lifecycle-product-proof.ts
     - extensions/qa-lab/src/managed-gateway-service-lifecycle.e2e.test.ts

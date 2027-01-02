@@ -1,9 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type {
+  SessionPendingInputCustodyRow,
   SessionPendingInputRow,
   SessionInputCompletion,
 } from "./session-pending-input.types.js";
@@ -24,6 +25,8 @@ type PendingInputStageRead = PendingInputIdentity & {
 export type PendingInputSourceRead = PendingInputIdentity & {
   kind: "source";
   pendingOnly: boolean;
+  requesterSettleOnly?: true;
+  includeCompletion?: boolean;
 };
 
 export type PendingInputSourceSnapshot = {
@@ -31,7 +34,9 @@ export type PendingInputSourceSnapshot = {
   current: boolean;
   pending?: SessionPendingInputRow;
   committed?: PersistedUserTurnMessage;
+  committedRequesterSettle?: true;
   committedMessageSeq?: number;
+  completion?: AgentRunTerminalOutcome;
 };
 
 export type PendingInputSnapshot = {
@@ -53,10 +58,13 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: string | null;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
       originSourceJson?: string;
+      absorbedIdempotencyKeys?: readonly string[];
+      replacesIdempotencyKey?: string;
     })
   | (PendingInputSettlementIdentity & {
       kind: "complete";
@@ -65,8 +73,10 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "finish";
       inputId: string;
+      replayGeneration?: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
+      legacyOwedOutput?: { expectedLifecycleRevision: string | null };
     });
 
 export type PendingInputMutationReceipt = PendingInputIdentity & {
@@ -78,16 +88,22 @@ export type PendingInputMutationReceipt = PendingInputIdentity & {
   outcome?: AgentRunTerminalOutcome;
   withdrawnInputId?: string;
   stagedInput?: SessionPendingInputRow;
+  legacyOwedOutputAppended?: boolean;
 };
 
 export type PendingInputCustodyGrant = {
   kind: "pending-input-settlement-custody";
-  candidate?: SessionPendingInputRow;
+  candidate?: SessionPendingInputCustodyRow;
   receipt: PendingInputMutationReceipt;
   authority?: SessionPendingInputAuthorityFacts;
 };
 
-/** Decode the retained operation's paired native receipt. */
+export type PendingInputMutationGuard = (
+  stage: "transaction" | "commit",
+  facts: PendingInputCustodyGrant,
+  assertSourceCurrent: () => void,
+) => void;
+
 export function readPendingInputMutationReceipt(
   facts: unknown,
 ): PendingInputMutationReceipt | undefined {

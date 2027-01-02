@@ -17,8 +17,8 @@ use crate::{conn::Connection, js_err};
 pub struct BindOptions {
     /// 32 secret key bytes.
     pub secret_key: Uint8Array,
-    /// The only relay in the relay map; omitted means relays disabled.
     pub relay_url: Option<String>,
+    pub relay_urls: Option<Vec<String>>,
     /// ALPNs this endpoint accepts (needed only to accept connections).
     pub alpns: Option<Vec<Uint8Array>>,
     /// Local UDP socket address (`host:port`); default is iroh's default.
@@ -29,7 +29,6 @@ pub struct BindOptions {
     pub keep_alive_ms: Option<u32>,
 }
 
-/// Binds an endpoint with the Minimal preset (no pkarr, no n0 DNS, no n0 relays) and our relay only.
 #[napi]
 pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
     let key: [u8; 32] = opts
@@ -37,9 +36,19 @@ pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
         .as_ref()
         .try_into()
         .map_err(|_| js_err("secretKey must be 32 bytes"))?;
-    let relay = match opts.relay_url {
-        Some(u) => RelayMode::custom([RelayUrl::from_str(&u).map_err(js_err)?]),
-        None => RelayMode::Disabled,
+    let urls = match opts.relay_urls {
+        Some(urls) if urls.is_empty() => return Err(js_err("relayUrls must not be empty")),
+        Some(urls) => urls,
+        None => opts.relay_url.into_iter().collect(),
+    };
+    let relay = if urls.is_empty() {
+        RelayMode::Disabled
+    } else {
+        RelayMode::custom(
+            urls.iter()
+                .map(|url| RelayUrl::from_str(url).map_err(js_err))
+                .collect::<Result<Vec<_>>>()?,
+        )
     };
     let alpns = opts
         .alpns
@@ -48,6 +57,7 @@ pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
         .map(|a| a.to_vec())
         .collect();
     let mut b = IrohEndpoint::builder(presets::Minimal)
+        .min_relay_protocol_version(iroh::RelayProtocolVersion::V3)
         .secret_key(SecretKey::from_bytes(&key))
         .alpns(alpns)
         .relay_mode(relay);
@@ -91,6 +101,7 @@ pub struct HomeRelayStatus {
     pub connected: bool,
     /// Most recent connection error, for display only.
     pub last_error: Option<String>,
+    pub protocol_incompatible: bool,
     /// Set when the relay refused this endpoint's admission; retrying will not help
     /// until the relay's access policy changes.
     pub auth_denied_reason: Option<String>,
@@ -102,6 +113,7 @@ fn home_relay_statuses(list: Vec<RelayStatus>) -> Vec<HomeRelayStatus> {
             url: status.url().to_string(),
             connected: status.is_connected(),
             last_error: status.last_error().map(|error| format!("{error:#}")),
+            protocol_incompatible: status.is_protocol_incompatible(),
             auth_denied_reason: status.auth_denied_reason().map(ToOwned::to_owned),
         })
         .collect()

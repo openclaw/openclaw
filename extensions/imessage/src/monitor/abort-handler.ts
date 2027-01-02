@@ -18,13 +18,9 @@ export function attachIMessageMonitorAbortHandler(params: {
         .request("watch.unsubscribe", {
           subscription: subscriptionId,
         })
-        .catch(() => {
-          // Ignore disconnect errors during shutdown.
-        });
+        .catch(() => {});
     }
-    void params.client.stop().catch(() => {
-      // Ignore disconnect errors during shutdown.
-    });
+    void params.client.stop().catch(() => {});
   };
 
   abort.addEventListener("abort", onAbort, { once: true });

@@ -16,7 +16,16 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createUsageRollupEntry } from "../infra/session-cost-usage-fixtures.test-support.js";
+import {
+  decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollup,
+} from "../infra/session-cost-usage-rollup-codec.js";
+import { createSessionUsageRollupData } from "../infra/session-cost-usage-rollup.js";
+import * as pluginConfig from "../plugins/config-state.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store-path.js";
+import { projectInstalledPluginIndexPolicy } from "../plugins/installed-plugin-index.js";
 import * as manifestNormalization from "../plugins/manifest-model-id-normalization.js";
 import { normalizeManifestModelPricing } from "../plugins/manifest-model-provider-normalizers.js";
 import type { PersistedInstalledPluginIndexCacheEntry } from "../plugins/plugin-cache-management.js";
@@ -30,18 +39,22 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { createDeferredCore } from "../shared/deferred.js";
 import { StateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import { buildStatusMessageParts, statusModelRefs } from "../status/status-message.test-support.js";
+import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import {
-  captureModelCostPricing,
-  estimateAggregateUsageCost,
-  resolveModelCostConfig,
-  resolveModelCostConfigFingerprint,
-} from "../utils/usage-format.js";
-import { prepareModelPricingContext, resolveModelPricing } from "./pricing.js";
+  modelCatalogPricingFingerprint,
+  prepareModelPricingContext,
+  resolveModelPricing,
+} from "./pricing.js";
 import {
   prepareRemoteModelCatalogStartupSnapshot,
   getRemoteModelCatalogProviderOverlay,
 } from "./remote-overlay.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "./remote-overlay.test-support.js";
+import {
+  captureModelCostPricing,
+  resolveModelCostConfig,
+  resolveModelCostConfigFingerprint,
+} from "./usage-pricing.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const hostedUrl = "https://api.openai.com/v1";
@@ -137,6 +150,55 @@ describe("hosted model pricing", () => {
   });
 
   afterEach(resetPricing);
+
+  it("prepares pricing policy once and honors config changes over retained inventory", async () => {
+    await using cache = createPluginCache();
+    await withPluginCache(cache, async () => {
+      const prepare = (enabled: boolean) => {
+        const config: OpenClawConfig = {
+          plugins: { entries: { fixture: { enabled } } },
+          models: { catalogRefresh: { enabled: false } },
+        };
+        const snapshot = createPluginMetadataSnapshotFixture({
+          plugins: ["fixture", "other", "third"].map((id) => ({
+            id,
+            origin: "global" as const,
+            modelCatalog: {
+              providers: {
+                [id]: { models: [{ id: "model", cost: { input: 7, output: 9 } }] },
+              },
+            },
+          })),
+        });
+        snapshot.index.plugins = projectInstalledPluginIndexPolicy({
+          plugins: snapshot.index.plugins,
+          config,
+          env: {},
+        });
+        return { config, snapshot: pluginMetadata.finalizePluginMetadataSnapshot(snapshot) };
+      };
+      const enabled = prepare(true);
+      const disabled = prepare(false);
+      const activation = vi.spyOn(pluginConfig, "createPluginActivationSource");
+      for (const [inventory, requested] of [
+        [enabled, disabled],
+        [disabled, enabled],
+        [enabled, disabled],
+      ] as const) {
+        await withPluginMetadataSnapshotScope(
+          inventory.snapshot,
+          async () => {
+            const context = await prepareModelPricingContext(requested.config);
+            expect(resolveModelPricing(context, "fixture/model")?.input).toBe(
+              requested === enabled ? 7 : undefined,
+            );
+          },
+          { config: inventory.config, trustConfigIdentity: true },
+        );
+      }
+      expect(activation).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it("keeps normalized indexes scoped to their policy and observes model-file prices", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-prepared-pricing-"));
@@ -279,7 +341,6 @@ describe("hosted model pricing", () => {
     expect(await costFor(config, "zero-fixture", agentDir, "venice")).toEqual(tokenRates(0, 0));
   });
 
-  // The bundled Anthropic manifest prices its claude-cli backend as anthropic.
   async function resolveClaudeCliCost(pricing: Record<string, unknown>) {
     const agentDir = tempDirs.make("openclaw-price-as-");
     vi.stubEnv("OPENCLAW_STATE_DIR", agentDir);
@@ -320,6 +381,12 @@ describe("hosted model pricing", () => {
     const key = "claude-cli/claude-opus-5-5";
     const privateEndpoint = configFor(privateUrl, [], "claude-cli");
 
+    const mapped = configFor(
+      hostedUrl,
+      [{ id: "claude-opus-5-5", name: "Local", baseUrl: privateUrl }],
+      "Anthropic",
+    );
+    expect(resolveModelPricing(contextFor(mapped, true), key)).toEqual(rates);
     expect(resolveModelPricing(contextFor({}, true), key)).toEqual(rates);
     expect(resolveModelPricing(contextFor({}, false), key)).toBeUndefined();
     expect(resolveModelPricing(contextFor(privateEndpoint, true), key)).toBeUndefined();
@@ -338,7 +405,6 @@ describe("hosted model pricing", () => {
     const anthropic = await costFor(config, "claude-opus-5-5", agentDir, "anthropic");
     expect(anthropic).toMatchObject({ input: 4, output: 20 });
     expect(await costFor(config, "claude-opus-5-5", agentDir, "proxy")).toEqual(anthropic);
-    // Only an id the vendor publishes inherits its price; a local server never does.
     expect(await costFor(config, "claude-opus-5-5-unpublished", agentDir, "proxy")).toBeUndefined();
     expect(await costFor(local, "claude-opus-5-5", agentDir, "proxy")).toBeUndefined();
   });
@@ -537,13 +603,96 @@ describe("hosted model pricing", () => {
     expect(await costFor(disabled, "gpt-external", agentDir)).toBeUndefined();
   });
 
+  it.each(["openai", "OpenAI", "OPENAI", " openai "])(
+    "keeps private endpoint prices unavailable for provider spelling %j",
+    async (provider) => {
+      const agentDir = tempDirs.make("openclaw-provider-spelling-pricing-");
+      expect(
+        await costFor(configFor(privateUrl, undefined, provider), "gpt-external", agentDir),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the exact provider endpoint ahead of an alias (alias first=%s)",
+    async (aliasFirst) => {
+      const hosted = expectDefined(
+        configFor(hostedUrl).models?.providers?.openai,
+        "hosted provider",
+      );
+      const privateProvider = expectDefined(
+        configFor(privateUrl).models?.providers?.openai,
+        "private provider",
+      );
+      const entries = [
+        ["OpenAI", privateProvider],
+        ["openai", hosted],
+      ] as const;
+      const config: OpenClawConfig = {
+        models: { providers: Object.fromEntries(aliasFirst ? entries : entries.toReversed()) },
+      };
+      expect(await costFor(config, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+    },
+  );
+
+  it("prices the provider that lists the requested model, skipping a local alias", async () => {
+    const config = {
+      models: {
+        providers: {
+          ...configFor(privateUrl, [{ id: "other", name: "Other" }], "OPENAI").models?.providers,
+          ...configFor(hostedUrl, undefined, "OpenAI").models?.providers,
+        },
+      },
+    };
+    expect(await costFor(config, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+  });
+
+  it("invalidates pricing when normalized provider priority changes the endpoint", async () => {
+    const hosted = expectDefined(
+      configFor("https://proxy.example.com/v1").models?.providers?.openai,
+      "hosted provider",
+    );
+    const privateProvider = expectDefined(
+      configFor(privateUrl).models?.providers?.openai,
+      "private provider",
+    );
+    const entries = [
+      ["OpenAI", hosted],
+      ["OPENAI", privateProvider],
+    ] as const;
+    const before: OpenClawConfig = { models: { providers: Object.fromEntries(entries) } };
+    const after: OpenClawConfig = {
+      models: { providers: Object.fromEntries(entries.toReversed()) },
+    };
+    expect(await costFor(before, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+    expect(await costFor(after, "gpt-external")).toBeUndefined();
+    expect(await resolveModelCostConfigFingerprint(before)).not.toBe(
+      await resolveModelCostConfigFingerprint(after),
+    );
+  });
+
+  it("invalidates stored estimates from the previous pricing rule", async () => {
+    const context = await prepareModelPricingContext(configFor(privateUrl, undefined, "OpenAI"));
+    const fingerprint = modelCatalogPricingFingerprint(context);
+    const previousPolicy = JSON.stringify({ ...JSON.parse(fingerprint), policyVersion: 3 });
+    const stored = encodeUsageCostRollup(
+      createUsageRollupEntry(createSessionUsageRollupData(), {
+        pricingFingerprint: previousPolicy,
+      }),
+    );
+    expect(
+      resolveModelPricing(context, context.normalizeKey("openai", "gpt-external")),
+    ).toBeUndefined();
+    expect(decodeUsageCostRollupEnvelope(stored.valueJson, previousPolicy)).toBeDefined();
+    expect(decodeUsageCostRollupEnvelope(stored.valueJson, fingerprint)).toBeUndefined();
+  });
+
   it("fingerprints vendor ownership of unpriced rows", async () => {
     const proxy = configFor(hostedUrl, [{ id: "vendor-owned", name: "Vendor owned" }], "proxy");
     const withVendorRow = async (models: unknown[]) => {
       await prepareCatalog({ minVersion: "2026.7.0", providers: { anthropic: { models } } });
       return (await prepareModelPricingContext(proxy)).fingerprint;
     };
-    // An unpriced vendor row moves no price table, but it decides who prices the proxy row.
     expect(await withVendorRow([{ id: "vendor-owned", pricing: { status: "unknown" } }])).not.toBe(
       await withVendorRow([]),
     );
@@ -757,11 +906,8 @@ describe("standalone v2 pricing", () => {
             source: "openRouter",
             alternatives: [{ input: 2.5, output: 5, source: "liteLLM" }],
           },
-          // A mirror's unflagged upstream rate for a vendor model with an unknown row.
           "vendor/catalogued": { input: 5, output: 10, source: "openRouter" },
-          // An unflagged rate under an alias of that unknown row.
           "vendor/catalogued-latest": { input: 6, output: 11, source: "openRouter" },
-          // A reseller's promotional rate for a vendor model that has its own catalog row.
           "vendor/rowpriced": {
             input: 2,
             output: 10,
@@ -770,7 +916,6 @@ describe("standalone v2 pricing", () => {
           },
         },
         providerPricing: {
-          // A mirror's standalone rate colliding with an unknown catalog row.
           "vendor/catalogued": { input: 7, output: 7, source: "modelsDev" },
         },
       }),

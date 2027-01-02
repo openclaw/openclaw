@@ -1,4 +1,3 @@
-// Doctor channel ingress tests cover dead-letter visibility and recovery guidance.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";

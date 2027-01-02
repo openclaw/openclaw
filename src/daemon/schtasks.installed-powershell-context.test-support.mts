@@ -85,7 +85,6 @@ function safeOutput(
     .filter((line) => !/encodedcommand/iu.test(line))
     .map((line) => sanitizeForLog(line.replaceAll("\t", " ")))
     .join("\n");
-  // An unexpected existing Task is a failure, never permission to collect its actions.
   if (/"(?:actions|arguments|taskPath)"\s*:/iu.test(normalized)) {
     return { text: "[output withheld: unexpected Task definition]", withheld: true };
   }
@@ -121,7 +120,6 @@ async function observeProbe(taskName: string, env: NodeJS.ProcessEnv): Promise<O
       let result: SpawnSyncReturns<string | Buffer> | undefined;
       let thrown: unknown;
       try {
-        // Forward untouched options and return the exact native result to the production reader.
         result = Reflect.apply(target, receiver, args);
         return result;
       } catch (error) {
@@ -142,7 +140,6 @@ async function observeProbe(taskName: string, env: NodeJS.ProcessEnv): Promise<O
             });
           }
         } catch {
-          // Observation failure must never change the native reader's result or exception.
           observation.captureFailed = true;
         }
       }
@@ -225,9 +222,7 @@ async function managedProbe(taskName: string, env: NodeJS.ProcessEnv, cwd: strin
   if (!truncated) {
     try {
       observation = observationSchema.parse(JSON.parse(stdout));
-    } catch {
-      /* Preserve the failed child output below. */
-    }
+    } catch {}
   }
   return {
     observation,
@@ -353,7 +348,6 @@ async function main(inputPath: string) {
       cleanupError,
     });
     await save();
-    // An indeterminate managed group cannot overlap the next control or lose its inputs.
     if (!result.joined) {
       break;
     }
@@ -363,9 +357,7 @@ async function main(inputPath: string) {
     try {
       await fs.rmdir(root);
       rootCleanup = "removed";
-    } catch {
-      /* Retain the failed cleanup in the report. */
-    }
+    } catch {}
   }
   await save();
   assert.equal(rows.length, order.length, "Context diagnostic stopped after unjoined work");

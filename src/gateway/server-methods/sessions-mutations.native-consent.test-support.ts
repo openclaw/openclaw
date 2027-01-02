@@ -10,6 +10,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { sessionCreateHandlers } from "./sessions-create.js";
@@ -253,6 +254,7 @@ export function registerSessionNativeRuntimeConsentTests(support: {
         kind === "create"
           ? await createNative(fixture.scope.sessionKey, fixture.requestContext, {
               requestingOperatorScopes: ["operator.admin"],
+              callerCanConsentToNativeRuntime: true,
               allowExistingModelSelection: true,
             })
           : await fixture.run(
@@ -334,9 +336,39 @@ export function registerSessionNativeRuntimeConsentTests(support: {
       expect(stored).toMatchObject(nativeSelection);
       expect(stored).not.toHaveProperty("nativeRuntimeConsent");
     } finally {
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
+
+  it.each([false, true])(
+    "applies remembered native permissions only for a direct administrator (tool=%s)",
+    async (tool) => {
+      const sessionKey = `agent:main:remembered-native-patch-${tool}`;
+      const { seed, read } = sessionMutationFixture(sessionKey);
+      await seed({ permissionMode: "read-only" });
+      support.getConfig().agents!.entries = { main: { nativeRuntimeConsent: [harness.id] } };
+      support.prepareRuntime.mockResolvedValue(readyRuntime());
+      const requestClient = client(["operator.admin"]);
+      if (tool) {
+        requestClient.internal = { ...requestClient.internal, syntheticClient: true };
+      }
+      const response = await patchSession(
+        { key: sessionKey, ...selectModel },
+        ["operator.admin"],
+        nativeContext(),
+        requestClient,
+      );
+      expect(response[0], JSON.stringify(response[2])).toBe(!tool);
+      if (tool) {
+        expect(response[2]?.details).toMatchObject({ code: "AGENT_RUNTIME_RESTRICTED" });
+        expect(response[2]?.details).not.toHaveProperty("recovery");
+      }
+      const stored = read();
+      expect([stored?.permissionMode, stored?.sandboxMode]).toEqual(
+        tool ? ["read-only", undefined] : ["full", "off"],
+      );
+    },
+  );
 }
 
 export function startSessionMutationRequest(
@@ -397,6 +429,7 @@ export function createSessionMutationContext(
     broadcastToConnIds: vi.fn(),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
     ...(cron ? { cron } : {}),
   } as unknown as GatewayRequestContext;
 }

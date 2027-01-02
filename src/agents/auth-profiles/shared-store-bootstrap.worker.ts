@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../../infra/node-sqlite.js";
+import { lockPostgresSourceSync } from "../../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -15,19 +16,17 @@ import { withExistingOpenClawStateDatabaseReadOnly } from "../../state/openclaw-
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { WorkerOperationContext } from "../../state/worker-operation-registry.js";
-import { parseSharedAuthStoreOwnership } from "./path-resolve.js";
+import { parseSharedAuthStoreOwnership, SHARED_AUTH_STORE_STATE_KEY } from "./path-resolve.js";
 import {
   hasPendingSharedAuthCleanupInDatabase,
   readSharedAuthLegacyRowsFromDatabase,
   SHARED_AUTH_STORE_MIGRATION_KIND,
 } from "./shared-store-bootstrap.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type {
   AuthProfileBootstrapInput,
   AuthProfileBootstrapResult,
 } from "./store.worker-contract.js";
 
-/** Hold the legacy source before shared state, matching auth writers and Doctor's exclusion. */
 export function bootstrapSharedAuthStoreInWorker(
   input: AuthProfileBootstrapInput,
   context: WorkerOperationContext,
@@ -78,7 +77,6 @@ export function bootstrapSharedAuthStoreInWorker(
         );
         const relocated =
           ownership.location === "legacy-main" &&
-          emptySource &&
           !hasPendingSharedAuthCleanupInDatabase(db, input.sourcePath);
         const result: AuthProfileBootstrapResult = {
           ownership: relocated ? { location: "state-db" } : ownership,
@@ -120,8 +118,6 @@ export function bootstrapSharedAuthStoreInWorker(
         },
       );
     }
-    // SQLite ignores the writer reservation on a read-only connection. mode=rw
-    // keeps this lock-only handle from creating a missing source or changing its schema.
     const inspect = () => {
       assertDatabasePathIdentity(input.sourcePath, input.sourceIdentity!);
       const rows = readSharedAuthLegacyRowsFromDatabase(source!);
@@ -130,13 +126,11 @@ export function bootstrapSharedAuthStoreInWorker(
     };
     if (isPostgresSqlConnection(source)) {
       const postgres = source;
-      // Read after the source writer's lock settles, without a second mutation receipt.
       return postgres.runTransaction(
         () => {
           // sqlite-allow-raw -- The source snapshot must include a writer that commits while this lock waits.
           postgres.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-          // sqlite-allow-raw -- Hold the source writer's existing advisory lock during inspection.
-          postgres.prepare("SELECT pg_advisory_xact_lock(?)").get(postgres.advisoryLockKey);
+          lockPostgresSourceSync(postgres);
           return inspect();
         },
         undefined,
@@ -150,7 +144,6 @@ export function bootstrapSharedAuthStoreInWorker(
     if (inspected) {
       throw error;
     }
-    // Unreadable or partially migrated legacy state remains Doctor-owned.
     return commit(false);
   } finally {
     try {

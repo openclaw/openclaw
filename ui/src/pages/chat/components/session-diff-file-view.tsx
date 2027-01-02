@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -8,6 +8,7 @@ import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-cha
 import { pairSessionDiffLines } from "../../../lib/chat/session-diff-split.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createIntersectionObserver } from "../../../lib/reactive/observers.ts";
 import { AttachmentFileIcon } from "./chat-attachment-file-icon-solid.tsx";
 import { createDiffPresentation } from "./chat-diff-render.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
@@ -30,7 +31,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     wordDiffs,
     selectedPath,
     motionInstant,
-    gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,
@@ -45,7 +46,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     const gap = () => gapProps.line.gap;
     const chunkCount = () => (gap()!.count <= 25 ? gap()!.count : 20);
     const expanded = () => {
-      gapRevision();
+      sourceGapRevision(gapProps.view.source);
       return gapProps.view.source.expandedGaps?.get(gapProps.line);
     };
     const label = () => {
@@ -145,15 +146,41 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
       </Show>
     );
   }
-  function File(fileProps: { view: FileView; result: SessionsDiffResult }) {
+  function File(fileProps: {
+    view: FileView;
+    result: SessionsDiffResult;
+    scrollRoot?: () => Element | null;
+    eagerSyntax?: boolean;
+  }) {
     let fileElement!: HTMLElement;
     let fileToggle: HTMLButtonElement | undefined;
-    // The keyed list retains this owner by source, not refreshed metadata.
     const source = () => fileProps.view.source;
     const file = () => fileProps.view.file;
     const collapsed = () => isCollapsed(file().path);
-    // The pairing budget skips collapsed files. Keep its last real result while
-    // the desktop reader is still painting its exit, rather than emptying Split.
+    const [syntaxVisible, setSyntaxVisible] = createSignal<boolean>(
+      (previous) =>
+        previous === true ||
+        fileProps.eagerSyntax === true ||
+        typeof IntersectionObserver === "undefined",
+    );
+    createIntersectionObserver(
+      () =>
+        props.active !== false && !collapsed() && !syntaxVisible() && fileElement
+          ? [fileElement]
+          : [],
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setSyntaxVisible(true);
+        }
+      },
+      () => {
+        const root = fileProps.scrollRoot?.() ?? null;
+        return {
+          root: root && fileElement && root.contains(fileElement) ? root : null,
+          rootMargin: "800px 0px",
+        };
+      },
+    );
     const rows = createMemo<ReturnType<typeof pairSessionDiffLines>>(
       (previous) =>
         pairedRows().get(fileProps.view) ?? (desktop() && collapsed() ? previous : undefined) ?? [],
@@ -165,9 +192,17 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
       get active() {
         return props.active !== false && !collapsed();
       },
+      get syntaxActive() {
+        return props.active !== false && !collapsed() && syntaxVisible();
+      },
+      onRequestSyntax: () => setSyntaxVisible(true),
       get lines() {
-        gapRevision();
-        return source().parsed?.lines ?? [];
+        const current = source();
+        if (collapsed() && current.hasParsed === false) {
+          return [];
+        }
+        sourceGapRevision(current);
+        return current.parsed?.lines ?? [];
       },
       get file() {
         return fileProps.view.file;
@@ -176,7 +211,6 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
         return rows();
       },
     });
-    // A retained source has one immutable file path across metadata refreshes.
     onSettled(() => {
       const path = file().path;
       registerFileElement(path, fileElement, () => fileToggle);
@@ -184,7 +218,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     });
     const path = () => splitPath(file().path);
     const intrinsicSize = () => {
-      gapRevision();
+      sourceGapRevision(source());
       return `auto ${Math.max(80, Math.min(12_000, (source().parsed?.lines.length ?? 2) * 19))}px`;
     };
     const statusLabel = () => FILE_STATUS_LABELS[file().status] ?? FILE_STATUS_LABELS.modified;

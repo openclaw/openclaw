@@ -1,9 +1,9 @@
-// Shared lock owner for root/include mutation and direct config IO writes.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage, isErrno } from "../infra/errors.js";
@@ -16,7 +16,7 @@ import {
 import {
   getUpdateDoctorConfigWriteAuthority,
   recordUpdateDoctorConfigWriteRefusal,
-} from "../infra/update-doctor-result.js";
+} from "../infra/update-doctor-config-capture.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -58,7 +58,6 @@ function enqueueConfigMutation<T>(pathname: string, run: () => Promise<T>): Prom
   });
 }
 
-/** Capture the live source owner, not merely the fact that a lock was once held. */
 export function captureConfigWriteLockGuard(pathname: string): (() => void) | undefined {
   const context = activeConfigMutationLocks.getStore();
   const guarded = [...new Set(context?.paths.values())].filter((scope) => scope.assertCurrent);
@@ -117,9 +116,6 @@ async function runConfigLockScope<T>(
         scope.accepting = false;
       }
       const failures: unknown[] = [];
-      // Join work still pending when the callback settles. Earlier, reconciled
-      // failures belong to the caller; drainage failures must not become success.
-      // The source lock and captured executor guard remain live through this join.
       while (scope.pending.size > 0) {
         for (const result of await Promise.allSettled(scope.pending)) {
           if (result.status === "rejected") {
@@ -178,8 +174,6 @@ export async function withConfigWriteLock<T>(
   const inheritedScope = inherited?.paths.get(configPath);
   if (inheritedScope?.active) {
     const running = Promise.resolve().then(() => {
-      // Borrower custody may have changed since this nested call was queued,
-      // including for ordinary config writers without an explicit source guard.
       assertResourceUnborrowed(configPath);
       captureConfigWriteLockGuard(configPath)?.();
       return guard ? runConfigLockScope([configPath], fn, guard) : fn();
@@ -193,11 +187,15 @@ export async function withConfigWriteLock<T>(
   }
   const configDir = path.dirname(configPath);
   await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
+  let lockAcquired = false;
   return await enqueueConfigMutation(configPath, async () => {
     return await withFileLock(
       configPath,
       { ...CONFIG_MUTATION_LOCK_OPTIONS, assertResourceUnborrowed },
-      () => runConfigLockScope([configPath], fn, guard),
+      () => {
+        lockAcquired = true;
+        return runConfigLockScope([configPath], fn, guard);
+      },
     );
   }).catch(async (error: unknown) => {
     recordUpdateDoctorConfigWriteRefusal({
@@ -205,17 +203,16 @@ export async function withConfigWriteLock<T>(
       message: formatErrorMessage(error),
       keys: [],
     });
-    if (!(await isPermissionErrorInDirectory(error, configDir))) {
+    if (!(await isPermissionErrorInDirectory(error, configDir, lockAcquired))) {
       throw error;
     }
     throw new Error(
-      `OpenClaw cannot write to the config directory ${configDir}. Fix its ownership or permissions, then try again. Underlying error: ${formatErrorMessage(error)}`,
+      `OpenClaw cannot write to the config directory ${configDir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run ${formatRecoveryCommand("openclaw doctor --fix", env)}. Underlying error: ${formatErrorMessage(error)}`,
       { cause: error },
     );
   });
 }
 
-/** Hold all config sources without waiting for another lock while retaining a partial set. */
 export async function withConfigSourceLocks<T>(
   paths: readonly string[],
   run: (assertCurrent: () => void) => Promise<T>,
@@ -268,7 +265,6 @@ export async function withConfigSourceLocks<T>(
     let contended = queuePaths.find((pathname) => queuedConfigMutations.has(pathname));
     if (!contended) {
       const released = createDeferredCore();
-      // Reserve the complete key set in one turn; later writers keep their normal FIFO place.
       const reservations = queuePaths.map((pathname) =>
         enqueueConfigMutation(pathname, () => released.promise),
       );
@@ -283,7 +279,6 @@ export async function withConfigSourceLocks<T>(
           if (heldLockPaths.size > 0) {
             const sidecar = `${pathname}.lock`;
             try {
-              // Different target spellings can address the same ordinary sidecar.
               alreadyHeld =
                 (await fs.lstat(sidecar)).isFile() && heldLockPaths.has(await fs.realpath(sidecar));
             } catch (error) {
@@ -336,7 +331,6 @@ export async function withConfigSourceLocks<T>(
         return outcome.value;
       }
     }
-    // A root/include inversion can now finish: no other path remains reserved or locked.
     await enqueueConfigMutation(contended!, () =>
       withFileLock(contended!, lockOptions, async () => guard()),
     );
@@ -354,24 +348,36 @@ export function markActiveConfigMutationPath(configPath: string): void {
   }
 }
 
-async function isPermissionErrorInDirectory(error: unknown, directory: string): Promise<boolean> {
-  if (
-    !isErrno(error) ||
-    (error.code !== "EACCES" && error.code !== "EPERM" && error.code !== "EROFS")
-  ) {
+function isWritePermissionError(error: unknown): error is NodeJS.ErrnoException {
+  return (
+    isErrno(error) && (error.code === "EACCES" || error.code === "EPERM" || error.code === "EROFS")
+  );
+}
+
+async function isPermissionErrorInDirectory(
+  error: unknown,
+  directory: string,
+  lockAcquired: boolean,
+): Promise<boolean> {
+  if (!isWritePermissionError(error)) {
     return false;
   }
   const failedPath = error.path;
   if (typeof failedPath !== "string") {
-    return false;
+    if (lockAcquired) {
+      return false;
+    }
+    try {
+      await fs.access(directory, fs.constants.W_OK);
+      return false;
+    } catch (accessError) {
+      return isWritePermissionError(accessError);
+    }
   }
   const failedDir = path.dirname(path.resolve(failedPath));
   if (failedDir === directory) {
     return true;
   }
-  // Node reports the canonical path, so a config directory reached through a symlink (a macOS
-  // /var -> /private/var home, for one) never matches the raw string. Resolve only on mismatch to
-  // keep the successful write path free of an extra syscall.
   const canonicalDirectory = await fs.realpath(directory).catch(() => undefined);
   return canonicalDirectory !== undefined && failedDir === canonicalDirectory;
 }

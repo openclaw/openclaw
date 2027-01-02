@@ -13,7 +13,7 @@ type RequestOptions = {
   signal?: AbortSignal;
   graphql?: Parameters<typeof api.fetchGitHubApi>[7];
 };
-function request(fetchImpl: typeof fetch, options: RequestOptions = {}) {
+function request(fetchImpl: typeof fetch, options: RequestOptions) {
   const { url = repoUrl, token, identity, signal, graphql } = options;
   return api.fetchGitHubApi(url, fetchImpl, token, undefined, identity, undefined, signal, graphql);
 }

@@ -107,7 +107,6 @@ it("keeps a shared transaction identity lookup alive when its first sender cance
           return { scope, eventId };
         });
 
-      // Hold the transport's real await resolvePinnedHostnameWithPolicy before the first whoami fetch.
       dns.calls = 0;
       dns.beforeResolve = async () => {
         dnsEntered.resolve();

@@ -118,7 +118,7 @@ export function createSettledFinalizationTestInput(
       resolvedToolResultFormat: "markdown",
     },
     finalization: {
-      preparedAttempt: { ...runParams },
+      preparedAttempt: { ...runParams, thinkLevel: "off" },
       harness: {
         id: "test-harness",
         label: "Test harness",
@@ -130,6 +130,7 @@ export function createSettledFinalizationTestInput(
       hasTerminalToolPresentation: false,
       createAttemptControls: vi.fn(laneController.createAttemptControls),
       abortSignal: laneController.abortSignal,
+      waitForModel: vi.fn(async () => false),
     },
   } as unknown as Parameters<typeof prepareTerminalWithSettledTurnFinalization>[0];
 }
@@ -149,7 +150,6 @@ export function projectSettledProviderFailureAttempt(
     currentAttemptCompletedAssistant: assistant,
   });
   const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     ...transcript,
@@ -165,6 +165,7 @@ export function projectSettledProviderFailureAttempt(
     getCompactionCount: () => 0,
     getHeartbeatToolResponse: () => undefined,
     getItemLifecycle: () => base.itemLifecycle,
+    getLastAssistantMessageStartIndex: () => 0,
     getLastAssistantTextMessageIndex: () => undefined,
     getKeptAnswer: () => undefined,
     getLastCompactionTokensAfter: () => undefined,
@@ -177,7 +178,6 @@ export function projectSettledProviderFailureAttempt(
     getMessagingToolSourceReplyPayloads: () => [],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => undefined,
     getToolAutoDeliveryMediaUrls: () => [],
     getReplayState: () => ({ replayInvalid: false, hadPotentialSideEffects: true }),

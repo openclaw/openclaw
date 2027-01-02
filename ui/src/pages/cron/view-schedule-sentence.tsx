@@ -3,7 +3,6 @@ import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
 import { i18n } from "../../i18n/index.ts";
-import type { CronFormState } from "../../lib/cron/types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   ALL_DAYS,
@@ -18,8 +17,6 @@ import {
 } from "./schedule-sentence.ts";
 import type { CronProps } from "./view-types.ts";
 
-type Kind = { value: CronFormState["scheduleKind"]; label: string; testId: string };
-
 const FREQUENCIES: SentenceFrequency[] = [
   "daily",
   "hourly",
@@ -30,7 +27,6 @@ const FREQUENCIES: SentenceFrequency[] = [
   "custom",
 ];
 
-// 2023-01-01 was a Sunday, so day n of that week is cron weekday n.
 const weekdayDate = (day: number) => new Date(2023, 0, 1 + day);
 const timeDate = (hour: number, minute = 0) => new Date(2023, 0, 1, hour, minute);
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -64,14 +60,12 @@ function daysLabel(days: readonly number[]) {
   );
 }
 
-/** One part of the sentence: its words as a text button, its choices in a small menu. */
 function Part(props: {
   id: string;
   label: string;
   text: string;
   rowLabel?: string;
   testId: string;
-  /** Receives a way to close the menu once a single choice is made. */
   children: (close: () => void) => JSX.Element;
 }) {
   let handle: PopoverHandle | undefined;
@@ -183,12 +177,11 @@ function NumberChoice(props: {
   );
 }
 
-/** The schedule as a sentence over the existing schedule fields; Custom keeps the expression. */
 export function ScheduleSentence(
   props: CronProps & {
-    frequency: SentenceFrequency;
+    frequency: SentenceFrequency | null;
     phoneLayout: boolean;
-    kinds: Kind[];
+    canChooseEvent: boolean;
     onFrequencyPreference: (mode: "custom" | "daily" | null) => void;
   },
 ) {
@@ -203,7 +196,18 @@ export function ScheduleSentence(
     }
     return parsed;
   });
-  const eventKind = () => props.kinds.find((kind) => kind.value === "event");
+  const frequencyLabel = () => {
+    if (props.frequency) {
+      return t(`cron.schedule.${props.frequency}`);
+    }
+    return t(
+      props.form.scheduleKind === "on-exit"
+        ? "cron.form.repeatOnExit"
+        : props.form.scheduleKind === "stream"
+          ? "cron.form.repeatStream"
+          : "cron.events.label",
+    );
+  };
   const writeCron = (next: CronSentence) =>
     props.onFormChange({ cronExpr: formatCronSentence(next) });
   const chooseFrequency = (frequency: SentenceFrequency) => {
@@ -233,7 +237,6 @@ export function ScheduleSentence(
     const days = current.days.includes(day)
       ? current.days.filter((value) => value !== day)
       : [...current.days, day];
-    // A sentence always names at least one day.
     if (days.length > 0) {
       if (current.frequency === "daily") {
         props.onFrequencyPreference("daily");
@@ -242,7 +245,6 @@ export function ScheduleSentence(
     }
   };
   type Of<F extends CronSentence["frequency"]> = Extract<CronSentence, { frequency: F }>;
-  // Parts stay mounted while the frequency holds, so their menus stay open across edits.
   // SAFETY: Each accessor is used only in its matching branch of the Show keyed by sentence frequency.
   const as = <F extends CronSentence["frequency"]>() => sentence() as Of<F>;
   const withDays = () => as<"hourly" | "daily">();
@@ -255,7 +257,7 @@ export function ScheduleSentence(
       <Part
         id={`${id}-frequency`}
         label={t("cron.form.repeat")}
-        text={t(`cron.schedule.${props.frequency}`)}
+        text={frequencyLabel()}
         testId="cron-schedule-frequency"
       >
         {(close) => (
@@ -273,19 +275,24 @@ export function ScheduleSentence(
                 />
               )}
             </For>
-            <Show when={eventKind()}>
-              {(kind) => (
-                <Choice
-                  selected={false}
-                  label={kind().label}
-                  testId="cron-schedule-frequency-event"
-                  onSelect={() => {
+            <Show when={props.canChooseEvent}>
+              <Choice
+                selected={props.form.scheduleKind === "event"}
+                label={t("cron.events.label")}
+                testId="cron-schedule-frequency-event"
+                onSelect={() => {
+                  if (props.form.scheduleKind !== "event") {
                     props.onFrequencyPreference(null);
                     props.onFormChange(scheduleKindPatch(props.form, "event"));
-                    close();
-                  }}
-                />
-              )}
+                  }
+                  close();
+                }}
+              />
+            </Show>
+            <Show
+              when={props.form.scheduleKind === "on-exit" || props.form.scheduleKind === "stream"}
+            >
+              <Choice selected label={frequencyLabel()} onSelect={close} />
             </Show>
           </div>
         )}

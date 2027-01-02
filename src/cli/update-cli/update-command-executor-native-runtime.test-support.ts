@@ -1,6 +1,5 @@
 import path from "node:path";
 
-// Each fresh child uses one compiled graph for its authority and effect owners.
 const currentModuleUrl = import.meta.url;
 
 function entry<S extends string>(

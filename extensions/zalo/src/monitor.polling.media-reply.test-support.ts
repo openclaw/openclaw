@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ZaloFetch } from "./api.js";
 import { setZaloRuntime } from "./runtime.js";
@@ -27,6 +28,7 @@ import {
   sendMessageMock,
   sendPhotoMock,
   setLifecycleRuntimeCore,
+  waitForLifecycleIngress,
 } from "./test-support/monitor-mocks-test-support.js";
 
 const prepareHostedZaloMediaUrlMock = vi.fn();
@@ -149,6 +151,46 @@ describe("Zalo polling media replies", () => {
       await stopMonitors();
     } finally {
       vi.restoreAllMocks();
+    }
+  });
+
+  it("dispatches stop during a reply without starting another chat's turn early", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    dispatchReplyWithBufferedBlockDispatcherMock.mockImplementation(async ({ ctx }) => {
+      seen.push(ctx.CommandBody);
+      if (ctx.CommandBody === "first") {
+        started.resolve();
+        await finish.promise;
+      } else if (ctx.CommandBody === "/stop") {
+        stopped.resolve();
+      }
+    });
+    const update = (text: string, chatId: string) => ({
+      ok: true,
+      result: createTextUpdate({ messageId: text, text, chatId, userId: chatId, userName: chatId }),
+    });
+    getUpdatesMock
+      .mockResolvedValueOnce(update("first", "alice"))
+      .mockImplementationOnce(async () => {
+        await started.promise;
+        return update("second", "bob");
+      })
+      .mockResolvedValueOnce(update("/stop", "alice"))
+      .mockImplementation(() => new Promise(() => {}));
+    const monitor = await startPollingMediaMonitor();
+    try {
+      await withTimeout(stopped.promise, 5_000);
+      expect(seen).toEqual(["first", "/stop"]);
+      finish.resolve();
+      await waitForLifecycleIngress();
+      expect(seen).toEqual(["first", "/stop", "second"]);
+    } finally {
+      finish.resolve();
+      getUpdatesMock.mockReset();
+      await monitor.stop();
     }
   });
 

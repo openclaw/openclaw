@@ -58,7 +58,6 @@ describe("Codex collector availability", () => {
     const spawn = initial.availableTools.find((tool) => tool.name === "sessions_spawn")!;
     const schema = structuredClone(spawn.parameters);
     const description = spawn.description;
-    // A preparer can replace a mutable owner's contents without changing its identity.
     Object.defineProperties(spawn, {
       parameters: {
         get: () => schema,
@@ -233,5 +232,36 @@ describe("Codex collector availability", () => {
       );
     }
     await expectCollectionRejected(bridge);
+  });
+
+  it("guides recovery when agents_wait receives a null id from a JSON-text spawn receipt", async () => {
+    const bridge = createBridge(createCollectorTools());
+    const result = await bridge.handleToolCall({
+      callId: "null-receipt-id",
+      threadId: "thread",
+      turnId: "turn",
+      tool: "agents_wait",
+      arguments: { ids: [null] },
+    });
+    expect(result.success).toBe(false);
+    const text = JSON.stringify(result.contentItems);
+    expect(text).toMatch(/Invalid arguments for tool/u);
+    expect(text).toMatch(/agents_wait/u);
+    expect(text).toMatch(/parse it first and pass JSON\.parse\(receipt\)\.runId in ids/u);
+  });
+
+  it("omits the JSON-text recovery hint for a non-null invalid agents_wait id", async () => {
+    const bridge = createBridge(createCollectorTools());
+    const result = await bridge.handleToolCall({
+      callId: "non-null-invalid-id",
+      threadId: "thread",
+      turnId: "turn",
+      tool: "agents_wait",
+      arguments: { ids: [""] },
+    });
+    expect(result.success).toBe(false);
+    const text = JSON.stringify(result.contentItems);
+    expect(text).toMatch(/Invalid arguments for tool/u);
+    expect(text).not.toMatch(/JSON\.parse\(receipt\)\.runId/u);
   });
 });

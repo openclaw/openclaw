@@ -2,18 +2,21 @@ import { describe, expect, it } from "vitest";
 import { resolveXaiForwardCompatModel, resolveXaiTransport, XAI_BASE_URL } from "./api.js";
 
 describe("xai api helpers", () => {
-  it("uses shared endpoint classification for native xAI transports", () => {
-    expect(
-      resolveXaiTransport({
-        provider: "custom-xai",
-        api: "openai-completions",
-        baseUrl: "https://api.x.ai/v1",
-      }),
-    ).toEqual({
-      api: "openai-responses",
-      baseUrl: "https://api.x.ai/v1",
-    });
-  });
+  it.each(["https://api.x.ai/v1", "https://api.grok.com/v1"])(
+    "routes native %s through Responses",
+    (baseUrl) => {
+      expect(
+        resolveXaiTransport({
+          provider: "custom-xai",
+          api: "openai-completions",
+          baseUrl,
+        }),
+      ).toEqual({
+        api: "openai-responses",
+        baseUrl,
+      });
+    },
+  );
 
   it.each([
     ["xai", "openai-completions"],

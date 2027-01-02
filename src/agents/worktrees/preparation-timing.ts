@@ -5,6 +5,7 @@ import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-event
 import { recordDiagnosticsTimelineDuration } from "../../infra/diagnostics-timeline.js";
 import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { SpawnResult } from "../../process/exec-result.js";
 import type { LocalWorkspacePausePhase } from "../sandbox/types.js";
 
 type PreparationPhase =
@@ -14,6 +15,7 @@ type PreparationPhase =
   | "mutationWait"
   | "workspaceWait"
   | "capacityWait"
+  | "capacityReclamation"
   | "repository"
   | "sources"
   | "sourceRelease"
@@ -27,15 +29,11 @@ type PreparationPhase =
   | "diskAdmission"
   | "registration"
   | "registrationInspect"
-  | "registrationMetadata"
   | "commitPrepare"
   | "cloneEstimate"
-  | "indexLocate"
   | "checkoutDestination"
   | "checkoutMarker"
   | "promptReady"
-  | "warmPoolTake"
-  | "warmPoolApply"
   | "templateRelease"
   | "provision"
   | "provisionEstimate"
@@ -55,6 +53,7 @@ type PreparationPhase =
   | "templateClone"
   | "templateValidateOutput"
   | "templateApply"
+  | "templateAdvance"
   | "snapshot"
   | "synchronizeCanonical"
   | "synchronizeProjection"
@@ -74,6 +73,25 @@ type TemplateDetails = {
     | "invalid";
   priorSourceCommit?: string;
   requestedSourceCommit?: string;
+  refreshRejectReason?:
+    | "template-missing"
+    | "validation-failed"
+    | "attributes-changed"
+    | "checkout-policy-mismatch"
+    | "diff-probe-failed";
+  validationFailure?:
+    | "checkout-policy"
+    | "status-probe"
+    | "status-malformed"
+    | "dirty"
+    | "head-mismatch";
+  checkoutPolicyComponent?: string;
+  refreshErrorClass?:
+    | "exit-nonzero"
+    | "timeout"
+    | "no-output-timeout"
+    | "signal"
+    | "output-truncated";
   backend?: string;
   cloneBytes?: number;
   nativeCloneCount?: number;
@@ -85,6 +103,7 @@ type PreparationTimingState = {
   enabled: boolean;
   template: TemplateState;
   templateDetails: TemplateDetails;
+  probeWorkers?: Partial<Record<"canonical" | "projection", number>>;
   copyDetails?: ProvisionCopyDetails;
   phases: Partial<Record<PreparationPhase, number>>;
   activePhases: number;
@@ -94,6 +113,13 @@ type PreparationTimingState = {
 };
 const log = createSubsystemLogger("agents/worktrees");
 const preparation = new AsyncLocalStorage<PreparationTimingState>();
+
+export function recordWorkspaceProbeWorker(target: "canonical" | "projection", workerId: number) {
+  const current = preparation.getStore();
+  if (current?.enabled) {
+    (current.probeWorkers ??= {})[target] = workerId;
+  }
+}
 
 export function markManagedWorktreePreparation() {
   const current = preparation.getStore();
@@ -117,13 +143,28 @@ export function setWorktreePreparationTemplate(
 
 export function recordWorktreePreparationFailure(phase: PreparationPhase, error: unknown) {
   const current = preparation.getStore();
-  // Preserve the innermost failing phase as the error crosses enclosing waits.
   if (
     current &&
     (!current.failure || !collectNestedErrorCandidates(error).includes(current.failure.error))
   ) {
     current.failure = { error, phase };
   }
+}
+
+export function recordWorktreeTemplateProbeFailure(
+  reason: "validation-failed" | "diff-probe-failed",
+  result: Pick<SpawnResult, "termination" | "code" | "stdoutTruncatedBytes">,
+) {
+  setWorktreePreparationTemplate(undefined, {
+    refreshRejectReason: reason,
+    validationFailure: reason === "validation-failed" ? "status-probe" : undefined,
+    refreshErrorClass:
+      result.termination !== "exit"
+        ? result.termination
+        : result.code !== 0
+          ? "exit-nonzero"
+          : "output-truncated",
+  });
 }
 
 export function setWorktreePreparationCopyDetails(details: ProvisionCopyDetails) {
@@ -145,7 +186,6 @@ export function recordWorktreeNativeClone(writeBytes: number | undefined) {
   }
 }
 
-/** Nested phases are inclusive; only total measures the complete preparation once. */
 export function startWorktreePreparationPhase(phase: PreparationPhase) {
   const current = preparation.getStore();
   const startedAt = performance.now();
@@ -181,14 +221,14 @@ export async function timeWorktreePreparationPhase<T>(
 }
 
 export async function withWorktreePreparationTiming<T>(
-  kind: "managed" | "sandbox",
+  kind: "managed" | "managed-prewarm" | "sandbox",
   run: () => Promise<T>,
 ): Promise<T> {
   const startedAt = Date.now();
   const start = performance.now();
   const emit = createQueuedDiagnosticPhaseEmitter();
   const current: PreparationTimingState = {
-    enabled: kind === "managed",
+    enabled: kind !== "sandbox",
     template: "unavailable",
     templateDetails: { reason: "not-requested" },
     phases: {},
@@ -249,6 +289,7 @@ export async function withWorktreePreparationTiming<T>(
           durationMs,
           unattributedMs,
           phaseDurationsMs,
+          ...(current.probeWorkers ? { probeWorkers: current.probeWorkers } : {}),
           reuseDominantPhase,
         });
         emit?.({
@@ -278,9 +319,7 @@ export async function withWorktreePreparationTiming<T>(
             ...phaseDurationsMs,
           },
         });
-      } catch {
-        // Telemetry must preserve the preparation's result or original failure.
-      }
+      } catch {}
     }
   }
 }

@@ -11,7 +11,6 @@ it.skipIf(!hasTmux)(
   () => {
     const socket = join(temp.make("tmux-"), "socket");
     const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "C" };
-    // A parent tmux session would enable UTF-8 regardless of the locale.
     delete env.TMUX;
     const tmux = ["-f", "/dev/null", "-S", socket];
     try {
