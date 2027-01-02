@@ -290,30 +290,6 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     },
   );
 
-  it.each(["disabled", "invalidated"] as const)(
-    "ends the call when resumption is %s",
-    async (state) => {
-      const onStatus = vi.fn();
-      const transport = await sessionTransport(
-        {
-          ...createSession(LIVE4_URL),
-          initialMessage: { setup: state === "disabled" ? {} : { sessionResumption: {} } },
-        },
-        createClient(),
-        { onStatus },
-      );
-      const ws = await startTransport(transport);
-      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "old" } });
-      if (state === "invalidated") {
-        ws.emitJson({ sessionResumptionUpdate: { resumable: false } });
-      }
-      ws.emitClose(1011);
-      expect(wsInstances).toHaveLength(1);
-      expect(onStatus).toHaveBeenLastCalledWith("error", "Realtime connection closed");
-      expectMediaClosed();
-    },
-  );
-
   it.each(["rejected", "stopped"] as const)(
     "releases a %s resume attempt without reconnecting again",
     async (outcome) => {
@@ -337,18 +313,35 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
   );
 
   it.each([
-    ["close", "Realtime connection closed"],
-    ["error then close", "Realtime connection failed"],
-  ])("releases media on %s and ignores late frames", async (event, detail) => {
+    ["close", 1000, "Realtime connection closed"],
+    ["error then close", 1000, "Realtime connection failed"],
+    ["disabled", 1011, "Realtime connection closed"],
+    ["invalidated", 1011, "Realtime connection closed"],
+  ] as const)("releases media on %s and ignores late frames", async (event, code, detail) => {
     const onStatus = vi.fn();
     const onTranscript = vi.fn();
-    const { ws } = await startFixture({ onStatus, onTranscript });
+    const transport = await sessionTransport(
+      {
+        ...createSession(LIVE4_URL),
+        initialMessage: { setup: event === "invalidated" ? { sessionResumption: {} } : {} },
+      },
+      createClient(),
+      { onStatus, onTranscript },
+    );
+    const ws = await startTransport(transport);
     pumpMicrophone(new Float32Array(4096));
     onStatus.mockClear();
     if (event === "error then close") {
       ws.emitError();
     }
-    ws.emitClose();
+    if (code === 1011) {
+      ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "old" } });
+      if (event === "invalidated") {
+        ws.emitJson({ sessionResumptionUpdate: { resumable: false } });
+      }
+    }
+    ws.emitClose(code);
+    expect(wsInstances).toHaveLength(1);
     expect(onStatus).toHaveBeenCalledExactlyOnceWith("error", detail);
     expectMediaClosed();
     expect(audioContexts).toHaveLength(2);

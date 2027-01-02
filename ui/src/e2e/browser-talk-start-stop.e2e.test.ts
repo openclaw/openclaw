@@ -182,9 +182,6 @@ suite.define(() => {
       await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
       await feedAudio(page);
       await audioReceived.promise;
-      await page.clock.install();
-      await page.clock.fastForward(600_000);
-      await page.screenshot({ path: `${suite.artifactDir}/google-before-close.png` });
       socket.send(
         JSON.stringify({
           sessionResumptionUpdate: { resumable: true, newHandle: "latest-call-handle" },
@@ -202,16 +199,16 @@ suite.define(() => {
         await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
         await feedAudio(page);
         await resumedAudio.promise;
+        (await resumed.promise).send(
+          JSON.stringify({
+            serverContent: {
+              outputTranscription: { text: "The conversation continued.", finished: true },
+              turnComplete: true,
+            },
+          }),
+        );
+        await page.getByText("The conversation continued.", { exact: true }).waitFor();
       }
-      await page.screenshot({ path: `${suite.artifactDir}/google-after-close.png` });
-      console.log(
-        JSON.stringify({
-          normalAudioDelivered: true,
-          elapsedMs: 600_000,
-          outcome,
-          sockets: setups.length,
-        }),
-      );
       expect(outcome).toBe("resumed");
       expect(setups.at(-1)).toMatchObject({ sessionResumption: { handle: "latest-call-handle" } });
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(1);
