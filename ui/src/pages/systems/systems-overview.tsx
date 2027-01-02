@@ -24,10 +24,36 @@ import {
   type SeriesPoint,
 } from "./systems-telemetry.ts";
 
+const FLEET_SKELETON_STATS = ["short", "short", "medium", "wide", "wide"] as const;
+
 export function FleetSkeleton() {
   return (
     <div class="systems-fleet" aria-busy="true">
-      <div class="systems-band skeleton" aria-hidden="true" />
+      <div class="systems-band systems-band--skeleton" aria-hidden="true">
+        <dl class="systems-band__stats">
+          <For each={FLEET_SKELETON_STATS}>
+            {(size) => (
+              <div>
+                <dt>
+                  <span class="skeleton systems-skeleton__label">&nbsp;</span>
+                </dt>
+                <dd class="systems-num">
+                  <span class={`skeleton systems-skeleton__stat systems-skeleton__stat--${size}`}>
+                    &nbsp;
+                  </span>
+                </dd>
+              </div>
+            )}
+          </For>
+        </dl>
+        <div class="systems-band__chart">
+          <div class="systems-band__caption">
+            <span class="skeleton systems-skeleton__caption">&nbsp;</span>
+            <span class="skeleton systems-skeleton__peak">&nbsp;</span>
+          </div>
+          <div class="systems-chart skeleton" style={{ height: "56px" }} />
+        </div>
+      </div>
       <div class="systems-cards">
         <For each={[0, 1, 2, 3]}>
           {() => <div class="systems-card systems-card--skeleton skeleton" aria-hidden="true" />}

@@ -188,8 +188,30 @@ button.systems-card:hover {
 .systems-card--skeleton {
   min-height: 300px;
 }
-.systems-band.skeleton {
-  min-height: 92px;
+.systems-skeleton__label,
+.systems-skeleton__stat,
+.systems-skeleton__caption,
+.systems-skeleton__peak {
+  display: block;
+  border-radius: var(--radius-sm);
+}
+.systems-skeleton__label {
+  width: 56px;
+}
+.systems-skeleton__stat--short {
+  width: 52px;
+}
+.systems-skeleton__stat--medium {
+  width: 96px;
+}
+.systems-skeleton__stat--wide {
+  width: 136px;
+}
+.systems-skeleton__caption {
+  width: 180px;
+}
+.systems-skeleton__peak {
+  width: 92px;
 }
 .systems-card__head {
   display: flex;
