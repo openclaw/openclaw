@@ -111,15 +111,15 @@ afterEach(async () => {
 describe("renderChatComposer context usage", () => {
   it("reads provider costs only while the usage popover is open", () => {
     let costReads = 0;
-    const message = (output: number) => ({
+    const message = (output: number, cacheWrite: number) => ({
       role: "assistant",
       provider: "example",
       get cost() {
         costReads += 1;
-        return { input: 0, output, cacheRead: 0, cacheWrite: 0.03 - output };
+        return { input: 0, output, cacheRead: 0, cacheWrite };
       },
     });
-    const [messages, setMessages] = createSignal([message(0.01)]);
+    const [messages, setMessages] = createSignal([message(0.01, 0.02)]);
     const view = mountSolid(() =>
       createComponent(ContextNotice, {
         session: sessionRow({ estimatedCostUsd: 0.03 }),
@@ -140,7 +140,7 @@ describe("renderChatComposer context usage", () => {
       expect(statsTitle(view.container)).toBe("Output $0.01 · Cache write $0.02");
       expect(costReads).toBe(1);
       toggle();
-      setMessages([message(0.02)]);
+      setMessages([message(0.02, 0.01)]);
       flush();
       expect(costReads).toBe(1);
       toggle();
