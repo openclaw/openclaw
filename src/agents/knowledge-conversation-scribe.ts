@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
@@ -147,14 +148,135 @@ export class ConversationScribeWork {
     timezone?: string,
     now = Date.now(),
     startedAtMs?: number,
+    declared = false,
   ): ConversationScribeWork | undefined {
-    if (!prompt.includes("knowledge_plan_conversations")) {
+    if (!declared && !prompt.includes("knowledge_plan_conversations")) {
       return undefined;
     }
-    const settings =
-      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/m.exec(
-        prompt,
-      );
+    const scopeLine =
+      /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/;
+    const lines = prompt.split("\n").map((line) => line.replace(/\r$/, ""));
+    const unindented = lines.map((line) => line.replace(/^[ \t]+/, ""));
+    const starts: number[] = [];
+    let offset = 0;
+    for (const line of unindented) {
+      starts.push(offset);
+      offset += line.length + 1;
+    }
+    const fenced = lines.map(() => false);
+    for (const span of scanFenceSpans(unindented.join("\n")).spans) {
+      for (let i = 0; i < lines.length; i++) {
+        if (span.start <= starts[i]! + unindented[i]!.length && starts[i]! <= span.end) {
+          fenced[i] = true;
+        }
+      }
+    }
+    const batchLine = /^- Each run: learn up to (\d+) pending conversations\.$/;
+    let settings: RegExpExecArray | string[] | null = null;
+    let batch = 0;
+    const headerIndex = lines.findIndex(
+      (line, index) => !fenced[index] && /^[ \t]*Settings:[ \t]*$/.test(line),
+    );
+    if (headerIndex >= 0) {
+      let indented: RegExpExecArray | null = null;
+      let ambiguous = false;
+      let unsupported = false;
+      let refused = false;
+      let endIndex = lines.length;
+      for (let i = headerIndex + 1; i < lines.length; i++) {
+        if (fenced[i]) {
+          continue;
+        }
+        const line = lines[i]!;
+        if (/^[ \t]*$/.test(line)) {
+          continue;
+        }
+        if (/^[ \t]*(Settings|Steps):[ \t]*$/.test(line)) {
+          endIndex = i;
+          break;
+        }
+        const bullet = line.replace(/^[ \t]+/, "");
+        const batchMatch = batchLine.exec(bullet);
+        if (batchMatch) {
+          batch ||= Number(batchMatch[1]);
+        }
+        const match = scopeLine.exec(line);
+        if (!match) {
+          if (/^[ \t]*- Conversations:/.test(line)) {
+            if (/^[ \t]/.test(line)) {
+              unsupported = true;
+            } else {
+              refused = true;
+              break;
+            }
+          }
+          continue;
+        }
+        if (!/^[ \t]/.test(line)) {
+          settings = match;
+          break;
+        }
+        if (indented && indented[0].trim() !== match[0].trim()) {
+          ambiguous = true;
+        }
+        indented ??= match;
+      }
+      if (!settings && !refused && indented && !ambiguous && !unsupported) {
+        settings = indented;
+      }
+      if (settings && !batch) {
+        for (let i = headerIndex + 1; i < endIndex; i++) {
+          if (fenced[i]) {
+            continue;
+          }
+          const batchMatch = batchLine.exec(lines[i]!.replace(/^[ \t]+/, ""));
+          if (batchMatch) {
+            batch = Number(batchMatch[1]);
+            break;
+          }
+        }
+      }
+    } else {
+      let indented: RegExpExecArray | null = null;
+      let ambiguous = false;
+      let columnScope = false;
+      for (let i = 0; i < lines.length; i++) {
+        if (fenced[i]) {
+          continue;
+        }
+        const line = lines[i]!;
+        if (line.startsWith("- Conversations:")) {
+          columnScope = true;
+        }
+        const match = scopeLine.exec(line);
+        if (!match) {
+          continue;
+        }
+        if (!/^[ \t]/.test(line)) {
+          settings = match;
+          break;
+        }
+        if (indented && indented[0].trim() !== match[0].trim()) {
+          ambiguous = true;
+        }
+        indented ??= match;
+      }
+      if (!settings && !columnScope && indented && !ambiguous) {
+        settings = indented;
+      }
+      if (settings && !batch) {
+        for (let i = 0; i < lines.length; i++) {
+          if (fenced[i]) {
+            continue;
+          }
+          const batchMatch = batchLine.exec(lines[i]!);
+          if (batchMatch) {
+            batch = Number(batchMatch[1]);
+            break;
+          }
+        }
+      }
+    }
     if (!settings) {
       return undefined;
     }
@@ -197,7 +319,7 @@ export class ConversationScribeWork {
           : undefined;
     return new ConversationScribeWork(
       sessionKey,
-      Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      batch,
       activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
@@ -1135,7 +1257,14 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_required_after: () => getWork()?.requiredAfter(),
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number, partial?: boolean) =>
-      getWork()?.finishWindow(key, through, partial),
+    knowledge_finish_conversation: (key: string, through: number, partial?: boolean) => {
+      const work = getWork();
+      if (!work) {
+        throw new Error(
+          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. In Scribes, use Upgrade automation when the run shows Upgrade available, then reopen the Scribe and choose Replace with new or Reset according to the controls shown. Use Replace with new when the run shows New run instructions available. Otherwise use Reset on the edited run message, or Start again for a one-time run. Then choose the date range you want and run it again.",
+        );
+      }
+      return work.finishWindow(key, through, partial);
+    },
   };
 }

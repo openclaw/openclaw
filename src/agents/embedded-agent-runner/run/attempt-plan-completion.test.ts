@@ -508,6 +508,243 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
+it("recognizes a declared conversation Scribe from its binding and tolerates surrounding scope whitespace", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const delegated = `${scope}\nFollow "Learn from conversations" in the knowledge-ingest skill.`;
+  expect(ConversationScribeWork.fromPrompt(key, delegated)).toBeUndefined();
+  expect(declared(delegated)?.requiredAfter()).toBe(cutoff);
+  for (const line of [`${scope} `, `  ${scope}`, `\t${scope}`, ` \t${scope} \t`]) {
+    expect(
+      ConversationScribeWork.fromPrompt(
+        key,
+        `${line}\nUse knowledge_plan_conversations.`,
+        undefined,
+        now,
+      )?.requiredAfter(),
+    ).toBe(cutoff);
+  }
+  expect(
+    declared(
+      "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",
+    ),
+  ).toBeUndefined();
+});
+
+it("keeps the saved Settings scope across blank lines, Windows line endings, and indentation", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const example = "Example:\n  - Conversations: active only, from any time.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const saved = declared(
+    `${example}\n\nSettings:\n- Conversations: active only, from the last 30 days.\n- Each run: learn up to 2 pending conversations.\n\n${steps}`,
+  );
+  expect(saved?.requiredAfter()).toBe(cutoff);
+  expect(saved?.batch).toBe(2);
+  expect(
+    declared(
+      `${example}\n\nSettings:\n- Conversations: active only, since 1970-01-01T00:00:01.000Z.\n\n${steps}`,
+    ),
+  ).toBeUndefined();
+  expect(
+    declared(
+      `${example}\n\nSettings:\n- Each run: learn up to 2 pending conversations.\n\n${steps}`,
+    ),
+  ).toBeUndefined();
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const eachRun = "- Each run: learn up to 2 pending conversations.";
+  const blankLine = `Settings:\n\n${scope}\n${eachRun}\n\n${steps}`;
+  expect(declared(blankLine)?.requiredAfter()).toBe(cutoff);
+  expect(declared(blankLine)?.batch).toBe(2);
+  const crlfSteps = steps.replaceAll("\n", "\r\n");
+  const crlf = `Settings:\r\n${scope}\r\n${eachRun}\r\n\r\n${crlfSteps}`;
+  expect(declared(crlf)?.requiredAfter()).toBe(cutoff);
+  expect(declared(crlf)?.batch).toBe(2);
+  const indented = `${example}\n\n  Settings:\n${scope}\n${eachRun}\n\n${steps}`;
+  expect(declared(indented)?.requiredAfter()).toBe(cutoff);
+  expect(declared(indented)?.batch).toBe(2);
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`Settings:\n\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\r\n${unreadable}\r\n\r\n${crlfSteps}`)).toBeUndefined();
+  expect(declared(`  Settings:\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n\n${eachRun}\n\n${steps}`)).toBeUndefined();
+});
+
+it("keeps the column-zero legacy scope over an indented example and recovers only unambiguous indentation", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const anyTime = "- Conversations: active only, from any time.";
+  const example = `Example:\n  ${anyTime}`;
+  const legacy = `${example}\n${scope}\nUse knowledge_plan_conversations.`;
+  expect(declared(legacy)?.requiredAfter()).toBe(cutoff);
+  expect(ConversationScribeWork.fromPrompt(key, legacy, undefined, now)?.requiredAfter()).toBe(
+    cutoff,
+  );
+  expect(declared(legacy.replaceAll("\n", "\r\n"))?.requiredAfter()).toBe(cutoff);
+  const columnAnyTime = `  ${scope}\n${anyTime}\nUse knowledge_plan_conversations.`;
+  const wider = declared(columnAnyTime);
+  expect(wider).toBeDefined();
+  expect(wider?.requiredAfter()).toBeUndefined();
+  const indentedOnly = declared(`Example:\n  ${scope}\nUse knowledge_plan_conversations.`);
+  expect(indentedOnly?.requiredAfter()).toBe(cutoff);
+  const repeated = declared(`  ${scope}\n\t${scope}\nUse knowledge_plan_conversations.`);
+  expect(repeated?.requiredAfter()).toBe(cutoff);
+  expect(declared(`${example}\n  ${scope}\nUse knowledge_plan_conversations.`)).toBeUndefined();
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`${example}\n${unreadable}\nUse knowledge_plan_conversations.`)).toBeUndefined();
+});
+
+it("ignores fenced Settings examples and recovers scopes after explanatory text", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const eachRun = "- Each run: learn up to 2 pending conversations.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const fencedExample = [
+    "Example of a wider schedule:",
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "```",
+  ].join("\n");
+  const fenced = declared(`${fencedExample}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(fenced?.requiredAfter()).toBe(cutoff);
+  expect(fenced?.batch).toBe(2);
+  const columnFenced = [
+    "```",
+    "Settings:",
+    "- Conversations: active only, from any time.",
+    "```",
+  ].join("\n");
+  expect(
+    declared(`${columnFenced}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`)?.requiredAfter(),
+  ).toBe(cutoff);
+  const fencedInside = declared(
+    `Settings:\n\`\`\`\n- Conversations: active only, from any time.\n\`\`\`\n${scope}\n${eachRun}\n\n${steps}`,
+  );
+  expect(fencedInside?.requiredAfter()).toBe(cutoff);
+  expect(fencedInside?.batch).toBe(2);
+  const nestedFence = [
+    "Example of a wider schedule:",
+    "````markdown",
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "```",
+    "````",
+  ].join("\n");
+  const nested = declared(`${nestedFence}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(nested?.requiredAfter()).toBe(cutoff);
+  expect(nested?.batch).toBe(2);
+  const colonIntro = "Date range for this project:";
+  const introduced = declared(`Settings:\n${colonIntro}\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(introduced?.requiredAfter()).toBe(cutoff);
+  expect(introduced?.batch).toBe(2);
+  expect(
+    declared(
+      `Settings:\r\n${colonIntro}\r\n${scope}\r\n${eachRun}\r\n\r\n${steps.replaceAll("\n", "\r\n")}`,
+    )?.requiredAfter(),
+  ).toBe(cutoff);
+  const prose = "Only review recent chats for this project.";
+  const withProse = declared(`Settings:\n${prose}\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(withProse?.requiredAfter()).toBe(cutoff);
+  expect(withProse?.batch).toBe(2);
+  const proseCrlf = declared(
+    `Settings:\r\n${prose}\r\n${scope}\r\n${eachRun}\r\n\r\n${steps.replaceAll("\n", "\r\n")}`,
+  );
+  expect(proseCrlf?.requiredAfter()).toBe(cutoff);
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`Settings:\n${prose}\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n${eachRun}\n\n${steps}\n${scope}`)).toBeUndefined();
+  expect(declared(`${fencedExample}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n${colonIntro}\n${eachRun}\n\n${steps}\n${scope}`)).toBeUndefined();
+  expect(
+    declared(`Settings:\n${eachRun}\n\nSettings:\n- Conversations: active only, from any time.`),
+  ).toBeUndefined();
+  const trailingCloser = [
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "``` still inside the example",
+  ].join("\n");
+  expect(
+    declared(`${trailingCloser}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`),
+  ).toBeUndefined();
+});
+
+it("keeps the column-zero Settings scope over an indented example and refuses ambiguous or unsupported indentation", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const anyTime = "- Conversations: active only, from any time.";
+  const eachRun = "- Each run: learn up to 2 pending conversations.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const intro = "Example of a wider schedule:";
+  const saved = declared(`Settings:\n${intro}\n  ${anyTime}\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(saved?.requiredAfter()).toBe(cutoff);
+  expect(saved?.batch).toBe(2);
+  expect(
+    declared(
+      `Settings:\r\n${intro}\r\n  ${anyTime}\r\n${scope}\r\n${eachRun}\r\n\r\n${steps.replaceAll("\n", "\r\n")}`,
+    )?.requiredAfter(),
+  ).toBe(cutoff);
+  const indentedOnly = declared(`Settings:\n${intro}\n  ${scope}\n${eachRun}\n\n${steps}`);
+  expect(indentedOnly?.requiredAfter()).toBe(cutoff);
+  const repeated = declared(`Settings:\n  ${scope}\n\t${scope}\n${eachRun}\n\n${steps}`);
+  expect(repeated?.requiredAfter()).toBe(cutoff);
+  expect(
+    declared(`Settings:\n${intro}\n  ${anyTime}\n  ${scope}\n${eachRun}\n\n${steps}`),
+  ).toBeUndefined();
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(
+    declared(
+      `Settings:\n${intro}\n  ${unreadable}\n${scope}\n${eachRun}\n\n${steps}`,
+    )?.requiredAfter(),
+  ).toBe(cutoff);
+  expect(declared(`Settings:\n${intro}\n  ${anyTime}\n${unreadable}\n\n${steps}`)).toBeUndefined();
+});
+
+it("reads the batch limit from the selected Settings block rather than a preceding example", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const two = "- Each run: learn up to 2 pending conversations.";
+  const eight = "- Each run: learn up to 8 pending conversations.";
+  const fencedExample = ["```text", "Settings:", scope, two, "```"].join("\n");
+  const fenced = declared(`${fencedExample}\n\nSettings:\n${scope}\n${eight}\n\n${steps}`);
+  expect(fenced?.requiredAfter()).toBe(cutoff);
+  expect(fenced?.batch).toBe(8);
+  const indentedExample = declared(
+    `Example:\n  ${scope}\n  ${two}\n\nSettings:\n${scope}\n${eight}\n\n${steps}`,
+  );
+  expect(indentedExample?.requiredAfter()).toBe(cutoff);
+  expect(indentedExample?.batch).toBe(8);
+  const legacy = declared(`${scope}\n${eight}\nUse knowledge_plan_conversations.`);
+  expect(legacy?.requiredAfter()).toBe(cutoff);
+  expect(legacy?.batch).toBe(8);
+});
+
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";

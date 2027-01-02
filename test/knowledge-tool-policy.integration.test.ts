@@ -1880,15 +1880,15 @@ it("persists observed listing activity through the plugin-harness tool surface",
               totalMessages: 2,
             };
     });
+  let activeFixture = f;
   const pluginResolve = vi
     .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
     .mockImplementation(async ({ options }) => {
-      f.context.toolBindings = options?.toolBindings;
-      return f.registeredTools();
+      activeFixture.context.toolBindings = options?.toolBindings;
+      return activeFixture.registeredTools();
     });
   const { admittedAttempt, closeAdmissions } = admissionFixture();
   const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
-  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
   setRuntimeConfigSnapshot(config);
   onTestFinished(() => {
     gateway.mockRestore();
@@ -1897,17 +1897,28 @@ it("persists observed listing activity through the plugin-harness tool surface",
     clearRuntimeConfigSnapshot();
   });
   const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
-  const open = async (runId: string, extra?: Record<string, unknown>) => {
+  const open = async (
+    runId: string,
+    extra?: Record<string, unknown>,
+    prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    targetFixture = f,
+  ) => {
+    activeFixture = targetFixture;
+    const scopedBase = {
+      config,
+      workspaceDir: targetFixture.f.stateRoot,
+      cwd: targetFixture.f.stateRoot,
+    };
     const { attempt } = await admittedAttempt(runId, {
-      ...base,
+      ...scopedBase,
       sessionKey: "agent:main:scribe",
-      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      prompt,
       toolBindings: { knowledge_scribe: "conversations" },
     });
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
     onTestFinished(host.close);
     const tools = await host.capabilities.createToolSurfaceAsync!({
-      ...base,
+      ...scopedBase,
       agentId: "main",
       sessionKey: attempt.sessionKey,
       toolBindings: { knowledge_scribe: "conversations", ...extra },
@@ -1957,4 +1968,91 @@ it("persists observed listing activity through the plugin-harness tool surface",
     previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
+
+  const unreadableStore = await register();
+  const s4 = await open(
+    "codex-scribe-4",
+    undefined,
+    "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",
+    unreadableStore,
+  );
+  expect(await plan(s4)).toMatchObject({ pending: [src], covered: [] });
+  await hist(s4, { offset: 0, limit: 1 });
+  await hist(s4, { offset: 1, limit: 1 });
+  const refusal = await fin(s4, []).catch((error: unknown) => String(error));
+  expect(refusal).toContain("source settings don't match a supported option");
+  expect(refusal).toContain("use Upgrade automation when the run shows Upgrade available");
+  expect(refusal).toContain(
+    "then reopen the Scribe and choose Replace with new or Reset according to the controls shown",
+  );
+  expect(await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore))).toEqual({
+    pending: [src],
+    covered: [],
+  });
+
+  const savedRuns = [
+    "- Conversations: active only, from any time. \nUse knowledge_plan_conversations.",
+    "  - Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    "\t- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    '- Conversations: active only, from any time.\nFollow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
+  ];
+  for (const [at, prompt] of savedRuns.entries()) {
+    const store = await register();
+    const run = await open(`codex-scribe-saved-${at}`, undefined, prompt, store);
+    expect(await plan(run)).toMatchObject({ pending: [src], covered: [] });
+    await hist(run, { offset: 0, limit: 1 });
+    await hist(run, { offset: 1, limit: 1 });
+    const saved = (await fin(run)) as { requestId: string; items: { key: string; id: string }[] };
+    expect(saved).toMatchObject({ state: "published", through: 1003 });
+    const checkpoint = saved.items.find((i) => i.key === "checkpoint")!.id;
+    expect((await store.detail(checkpoint)).body).toContain(`\t${listedAt}\t${saved.requestId}`);
+    const next = await open(`codex-scribe-saved-${at}-next`, undefined, prompt, store);
+    expect(await plan(next)).toEqual({
+      pending: [],
+      covered: [
+        { sessionKey: src, updatedAt: listedAt, through: 1003, requestId: saved.requestId },
+      ],
+    });
+  }
+
+  const settingsPrompt = [
+    "Example:",
+    "  - Conversations: active only, from any time.",
+    "",
+    "Settings:",
+    "- Conversations: active only, from the last 30 days.",
+    "",
+    "Steps:",
+    "1. Use knowledge_plan_conversations and finish all pending sources.",
+  ].join("\n");
+  const settingsStore = await register();
+  const settingsRun = await open("codex-scribe-settings", undefined, settingsPrompt, settingsStore);
+  expect(await plan(settingsRun)).toEqual({ pending: [], covered: [] });
+
+  const unreadableSettingsPrompt = settingsPrompt.replace(
+    "- Conversations: active only, from the last 30 days.",
+    "- Conversations: active only, since 1970-01-01T00:00:01.000Z.",
+  );
+  const unreadableSettingsStore = await register();
+  const unreadableSettings = await open(
+    "codex-scribe-settings-unreadable",
+    undefined,
+    unreadableSettingsPrompt,
+    unreadableSettingsStore,
+  );
+  await hist(unreadableSettings, { offset: 0, limit: 1 });
+  await hist(unreadableSettings, { offset: 1, limit: 1 });
+  await expect(fin(unreadableSettings)).rejects.toThrow(
+    "source settings don't match a supported option",
+  );
+  expect(
+    await plan(
+      await open(
+        "codex-scribe-settings-unreadable-next",
+        undefined,
+        unreadableSettingsPrompt,
+        unreadableSettingsStore,
+      ),
+    ),
+  ).toEqual({ pending: [src], covered: [] });
 });

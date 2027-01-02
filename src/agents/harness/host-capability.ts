@@ -239,6 +239,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
                 ? attempt.toolBindings.knowledge_scribe_started_at
                 : undefined,
+              true,
             )
           : undefined))
       : undefined;
@@ -521,12 +522,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   ) => {
     assertCurrent();
     let history: AnyAgentTool | undefined;
-    const conversationScribeToolBindings = conversationScribe
-      ? createConversationScribeToolBindings(
-          () => conversationScribe,
-          () => history,
-        )
-      : undefined;
+    const conversationScribeToolBindings =
+      conversationScribe || attempt.toolBindings?.knowledge_scribe === "conversations"
+        ? createConversationScribeToolBindings(
+            () => conversationScribe,
+            () => history,
+          )
+        : undefined;
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
     const policy = effectiveOptions.sessionPermissionPolicy;
     const resourceSnapshot = skillResourceSnapshot(options);
