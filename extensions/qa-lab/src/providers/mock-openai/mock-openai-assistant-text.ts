@@ -26,18 +26,27 @@ import {
   extractLastUserText,
   extractMockSubagentContext,
   splitMockConversationContext,
-  extractToolOutput,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
   extractCurrentRuntimeContextTexts,
   hasCurrentGeneratedMediaDelivery,
+  hasReceiptError,
   extractUserTurnTexts,
   extractAllRequestTexts,
   extractCurrentImageRequest,
   parseToolOutputJson,
+  withoutCodeModeNotice,
 } from "./mock-openai-input.js";
-import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
+import {
+  buildModelSwitchAnswer,
+  modelSwitchReadCode,
+  QA_READ_EVIDENCE_PREFIX,
+  QA_SEEDED_READ_REPORT,
+  QA_SOURCE_READ_REPORT,
+  resolveActiveScenarioTask,
+} from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
+import type { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import {
   extractRememberedFact,
   extractOrbitCode,
@@ -66,32 +75,55 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
 }
 
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
+export const QA_COMPACTION_RETRY_WRITE = {
+  path: "compaction-retry-summary.txt",
+  content: "Replay safety: unsafe after write.\n",
+};
+
+export function isCompactionRetryWrite(completion: ReturnType<typeof readScenarioToolCompletion>) {
+  return (
+    completion.completedToolName === "write" &&
+    completion.completedToolArgs?.path === QA_COMPACTION_RETRY_WRITE.path &&
+    completion.completedToolArgs.content === QA_COMPACTION_RETRY_WRITE.content
+  );
+}
 
 export function isCanonicalCompactionRetryWriteResult(
-  toolOutput: string,
-  completedTool: {
-    completedToolName?: unknown;
-    completedToolArgs?: Record<string, unknown> | null;
-  },
+  completion: ReturnType<typeof readScenarioToolCompletion>,
+  confirmedPriorWrite = false,
 ): boolean {
+  const guest = completion.codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput;
+  const output = guest ? withoutCodeModeNotice(completion.rawToolOutput) : completion.toolOutput;
+  if (!output || !isCompactionRetryWrite(completion)) {
+    return false;
+  }
   if (
-    /^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(toolOutput.trim())
+    confirmedPriorWrite &&
+    output.trim() ===
+      `No changes made to ${QA_COMPACTION_RETRY_WRITE.path}. The file already has identical content.`
   ) {
     return true;
   }
-  const parsed = parseToolOutputJson(toolOutput);
-  if (
-    completedTool.completedToolName !== "write" ||
-    completedTool.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
-    completedTool.completedToolArgs.content !== "Replay safety: unsafe after write.\n" ||
-    !parsed ||
-    parsed.status !== "completed" ||
-    parsed.replaySafe !== false
-  ) {
+  const written = /^Successfully wrote (\d+) bytes to compaction-retry-summary\.txt\.?$/i.exec(
+    output.trim(),
+  );
+  if (written) {
+    return written[1] === String(Buffer.byteLength(QA_COMPACTION_RETRY_WRITE.content, "utf8"));
+  }
+  const receipt = asOptionalRecord(parseToolOutputJson(output));
+  if (!receipt || hasReceiptError(receipt)) {
     return false;
   }
-  const result = asOptionalRecord(parsed.value);
-  return result?.changed === true && result.created === true;
+  const result =
+    receipt.status === "completed" && receipt.replaySafe === false
+      ? asOptionalRecord(receipt.value)
+      : guest
+        ? receipt
+        : undefined;
+  if (confirmedPriorWrite && guest && result?.changed === false) {
+    return Object.keys(result).length === 1;
+  }
+  return result?.changed === true && result.created === true && Object.keys(result).length === 2;
 }
 
 export function readForkedContextCompletion(input: ResponsesInputItem[]) {
@@ -136,13 +168,18 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
     : `${QA_IMAGE_GENERATION_SUCCESS}\nMEDIA:${completedImageMediaPath}`;
 }
 
-export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
+export function buildAssistantText(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+  toolOutput = "",
+  activeTask = resolveActiveScenarioTask(input),
+  conversation?: ResponsesInputItem[],
+) {
   const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
   if (imageCompletionReply) {
     return imageCompletionReply;
   }
-  const toolOutput = extractToolOutput(input);
   const scenarioToolOutput =
     toolOutput ||
     (/thread memory check|session memory ranking check|memory tools check|repo contract followthrough check/i.test(
@@ -191,8 +228,12 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (slackMpimHistoryReply !== undefined) {
     return slackMpimHistoryReply;
   }
-  if (/what was the qa canary code/i.test(prompt) && rememberedFact) {
-    return `Protocol note: the QA canary code was ${rememberedFact}.`;
+  if (/what was the qa canary code/i.test(prompt)) {
+    const fact =
+      rememberedFact ?? (conversation && extractRememberedFact(extractUserTurnTexts(conversation)));
+    if (fact) {
+      return `Protocol note: the QA canary code was ${fact}.`;
+    }
   }
   if (
     toolError &&
@@ -265,18 +306,10 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  if (
-    toolOutput &&
-    (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
-  ) {
-    const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
-    const previousCode = [...allInputText.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
-      (match) => match[1] !== code,
-    )?.[1];
-    const handoff = /tool continuity check/i.test(prompt)
-      ? "Protocol note: model switch handoff confirmed. "
-      : "";
-    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
+  if (toolOutput && activeTask.priorReadCodes) {
+    const code = modelSwitchReadCode(toolOutput);
+    const previousCode = activeTask.priorReadCodes.find((previous) => previous !== code);
+    return buildModelSwitchAnswer(activeTask.handoff, previousCode, code);
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");
@@ -307,7 +340,7 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
   }
-  if (mediaPath && resolveActiveScenarioTask(input).requestsImage) {
+  if (mediaPath && activeTask.requestsImage) {
     return `${QA_IMAGE_GENERATION_SUCCESS} Attachment: ${mediaPath}`;
   }
   if (QA_SKILL_WORKSHOP_GIF_PROMPT_RE.test(prompt) && toolOutput) {
@@ -359,7 +392,7 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     return "Waiting for the forked child to recover the visible code.";
   }
   if (toolOutput && /worked, failed, blocked|worked\/failed\/blocked|follow-up/i.test(prompt)) {
-    return `Worked:\n- Read seeded QA material.\n- Expanded the report structure.\nFailed:\n- None observed in mock mode.\nBlocked:\n- No live provider evidence in this lane.\nFollow-up:\n- Re-run with a real model for qualitative coverage.`;
+    return QA_SEEDED_READ_REPORT;
   }
   if (toolOutput && /lobster invaders/i.test(prompt)) {
     if (toolOutput.includes("QA mission") || toolOutput.includes("Testing")) {
@@ -415,21 +448,11 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     toolOutput &&
     /(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(allInputText)
   ) {
-    return [
-      "Worked:",
-      "- Read all three seeded files: repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/contributing/help/testing.md.",
-      "- Extra QA scenario candidates: config restart capability flip and image generation roundtrip.",
-      "Failed:",
-      "- None observed in mock mode.",
-      "Blocked:",
-      "- No live provider evidence in this lane.",
-      "Follow-up:",
-      "- Re-run with a real model for qualitative coverage.",
-    ].join("\n");
+    return QA_SOURCE_READ_REPORT;
   }
   if (toolOutput) {
     const snippet = truncateUtf16Safe(toolOutput.replace(/\s+/g, " ").trim(), 220);
-    return `Protocol note: I reviewed the requested material. Evidence snippet: ${snippet || "no content"}`;
+    return `${QA_READ_EVIDENCE_PREFIX}${snippet || "no content"}`;
   }
   if (finishExactlyDirective) {
     return finishExactlyDirective;

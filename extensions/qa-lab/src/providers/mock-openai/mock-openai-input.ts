@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
+import { projectPluginMessageDeliveryFact } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
 import {
+  type FindMockToolPlan,
+  matchesMockCall,
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
@@ -43,15 +47,89 @@ function projectedTurns(history: string) {
   return turns;
 }
 
-export function* scenarioHistory(input: ResponsesInputItem[]) {
-  for (let index = input.findLastIndex(isUserTurn); index >= 0; index--) {
+export type ScenarioTaskBoundary = {
+  taskOrigin: ResponsesInputItem | undefined;
+  canLinkAcrossResume: boolean;
+};
+
+function authoredPrompt(current: string) {
+  return current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, "");
+}
+
+export function scenarioPromptDigest(prompt: string) {
+  return prompt ? createHash("sha256").update(prompt).digest("hex") : undefined;
+}
+
+export function* scenarioHistory(
+  input: ResponsesInputItem[],
+  boundary?: ScenarioTaskBoundary,
+  findPlan?: FindMockToolPlan,
+) {
+  const lastUser = input.findLastIndex(isUserTurn);
+  const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
+  const originIndex = origin ? input.lastIndexOf(origin) : -1;
+  const unanchored = origin !== undefined && isResponsesToolCallOutput(origin);
+  const originCallId = baseCallId(readToolOutputCallId(origin));
+  const lastOtherReceipt = unanchored
+    ? input.findLastIndex(
+        (item, i) =>
+          i < Math.max(lastUser, originIndex) &&
+          isResponsesToolCallOutput(item) &&
+          baseCallId(readToolOutputCallId(item)) !== originCallId,
+      )
+    : -1;
+  for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
-      yield { role: "user", text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, "") };
-      yield* projectedTurns(history).toReversed();
+      const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
+      const projected = history ? projectedTurns(history) : [];
+      yield {
+        role: "user",
+        currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
+        latestRequest:
+          index === lastUser &&
+          input.slice(index + 1).every((tail) => {
+            if (isRuntimeContextMessage(tail)) {
+              return true;
+            }
+            if (!isResponsesToolCallOutput(tail)) {
+              return false;
+            }
+            const id = readToolOutputCallId(tail);
+            if (findPlan?.(id)?.plannedToolName === "read") {
+              return true;
+            }
+            const call = findToolCallByCallId(input, id);
+            return call !== undefined && input.lastIndexOf(call) < index;
+          }),
+        beforeUnanchoredReceipt:
+          unanchored &&
+          index < originIndex &&
+          canStart &&
+          (index === lastUser || index > lastOtherReceipt),
+        item,
+        text: authoredPrompt(current),
+      };
+      for (const turn of projected.toReversed()) {
+        yield turn;
+      }
     } else if (item?.role === "assistant") {
-      yield { role: "assistant", text: extractInputText(item.content, "output_text") };
+      const next = input[index + 1];
+      yield {
+        role: "assistant",
+        leadsToolCall: next?.type === "function_call" || next?.type === "custom_tool_call",
+        text: extractInputText(item.content, "output_text"),
+        phase: item.phase,
+      };
+    } else if (item && isResponsesToolCallOutput(item)) {
+      yield {
+        role: "toolResult",
+        text: extractAllToolOutputText([item]),
+        rawOutput: item.output,
+        direct: true,
+        callId: readToolOutputCallId(item),
+      };
     }
   }
 }
@@ -64,9 +142,18 @@ function isStreamingToolProgressContinuationText(text: string) {
   );
 }
 
+function isRuntimeContextMessage(item: ResponsesInputItem) {
+  return (
+    (item.role === "user" || item.role === "developer" || item.role === "system") &&
+    (item.type === undefined || item.type === "message") &&
+    isInternalRuntimeContextCarrierText(extractInputText(item.content))
+  );
+}
+
 function isNonAuthoredTurnText(text: string) {
   return (
     isInternalRuntimeContextCarrierText(text) ||
+    /^<external_([^>]+)>[\s\S]*<\/external_\1>$/u.test(text.trim()) ||
     /^(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} [^\]\r\n]+\] )?\[OpenClaw background result\] You sent the message below to the user in this chat from a separate background run\b/u.test(
       text,
     )
@@ -200,7 +287,7 @@ function extractRuntimeConversationData(text: string): string[] {
   return fragments;
 }
 
-function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+export function currentRuntimeContextItems(input: ResponsesInputItem[]) {
   const turn = extractLastMatchingUserTurn(input);
   if (!turn) {
     return [];
@@ -208,16 +295,16 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
   const preceding = input[turn.index - 1];
   const precedingTurn = input[turn.index - 2];
   const start =
-    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content)) &&
-    (classifyScenarioContinuation(turn.text) === "continue" ||
-      !precedingTurn ||
-      !isUserTurn(precedingTurn))
+    preceding &&
+    isRuntimeContextMessage(preceding) &&
+    (isContinuationUserText(turn.text) || !precedingTurn || !isUserTurn(precedingTurn))
       ? turn.index - 1
       : turn.index + 1;
-  return input.slice(start).flatMap((item) => {
-    const text = extractInputText(item.content);
-    return isInternalRuntimeContextCarrierText(text) ? [text] : [];
-  });
+  return input.slice(start).filter(isRuntimeContextMessage);
+}
+
+function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+  return currentRuntimeContextItems(input).map((item) => extractInputText(item.content));
 }
 
 export function extractCurrentRuntimeContextTexts(input: ResponsesInputItem[]): string[] {
@@ -355,8 +442,8 @@ function isContinuationUserText(text: string) {
   const current = splitMockConversationContext(text).current;
   const requestHeader = "\n\nCurrent user request:\n";
   const requestStart = current.indexOf(requestHeader);
-  const trimmed = (
-    requestStart < 0 ? current : current.slice(requestStart + requestHeader.length)
+  const trimmed = authoredPrompt(
+    requestStart < 0 ? current : current.slice(requestStart + requestHeader.length),
   ).trim();
   const instruction = trimmed.replace(/^\[System\]\s*/u, "");
   return (
@@ -431,7 +518,12 @@ export function stringifyFunctionCallOutput(output: unknown): string {
   return "";
 }
 
-function readToolOutputCallId(item: ResponsesInputItem | undefined) {
+export function baseCallId(id: string) {
+  const separator = id.indexOf("|");
+  return separator < 0 ? id : id.slice(0, separator);
+}
+
+export function readToolOutputCallId(item: ResponsesInputItem | undefined) {
   return (
     [item?.call_id, item?.tool_call_id, item?.tool_use_id].find(
       (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -447,7 +539,24 @@ export function isResponsesToolCallOutput(item: ResponsesInputItem) {
   return isToolOutputItem(item) && readToolOutputCallId(item) !== "";
 }
 
-function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
+export function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
+  return input.findLast(
+    (item) =>
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      matchesMockCall(callId, item.call_id, item.id),
+  );
+}
+
+function taskTurnStart(input: ResponsesInputItem[], end: number) {
+  return (
+    input.findLastIndex(
+      (item, i) =>
+        i < end && isUserTurn(item) && !isContinuationUserText(extractInputText(item.content)),
+    ) + 1
+  );
+}
+
+function latestToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
   let hasLaterContinuation = false;
   for (const item of input.toReversed()) {
     const userTurn = isUserTurn(item);
@@ -462,6 +571,113 @@ function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem 
     }
   }
   return undefined;
+}
+
+export function readToolTurn(
+  input: ResponsesInputItem[],
+  findPlan?: FindMockToolPlan,
+  priorPromptDigest?: string,
+): {
+  output: ResponsesInputItem | undefined;
+  activeCall?: ResponsesInputItem;
+  retiredRead?: boolean;
+} {
+  const output = latestToolOutput(input);
+  if (!output) {
+    return { output };
+  }
+  const end = input.lastIndexOf(output);
+  const start = taskTurnStart(input, end);
+  const lastId = readToolOutputCallId(output);
+  const call = start > 0 && findToolCallByCallId(input, lastId);
+  const lastPlan = findPlan?.(lastId);
+  const repeatsPrompt =
+    start > 0 &&
+    priorPromptDigest !== undefined &&
+    priorPromptDigest ===
+      scenarioPromptDigest(
+        authoredPrompt(
+          splitMockConversationContext(extractInputText(input[start - 1]?.content)).current,
+        ),
+      );
+  const unanchored =
+    start > 0 && !call && lastPlan !== undefined && !lastPlan.retired && !repeatsPrompt;
+  const selectRead = (receipt: ResponsesInputItem, last: ReturnType<FindMockToolPlan>) => {
+    if (last?.plannedToolName !== "read" || last.cursor === undefined) {
+      return { output: receipt };
+    }
+    let selected = receipt;
+    let cursor = last.cursor;
+    for (let i = end - 1; i >= start; i--) {
+      const candidate = input[i];
+      if (!candidate || !isResponsesToolCallOutput(candidate)) {
+        continue;
+      }
+      const plan = findPlan?.(readToolOutputCallId(candidate));
+      if (
+        plan?.plannedToolName === "read" &&
+        !plan.retired &&
+        plan.cursor !== undefined &&
+        plan.cursor > cursor &&
+        plan.plannedToolArgs?.path === last.plannedToolArgs?.path
+      ) {
+        selected = candidate;
+        cursor = plan.cursor;
+      }
+    }
+    return { output: selected };
+  };
+  if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
+    return selectRead(output, lastPlan);
+  }
+
+  const calls = new Map<string, ResponsesInputItem>();
+  let current: ResponsesInputItem | undefined;
+  let activeCall: ResponsesInputItem | undefined;
+  for (const item of input.slice(start)) {
+    if (
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      typeof item.call_id === "string"
+    ) {
+      calls.set(item.call_id, item);
+      const plan = findPlan?.(item.call_id);
+      if (plan && !plan.retired) {
+        activeCall = item;
+      }
+    } else if (item !== output && isResponsesToolCallOutput(item)) {
+      const id = readToolOutputCallId(item);
+      const plan = findPlan?.(id);
+      const base = baseCallId(id);
+      if (unanchored && (plan || (id !== base && findPlan?.(base)))) {
+        continue;
+      }
+      const owner = calls.get(base);
+      if (plan ? !plan.retired : owner && matchesMockCall(id, owner.call_id, owner.id)) {
+        current = item;
+      }
+    }
+  }
+  return current
+    ? selectRead(current, findPlan?.(readToolOutputCallId(current)))
+    : {
+        output,
+        activeCall: unanchored ? undefined : activeCall,
+        retiredRead: repeatsPrompt && lastPlan?.retired && lastPlan.plannedToolName === "read",
+      };
+}
+
+export function findCurrentToolOutput(input: ResponsesInputItem[]) {
+  return readToolTurn(input).output;
+}
+
+export function isCallInCurrentToolTurn(
+  input: ResponsesInputItem[],
+  call: ResponsesInputItem,
+  output: ResponsesInputItem | undefined,
+) {
+  const end = output ? input.lastIndexOf(output) : -1;
+  const index = input.lastIndexOf(call);
+  return index >= taskTurnStart(input, end) && index < end;
 }
 
 export function hasToolOutput(input: ResponsesInputItem[]) {
@@ -481,18 +697,37 @@ export function countCurrentToolOutputs(input: ResponsesInputItem[]) {
 }
 
 export function extractToolOutput(input: ResponsesInputItem[]) {
-  const item = findCurrentToolOutput(input);
-  return item ? stringifyFunctionCallOutput(item.output) : "";
+  return stringifyFunctionCallOutput(extractToolOutputValue(input));
 }
 
 export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
   findCurrentToolOutput(input)?.output;
 
-export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
-  const item = findCurrentToolOutput(input);
-  return [item?.is_error, item?.isError].find(
-    (value): value is boolean => typeof value === "boolean",
+export function hasReceiptError(item: unknown) {
+  const record = asOptionalRecord(item);
+  if (!record) {
+    return false;
+  }
+  return (
+    record.is_error === true ||
+    record.isError === true ||
+    "error" in record ||
+    record.status === "failed" ||
+    record.status === "error" ||
+    record.status === "failure" ||
+    record.status === "aborted"
   );
+}
+
+export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
+  return readToolOutputStructuredError(findCurrentToolOutput(input));
+}
+
+export function readToolOutputStructuredError(item: ResponsesInputItem | undefined) {
+  if (item && hasReceiptError(item)) {
+    return true;
+  }
+  return item?.is_error === false || item?.isError === false ? false : undefined;
 }
 
 export function extractToolOutputCallId(input: ResponsesInputItem[]) {
@@ -503,10 +738,61 @@ export function extractLatestToolOutput(input: ResponsesInputItem[]) {
   return stringifyFunctionCallOutput(input.findLast(isResponsesToolCallOutput)?.output);
 }
 
-export function extractAllToolOutputText(input: ResponsesInputItem[]) {
+export function readToolOutputState(
+  item: ResponsesInputItem | undefined,
+  text: string,
+  toolName: string | undefined,
+) {
+  const native = toolName === "message" ? parseNativeCodeModeOutput(item?.output) : null;
+  const output = native ?? parseCodeModeOutput(text);
+
+  const failed =
+    hasReceiptError(item) ||
+    hasReceiptError(item?.output) ||
+    hasReceiptError(output) ||
+    (output.status === "completed" && hasReceiptError(output.value)) ||
+    text === "aborted" ||
+    (toolName === "write" && text === "The run was aborted.") ||
+    /^Script (?:failed|terminated)(?:\r?\n|$)/u.test(text);
+  if (toolName === "message" && output.status !== "waiting") {
+    const payload = output.status === "completed" && "value" in output ? output.value : output;
+    const receipt = typeof payload === "string" ? parseToolOutputJson(payload) : payload;
+    const delivery = projectPluginMessageDeliveryFact(receipt);
+    if (delivery?.partialDelivery) {
+      return "partial";
+    }
+    if (
+      !failed &&
+      isRecord(receipt) &&
+      receipt.delivered === false &&
+      (receipt.status === "delivery_queued" || receipt.status === "review_pending")
+    ) {
+      return "queued";
+    }
+    if (delivery) {
+      return !failed && delivery.status === "settled" ? "settled" : "failed";
+    }
+  }
+  if (failed) {
+    return "failed";
+  }
+  return output.status === "waiting" || text.startsWith("Script running with cell ID ")
+    ? "waiting"
+    : "completed";
+}
+
+export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?: FindMockToolPlan) {
   return input
     .filter(isResponsesToolCallOutput)
-    .map((item) => stringifyFunctionCallOutput(item.output))
+    .map((item) => {
+      const plan = findPlan?.(baseCallId(readToolOutputCallId(item)));
+      if (plan?.retired && plan.plannedToolName === "write") {
+        return "";
+      }
+      const text = stringifyFunctionCallOutput(item.output);
+      const state = readToolOutputState(item, text, plan?.plannedToolName);
+      return state === "completed" || state === "settled" ? text : "";
+    })
     .filter(Boolean)
     .join("\n");
 }
@@ -524,8 +810,11 @@ export function extractUserTextAfterLatestToolOutput(input: ResponsesInputItem[]
     .join("\n");
 }
 
-export function extractFollowthroughEvidenceText(input: ResponsesInputItem[]): string {
-  return [extractAllToolOutputText(input), extractUserTextAfterLatestToolOutput(input)]
+export function extractFollowthroughEvidenceText(
+  input: ResponsesInputItem[],
+  findPlan?: FindMockToolPlan,
+): string {
+  return [extractAllToolOutputText(input, findPlan), extractUserTextAfterLatestToolOutput(input)]
     .filter(Boolean)
     .join("\n");
 }
@@ -713,7 +1002,7 @@ export function buildWhatsAppPendingHistoryReply(prompt: string, input: Response
     return undefined;
   }
   const suffix = triggerMatch[1];
-  const priorGroupContext = extractWhatsAppPendingHistoryRuntimeContext(input);
+  const priorGroupContext = extractCurrentRuntimeContextCarriers(input).join("\n");
   const quietMarkerPattern = new RegExp(`\\bWHATSAPP_QA_PENDING_HISTORY_QUIET_${suffix}\\b`, "u");
   const contextSentinelPattern = new RegExp(
     `\\bWHATSAPP_QA_PENDING_HISTORY_CONTEXT_ONLY_${suffix}\\b`,
@@ -726,16 +1015,6 @@ export function buildWhatsAppPendingHistoryReply(prompt: string, input: Response
     return "WHATSAPP_QA_PENDING_HISTORY_MISSING_CONTEXT";
   }
   return `WHATSAPP_QA_PENDING_HISTORY_OK_${suffix}`;
-}
-
-function extractWhatsAppPendingHistoryRuntimeContext(input: ResponsesInputItem[]) {
-  return input
-    .map((item) => {
-      const text = extractInputText(item.content);
-      return isInternalRuntimeContextCarrierText(text) ? text : undefined;
-    })
-    .filter((block): block is string => Boolean(block))
-    .join("\n");
 }
 
 export function buildWhatsAppBroadcastReply(allInputText: string) {
@@ -813,15 +1092,59 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
   }
 }
 
+export function parseNativeCodeModeOutput(
+  output: unknown,
+): { status: "waiting"; cellId: string } | { status: "completed"; value: unknown } | null {
+  const items = typeof output === "string" ? [output] : output;
+  if (!Array.isArray(items)) {
+    return null;
+  }
+  const readText = (item: unknown) =>
+    typeof item === "string"
+      ? item
+      : isRecord(item) && typeof item.text === "string"
+        ? item.text
+        : null;
+  const statusText = readText(items[0]);
+  if (!statusText) {
+    return null;
+  }
+  const cellId = /^Script running with cell ID (\S+)\r?\n/u.exec(statusText)?.[1];
+  if (cellId) {
+    return { status: "waiting", cellId };
+  }
+  if (!statusText.startsWith("Script completed\n")) {
+    return null;
+  }
+  for (const item of items.slice(1).toReversed()) {
+    const text = readText(item);
+    if (!text) {
+      continue;
+    }
+    try {
+      return { status: "completed", value: JSON.parse(text) as unknown };
+    } catch {}
+  }
+  return null;
+}
+
 const CODE_MODE_FAILURE =
   /^exec failed \((\w+), (\w+) phase, (?:no tools ran|tools may have run)\): ([\s\S]*?)(?:\nOutput before the failure:\n[\s\S]*)?$/u;
 
+export function withoutCodeModeNotice(toolOutput: string): string {
+  return toolOutput.replace(
+    /\r?\nSubagent results: \d+ queued(?:, \d+ [a-z ]+)*\. (?:When ready, use sessions_yield or end this turn instead of polling to receive queued results|Check delivery status instead of polling)\.$/u,
+    "",
+  );
+}
+
 export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
-  const json = parseToolOutputJson(toolOutput);
+  const payload = withoutCodeModeNotice(toolOutput);
+  const json = parseToolOutputJson(payload);
   if (typeof json?.status === "string") {
     return json;
   }
-  const failure = CODE_MODE_FAILURE.exec(toolOutput);
+  const failure = CODE_MODE_FAILURE.exec(payload);
   return failure
     ? { status: "failed", code: failure[1], failurePhase: failure[2], error: failure[3] }
     : { status: "completed", value: json ?? toolOutput };

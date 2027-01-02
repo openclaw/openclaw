@@ -28,6 +28,7 @@ export type QaMockProviderDispatchRequest = {
   body: Record<string, unknown>;
   raw: string;
   headers?: IncomingMessage["headers"];
+  connection?: { closed: AbortSignal; writable: () => boolean };
 };
 
 export type QaMockProviderFailure = {
@@ -176,11 +177,49 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;
+  echoedWaitCallId?: string;
   plannedWireToolName?: string;
+  plannedExecDigest?: string;
   plannedToolArgs?: Record<string, unknown>;
 };
 
-export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
+type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
+export type MockToolPlan = MockCallIdentity & {
+  completed?: true;
+  cursor?: number;
+  readReply?: {
+    promptDigest?: string;
+    failedReadMarker?: string;
+    priorReadCodes?: string[];
+    handoff?: boolean;
+    delivery?: true;
+  };
+} & Pick<
+    MockOpenAiRequestSnapshot,
+    | "plannedToolName"
+    | "plannedToolArgs"
+    | "plannedWireToolName"
+    | "codeModeExecSurface"
+    | "plannedExecDigest"
+    | "toolOutputCallId"
+  >;
+
+export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
+  return (
+    typeof callId === "string" &&
+    callId.length > 0 &&
+    (id === callId ||
+      (typeof itemId === "string" && itemId.length > 0 && id === `${callId}|${itemId}`))
+  );
+}
+
+export type FindMockToolPlan = (callId: string) =>
+  | (MockToolPlan & {
+      matchedWait?: MockToolPlan;
+      waits?: readonly MockToolPlan[];
+      retired?: boolean;
+    })
+  | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -351,6 +390,7 @@ export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTE
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_FAILED_READ_PROMPT_RE = /failed tool terminal recovery qa check/i;
 export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
 export const QA_IMAGE_GENERATION_SUCCESS =
   "Protocol note: generated the QA lighthouse image successfully.";
@@ -386,7 +426,22 @@ export const QA_MCP_CODE_MODE_API_FILE_PROMPT_RE = /mcp code mode api file qa ch
 export type MockScenarioState = {
   anthropicThinkingErrorScenarioKeys: Set<string>;
   compactionOverflowInjected: boolean;
-  compactionRetryActive: boolean;
+  task: {
+    started: boolean;
+    promptDigest?: string;
+    issued: WeakMap<MockToolPlan, MockToolPlan["readReply"]>;
+    compactionRetry: "idle" | "active" | "failed";
+    confirmedPriorWrite?: boolean;
+    pendingPriorWriteId?: string;
+    write?: MockToolPlan;
+    exec?: MockToolPlan;
+    yields: (MockToolPlan & {
+      rejection?: boolean;
+      acknowledged?: true;
+      recheckHeldConnection?: () => void;
+    })[];
+    waits: (MockToolPlan & { root: MockToolPlan })[];
+  };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;
   subagentHandoffSpawned: boolean;

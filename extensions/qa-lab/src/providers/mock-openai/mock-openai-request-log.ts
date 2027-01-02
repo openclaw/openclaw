@@ -7,7 +7,14 @@ import {
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   type MockOpenAiRequestSnapshot,
   type MockOpenAiRequestSnapshotInput,
+  type MockToolPlan,
+  type MockScenarioState,
+  matchesMockCall,
 } from "./mock-openai-contracts.js";
+
+function matchesCall(plan: MockToolPlan, id: string) {
+  return matchesMockCall(id, plan.plannedToolCallId, plan.plannedToolItemId);
+}
 
 export function createMockOpenAiRequestLog() {
   const requests: MockOpenAiRequestSnapshot[] = [];
@@ -47,22 +54,54 @@ export function createMockOpenAiRequestLog() {
       }
       return recorded;
     },
-    findToolPlan(sessionId: string | undefined, callId: string) {
+    findToolPlan(sessionId: string | undefined, callId: string, task?: MockScenarioState["task"]) {
+      const matches = (plan: MockToolPlan) => matchesCall(plan, callId);
+      if (task) {
+        const matchedWait = task.waits.findLast(matches);
+        const root =
+          matchedWait?.root ??
+          [task.write, task.exec].find((call) => call && matches(call)) ??
+          task.yields.findLast(matches) ??
+          task.waits.findLast((wait) => matches(wait.root))?.root;
+        if (root) {
+          const waits = task.waits.filter((wait) => wait.root === root);
+          return { ...root, matchedWait, waits };
+        }
+      }
       let pendingCallId = callId;
+      const waits: MockToolPlan[] = [];
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
         const request = plans[index];
-        if (
-          !request ||
-          (request.plannedToolCallId !== pendingCallId &&
-            (!request.plannedToolItemId ||
-              `${request.plannedToolCallId}|${request.plannedToolItemId}` !== pendingCallId))
-        ) {
+        if (!request || !matchesCall(request, pendingCallId)) {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
-          return request;
+          const matchedWait = waits[0];
+          if (request.plannedWireToolName === "exec") {
+            let parent: MockToolPlan = matchedWait ?? request;
+            for (let next = index + 1; next < plans.length; next++) {
+              const poll = plans[next];
+              if (
+                poll?.outcome === "success" &&
+                poll.plannedToolName === "wait" &&
+                poll.toolOutputCallId &&
+                matchesCall(parent, poll.toolOutputCallId)
+              ) {
+                waits.push(poll);
+                parent = poll;
+              }
+            }
+          }
+          return {
+            ...request,
+            matchedWait,
+            waits,
+            readReply: task?.issued.get(request),
+            retired: task && !task.issued.has(request),
+          };
         }
+        waits.push(request);
         pendingCallId = request.toolOutputCallId;
       }
       return undefined;

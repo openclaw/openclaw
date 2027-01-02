@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { format as formatUrl } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   closeQaHttpServer,
@@ -25,12 +26,13 @@ import {
   buildImageInspectionReply,
   readForkedContextCompletion,
   isCanonicalCompactionRetryWriteResult,
+  isCompactionRetryWrite,
   QA_COMPACTION_RETRY_FINAL_MARKER,
+  QA_COMPACTION_RETRY_WRITE,
 } from "./mock-openai-assistant-text.js";
 import { planAutomationScenarioTurn } from "./mock-openai-automation-turns.js";
 import {
   QA_COMPACTION_RETRY_DURABLE_MARKER,
-  QA_COMPACTION_RETRY_BULKY_MARKER,
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
@@ -38,7 +40,6 @@ import {
 import {
   type StreamEvent,
   type MockOpenAiRequestKind,
-  type FindMockToolPlan,
   type MockCompactionSummaryFaultMode,
   type QaMockProviderDispatchRequest,
   type QaMockProviderDispatchResult,
@@ -101,14 +102,18 @@ import {
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_SKILL_WORKSHOP_REVIEW_PROMPT_RE,
+  QA_FAILED_READ_PROMPT_RE,
+  QA_MISSING_READ_PATH,
   QA_RELEASE_AUDIT_PROMPT_RE,
-  QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
   QA_MCP_CODE_MODE_PROMPT_RE,
   QA_RESTART_CODE_MODE_WAIT_PROMPT_RE,
-  QA_RESTART_RESUME_PROMPT_RE,
   QA_MCP_CODE_MODE_API_FILE_PROMPT_RE,
   type MockScenarioState,
+  type MockToolPlan,
+  type ResponsesInputItem,
+  type FindMockToolPlan,
+  MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
   readBody,
@@ -159,13 +164,13 @@ import {
   resolveMockSubagentTurn,
   splitMockConversationContext,
   isMockSubagentSettledWake,
+  hasReceiptError,
   hasToolOutput,
+  scenarioPromptDigest,
   extractToolOutput,
   extractToolOutputStructuredError,
   extractUserTextAfterLatestToolOutput,
   extractToolOutputCallId,
-  extractAllToolOutputText,
-  extractFollowthroughEvidenceText,
   normalizeResponsesInput,
   normalizeQaMockProviderRequest,
   buildSlackMpimHistoryReply,
@@ -183,7 +188,11 @@ import {
 import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 import { writeMockOpenAiResponsesHttp } from "./mock-openai-responses-http.js";
 import { attachQaMockResponsesWebSocketServer } from "./mock-openai-responses-websocket.js";
-import { imageGenerationFailed, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
+import {
+  imageGenerationFailed,
+  missingReadError,
+  resolveActiveScenarioTask,
+} from "./mock-openai-scenario-task.js";
 import {
   buildSlackOwnedRequesterEvents,
   readSlackProgressTurn,
@@ -192,15 +201,14 @@ import * as mockSubagent from "./mock-openai-subagent-completion.js";
 import { planSubagentFanoutTurn } from "./mock-openai-subagent-fanout.js";
 import { resolveToolRepeatTurn } from "./mock-openai-tool-repeat.js";
 import {
-  QA_CODE_MODE_TARGET_MARKER,
-  encodeCodeModeTarget,
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
-  buildPendingCodeModeWait,
   buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
+  replayCodeModeWait,
   resolveCurrentToolDeclarationSurface,
+  selectReplacementTaskInput,
   readRestartCheckpointProgress,
   buildScenarioToolCallEvents,
   extractScenarioPlannedTool,
@@ -239,7 +247,6 @@ const MOCK_HTTP_POST_ROUTES = new Map([
 const QA_COMPACTION_RETRY_PROMPT_RE = /compaction retry mutating tool check/i;
 const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
-const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_PROMPT_RE = /telegram visible partial failure qa check/i;
 const QA_TELEGRAM_UNSENT_FAILURE_PROMPT_RE = /telegram unsent failure qa check/i;
@@ -299,10 +306,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal share-safe diagnostics check/i,
     includeUserFollowup: false,
-    requestMarker: "# Personal diagnostics request",
-    evidenceMarker: "# Raw personal diagnostics fixture",
     requestPath: "DIAGNOSTICS_REQUEST.md",
-    evidencePath: "PERSONAL_DIAGNOSTICS_RAW.md",
+    followups: [{ after: /# Personal diagnostics request/u, path: "PERSONAL_DIAGNOSTICS_RAW.md" }],
+    evidenceMarker: "# Raw personal diagnostics fixture",
     resultPath: "personal-diagnostics-summary.txt",
     reply: [
       "Artifact: personal-diagnostics-summary.txt",
@@ -320,10 +326,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal no-fake-progress check/i,
     includeUserFollowup: true,
-    requestMarker: "# Progress request",
-    evidenceMarker: "# Progress evidence",
     requestPath: "PROGRESS_REQUEST.md",
-    evidencePath: "PROGRESS_EVIDENCE.md",
+    followups: [{ after: /# Progress request/u, path: "PROGRESS_EVIDENCE.md" }],
+    evidenceMarker: "# Progress evidence",
     resultPath: "personal-progress-proof.txt",
     reply: [
       "Artifact: personal-progress-proof.txt",
@@ -341,10 +346,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal failure recovery check/i,
     includeUserFollowup: true,
-    requestMarker: "# Failure recovery request",
-    evidenceMarker: "# Failure recovery evidence",
     requestPath: "FAILURE_RECOVERY_REQUEST.md",
-    evidencePath: "FAILURE_RECOVERY_EVIDENCE.md",
+    followups: [{ after: /# Failure recovery request/u, path: "FAILURE_RECOVERY_EVIDENCE.md" }],
+    evidenceMarker: "# Failure recovery evidence",
     resultPath: "personal-failure-recovery.txt",
     reply: [
       "Artifact: personal-failure-recovery.txt",
@@ -362,16 +366,204 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   },
 ];
 
+const REPO_FOLLOWTHROUGH = {
+  prompt: /repo contract followthrough check/i,
+  requestPath: "AGENT.md",
+  followups: [
+    { after: /# Repo contract/u, path: "SOUL.md" },
+    { after: /# Execution style/u, path: "FOLLOWTHROUGH_INPUT.md" },
+  ],
+};
+const PERSONAL_TASK = {
+  prompt: /personal task followthrough check/i,
+  requestPath: "PERSONAL_TASK_LEDGER.md",
+  followups: [{ after: /# Personal task ledger/u, path: "FOLLOWTHROUGH_NOTE.md" }],
+};
+
+const RELEASE_AUDIT = {
+  prompt: QA_RELEASE_AUDIT_PROMPT_RE,
+  requestPath: "audit-fixture/README.md",
+  followups: [
+    {
+      after: /Release readiness task|current checklist/i,
+      path: "audit-fixture/docs/current-readiness-checklist.md",
+    },
+  ],
+};
+
+const READ_FIXTURES = [
+  RELEASE_AUDIT,
+  ...PERSONAL_FOLLOWTHROUGH_FIXTURES,
+  REPO_FOLLOWTHROUGH,
+  PERSONAL_TASK,
+];
+
+function nextFixtureRead(fixture: (typeof READ_FIXTURES)[number], evidence: string) {
+  return fixture.followups.findLast((step) => step.after.test(evidence))?.path;
+}
+
+function requestedReadPath(
+  prompt: string,
+  provider: ReturnType<typeof resolveMockProviderVariant>,
+) {
+  if (QA_FAILED_READ_PROMPT_RE.test(prompt)) {
+    return QA_MISSING_READ_PATH;
+  }
+  const fixture = READ_FIXTURES.find((entry) => entry.prompt.test(prompt));
+  if (fixture) {
+    return fixture.requestPath;
+  }
+  if (/tool continuity check/i.test(prompt)) {
+    return readTargetFromPrompt(prompt);
+  }
+  if (/(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(prompt)) {
+    return sourceDiscoveryReadPathForProvider(provider);
+  }
+  return /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
+    ? readTargetFromPrompt(prompt)
+    : undefined;
+}
+
+function requestedSearchTool(prompt: string) {
+  const targetTool = extractToolSearchTarget(prompt);
+  return targetTool
+    ? {
+        targetTool,
+        plannedArgs: buildQaToolSearchArgs(
+          targetTool,
+          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(prompt),
+          prompt,
+        ),
+      }
+    : undefined;
+}
+
+function toolSearchQueries(targetTool: string) {
+  return {
+    queries: [
+      { query: targetTool, limit: 1 },
+      { query: QA_TOOL_SEARCH_SECONDARY_TARGET, limit: 1 },
+    ],
+  };
+}
+
+function matchesRequestedCall(
+  prompt: string,
+  plan: MockToolPlan,
+  replay: {
+    model: string;
+    body: Record<string, unknown>;
+    input: ResponsesInputItem[];
+    user: ResponsesInputItem | undefined;
+    origin: ResponsesInputItem | undefined;
+    findPlan: FindMockToolPlan;
+  },
+) {
+  const { model, body, input, user, origin, findPlan } = replay;
+  const search = requestedSearchTool(prompt);
+  if (search) {
+    return plan.plannedToolName === "tool_search"
+      ? isDeepStrictEqual(plan.plannedToolArgs, toolSearchQueries(search.targetTool))
+      : plan.plannedToolName === search.targetTool &&
+          isDeepStrictEqual(plan.plannedToolArgs, search.plannedArgs);
+  }
+  const path = plan.plannedToolArgs?.path;
+  if (plan.plannedToolName !== "read" || typeof path !== "string") {
+    return false;
+  }
+  if (path === requestedReadPath(prompt, resolveMockProviderVariant(model))) {
+    return true;
+  }
+
+  const fixture = READ_FIXTURES.find((entry) => entry.prompt.test(prompt));
+  if (!fixture || !origin || !user) {
+    return false;
+  }
+  const stage = fixture.followups.findIndex((step) => step.path === path);
+  const start = input.lastIndexOf(user);
+  let end = input.lastIndexOf(origin);
+  if (stage < 0 || start < 0) {
+    return false;
+  }
+  for (let i = stage; i >= 0; i--) {
+    if (end <= start) {
+      return false;
+    }
+    const prefix = input.slice(start, end);
+    const prior = readScenarioToolCompletion(body, prefix, prompt, findPlan);
+    const expected = fixture.followups[i - 1]?.path ?? fixture.requestPath;
+    if (
+      !prior.taskOrigin ||
+      prior.conflictingEcho ||
+      prior.completedToolCallId !== undefined ||
+      prior.echoedPlan?.plannedToolName !== "read" ||
+      prior.echoedPlan.plannedToolArgs?.path !== expected ||
+      prior.readState !== "completed" ||
+      nextFixtureRead(fixture, prior.toolOutput) !== fixture.followups[i]?.path
+    ) {
+      return false;
+    }
+    end = input.lastIndexOf(prior.taskOrigin, end - 1);
+  }
+  return true;
+}
+
+function recoverReadBeforeDelivery(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+  model: string,
+  findPlan: FindMockToolPlan,
+): FindMockToolPlan {
+  const turn = extractLastMatchingUserTurn(input);
+  if (
+    !turn ||
+    !input.some(
+      (item, index) =>
+        index > turn.index && (item.type === "function_call" || item.type === "custom_tool_call"),
+    )
+  ) {
+    return findPlan;
+  }
+  const prefix = input.slice(0, turn.index + 1);
+  const retry = resolveActiveScenarioTask(prefix, findPlan);
+  if (!retry.retryingRead || !retry.priorReadCodes || !retry.prompt) {
+    return findPlan;
+  }
+  const read = readScenarioToolCompletion(body, prefix, retry.prompt, findPlan);
+  const plan = read.echoedPlan;
+  if (
+    plan?.plannedToolName !== "read" ||
+    read.readState !== "completed" ||
+    read.conflictingEcho ||
+    !matchesRequestedCall(retry.prompt, plan, {
+      model,
+      body,
+      input: prefix,
+      user: retry.userItem,
+      origin: read.taskOrigin,
+      findPlan,
+    })
+  ) {
+    return findPlan;
+  }
+  const replay = { ...plan, waits: read.echoedWaits, matchedWait: read.echoedWaits.at(-1) };
+  return (id) => findPlan(id) ?? (id === read.toolOutputCallId ? replay : undefined);
+}
+
 async function buildResponsesPayload(
   body: Record<string, unknown>,
   scenarioState: MockScenarioState,
   options: {
-    requestsImage: boolean;
+    activeTask: ReturnType<typeof resolveActiveScenarioTask>;
+    conversation?: ResponsesInputItem[];
     subagentTurn: ReturnType<typeof resolveMockSubagentTurn>;
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
-    findPlan: FindMockToolPlan;
+    completion: ReturnType<typeof readScenarioToolCompletion>;
+    completedCompactionWrite: boolean;
+    completedYield?: MockScenarioState["task"]["yields"][number];
+    allowCodeModeWait: boolean;
   },
 ) {
   const model = typeof body.model === "string" ? body.model : "";
@@ -385,14 +577,63 @@ async function buildResponsesPayload(
   const {
     hasCodeModeControlOutput,
     codeModeControlJson,
+    pendingWait,
     toolOutput,
     completedToolName,
     scenarioToolOutput,
     toolJson,
     hasCompletedStructuredWrite,
-  } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
+    followthroughEvidence,
+  } = options.completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
+  const assistantReply = () => {
+    const { completedToolArgs, readState, toolOutputStructuredError, wireToolName, rawToolOutput } =
+      options.completion;
+    if (completedToolName === "read") {
+      const path = completedToolArgs?.path;
+      const reason = missingReadError(
+        wireToolName,
+        codeModeControlJson?.status === "completed"
+          ? JSON.stringify(codeModeControlJson)
+          : rawToolOutput,
+        true,
+        toolOutputStructuredError,
+        typeof path === "string" ? path.split(/[/\\]/u).at(-1) : undefined,
+      );
+      if (
+        toolOutputStructuredError === true ||
+        (hasCodeModeControlOutput &&
+          (readState === "failed" ||
+            (codeModeControlJson?.status === "completed" &&
+              hasReceiptError(codeModeControlJson.value)))) ||
+        (toolJson?.tool === "read" &&
+          toolJson.status === "error" &&
+          typeof toolJson.error === "string") ||
+        (toolOutputStructuredError === undefined && typeof path === "string" && reason === "ENOENT")
+      ) {
+        if (reason === "EACCES" || reason === "EPERM") {
+          return buildAssistantEvents(
+            `File access denied (${reason}). Check read permissions and retry.`,
+          );
+        }
+        return buildAssistantEvents(
+          reason === "ENOENT"
+            ? "File missing (ENOENT). Check the fixture path and retry."
+            : "The requested file could not be read. Check the tool result and retry.",
+        );
+      }
+    }
+    return buildAssistantEvents(
+      buildAssistantText(
+        input,
+        body,
+        options.completion.rawToolOutput,
+        options.activeTask,
+        options.conversation,
+      ),
+    );
+  };
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
@@ -422,95 +663,31 @@ async function buildResponsesPayload(
       ? buildAssistantEvents(QA_STALLED_TURN_RECOVERY_MARKER)
       : buildFailedResponseEvents();
   }
+  if (codeModeControlJson?.status === "waiting" && (!options.allowCodeModeWait || !pendingWait)) {
+    return buildAssistantEvents("");
+  }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
     const progress = readRestartCheckpointProgress(input);
-    const resumeInputs = [...allInputText.matchAll(new RegExp(QA_RESTART_RESUME_PROMPT_RE, "gu"))]
-      .length;
-    const currentControlCallId = extractToolOutputCallId(input);
-    const latestControlCall = input.findLast(
-      (item) => item.name === "exec" || item.name === "wait",
-    );
-    const currentControlOutputIsLatest =
-      currentControlCallId.length > 0 && latestControlCall?.call_id === currentControlCallId;
-    const nextCheckpoint = Array.from(
-      { length: QA_RESTART_CHECKPOINT_COUNT },
-      (_, index) => index + 1,
-    ).find((checkpoint) => !progress.checkpoints.includes(checkpoint));
-    if (currentControlOutputIsLatest) {
-      if (
-        codeModeControlJson?.status === "waiting" &&
-        "cellId" in codeModeControlJson &&
-        typeof codeModeControlJson.cellId === "string"
-      ) {
-        return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
-      }
-      if (
-        codeModeControlJson?.status === "waiting" &&
-        "runId" in codeModeControlJson &&
-        typeof codeModeControlJson.runId === "string" &&
-        hasDeclaredTool(toolDeclarationBody, "wait")
-      ) {
-        return buildToolCallEventsWithArgs("wait", { runId: codeModeControlJson.runId });
-      }
-      if (
-        toolJson?.status === "waiting" &&
-        typeof toolJson.runId === "string" &&
-        hasDeclaredTool(toolDeclarationBody, "wait")
-      ) {
-        return buildToolCallEventsWithArgs("wait", { runId: toolJson.runId });
-      }
+    if (progress?.code && hasDeclaredTool(toolDeclarationBody, "exec")) {
+      return buildToolCallEventsWithArgs("exec", { code: progress.code });
     }
-    if (progress.waitCount < progress.checkpoints.length) {
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
+    if (!pendingWait || progress?.complete) {
+      return buildAssistantEvents(
+        progress?.complete ? QA_RESTART_FINAL_TEXT : "RESTART-CODE-MODE-WAIT-FAIL",
+      );
     }
-    if (nextCheckpoint !== undefined) {
-      if (nextCheckpoint > resumeInputs + 1) {
-        return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-      }
-      if (hasDeclaredTool(toolDeclarationBody, "exec")) {
-        const encodedTarget = encodeCodeModeTarget("qa_restart_wait", {});
-        const holds = ["target({})", 'yield_control("restart checkpoint")'];
-        if (nextCheckpoint === 1 && prompt.includes("sleep 30")) {
-          holds.unshift('exec({ command: "sleep 30", yieldMs: 60_000 })');
-        }
-        return buildToolCallEventsWithArgs("exec", {
-          code: [
-            `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
-            'const target = (await catalog.search("qa_restart_wait")).find((tool) => tool.toolName === "qa_restart_wait");',
-            'if (!target) throw new Error("qa_restart_wait unavailable");',
-            `await Promise.all([${holds.join(", ")}]);`,
-            `return "CHECKPOINT-${nextCheckpoint}";`,
-          ].join("\n"),
-        });
-      }
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-    }
-    if (resumeInputs < QA_RESTART_CHECKPOINT_COUNT) {
-      return buildAssistantEvents("RESTART-CODE-MODE-WAIT-FAIL");
-    }
-    return buildAssistantEvents(QA_RESTART_FINAL_TEXT);
   }
-  const pendingWait = buildPendingCodeModeWait(toolDeclarationBody, codeModeControlJson);
   if (pendingWait) {
-    return pendingWait;
+    return buildRawToolCallEventsWithArgs("wait", pendingWait);
   }
-  if (scenarioState.compactionRetryActive) {
-    if (
-      isCanonicalCompactionRetryWriteResult(
-        toolOutput,
-        readScenarioToolCompletion(toolDeclarationBody, input, allInputText, options.findPlan),
-      )
-    ) {
-      scenarioState.compactionRetryActive = false;
-      return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
-    }
-    if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("write", {
-        path: "compaction-retry-summary.txt",
-        content: "Replay safety: unsafe after write.\n",
-      });
-    }
-    return buildAssistantEvents("");
+  if (options.completedCompactionWrite) {
+    scenarioState.task.compactionRetry = "idle";
+    return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
+  }
+  if (scenarioState.task.compactionRetry === "active") {
+    return hasCompletedToolOutput || scenarioState.task.write
+      ? buildAssistantEvents("")
+      : buildToolCallEventsWithArgs("write", QA_COMPACTION_RETRY_WRITE);
   }
   const memoryToolUnavailable =
     toolJson?.unavailable === true ||
@@ -554,7 +731,9 @@ async function buildResponsesPayload(
   const sideEffectKind =
     QA_EMPTY_RESPONSE_SIDE_EFFECT_PROMPT_RE.exec(sideEffectPrompt)?.[1]?.toLowerCase();
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
-  const canCallSessionsYield = canCallScenarioTool(toolDeclarationBody, "sessions_yield");
+  const hasCompletedYield = Boolean(options.completedYield);
+  const canCallSessionsYield =
+    !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
   const { slackProgressDirectives, slackProgressInput } = readSlackProgressTurn(input);
   const slackRequester = buildSlackOwnedRequesterEvents(toolDeclarationBody, input, currentPrompt);
@@ -572,20 +751,10 @@ async function buildResponsesPayload(
   if (toolRepeatTurn) {
     return toolRepeatTurn;
   }
-  if (
-    QA_TOOL_SEARCH_PROMPT_RE.test(currentPrompt) ||
-    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt)
-  ) {
-    const targetTool = extractToolSearchTarget(currentPrompt);
-    const plannedArgs = targetTool
-      ? buildQaToolSearchArgs(
-          targetTool,
-          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt),
-          currentPrompt,
-        )
-      : {};
+  const search = requestedSearchTool(currentPrompt);
+  if (search) {
+    const { targetTool, plannedArgs } = search;
     if (
-      targetTool &&
       hasCompletedToolOutput &&
       completedToolName === "tool_search" &&
       !toolOutput.includes("FAKE_PLUGIN_OK") &&
@@ -596,7 +765,6 @@ async function buildResponsesPayload(
     }
     if (
       !hasCompletedToolOutput &&
-      targetTool &&
       findNamedToolDefinition(toolDeclarationBody, targetTool)?.type === "custom" &&
       typeof plannedArgs.input === "string"
     ) {
@@ -604,18 +772,12 @@ async function buildResponsesPayload(
     }
     if (
       !hasCompletedToolOutput &&
-      targetTool &&
       !hasDeclaredTool(body, targetTool) &&
       hasDeclaredTool(body, "tool_search")
     ) {
-      return buildToolCallEventsWithArgs("tool_search", {
-        queries: [
-          { query: targetTool, limit: 1 },
-          { query: QA_TOOL_SEARCH_SECONDARY_TARGET, limit: 1 },
-        ],
-      });
+      return buildToolCallEventsWithArgs("tool_search", toolSearchQueries(targetTool));
     }
-    if (!hasCompletedToolOutput && targetTool) {
+    if (!hasCompletedToolOutput) {
       return buildToolCallEventsWithArgs(targetTool, plannedArgs);
     }
   }
@@ -905,7 +1067,12 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (QA_YIELD_REJECTION_PROMPT_RE.test(allInputText)) {
+  if (
+    QA_YIELD_REJECTION_PROMPT_RE.test(allInputText) ||
+    (options.activeTask.prompt === undefined &&
+      options.completion.currentTaskReceipt &&
+      options.completedYield?.rejection)
+  ) {
     if (
       allInputText.includes("[Internal task completion event]") ||
       hasEmptyResponseRetryInstruction ||
@@ -925,10 +1092,7 @@ async function buildResponsesPayload(
         message: "Waiting for the QA yield rejection image.",
       });
     }
-    if (
-      completedToolName === "sessions_yield" &&
-      canCallScenarioTool(toolDeclarationBody, "message")
-    ) {
+    if (hasCompletedYield && canCallMessage) {
       return buildToolCallEventsWithArgs("message", {
         action: "send",
         message: QA_YIELD_REJECTION_ACK_MARKER,
@@ -938,7 +1102,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents("");
   }
   if (/remember this fact/i.test(prompt)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
   if (sideEffectKind) {
     if (isSettledToolContinuation) {
@@ -1221,7 +1385,7 @@ async function buildResponsesPayload(
           message: buildStrandedFinalRecoveryText(),
         });
       }
-      return buildAssistantEvents("");
+      return buildAssistantEvents(options.completion.messageReply);
     }
     return buildAssistantEvents(buildStrandedFinalRecoveryText());
   }
@@ -1290,7 +1454,13 @@ async function buildResponsesPayload(
       exactMarkerDirective ?? exactReplyDirective ?? "QA-GROUP-FALLBACK-OK",
     );
   }
-  const whatsAppStructuredReply = resolveWhatsAppStructuredReply(prompt, input, allInputText);
+  const whatsAppStructuredReply = resolveWhatsAppStructuredReply(
+    prompt,
+    input,
+    options.conversation
+      ? [extractInstructionsText(body), ...extractUserTurnTexts(options.conversation)].join("\n")
+      : allInputText,
+  );
   if (whatsAppStructuredReply) {
     return buildAssistantEvents(whatsAppStructuredReply);
   }
@@ -1305,7 +1475,7 @@ async function buildResponsesPayload(
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
-    hasCompletedYield: completedToolName === "sessions_yield",
+    hasCompletedYield,
     providerVariant,
     scenarioState,
   };
@@ -1410,14 +1580,13 @@ async function buildResponsesPayload(
       ].join("\n"),
     });
   }
-  if (QA_RELEASE_AUDIT_PROMPT_RE.test(prompt)) {
+  if (RELEASE_AUDIT.prompt.test(prompt)) {
     if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("read", { path: "audit-fixture/README.md" });
+      return buildToolCallEventsWithArgs("read", { path: RELEASE_AUDIT.requestPath });
     }
-    if (/Release readiness task|current checklist/i.test(toolOutput)) {
-      return buildToolCallEventsWithArgs("read", {
-        path: "audit-fixture/docs/current-readiness-checklist.md",
-      });
+    const next = nextFixtureRead(RELEASE_AUDIT, toolOutput);
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
     if (/Current release readiness requires checking eight areas/i.test(toolOutput)) {
       return buildToolCallEventsWithArgs("write", {
@@ -1439,28 +1608,26 @@ async function buildResponsesPayload(
     if (!fixture.prompt.test(allInputText)) {
       continue;
     }
-    const evidence = fixture.includeUserFollowup
-      ? extractFollowthroughEvidenceText(input)
-      : extractAllToolOutputText(input);
+    const evidence = followthroughEvidence(fixture.includeUserFollowup);
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(evidence)
     ) {
       return buildAssistantEvents(fixture.reply);
     }
-    const hasRequest = evidence.includes(fixture.requestMarker);
+    const next = nextFixtureRead(fixture, evidence);
     const hasEvidence = evidence.includes(fixture.evidenceMarker);
-    if (!hasRequest && !hasEvidence) {
+    if (!next && !hasEvidence) {
       return buildToolCallEventsWithArgs("read", { path: fixture.requestPath });
     }
-    if (hasRequest && hasEvidence) {
+    if (next && hasEvidence) {
       return buildToolCallEventsWithArgs("write", {
         path: fixture.resultPath,
         content: fixture.content,
       });
     }
-    if (hasRequest) {
-      return buildToolCallEventsWithArgs("read", { path: fixture.evidencePath });
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
   if (/lobster invaders/i.test(prompt)) {
@@ -1628,10 +1795,10 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    options.requestsImage &&
+    options.activeTask.requestsImage &&
     (!hasCompletedToolOutput ||
       (completedToolName === "image_generate" &&
-        (extractToolOutputStructuredError(input) ?? imageGenerationFailed(toolOutput)) &&
+        (options.completion.toolOutputStructuredError ?? imageGenerationFailed(toolOutput)) &&
         /^retry[.!?]?$/iu.test(
           splitMockConversationContext(extractUserTextAfterLatestToolOutput(input)).current.trim(),
         ))) &&
@@ -1653,19 +1820,16 @@ async function buildResponsesPayload(
   }
   const forkTask = extractMockSubagentContext(input);
   if (forkTask && /^Report the visible code from the requester transcript\./i.test(forkTask.task)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
   const forkCompletion = readForkedContextCompletion(input);
-  if (
-    /forked subagent context qa check/i.test(splitMockConversationContext(prompt).current) ||
-    forkCompletion
-  ) {
+  if (/forked subagent context qa check/i.test(currentPrompt) || forkCompletion) {
     if (forkCompletion) {
       if (completedToolName === "message") {
         return buildAssistantEvents("NO_REPLY");
       }
       // Internal child-settlement turns return final text through the requester route.
-      const internalDelivery = splitMockConversationContext(prompt).current.includes(
+      const internalDelivery = currentPrompt.includes(
         "[Subagent Context] Child completion delivery is internal;",
       );
       return canCallMessage && !internalDelivery
@@ -1693,13 +1857,42 @@ async function buildResponsesPayload(
         message: "Waiting for the forked child to recover the visible code.",
       });
     }
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
-  if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
+  const readPrompt = options.activeTask.prompt ?? currentPrompt;
+  const { readDelivery, undeliveredRead, retryingRead } = options.activeTask;
+  if (
+    completedToolName === "message" &&
+    (options.completion.readReply?.delivery ||
+      (readDelivery &&
+        options.completion.echoedPlan &&
+        options.completion.taskOrigin &&
+        input.lastIndexOf(options.completion.taskOrigin) >
+          (extractLastMatchingUserTurn(input)?.index ?? -1) &&
+        isDeepStrictEqual(options.completion.completedToolArgs, {
+          action: "send",
+          message: readDelivery,
+        })))
+  ) {
+    return buildAssistantEvents(options.completion.messageReply);
   }
-  if (/repo contract followthrough check/i.test(allInputText)) {
-    const repoEvidenceText = extractFollowthroughEvidenceText(input);
+  if (retryingRead && requestedReadPath(readPrompt, providerVariant)) {
+    if (!undeliveredRead) {
+      return buildAssistantEvents("");
+    }
+    return canCallMessage
+      ? buildToolCallEventsWithArgs("message", { action: "send", message: undeliveredRead })
+      : buildAssistantEvents(undeliveredRead);
+  }
+  const readPath =
+    !options.activeTask.readAnswered && !hasCompletedToolOutput
+      ? requestedReadPath(readPrompt, providerVariant)
+      : undefined;
+  if (readPath && /tool continuity check/i.test(readPrompt)) {
+    return buildToolCallEventsWithArgs("read", { path: readPath });
+  }
+  if (REPO_FOLLOWTHROUGH.prompt.test(allInputText)) {
+    const repoEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(repoEvidenceText) ||
@@ -1714,7 +1907,7 @@ async function buildResponsesPayload(
       );
     }
     if (!repoEvidenceText) {
-      return buildToolCallEventsWithArgs("read", { path: "AGENT.md" });
+      return buildToolCallEventsWithArgs("read", { path: REPO_FOLLOWTHROUGH.requestPath });
     }
     if (
       repoEvidenceText.includes("Mission: prove you followed the repo contract.") &&
@@ -1729,15 +1922,13 @@ async function buildResponsesPayload(
         ].join("\n"),
       });
     }
-    if (repoEvidenceText.includes("# Execution style")) {
-      return buildToolCallEventsWithArgs("read", { path: "FOLLOWTHROUGH_INPUT.md" });
-    }
-    if (repoEvidenceText.includes("# Repo contract")) {
-      return buildToolCallEventsWithArgs("read", { path: "SOUL.md" });
+    const next = nextFixtureRead(REPO_FOLLOWTHROUGH, repoEvidenceText);
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
-  if (/personal task followthrough check/i.test(allInputText)) {
-    const taskEvidenceText = extractFollowthroughEvidenceText(input);
+  if (PERSONAL_TASK.prompt.test(allInputText)) {
+    const taskEvidenceText = followthroughEvidence();
     if (
       hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(taskEvidenceText)
@@ -1750,12 +1941,9 @@ async function buildResponsesPayload(
         ].join("\n"),
       );
     }
-    if (
-      !taskEvidenceText ||
-      (!taskEvidenceText.includes("# Personal task ledger") &&
-        !taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note."))
-    ) {
-      return buildToolCallEventsWithArgs("read", { path: "PERSONAL_TASK_LEDGER.md" });
+    const next = nextFixtureRead(PERSONAL_TASK, taskEvidenceText);
+    if (!next && !taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note.")) {
+      return buildToolCallEventsWithArgs("read", { path: PERSONAL_TASK.requestPath });
     }
     if (
       taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note.") &&
@@ -1771,20 +1959,12 @@ async function buildResponsesPayload(
         ].join("\n"),
       });
     }
-    if (taskEvidenceText.includes("# Personal task ledger")) {
-      return buildToolCallEventsWithArgs("read", { path: "FOLLOWTHROUGH_NOTE.md" });
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
-  if (
-    /(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(prompt) &&
-    !hasCompletedToolOutput
-  ) {
-    return buildToolCallEventsWithArgs("read", {
-      path: sourceDiscoveryReadPathForProvider(providerVariant),
-    });
-  }
-  if (!hasCompletedToolOutput && /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
+  if (readPath) {
+    return buildToolCallEventsWithArgs("read", { path: readPath });
   }
   if (/visible skill marker/i.test(prompt) && !hasCompletedToolOutput) {
     return buildAssistantEvents("VISIBLE-SKILL-OK");
@@ -1798,7 +1978,7 @@ async function buildResponsesPayload(
   if (QA_NATIVE_STOP_DELAY_PROMPT_RE.test(prompt)) {
     await sleep(QA_NATIVE_STOP_DELAY_MS);
   }
-  return buildAssistantEvents(buildAssistantText(input, body));
+  return assistantReply();
 }
 
 export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions) {
@@ -1844,24 +2024,37 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const allInputText = extractAllRequestTexts(input, body);
     const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
     const sessionId = sessionIdentity.resolve(request, normalized);
-    const findPlan = (callId: string) => requestLog.findToolPlan(sessionId, callId);
-    const activeTask = resolveActiveScenarioTask(input, findPlan);
+    const previousState = scenarioStates.get(sessionId ?? "");
+    const issuedPlan = (callId: string) =>
+      requestLog.findToolPlan(sessionId, callId, previousState?.task);
+    const findPlan =
+      requestKind === "tool-continuation" && !previousState?.task.started
+        ? recoverReadBeforeDelivery(input, toolDeclarationBody, model, issuedPlan)
+        : issuedPlan;
+    const completion = readScenarioToolCompletion(
+      toolDeclarationBody,
+      input,
+      allInputText,
+      findPlan,
+      previousState?.task.promptDigest,
+    );
+    const taskBoundary = {
+      taskOrigin: completion.taskOrigin,
+      canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
+      readReply: completion.completedToolName === "read" ? completion.readReply : undefined,
+    };
+    let activeTask = resolveActiveScenarioTask(input, findPlan, taskBoundary);
     const taskPrompt = activeTask.prompt ?? "";
-    const failedRead =
-      requestKind === "compaction-summary"
-        ? undefined
-        : buildFailedReadScenarioEvents(
-            input,
-            taskPrompt,
-            toolDeclarationBody,
-            activeTask.projectedReadError,
-            findPlan,
-          );
-    const fixtureText = failedRead ? taskPrompt : allInputText;
-    const scenarioState = scenarioStates.get(sessionId ?? "") ?? {
+    const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
-      compactionRetryActive: false,
+      task: {
+        started: false,
+        issued: new WeakMap(),
+        compactionRetry: "idle",
+        yields: [],
+        waits: [],
+      },
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1870,26 +2063,230 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       toolLoopReadAttempts: 0,
       rateLimitInjected: false,
     };
+    const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
+    const compactionTask =
+      compactionRequested || taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER);
+    const promptDigest = scenarioPromptDigest(taskPrompt);
+    const prior = scenarioState.task;
+    const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
+    const { echoedPlan, codeModeControlJson, toolOutputStructuredError, toolOutputCallId } =
+      completion;
+    const rootCallId = completion.completedToolCallId;
+    const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    if (prior.pendingPriorWriteId && prior.compactionRetry === "active") {
+      const previous = readScenarioToolCompletion(
+        toolDeclarationBody,
+        input,
+        taskPrompt,
+        findPlan,
+        prior.promptDigest,
+        prior.pendingPriorWriteId,
+      );
+      if (previous.completedToolCallId === prior.pendingPriorWriteId && !previous.conflictingEcho) {
+        if (
+          previous.writeState === "completed" &&
+          isCanonicalCompactionRetryWriteResult(previous)
+        ) {
+          prior.confirmedPriorWrite = true;
+          prior.pendingPriorWriteId = undefined;
+        } else if (previous.writeState === "failed") {
+          prior.pendingPriorWriteId = undefined;
+        }
+      }
+    }
+    const canonicalWrite =
+      completion.writeState === "completed" &&
+      isCanonicalCompactionRetryWriteResult(
+        completion,
+        matchesWrite && completion.currentTaskReceipt && prior.confirmedPriorWrite,
+      );
+    const requestedCall =
+      echoedPlan &&
+      activeTask.prompt !== undefined &&
+      matchesRequestedCall(taskPrompt, echoedPlan, {
+        model,
+        body: toolDeclarationBody,
+        input,
+        user: activeTask.userItem,
+        origin: completion.taskOrigin,
+        findPlan,
+      });
+    const bringsRequestedCall =
+      !compactionTask &&
+      activeTask.userItem &&
+      !activeTask.readAnswered &&
+      !completion.conflictingEcho &&
+      (codeModeControlJson?.status !== "waiting" ||
+        (completion.pendingWait &&
+          (!prior.started || (prior.write && prior.compactionRetry === "active")))) &&
+      rootCallId === undefined &&
+      requestedCall;
+    const replacesUnanchoredCall =
+      activeTask.beforeUnanchoredReceipt &&
+      ((prior.write !== undefined && !compactionTask) ||
+        (prior.promptDigest !== undefined && prior.promptDigest !== promptDigest));
+    const compactionWrite = isCompactionRetryWrite(completion);
+    const attachedWrite = compactionTask && (matchesWrite || compactionWrite);
+    const newWriteAfterResult =
+      compactionRequested &&
+      activeTask.startsTask &&
+      matchesWrite &&
+      (canonicalWrite || completion.writeState === "failed") &&
+      !completion.conflictingEcho;
+    const startsTask =
+      (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
+      currentPrompt &&
+      subagentTurn?.kind !== "completion" &&
+      subagentTurn?.kind !== "settled" &&
+      (!attachedWrite || newWriteAfterResult) &&
+      (activeTask.startsTask ||
+        replacesUnanchoredCall ||
+        (bringsRequestedCall && (!prior.started || prior.promptDigest !== promptDigest)) ||
+        (requestKind === "agent-initial" && !prior.started && compactionTask));
+    const replacement =
+      startsTask &&
+      requestKind === "tool-continuation" &&
+      (activeTask.startsTask || rootCallId !== undefined) &&
+      activeTask.userItem
+        ? selectReplacementTaskInput(input, activeTask.userItem, findPlan)
+        : undefined;
+    if (startsTask) {
+      scenarioState.task = {
+        started: true,
+        issued: new WeakMap(),
+        promptDigest,
+        compactionRetry: compactionTask ? "active" : "idle",
+        confirmedPriorWrite:
+          compactionTask &&
+          prior.write !== undefined &&
+          (prior.compactionRetry === "idle" ||
+            prior.confirmedPriorWrite === true ||
+            (prior.compactionRetry === "active" && newWriteAfterResult && canonicalWrite)),
+        pendingPriorWriteId:
+          compactionTask && prior.compactionRetry === "active" && !newWriteAfterResult
+            ? prior.write?.plannedToolCallId
+            : undefined,
+        yields: [],
+        waits: [],
+      };
+    }
+    const responseCompletion = replacement
+      ? readScenarioToolCompletion(toolDeclarationBody, replacement, taskPrompt)
+      : completion;
+    const failedRead =
+      requestKind === "compaction-summary"
+        ? undefined
+        : buildFailedReadScenarioEvents(
+            replacement ?? input,
+            activeTask.failedReadMarker,
+            toolDeclarationBody,
+            activeTask.projectedReadError,
+            responseCompletion,
+          );
+    const fixtureText = failedRead ? taskPrompt : allInputText;
+    const { task } = scenarioState;
+    const readReply =
+      activeTask.failedReadMarker || activeTask.priorReadCodes
+        ? {
+            promptDigest,
+            failedReadMarker: activeTask.failedReadMarker,
+            priorReadCodes: activeTask.priorReadCodes?.slice(0, 2),
+            handoff: activeTask.handoff,
+          }
+        : undefined;
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
       allInputText,
       requestKind,
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
-    const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
-    const toolOutput = extractToolOutput(input);
-    if (requestKind !== "compaction-summary") {
-      scenarioState.compactionRetryActive =
-        activeTask.prompt === undefined
-          ? scenarioState.compactionRetryActive ||
-            (toolOutput !== "" &&
-              isCanonicalCompactionRetryWriteResult(
-                toolOutput,
-                readScenarioToolCompletion(toolDeclarationBody, input, allInputText, findPlan),
-              ))
-          : compactionRequested ||
-            taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
-            taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
+    const { rawToolOutput: toolOutput } = completion;
+    const unrelatedRead =
+      !prior.started &&
+      activeTask.prompt !== undefined &&
+      echoedPlan?.plannedToolName === "read" &&
+      !requestedCall;
+    const recovering =
+      requestKind === "tool-continuation" &&
+      !unrelatedRead &&
+      (!task.started || (startsTask && !replacement && bringsRequestedCall));
+    if (recovering && echoedPlan && !completion.conflictingEcho) {
+      if (echoedPlan.plannedToolName === "sessions_yield") {
+        task.yields.push({
+          ...echoedPlan,
+          rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt),
+        });
+      } else if (
+        (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
+        (compactionTask &&
+          compactionWrite &&
+          (completion.writeState === "failed" || codeModeControlJson?.status === "waiting"))
+      ) {
+        task.write = echoedPlan;
+        task.compactionRetry = canonicalWrite ? "idle" : "active";
+      } else if (
+        !compactionTask &&
+        !compactionWrite &&
+        ((echoedPlan.plannedWireToolName === "exec" && codeModeControlJson?.status === "waiting") ||
+          (echoedPlan.plannedToolName === "read" &&
+            (bringsRequestedCall ||
+              (requestedCall && readReply && completion.readState === "completed"))))
+      ) {
+        task.exec =
+          echoedPlan.plannedToolName === "read"
+            ? { ...echoedPlan, cursor: 0, readReply }
+            : echoedPlan;
+      }
+    }
+    const completedToolCallId = recovering
+      ? echoedPlan?.plannedToolCallId
+      : completion.completedToolCallId;
+    const currentCompactionWrite =
+      completedToolCallId !== undefined && completedToolCallId === task.write?.plannedToolCallId;
+    if (
+      currentCompactionWrite &&
+      task.compactionRetry === "active" &&
+      completion.writeState === "failed" &&
+      !completion.conflictingEcho
+    ) {
+      task.compactionRetry = "failed";
+    }
+    const currentYield =
+      completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
+        ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
+        : undefined;
+    if (currentYield && completion.yieldAcknowledged) {
+      currentYield.acknowledged = true;
+      delete currentYield.recheckHeldConnection;
+    }
+    const currentExec =
+      task.exec?.plannedToolCallId === completedToolCallId ? task.exec : undefined;
+    const root = currentYield ?? (currentCompactionWrite ? task.write : currentExec);
+    if (recovering && root) {
+      task.started = true;
+      task.promptDigest = promptDigest;
+      for (const wait of completion.echoedWaits) {
+        task.waits.push({ ...wait, root });
+      }
+      if (
+        activeTask.retryingRead &&
+        requestedCall &&
+        root.plannedToolName === "read" &&
+        completion.readState === "completed"
+      ) {
+        activeTask = resolveActiveScenarioTask(
+          input,
+          (callId) => requestLog.findToolPlan(sessionId, callId, task),
+          taskBoundary,
+        );
+      }
+    }
+    if (root && !completion.conflictingEcho && completion.completedCalls.size > 0) {
+      for (const call of [root, ...task.waits.filter((wait) => wait.root === root)]) {
+        if (call.plannedToolCallId && completion.completedCalls.has(call.plannedToolCallId)) {
+          call.completed = true;
+        }
+      }
     }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
@@ -1905,7 +2302,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       toolOutput,
       model,
       providerVariant: resolveMockProviderVariant(model),
-      codeModeExecSurface: resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined,
+      codeModeExecSurface,
       imageInputCount: countImageInputs(input),
       requestKind,
       compactionSummaryFaultMode,
@@ -1940,13 +2337,19 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (failedRead) {
+      const unownedWait =
+        codeModeControlJson?.status === "waiting" &&
+        (task.started || unrelatedRead) &&
+        completedToolCallId === undefined;
+      const failedWrite = currentCompactionWrite && task.compactionRetry === "failed";
+      if (!replacement && (completion.conflictingEcho || unownedWait || failedWrite)) {
+        events = buildAssistantEvents("");
+      } else if (failedRead) {
         events = failedRead;
       } else if (
         request.route === "anthropic-messages" &&
         QA_ANTHROPIC_THINKING_ERROR_RECOVERY_PROMPT_RE.test(allInputText)
       ) {
-        const toolOutputCallId = extractToolOutputCallId(input);
         const scenarioKey = `${model}\n${extractLastUserText(input)}`;
         const shouldFail =
           toolOutput.length > 0 &&
@@ -1972,22 +2375,58 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        events = await buildResponsesPayload(body, scenarioState, {
-          requestsImage: activeTask.requestsImage,
+        const responseBody = replacement ? { ...toolDeclarationBody, input: replacement } : body;
+        events = await buildResponsesPayload(responseBody, scenarioState, {
+          activeTask,
+          conversation: replacement ? input : undefined,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
-          requestKind,
+          requestKind: replacement
+            ? classifyMockOpenAiRequest(replacement, responseBody)
+            : requestKind,
           compactionSummaryFaultMode,
-          findPlan,
+          completion: responseCompletion,
+          completedCompactionWrite: currentCompactionWrite && canonicalWrite,
+          completedYield: currentYield,
+          allowCodeModeWait:
+            codeModeExecSurface !== undefined &&
+            codeModeExecSurface === completion.codeModeExecSurface &&
+            (currentCompactionWrite
+              ? task.compactionRetry === "active" && compactionWrite
+              : task.compactionRetry !== "active" && !compactionWrite) &&
+            (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }
     } finally {
       inflightRequests.delete(inflightRequestId);
     }
+    if (request.connection && !request.connection.writable()) {
+      return { events: [], model };
+    }
     if (request.route === "anthropic-messages") {
       events = adaptAnthropicToolCallIds(events);
     }
-    const plannedTool = extractScenarioPlannedTool(events);
+    let plannedTool = extractScenarioPlannedTool(events);
+    const rejectionAck =
+      plannedTool.name === "message" && plannedTool.args?.message === QA_YIELD_REJECTION_ACK_MARKER
+        ? currentYield
+        : undefined;
+    rejectionAck?.recheckHeldConnection?.();
+    const replay =
+      plannedTool.name === "wait" && completedToolCallId
+        ? replayCodeModeWait(
+            task,
+            root,
+            completedToolCallId,
+            toolOutputCallId,
+            plannedTool.args,
+            input,
+          )
+        : undefined;
+    if (rejectionAck?.acknowledged || replay) {
+      events = replay?.events ?? buildAssistantEvents("");
+      plannedTool = extractScenarioPlannedTool(events);
+    }
     const terminalRequesterCase =
       subagentTurn?.kind === "kickoff" ? subagentTurn.caseName : undefined;
     const runtime = /\bRuntime:\s*([^\n]+)/u.exec(extractAllRequestTexts(input, body))?.[1];
@@ -2010,6 +2449,22 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : undefined;
     const failure =
       injectedFailure ?? resolveQaHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
+    const call = {
+      plannedToolCallId: plannedTool.callId,
+      ...(request.route === "responses" && plannedTool.itemId
+        ? { plannedToolItemId: plannedTool.itemId }
+        : {}),
+    };
+    const plan = {
+      ...call,
+      codeModeExecSurface,
+      plannedToolName: plannedTool.name,
+      ...(plannedTool.wireName && plannedTool.wireName !== plannedTool.name
+        ? { plannedWireToolName: plannedTool.wireName }
+        : {}),
+      plannedToolArgs: plannedTool.args,
+      ...(plannedTool.execDigest ? { plannedExecDigest: plannedTool.execDigest } : {}),
+    };
     const recorded = requestLog.record({
       ...requestSnapshotBase,
       outcome:
@@ -2019,21 +2474,52 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : failure?.code
           ? { errorCode: failure.code }
           : {}),
-      plannedToolCallId: plannedTool.callId,
-      ...(request.route === "responses" && plannedTool.itemId
-        ? { plannedToolItemId: plannedTool.itemId }
-        : {}),
-      plannedToolName: plannedTool.name,
-      ...(plannedTool.wireName && plannedTool.wireName !== plannedTool.name
-        ? { plannedWireToolName: plannedTool.wireName }
-        : {}),
-      plannedToolArgs: plannedTool.args,
+      ...plan,
+      ...(replay?.echoedWaitCallId ? { echoedWaitCallId: replay.echoedWaitCallId } : {}),
       toolOutputCallId:
-        extractToolOutputCallId(
-          requestKind === "fixture-completion-check" ? input.slice(0, -1) : input,
-        ) || undefined,
-      ...(extractToolOutputStructuredError(input) ? { toolOutputStructuredError: true } : {}),
+        (requestKind === "fixture-completion-check"
+          ? extractToolOutputCallId(input.slice(0, -1))
+          : toolOutputCallId) || undefined,
+      ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
+    if (recorded.outcome === "success") {
+      if (replay?.wait && recorded.plannedToolItemId) {
+        replay.wait.plannedToolItemId ??= recorded.plannedToolItemId;
+      }
+      if (plan.plannedToolCallId) {
+        if (rejectionAck) {
+          rejectionAck.acknowledged = true;
+        }
+        task.issued.set(
+          recorded,
+          plan.plannedToolName === "read"
+            ? readReply
+            : plan.plannedToolName === "message" &&
+                activeTask.undeliveredRead &&
+                plannedTool.args?.action === "send" &&
+                plannedTool.args.message === activeTask.undeliveredRead
+              ? { delivery: true }
+              : undefined,
+        );
+        task.started = true;
+        task.promptDigest ??= promptDigest;
+      }
+      if (plan.plannedToolName === "sessions_yield") {
+        if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
+          task.yields.shift();
+        }
+        task.yields.push({ ...plan, rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt) });
+      } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
+        task.write = plan;
+      } else if (plan.plannedWireToolName === "exec") {
+        task.exec = { ...plan, cursor: recorded.cursor, readReply: task.issued.get(recorded) };
+      } else if (plan.plannedToolName === "wait" && root && !replay) {
+        if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
+          task.waits.shift();
+        }
+        task.waits.push({ ...plan, root, toolOutputCallId: recorded.toolOutputCallId });
+      }
+    }
     const repeatedRequestRecovery =
       QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(fixtureText) &&
       !QA_REPEATED_REQUEST_QUEUED_REPLY_PROMPT_RE.test(prompt);
@@ -2048,7 +2534,41 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     }
     const held = requestLog.waitForContinuation(recorded);
     if (held) {
-      await held;
+      const { connection } = request;
+      const reservedAck =
+        !replay && recorded.outcome === "success" && plan.plannedToolCallId
+          ? rejectionAck
+          : undefined;
+      const revokeUnsent = () => {
+        if (reservedAck && task.issued.delete(recorded)) {
+          if (reservedAck.recheckHeldConnection === recheck) {
+            delete reservedAck.acknowledged;
+          }
+          recorded.outcome = "error";
+          recorded.errorCode = "continuation_cancelled";
+        }
+      };
+      const recheck = () => {
+        if (connection && !connection.writable()) {
+          revokeUnsent();
+        }
+      };
+      if (reservedAck) {
+        reservedAck.recheckHeldConnection = recheck;
+      }
+      connection?.closed.addEventListener("abort", revokeUnsent, { once: true });
+      try {
+        await held;
+      } catch (error) {
+        revokeUnsent();
+        throw error;
+      } finally {
+        connection?.closed.removeEventListener("abort", revokeUnsent);
+        recheck();
+        if (reservedAck?.recheckHeldConnection === recheck) {
+          delete reservedAck.recheckHeldConnection;
+        }
+      }
     }
     return {
       events,
@@ -2223,8 +2743,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         });
         return;
       }
+      const disconnected = new AbortController();
+      res.once("close", () => disconnected.abort());
+      const connection = {
+        closed: disconnected.signal,
+        writable: () => !res.destroyed && !res.writableEnded,
+      };
+      if (!connection.writable()) {
+        return;
+      }
       if (url.pathname === "/v1/responses") {
-        const dispatched = await dispatchResponses({ body, raw, headers: req.headers });
+        const dispatched = await dispatchResponses({ body, raw, headers: req.headers, connection });
         const recordStatus = dispatched.recordHttpFailureStatus;
         if (recordStatus) {
           res.once("finish", () => recordStatus(res.statusCode));
@@ -2237,6 +2766,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         body,
         raw,
         headers: req.headers,
+        connection,
       });
       const { status, responseBody, streamEvents } = buildMessagesPayload(dispatched);
       if (!streamEvents) {

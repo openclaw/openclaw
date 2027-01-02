@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { withoutCodeModeNotice } from "./providers/mock-openai/mock-openai-input.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { readFlowAssertExpression, requireFlowScenario } from "./scenario-catalog.test-utils.js";
 
@@ -146,7 +147,7 @@ describe("qa compaction scenario catalog", () => {
         "terminalContinuations.length === 1",
         "new Set([writeRequest.plannedToolCallId",
         "continuationChain.waits.length === 0",
-        "terminalContinuations[0].codeModeExecSurface === 'native'",
+        "writeWireToolName !== 'exec'",
       ].map((needle) =>
         actions.findIndex((action) => readFlowAssertExpression(action).includes(needle)),
       ),
@@ -156,8 +157,15 @@ describe("qa compaction scenario catalog", () => {
           (action as { saveAs?: string }).saveAs === "outbound",
       ),
     ]);
+    const mockInput = { withoutCodeModeNotice };
+    const notice = "\nSubagent results: 1 queued. Check delivery status instead of polling.";
+    expect(actions).toContainEqual({
+      call: "qaImport",
+      args: ["./providers/mock-openai/mock-openai-input.js"],
+      saveAs: "mockInput",
+    });
     const stableCell = assertExpr("continuationChain.waits.length === 0");
-    const terminal = assertExpr("terminalContinuations[0].codeModeExecSurface === 'native'");
+    const terminal = assertExpr("writeWireToolName !== 'exec'");
     const summaryCheck = assertExpr("compactionSummaryRequests.some");
     const retryCheck = assertExpr("Previous summary failed quality checks");
     const snapshot = assertExpr("Number.isInteger(sessionEntry?.compactionCount)");
@@ -188,8 +196,6 @@ describe("qa compaction scenario catalog", () => {
       "writeRequest.plannedWireToolName === undefined || writeRequest.plannedWireToolName === 'exec'",
       'writeWireToolName","value":{"expr":"writeRequest.plannedWireToolName ?? writeRequest.plannedToolName',
       "event.toolCallId === writeTranscriptToolCallId && event.name === writeWireToolName",
-      "continuationChain.requests.every((request, index) => request === postWriteContinuations[index])",
-      "continuationChain.requests.length === continuationChain.waits.length + 1",
       "writeRequest.rawByteLength < config.overflowThresholdBytes && writeRequest.rawByteLength < overflowRequest.rawByteLength",
     );
     expect(flow).toContain("outbound.text === config.finalMarker");
@@ -207,7 +213,7 @@ describe("qa compaction scenario catalog", () => {
     expect(flow).toContain("transcript.successfulToolCallCounts[writeWireToolName] === 1");
     expectContains(
       assertExpr("continuationChain.valid"),
-      "continuationChain.requests.length === postWriteContinuations.length",
+      "postWriteContinuations.every",
       "request.outcome === 'success' && request.toolOutputStructuredError !== true",
     );
     expect(assertExpr("terminalContinuations.length === 1")).toContain(
@@ -232,25 +238,179 @@ describe("qa compaction scenario catalog", () => {
       ).toBe(expected);
     }
 
-    expect(stableCell).toContain("continuationChain.waits.length === 0 ||");
-    expect(stableCell).toContain("typeof request.plannedToolArgs?.cell_id === 'string'");
-    expect(stableCell).toContain(
-      "new Set(continuationChain.waits.map((request) => request.plannedToolArgs.cell_id)).size === 1",
-    );
-
-    expect(terminal).toContain("writeWireToolName !== 'exec'");
-    expect(terminal).toContain("startsWith('Script completed\\n')");
-    expect(terminal).toContain("JSON.parse(String(terminalContinuations[0].toolOutput ?? ''))");
-    expect(terminal).toContain("parsed !== null");
-    expect(terminal).toContain("typeof parsed === 'object'");
-    expect(terminal).toContain("!Array.isArray(parsed)");
-    expect(terminal).toContain("parsed.status === 'completed'");
-    expectIncreasing([
-      ...["native", "guest"].map((surface) =>
-        terminal.indexOf(`terminalContinuations[0].codeModeExecSurface === '${surface}'`),
+    const firstWait = {
+      outcome: "success",
+      toolOutputCallId: "call",
+      plannedToolName: "wait",
+      plannedToolCallId: "one",
+      toolOutput: JSON.stringify({ status: "waiting", runId: "run" }),
+      plannedToolItemId: "item-one",
+      codeModeExecSurface: "guest",
+      plannedToolArgs: { runId: "run" },
+    };
+    const secondWait = {
+      ...firstWait,
+      toolOutputCallId: "one",
+      plannedToolCallId: "two",
+      plannedToolItemId: "item-two",
+    };
+    const completed = { outcome: "success", toolOutputCallId: "two", toolOutput: "done" };
+    const checkChain = (...rows: object[]) => {
+      const postWriteContinuations = [];
+      for (const [index, row] of rows.entries()) {
+        postWriteContinuations.push({ ...row, cursor: index + 2 });
+      }
+      const context = {
+        mockInput,
+        writeRequest: {
+          cursor: 1,
+          plannedToolCallId: "call",
+          plannedToolItemId: "item",
+          codeModeExecSurface: "guest",
+        },
+        postWriteContinuations,
+      };
+      const continuationChain = runInNewContext(setExpr("continuationChain"), context);
+      const recorded = { ...context, continuationChain };
+      return runInNewContext(assertExpr("continuationChain.valid"), recorded) &&
+        runInNewContext(assertExpr("new Set([writeRequest.plannedToolCallId"), recorded) &&
+        runInNewContext(stableCell, recorded)
+        ? continuationChain.waits.length
+        : false;
+    };
+    expect(checkChain({ ...completed, toolOutputCallId: "call" })).toBe(0);
+    expect(checkChain(firstWait, firstWait, secondWait, completed)).toBe(2);
+    expect(
+      checkChain(
+        { ...firstWait, toolOutput: firstWait.toolOutput + notice },
+        secondWait,
+        completed,
       ),
-      terminal.lastIndexOf(": false"),
-    ]);
+    ).toBe(2);
+    expect(
+      checkChain(
+        { ...firstWait, toolOutput: firstWait.toolOutput + "\nunknown" },
+        secondWait,
+        completed,
+      ),
+    ).toBe(false);
+    const replay = { ...firstWait, toolOutputCallId: "call|item" };
+    const echoed = {
+      outcome: "success",
+      toolOutputCallId: "call|item",
+      echoedWaitCallId: "one",
+      codeModeExecSurface: "guest",
+      toolOutput: firstWait.toolOutput,
+    };
+    expect(checkChain(firstWait, echoed, secondWait, completed)).toBe(2);
+    expect(checkChain(echoed, firstWait, secondWait, completed)).toBe(false);
+    for (const change of [
+      { echoedWaitCallId: "other" },
+      { plannedToolName: "wait" },
+      { toolOutput: "aborted" },
+      { codeModeExecSurface: "native" },
+    ]) {
+      expect(checkChain(firstWait, { ...echoed, ...change }, secondWait, completed)).toBe(false);
+    }
+    expect(
+      checkChain(replay, secondWait, firstWait, { ...completed, toolOutputCallId: "two|item-two" }),
+    ).toBe(2);
+    for (const change of [
+      { plannedToolCallId: "sibling" },
+      { plannedToolItemId: "other" },
+      { plannedToolArgs: { runId: "elsewhere" } },
+      { codeModeExecSurface: "native" },
+      { toolOutputCallId: "call|wrong" },
+      { toolOutput: JSON.stringify({ status: "waiting", runId: "other" }) },
+      { toolOutput: JSON.stringify({ status: "waiting", runId: "run", error: "failed" }) },
+      { toolOutput: "aborted" },
+      { outcome: "error" },
+      { toolOutputStructuredError: true },
+    ]) {
+      expect(checkChain(firstWait, { ...firstWait, ...change }, secondWait, completed)).toBe(false);
+    }
+    expect(checkChain(secondWait, firstWait, completed)).toBe(false);
+    expect(
+      checkChain(
+        firstWait,
+        { ...secondWait, plannedToolCallId: "call" },
+        { ...completed, toolOutputCallId: "call" },
+      ),
+    ).toBe(false);
+    expect(checkChain(firstWait, secondWait)).toBe(false);
+    expect(checkChain(firstWait, secondWait, completed, completed)).toBe(false);
+    expect(checkChain(firstWait, secondWait, completed, firstWait)).toBe(false);
+
+    const waits = (surface: string, ...ids: Record<string, string>[]) => {
+      const requests = ids.map((plannedToolArgs) => ({
+        plannedToolName: "wait",
+        codeModeExecSurface: surface,
+        plannedToolArgs,
+        toolOutput:
+          surface === "native"
+            ? "Script running with cell ID n\nLive output:\n"
+            : JSON.stringify({ status: "waiting", runId: "g" }),
+      }));
+      return runInNewContext(stableCell, {
+        mockInput,
+        writeRequest: { codeModeExecSurface: surface },
+        continuationChain: { waits: requests },
+        postWriteContinuations: requests,
+      });
+    };
+    const run = { runId: "g" };
+    const cell = { cell_id: "n" };
+    expect(waits("guest")).toBe(true);
+    expect(waits("guest", run, run)).toBe(true);
+    expect(waits("native", cell, cell)).toBe(true);
+    expect(waits("guest", cell)).toBe(false);
+    expect(waits("native", run)).toBe(false);
+    expect(waits("guest", run, { runId: "other" })).toBe(false);
+    expect(waits("native", { cell_id: "" })).toBe(false);
+    expect(waits("native", { cell_id: "other" })).toBe(false);
+
+    const accepts = (surface: string | undefined, output: string, planned = surface) =>
+      runInNewContext(terminal, {
+        mockInput,
+        writeWireToolName: "exec",
+        writeRequest: { codeModeExecSurface: planned },
+        terminalContinuations: [{ codeModeExecSurface: surface, toolOutput: output }],
+      });
+    const created = { changed: true, created: true };
+    const wrapped = { status: "completed", replaySafe: false, value: created };
+    expect(accepts("native", "Script completed\nOutput:")).toBe(true);
+    for (const [planned, output] of [
+      ["guest", JSON.stringify(wrapped)],
+      ["native", "Script completed\nOutput:\n"],
+    ] as const) {
+      expect(accepts(undefined, output, planned)).toBe(true);
+      expect(accepts(planned === "native" ? "guest" : "native", output, planned)).toBe(true);
+      expect(accepts(undefined, output)).toBe(false);
+    }
+    expect(accepts("native", "Script terminated\n")).toBe(false);
+    expect(accepts("native", JSON.stringify(created))).toBe(false);
+    expect(accepts("guest", JSON.stringify(created))).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped))).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped) + notice)).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped) + "\nunknown")).toBe(false);
+    expect(accepts("guest", JSON.stringify({ ...wrapped, isError: true }) + notice)).toBe(false);
+    expect(accepts("guest", JSON.stringify(created), "native")).toBe(false);
+    expect(accepts("unknown", JSON.stringify(created))).toBe(false);
+    for (const invalid of [
+      "Script completed\n",
+      "null",
+      "[]",
+      JSON.stringify({ ...wrapped, replaySafe: true }),
+      JSON.stringify({ ...wrapped, status: "failed" }),
+      JSON.stringify({ ...wrapped, error: "write failed" }),
+      JSON.stringify({ ...wrapped, isError: true, is_error: false }),
+      JSON.stringify({ ...wrapped, is_error: true, isError: false }),
+      JSON.stringify({ ...wrapped, value: { ...created, error: "write failed" } }),
+      JSON.stringify({ ...created, created: false }),
+      JSON.stringify({ ...created, error: "write failed" }),
+    ]) {
+      expect(accepts("guest", invalid)).toBe(false);
+    }
     expect(summaries).toContain("request.requestKind === 'compaction-summary'");
     expectContains(
       summaryCheck,
