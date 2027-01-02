@@ -195,7 +195,14 @@ export class SessionManagerEntries extends SessionManagerAppend {
     timestamp?: number,
   ): Promise<string> {
     const quotaHandoffSuspendedAt = asOptionalRecord(details)?.quotaHandoffSuspendedAt;
-    if (typeof quotaHandoffSuspendedAt === "number") {
+    const isQuotaHandoff =
+      typeof quotaHandoffSuspendedAt === "number" &&
+      getOpenClawSystemUpdateKind({
+        role: "custom",
+        customType,
+        details,
+      }) === "runtime-context";
+    if (isQuotaHandoff) {
       const existing = this.getBranch().find(
         (branchEntry) =>
           branchEntry.type === "custom_message" &&
