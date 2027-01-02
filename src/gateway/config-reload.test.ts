@@ -205,7 +205,8 @@ describe("diffConfigPaths", () => {
       [{ auth, port: 18789, tailscale: { mode: "off" } }, []],
       [{ auth, port: 19001, tailscale: { mode: "off" } }, ["gateway.port"]],
       [{ auth, port: 18789, tailscale: { mode: "serve" } }, ["gateway.tailscale"]],
-      [{ auth: { ...auth, token: "first-saved" }, port: 18789 }, ["gateway.port"]],
+      [{ auth, tailscale: { mode: "off", preserveFunnel: true } }, ["gateway.tailscale"]],
+      [{ auth: { ...auth, token: "first-saved" }, port: 18789 }, []],
     ] as const) {
       const previousConfig = { gateway: { auth } };
       const candidateConfig = { gateway };

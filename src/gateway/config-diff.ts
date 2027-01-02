@@ -94,8 +94,11 @@ function keepsGatewayListener(
     return resolveGatewayPort(prevConfig, env) === resolveGatewayPort(nextConfig, env);
   }
   if (path === "gateway.tailscale" || path === "gateway.tailscale.mode") {
-    return [prevConfig, nextConfig].every(
-      (config) => (config.gateway?.tailscale?.mode ?? "off") === "off",
+    const prev = prevConfig.gateway?.tailscale;
+    const next = nextConfig.gateway?.tailscale;
+    return isDeepStrictEqual(
+      { ...prev, mode: prev?.mode ?? "off" },
+      { ...next, mode: next?.mode ?? "off" },
     );
   }
   return false;
@@ -164,11 +167,8 @@ export function diffGatewayConfigPaths(
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),
   ];
-  const authChanged = allPaths.some((path) => /^gateway\.auth(\.|$)/.test(path));
   return {
-    reloadPaths: authChanged
-      ? allPaths
-      : allPaths.filter((path) => !keepsGatewayListener(path, prevConfig, nextConfig)),
+    reloadPaths: allPaths.filter((path) => !keepsGatewayListener(path, prevConfig, nextConfig)),
     changedPaths: emptyParents.length ? [...new Set([...allPaths, ...emptyParents])] : allPaths,
   };
 }
