@@ -245,7 +245,9 @@ describe("current-bound cron placement", () => {
           },
           unexpectedRun,
         ),
-      ).rejects.toThrow("This repository session needs a cloud worker");
+      ).rejects.toThrow(
+        "Dispatch this repository session to a compatible paired device or a cloud worker",
+      );
       expect(unexpectedRun).not.toHaveBeenCalled();
       expect(placements.get(SESSION_ID)).toEqual(sourcePlacement);
       expect(environments.startTunnel).not.toHaveBeenCalled();
