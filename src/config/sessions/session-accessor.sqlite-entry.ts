@@ -72,12 +72,12 @@ import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js"
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import {
+  canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
   prepareSessionSourceAuthority,
   runWithSessionSourceScope,
-  sessionSourcePredicateKeys,
   type PreparedSessionSourceAuthority,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
@@ -327,6 +327,29 @@ async function patchSessionEntryTargetInScope(
     : withPreparedSqliteScope(target, patch, options.signal, true);
 }
 
+function patchSourceKeys(
+  { options, update }: SqliteSessionEntrySnapshotPatchParams,
+  databaseKey: string,
+) {
+  const guard = options.workerGuard;
+  if (!canPrepareSessionPredicates(guard?.source)) {
+    return [];
+  }
+  if (
+    typeof update === "function" ||
+    options.assertCommitAllowed ||
+    options.shouldCommit ||
+    guard?.assertCurrent ||
+    guard?.assertMutationAllowed ||
+    guard?.shouldCommitIf ||
+    guard?.conversation ||
+    guard?.ensureIdentitySource
+  ) {
+    return undefined;
+  }
+  return guard?.source?.plainEntryKeys?.(databaseKey);
+}
+
 async function patchSqliteSessionEntrySnapshot(
   params: SqliteSessionEntrySnapshotPatchParams,
 ): Promise<SessionEntry | null> {
@@ -420,22 +443,15 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const sourceAssertion = options.workerGuard?.source;
   const sourceKeys =
-    useWorker && getDatabaseEngineInput("agent") && !options.workerGuard?.conversation
-      ? sessionSourcePredicateKeys(targetIdentity.key, sourceAssertion)
+    useWorker && getDatabaseEngineInput("agent")
+      ? patchSourceKeys(params, targetIdentity.key)
       : undefined;
-  const additionalGuard =
-    options.assertCommitAllowed ||
-    options.shouldCommit ||
-    options.workerGuard?.assertCurrent ||
-    options.workerGuard?.assertMutationAllowed;
   const chatKeys =
-    !sourceKeys || (sourceKeys.length && additionalGuard)
-      ? undefined
-      : params.selection.kind === "target"
-        ? [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]
-        : [sessionKey, ...sourceKeys];
+    sourceKeys &&
+    (params.selection.kind === "entry"
+      ? [sessionKey, ...sourceKeys]
+      : [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]);
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -499,6 +515,7 @@ async function patchSqliteSessionEntrySnapshot(
       writtenSource = result.writtenSource;
       return result.entry;
     });
+  const sourceAssertion = options.workerGuard?.source;
   const stop =
     options.readStopActivity &&
     typeof params.update !== "function" &&
@@ -520,6 +537,26 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
+        if (
+          sourceKeys &&
+          (source.transaction ||
+            source.checks.length !== sourceKeys.length ||
+            (sourceKeys.length > 0 &&
+              (source.nativeSource ||
+                source.opaqueCommitGuard ||
+                source.hasOpaqueCheck ||
+                source.checks.some(
+                  ({ predicate }, index) =>
+                    predicate.sessionKey !== sourceKeys[index] ||
+                    targetIdentity.key !== `file:${predicate.source.databaseIdentity}` ||
+                    predicate.members ||
+                    predicate.transcript ||
+                    predicate.conversationAlternatives,
+                ))))
+        ) {
+          await source.release?.();
+          throw new Error("Session source changed during patch admission");
+        }
         const locality: "same-store" | "cross-store" =
           !source.nativeSource &&
           source.checks.every(
@@ -527,21 +564,6 @@ async function patchSqliteSessionEntrySnapshot(
           )
             ? "same-store"
             : "cross-store";
-        if (
-          chatKeys &&
-          (source.transaction ||
-            source.hasOpaqueCheck ||
-            source.opaqueCommitGuard ||
-            (source.checks.length > 0 && locality !== "same-store") ||
-            source.checks.some(
-              ({ predicate }) =>
-                !chatKeys.includes(predicate.sessionKey) ||
-                predicate.conversationAlternatives?.some((alternative) => alternative.length > 0),
-            ))
-        ) {
-          await source.release?.();
-          throw new Error("Session source changed during patch admission");
-        }
         if (ensureIdentitySource && locality !== "same-store") {
           await source.release?.();
           throw new Error("Transaction-local entry authority differs from its writer");

@@ -1,10 +1,6 @@
 import type { ActiveEmbeddedRunOwner } from "../../agents/embedded-agent-runner/runs.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../config/sessions/session-delivery-generation-errors.js";
 import {
-  composeSessionSourceAssertion,
-  processOnlySessionSource,
-} from "../../config/sessions/session-source-authority.js";
-import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../../config/sessions/transcript-lease.js";
@@ -65,12 +61,10 @@ export function createSessionAbortPersistence(params: {
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
       event,
-      assertCommitAllowed: composeSessionSourceAssertion([
-        params.assertCurrent,
-        processOnlySessionSource(() =>
-          assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
-        ),
-      ]),
+      assertCommitAllowed: () => {
+        params.assertCurrent?.();
+        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+      },
       expectedWriter: {
         ...(yielded ? { requireYielded: true } : {}),
         runId: owner.runId,

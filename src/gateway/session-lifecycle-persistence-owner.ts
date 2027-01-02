@@ -1,9 +1,6 @@
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { getRuntimeConfig } from "../config/io.js";
-import {
-  composeSessionSourceAssertion,
-  processOnlySessionSource,
-} from "../config/sessions/session-source-authority.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
@@ -127,12 +124,8 @@ export function createSessionLifecyclePersistenceOwner() {
         ...(authority || params.writeContext
           ? {
               assertCommitAllowed: composeSessionSourceAssertion([
-                authority
-                  ? processOnlySessionSource(() => assertLifecycleAuthority(authority))
-                  : undefined,
-                params.writeContext
-                  ? processOnlySessionSource(params.writeContext.assertCurrent)
-                  : undefined,
+                authority ? () => assertLifecycleAuthority(authority) : undefined,
+                params.writeContext?.assertCurrent,
               ]),
             }
           : {}),
@@ -161,7 +154,7 @@ export function createSessionLifecyclePersistenceOwner() {
           ...(authority
             ? {
                 assertCommitAllowed: composeSessionSourceAssertion([
-                  processOnlySessionSource(() => assertLifecycleAuthority(authority)),
+                  () => assertLifecycleAuthority(authority),
                   params.assertCommitAllowed,
                 ]),
               }

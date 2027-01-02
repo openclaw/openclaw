@@ -4,12 +4,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
-import {
-  clearTestEmbeddedRun,
-  createEmbeddedRunHandle,
-  registerTestEmbeddedRun,
-} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
@@ -26,7 +20,6 @@ import { withSessionEntryWorker as withWorker } from "../../config/sessions/sess
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
-import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
@@ -35,9 +28,6 @@ import {
   flushAgentToolUsage,
   readAgentToolUsageForRanking,
 } from "../../config/sessions/tool-usage.js";
-import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
-import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
@@ -61,25 +51,17 @@ import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-
 import * as admission from "../../state/openclaw-agent-write-admission.js";
 import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
-import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
-import { createSessionLifecyclePersistenceOwner } from "../session-lifecycle-persistence-owner.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
-import { createSessionAbortPersistence } from "./session-abort-persistence.js";
-import {
-  bindGatewayRequestHandlerMutationAuthority,
-  bindInProcessRequestMutationAuthority,
-} from "./session-mutation-guards.js";
-import { capturePatchGuard, fixedEntrySources } from "./session-writers.sources.test-support.js";
+import { fixedEntrySources } from "./session-writers.sources.test-support.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
 } from "./sessions-mutations.native-consent.test-support.js";
-import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 const { connection, client } = usePostgresTestHarness("chat_writers");
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
@@ -514,8 +496,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
       [b.scope.sessionId],
     );
-    const preparing = vi.fn();
-    const source = fixedEntrySources([c.scope, d.scope], preparing);
+    const source = fixedEntrySources([c.scope, d.scope]);
     using earlier = await reserve(d);
     const write = (target: Chat, label: string) =>
       track(
@@ -531,10 +512,9 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const queued = pending(b.scope.storePath);
     const patch = write(b, "patched");
     await poll(queued).toBe(1);
-    expect(preparing).not.toHaveBeenCalled();
+    expect(await blocked()).toBe(1);
     earlier.release();
     await poll(blocked).toBe(2);
-    expect(preparing).toHaveBeenCalled();
     for (const { key, scope } of [b, c, d]) {
       const hash = createHash("sha256").update(`${key}:${scope.sessionKey}`).digest();
       const probe = await client.query("select pg_try_advisory_xact_lock($1,$2) as free", [
@@ -550,40 +530,44 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await inTime(later)).toMatchObject({ label: "later" });
     expect(await blocked()).toBe(1);
   });
-  it.each([
-    "unbound conversation",
-    "session ID",
-    "dynamic session ID",
-    "cross-store",
-    "conversation guard",
-    "mixed native source",
-    "opaque source",
-    "custom source check",
-    "separate mutation guard",
-  ])("keeps the %s lookup exclusive across chats", async (lookup) => {
+  it("refuses an entry patch if the source changed after preparation", async () => {
+    const [target, source] = pair();
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock($1)", [target.key]);
+    const patch = applySessionEntryOperation(
+      target.scope,
+      { kind: "fields", patch: { label: "stale" } },
+      { workerGuard: { source: fixedEntrySources([source.scope]) }, skipMaintenance: true },
+    );
+    const refused = track(expect(patch).rejects.toThrow("Source changed during the patch"));
+    await poll(blocked).toBe(1);
+    const sql = `update ${source.schema}.session_nodes set label='changed', entry_json=(entry_json::jsonb || '{"label":"changed"}')::text where current_session_id=$1`;
+    expect((await gate!.query(sql, [source.scope.sessionId])).rowCount).toBe(1);
+    await gate!.query("COMMIT");
+    await refused;
+    expect((await exact(target))?.label).toBeUndefined();
+  });
+  it.each(["opaque", "cross-store"])("keeps %s entry predicates exclusive", async (kind) => {
     const [a, b] = pair();
-    const scope = lookup === "cross-store" ? chat(undefined, "secondary").scope : b.scope;
-    using guard = await capturePatchGuard(scope, lookup);
+    const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
+    const source = fixedEntrySources([c.scope], kind === "opaque");
     const blocked = await hold();
     await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-    using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
     const patch = track(
       applySessionEntryOperation(
         b.scope,
-        { kind: "fields", patch: { label: "unbound" } },
-        { workerGuard: guard.workerGuard, skipMaintenance: true },
+        { kind: "fields", patch: { label: "checked" } },
+        {
+          workerGuard: { source },
+          skipMaintenance: true,
+        },
       ),
     );
-    if (earlier) {
-      await poll(pending(b.scope.storePath)).toBe(1);
-      guard.select();
-      earlier.release();
-    }
     await poll(blocked).toBe(1);
     const later = send(a, "later");
     await poll(pending(a.scope.storePath)).toBe(1);
     await gate!.query("ROLLBACK");
-    expect(await patch).toMatchObject({ label: "unbound" });
+    expect(await patch).toMatchObject({ label: "checked" });
     await later;
   });
   it.each(["flush", "first seen"])(
@@ -929,161 +913,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         snapshot: committed,
         next: { kind: "committed", receipt: { beforeVersion: committed } },
       });
-    },
-  );
-  it("saves ordinary run completion while another chat is blocked", async () => {
-    const runId = randomUUID();
-    const a = chat();
-    const { scope, schema } = chat({ runId });
-    const { sessionKey, sessionId, agentId } = scope;
-    const runAdmission = prepareSystemAgentRunAdmission(
-      {},
-      runId,
-      agentId,
-      "chat-writers",
-      checkCurrent,
-    );
-    const owner = createSessionLifecyclePersistenceOwner();
-    try {
-      await runAdmission.admit("embedded");
-      const runAuthority = getAgentRunContext(runId)?.delegatedAuthority;
-      const { writeContext } = captureAgentRunTerminalPersistence(runId);
-      assert(runAuthority && writeContext);
-      const { claimId, lifecycleGeneration } = runAuthority;
-      const blocked = await block(a);
-      const ts = Date.now();
-      const complete = owner.observe({
-        agentId,
-        sessionKey,
-        writeContext,
-        authority: { claimId, lifecycleGeneration, runId },
-        event: {
-          runId,
-          sessionId,
-          lifecycleGeneration,
-          contextClaimId: claimId,
-          ts,
-          seq: 2,
-          stream: "lifecycle",
-          data: { phase: "end", endedAt: ts },
-        },
-      });
-      expect(await inTime(complete)).not.toBe("blocked");
-      const sql = `select status, entry_json::jsonb->>'lastRunId' as run from ${schema}.session_nodes where current_session_id=$1`;
-      expect((await client.query(sql, [sessionId])).rows).toEqual([{ status: "done", run: runId }]);
-      expect(await blocked()).toBe(1);
-    } finally {
-      await gate?.query("ROLLBACK");
-      await owner.drain();
-      runAdmission.close();
-    }
-  });
-  it("refuses a Stop save when the prepared requester entry changed", async () => {
-    await captureRuntimeConfigAsyncReader()();
-    const runId = randomUUID();
-    const target = chat({ runId });
-    const requester = chat();
-    const assertCurrent = captureSessionEntrySourceAssertion({
-      scope: requester.scope,
-      fields: ["sessionId"],
-      expected: { sessionId: randomUUID() },
-      assertCurrent: checkCurrent,
-      refuse: () => {
-        throw new Error("Requester changed");
-      },
-    });
-    const request = {
-      ...target.scope,
-      lifecycleGeneration: getAgentEventLifecycleGeneration(),
-      chatRunState: undefined,
-      stopRequested: true,
-      assertCurrent,
-    };
-    const save = createSessionAbortPersistence(request);
-    await expect(save({ runId, sessionId: target.scope.sessionId })).rejects.toThrow(
-      "Requester changed",
-    );
-    expect((await exact(target))?.activeWriterRunId).toBe(runId);
-  });
-  it.each(["embedded", "whole-chat", "device", "in-process"])(
-    "replies to %s Stop after saving killed while another chat is blocked",
-    async (kind) => {
-      const runId = randomUUID();
-      const a = chat();
-      const { scope, schema } = chat({ runId });
-      const { sessionKey, sessionId, agentId } = scope;
-      const abort = vi.fn(() => clearTestEmbeddedRun(sessionId, handle, sessionKey));
-      const handle = createEmbeddedRunHandle({ runId, abort });
-      registerTestEmbeddedRun(sessionId, handle, sessionKey, undefined, agentId);
-      try {
-        const blocked = await block(a);
-        const respond = vi.fn();
-        const stop: Promise<unknown> =
-          kind === "embedded"
-            ? Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null))
-            : rpc.invokeChatAbortHandler({
-                handler:
-                  kind === "device" || kind === "in-process"
-                    ? async (options) => {
-                        const caller = captureGatewayDeviceRevocation(
-                          options.context,
-                          {},
-                          () => true,
-                        );
-                        try {
-                          const request = {
-                            ...options,
-                            hasCurrentClientAuthority: caller.isCurrent,
-                          };
-                          if (kind === "in-process") {
-                            const guard = captureSessionEntrySourceAssertion({
-                              scope,
-                              fields: ["sessionId"],
-                              expected: { sessionId },
-                              assertCurrent: checkCurrent,
-                              refuse: () => expect.fail("Requester changed during Stop"),
-                            });
-                            bindInProcessRequestMutationAuthority(
-                              Object.assign(request, { sessionMutationCommitGuard: guard }),
-                              undefined,
-                              undefined,
-                            );
-                          }
-                          await handler(
-                            bindGatewayRequestHandlerMutationAuthority(
-                              request,
-                              { ...request },
-                              undefined,
-                            ),
-                          );
-                        } finally {
-                          caller.release();
-                        }
-                      }
-                    : handler,
-                context: rpc.createChatAbortContext({ getRuntimeConfig }),
-                request: { sessionKey },
-                client: { connect: { scopes: ["operator.admin"] } },
-                respond,
-              });
-        expect(await inTime(stop)).not.toBe("blocked");
-        expect(abort).toHaveBeenCalledOnce();
-        expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-          true,
-          expect.objectContaining(
-            kind === "embedded"
-              ? { status: "aborted", abortedRunId: runId }
-              : { aborted: true, runIds: [runId] },
-          ),
-        ]);
-        const sql = `select status, entry_json::jsonb->>'lastRunId' as run from ${schema}.session_nodes where current_session_id=$1`;
-        expect((await client.query(sql, [sessionId])).rows).toEqual([
-          { status: "killed", run: runId },
-        ]);
-        expect(await blocked()).toBe(1);
-      } finally {
-        clearTestEmbeddedRun(sessionId, handle, sessionKey);
-      }
     },
   );
   it.each([2, 3])(

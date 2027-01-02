@@ -105,7 +105,7 @@ export type SessionSourceAssertion = (() => void) & {
   ) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
-  sessionSourceKeys?: (databaseKey: string) => readonly string[] | undefined;
+  plainEntryKeys?: (databaseKey: string) => string[] | undefined;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
   prepareSessionSourceScope?: () => Promise<PreparedSessionSourceAuthority | undefined>;
   prepareSessionSourceEffect?: () => Promise<PreparedSessionSourceEffect>;
@@ -162,33 +162,23 @@ const sessionSourceScopes = new AsyncLocalStorage<
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
 const composedSources = new WeakMap<
   SessionSourceAssertion,
-  readonly (SessionSourceAssertion | undefined)[] | undefined
+  readonly (SessionSourceAssertion | undefined)[]
 >();
 
-export function sessionSourcePredicateKeys(
-  databaseKey: string,
-  source?: SessionSourceAssertion,
-): readonly string[] | undefined {
-  if (!source) {
-    return [];
-  }
-  const sources = composedSources.get(source);
-  if (!sources) {
-    return source.sessionSourceKeys?.(databaseKey);
-  }
-  const keys: string[] = [];
-  for (const part of sources) {
-    const selected = sessionSourcePredicateKeys(databaseKey, part);
-    if (!selected) {
-      return undefined;
-    }
-    keys.push(...selected);
-  }
-  return keys;
-}
+const dynamicSources = new WeakMap<
+  SessionSourceAssertion,
+  () => SessionSourceAssertion | undefined
+>();
 
-export function processOnlySessionSource(check: () => void): SessionSourceAssertion {
-  return Object.assign(() => check(), { sessionSourceKeys: () => [] });
+export function canPrepareSessionPredicates(source?: SessionSourceAssertion): boolean {
+  if (!source?.prepareSessionSource) {
+    return false;
+  }
+  const select = dynamicSources.get(source);
+  if (select) {
+    return canPrepareSessionPredicates(select());
+  }
+  return composedSources.get(source)?.some(canPrepareSessionPredicates) ?? true;
 }
 let validatedSources: Map<SessionSourceAssertion, object> | undefined;
 
@@ -401,6 +391,7 @@ export function createDynamicSessionSourceAssertion(
       },
     },
   );
+  dynamicSources.set(assertion, select);
   return Object.defineProperty(assertion, "nativeSource", {
     enumerable: true,
     get: () => select()?.nativeSource,
@@ -607,11 +598,22 @@ export function composeSessionSourceAssertion(
       },
     },
   );
-  const declared =
-    !options?.preparedCheck &&
-    (options?.hasOpaqueCheck === false ||
-      (check === forwardSessionSources && !options?.hasOpaqueCheck));
-  composedSources.set(assertion, declared ? sources : undefined);
+  composedSources.set(assertion, sources);
+  if (check === forwardSessionSources && !options?.preparedCheck && !options?.hasOpaqueCheck) {
+    assertion.plainEntryKeys = (databaseKey) => {
+      const keys: string[] = [];
+      for (const source of sources) {
+        if (source) {
+          const part = source.plainEntryKeys?.(databaseKey);
+          if (!part) {
+            return undefined;
+          }
+          keys.push(...part);
+        }
+      }
+      return keys;
+    };
+  }
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);
   }

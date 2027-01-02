@@ -313,7 +313,6 @@ async function prepareSessionEntryCurrentCheck(
               expected: selected,
               fields,
               preparedEntry: entryPredicate,
-              entryOnly,
               assertCurrent,
               assertHostCurrent: assertScopeCurrent,
               async prepareConversations() {

@@ -76,7 +76,6 @@ export function captureSessionEntrySourceAssertion(params: {
   preparedEntry?: ReturnType<typeof retainPreparedSessionEntryPredicate>;
   assertCurrent: () => void;
   assertHostCurrent?: () => void;
-  entryOnly?: boolean;
   prepareConversations?: () => Promise<{
     alternatives: readonly (readonly SessionSourceConversationPredicate[])[];
     assertCurrent: () => void;
@@ -133,8 +132,8 @@ export function captureSessionEntrySourceAssertion(params: {
   const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
   const scope = { ...params.scope, env };
   return Object.assign(() => params.assertCurrent(), {
-    sessionSourceKeys(databaseKey: string) {
-      if ((params.prepareConversations && !params.entryOnly) || candidates.length !== 1) {
+    plainEntryKeys(databaseKey: string) {
+      if (params.prepareConversations || params.assertHostCurrent || candidates.length !== 1) {
         return undefined;
       }
       return databaseKey.startsWith("file:") &&

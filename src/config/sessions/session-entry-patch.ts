@@ -273,9 +273,11 @@ export async function patchSessionEntryInWorker(params: {
       if (!prepared) {
         return { entry: null };
       }
-      prepared.chatKeys = params.chatKeys;
       if (source) {
         prepared.sources = sourceChecks.map((check) => check.predicate);
+        if (sourceChecks.length || (params.guard?.source && !params.chatKeys)) {
+          prepared.sourceWriteKeys = params.chatKeys ?? [];
+        }
         source.assertCurrent();
       }
       const resident = readSessionActorEntryFacts({
