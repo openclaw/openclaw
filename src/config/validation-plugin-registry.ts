@@ -79,11 +79,7 @@ export function createPluginRegistryConfigValidator(params: {
           ? "plugins.load.paths"
           : (explicitPath ?? "plugins");
       const pluginLabel = diagnostic.pluginId ? `plugin ${diagnostic.pluginId}` : "plugin";
-      const issue = {
-        path: issuePath,
-        message: `${pluginLabel}: ${diagnostic.message}`,
-        ...(diagnostic.code === "implicit-startup-lost" ? { code: diagnostic.code } : {}),
-      };
+      const issue = { path: issuePath, message: `${pluginLabel}: ${diagnostic.message}` };
       const deferred =
         diagnostic.pluginId && params.deferredPluginIds.has(normalizePluginId(diagnostic.pluginId));
       (diagnostic.level === "error" && (explicitPath || !diagnostic.pluginId) && !deferred

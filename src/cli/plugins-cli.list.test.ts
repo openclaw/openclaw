@@ -403,29 +403,21 @@ describe("plugins cli list", () => {
   it.each([
     { code: "implicit-startup-lost" as const, exitCode: 0 },
     { code: undefined, exitCode: 1 },
-  ])("shows plugin warnings with code $code and exits $exitCode", async ({ code, exitCode }) => {
-    const message = "has a manifest without activation.onStartup";
-    const mockWarning = () => {
-      mockPluginDoctorValidationWarnings([
-        { path: "plugins.entries.tool-policy", message: `plugin tool-policy: ${message}`, code },
-      ]);
-      mockDoctorReport({
-        diagnostics: [{ level: "warn", code, pluginId: "tool-policy", message }],
-      });
-    };
+  ])("shows a plugin warning with code $code and exits $exitCode", async ({ code, exitCode }) => {
+    const message = "its manifest leaves out activation.onStartup";
+    const diagnostics = [{ level: "warn" as const, code, pluginId: "tool-policy", message }];
 
-    mockWarning();
-    expect(await doctor()).toContain(`- tool-policy: ${message}`);
+    mockDoctorReport({ diagnostics });
+    const output = await doctor();
+    expect(output).toContain(`- tool-policy: ${message}`);
+    expect(output).not.toBe(cleanDoctorMessage);
     expect(process.exitCode).toBe(exitCode);
 
     logs.length = 0;
-    mockWarning();
+    mockDoctorReport({ diagnostics });
     expect(JSON.parse(await doctor("--json"))).toMatchObject({
       ok: exitCode === 0,
       diagnostics: [{ level: "warn", message }],
-      configurationWarnings: code
-        ? []
-        : [`- plugins.entries.tool-policy: plugin tool-policy: ${message}`],
     });
     expect(process.exitCode).toBe(exitCode);
   });

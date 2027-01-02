@@ -292,9 +292,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const pluginConfigWarnings = new Set([
         ...formatConfigIssueLines(
           (configSnapshot?.warnings ?? []).filter(
-            ({ path, code }) =>
-              code !== "implicit-startup-lost" &&
-              (path === "plugins" || path.startsWith("plugins.")),
+            ({ path }) => path === "plugins" || path.startsWith("plugins."),
           ),
         ),
         ...collectStalePluginConfigWarnings({

@@ -230,7 +230,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "failing-side-effects",
-      activation: { onStartup: true },
       registration: `api.registerHook(
         "gateway:startup",
         (event) => {

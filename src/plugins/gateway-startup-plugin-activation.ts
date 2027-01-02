@@ -4,11 +4,7 @@ import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtime
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";
 import { isBundledProviderCompatPlugin } from "./bundled-provider-compat.js";
-import {
-  hasExplicitHookPolicyConfig,
-  normalizePluginsConfig,
-  resolveEffectivePluginActivationState,
-} from "./config-state.js";
+import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import {
   blocksPluginStartup,
@@ -153,6 +149,17 @@ function hasManifestSetupCredential(
   const source = env ?? process.env;
   return (manifest?.setup?.providers ?? []).some((provider) =>
     (provider.envVars ?? []).some((name) => Boolean(source[name.trim()]?.trim())),
+  );
+}
+
+export function hasExplicitHookPolicyConfig(
+  entry: NormalizedPluginsConfig["entries"][string] | undefined,
+): boolean {
+  return (
+    entry?.hooks?.allowConversationAccess === true ||
+    entry?.hooks?.allowPromptModification === true ||
+    entry?.hooks?.timeoutMs !== undefined ||
+    (entry?.hooks?.timeouts !== undefined && Object.keys(entry.hooks.timeouts).length > 0)
   );
 }
 

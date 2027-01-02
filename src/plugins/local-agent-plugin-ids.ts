@@ -8,14 +8,13 @@ import {
   resolveDiscoverableScopedChannelPluginIds,
 } from "./channel-plugin-ids.js";
 import { normalizePluginsConfigWithResolverCore } from "./config-normalization-shared.js";
-import {
-  hasExplicitHookPolicyConfig,
-  normalizePluginsConfig,
-  withContextEngineOwner,
-} from "./config-state.js";
+import { normalizePluginsConfig, withContextEngineOwner } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { collectEffectiveEnabledPluginIds } from "./effective-plugin-ids.js";
-import { addRequiredAgentHarnessPluginIds } from "./gateway-startup-plugin-activation.js";
+import {
+  addRequiredAgentHarnessPluginIds,
+  hasExplicitHookPolicyConfig,
+} from "./gateway-startup-plugin-activation.js";
 import {
   blocksPluginStartup,
   collectConfiguredProviderIds,

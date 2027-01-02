@@ -133,6 +133,7 @@ function pluginDiagnosticToHealthFinding(
       diagnostic.level === "error" ||
       diagnostic.code === "configured-plugin-path-unavailable" ||
       diagnostic.code === "configured-plugin-path-inspection-failed" ||
+      diagnostic.code === "implicit-startup-lost" ||
       diagnostic.code === "plugin-install-path-missing" ||
       diagnostic.code === "sdk-incompatible"
         ? "fix-now"

@@ -213,6 +213,12 @@ describe("collectWorkspaceStatusHealthFindings", () => {
             message: "The saved install path is missing.",
             source: "/old/bundled-demo",
           },
+          {
+            level: "warn",
+            pluginId: "tool-policy",
+            code: "implicit-startup-lost",
+            message: "The plugin file does not start with the Gateway.",
+          },
         ],
       }),
     });
@@ -247,6 +253,11 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       expect.objectContaining({
         target: "bundled-demo",
         source: "/old/bundled-demo",
+        category: "fix-now",
+      }),
+      expect.objectContaining({
+        severity: "warning",
+        target: "tool-policy",
         category: "fix-now",
       }),
     ]);
