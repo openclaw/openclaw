@@ -60,9 +60,10 @@ function inspectMemoryFts(
 
 function dropMismatchedFtsTable(
   db: DatabaseSync,
-  tableName: string,
+  requestedTableName: string,
   status: FtsTableSchemaStatus,
 ): void {
+  const tableName = assertSafeMemorySqlIdentifier(requestedTableName, "FTS table");
   if (status === "missing" || status === "matching") {
     return;
   }
@@ -147,11 +148,25 @@ export function ensureMemoryChunkFtsTriggers(db: DatabaseSync): void {
   }
 }
 
+const MEMORY_SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Caller-supplied table names are interpolated into DDL, so they cannot carry SQL. */
+export function assertSafeMemorySqlIdentifier(name: string, label: string): string {
+  if (typeof name !== "string") {
+    throw new Error(`Memory ${label} is not a safe SQL identifier`);
+  }
+  if (!MEMORY_SQL_IDENTIFIER.test(name)) {
+    throw new Error(`Memory ${label} "${name}" is not a safe SQL identifier`);
+  }
+  return name;
+}
+
 export function rebuildMemoryChunkFts(
   db: DatabaseSync,
-  ftsTable: string,
+  requestedFtsTable: string,
   options: { fresh?: boolean } = {},
 ): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   if (!options.fresh) {
     db.exec(`DELETE FROM ${ftsTable}`);
   }
@@ -166,9 +181,10 @@ export function rebuildMemoryChunkFts(
 
 export function reconcileMemoryChunkFtsRows(
   db: DatabaseSync,
-  ftsTable: string,
+  requestedFtsTable: string,
   force = false,
 ): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   const rowCounts = db
     .prepare(
       `SELECT
@@ -197,10 +213,12 @@ export function admitSqliteMemoryTextSearch(
   options: { fresh?: true } = {},
 ): SearchSchema {
   const body = definition.text!.body!;
-  const ftsTable =
+  const ftsTable = assertSafeMemorySqlIdentifier(
     definition.text!.paths && body.table === MEMORY_INDEX_CHUNKS_TABLE
       ? MEMORY_INDEX_FTS_TABLE
-      : body.table;
+      : body.table,
+    "FTS table",
+  );
   const tokenizer = body.postgres?.mode === "trigram" ? "trigram" : "unicode61";
   if (ftsTable.toLowerCase() === MEMORY_INDEX_PATHS_FTS_TABLE.toLowerCase()) {
     throw new Error(`Memory body FTS table "${ftsTable}" collides with the path FTS index`);
@@ -266,7 +284,12 @@ export function admitSqliteMemoryTextSearch(
   };
 }
 
-export function dropDisabledMemoryFts(db: DatabaseSync, ftsTable: string, enabled: boolean): void {
+export function dropDisabledMemoryFts(
+  db: DatabaseSync,
+  requestedFtsTable: string,
+  enabled: boolean,
+): void {
+  const ftsTable = assertSafeMemorySqlIdentifier(requestedFtsTable, "FTS table");
   if (enabled) {
     return;
   }
