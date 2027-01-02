@@ -110,6 +110,35 @@ it.each([
   }
 });
 
+it("settles a payload failure even when its cause accessor throws", async () => {
+  const error = Object.assign(new Error("payload rejected"), { code: "ECONNREFUSED" });
+  Object.defineProperty(error, "cause", {
+    get() {
+      throw new Error("unreadable cause");
+    },
+  });
+  const target = model(`http://127.0.0.1:${await fixture.claimPort()}/v1`);
+  const events = streamOpenAICompletions(target, completionContext(), {
+    apiKey: "synthetic-key",
+    onPayload: async () => {
+      throw error;
+    },
+  });
+  const terminal = [];
+  for await (const event of events) {
+    if (event.type === "error") {
+      terminal.push(event.error);
+    }
+  }
+  const result = await events.result();
+  expect(terminal).toEqual([result]);
+  expect(result.errorCode).toBe("ECONNREFUSED");
+  expect(result.errorMessage).toContain("payload rejected");
+  expect(formatUserFacingAssistantErrorText(result)).not.toContain(
+    "listening on the configured port",
+  );
+});
+
 it("helps with a refused loopback socket without changing retries", async () => {
   const refused = await stream(model(`http://127.0.0.1:${await fixture.claimPort()}/v1`)).result();
   expect(formatUserFacingAssistantErrorText(refused)).toBe(

@@ -119,7 +119,6 @@ function completeProxyLifecycle(
   }
 }
 
-// The same dispatcher can serve concurrent requests with different NO_PROXY decisions.
 export const envProxyDispatch = new AsyncContext<{ usedProxy: boolean }>(
   Symbol.for("openclaw.envProxyDispatch"),
 );

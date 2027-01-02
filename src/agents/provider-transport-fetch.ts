@@ -510,7 +510,6 @@ export function buildGuardedModelFetch(
       );
       localServiceLease?.release();
       if (
-        model.api === "openai-completions" &&
         dispatches === 1 &&
         !route.usedProxy &&
         !localServiceSignal?.aborted &&
