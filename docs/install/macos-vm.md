@@ -32,6 +32,7 @@ Run OpenClaw in a sandboxed macOS VM on your existing Apple Silicon Mac using [L
 If you want macOS in the cloud, hosted Mac providers work too:
 
 - [MacStadium](https://www.macstadium.com/) (hosted Macs)
+- [SoloRack](https://solorack.com/) (dedicated Mac mini rented by the day, week or month, with SSH, remote desktop and full admin rights)
 - Other hosted Mac vendors also work; follow their VM + SSH docs
 
 Once you have SSH access to a macOS VM, continue at [Install OpenClaw](#6-install-openclaw) below.
