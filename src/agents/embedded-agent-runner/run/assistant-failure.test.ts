@@ -32,6 +32,7 @@ import {
   classifyAssistantFailoverReason,
 } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { renderRecordedAssistantFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
@@ -343,6 +344,42 @@ describe("handleEmbeddedAssistantFailure", () => {
         },
       ).text,
     ).toBe("Ollama isn’t responding. Check that it’s running.");
+  });
+
+  it("keeps the owned local-refusal code in the recorded run observation", () => {
+    const error = new FailoverError("Connection error.", {
+      reason: "timeout",
+      provider: "custom-local",
+      model: "demo-local",
+      code: "openclaw.local_model_connection_refused",
+      rawError: "Connection error.",
+      requested: { provider: "custom-local", model: "demo-local" },
+      attempts: [
+        {
+          provider: "custom-local",
+          model: "demo-local",
+          reason: "timeout",
+          code: "openclaw.local_model_connection_refused",
+          error: "Connection error.",
+          errorIsProviderDiagnostic: true,
+        },
+      ],
+    });
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    const observation = failoverFacts.requestedAttemptObservation;
+    expect(observation?.providerErrorCode).toBe("openclaw.local_model_connection_refused");
+    expect(
+      renderRecordedAssistantFailureCopy({
+        errorMessage: message,
+        observedFailure: {
+          code: observation?.providerErrorCode,
+          reason: observation?.failoverReason,
+        },
+      }),
+    ).toBe(
+      "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
+    );
   });
 
   it.each([
