@@ -377,6 +377,15 @@ export function isOpenClawRuntimeContextCustomMessage(message: unknown): boolean
   );
 }
 
+function isQuotaHandoffMessage(message: unknown): boolean {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    typeof Reflect.get(Reflect.get(message, "details") ?? {}, "quotaHandoffSuspendedAt") ===
+      "number"
+  );
+}
+
 function isAdditiveRuntimeContextMessage(message: unknown): boolean {
   return (
     isOpenClawRuntimeContextCustomMessage(message) &&
@@ -422,7 +431,8 @@ export function resolvePendingRuntimeContextReplay<T>(params: {
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
       break;
     }
-    replayPersistedCarrier ||= isOpenClawRuntimeContextCustomMessage(message);
+    replayPersistedCarrier ||=
+      isOpenClawRuntimeContextCustomMessage(message) && !isQuotaHandoffMessage(message);
   }
   return {
     persistedUserIndex,

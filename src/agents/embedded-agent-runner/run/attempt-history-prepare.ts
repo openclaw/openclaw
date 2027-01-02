@@ -63,6 +63,7 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { resolveSessionModelRef } from "../../session-model-ref.js";
+import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
 import {
   readCompactionOutputLimit,
   requiredReplyTokens,
@@ -454,7 +455,32 @@ export async function prepareEmbeddedAttemptHistory(
             const persisted = sessionManager.getBranch().find((entry) => entry.id === entryId);
             const message = persisted ? projectSessionEntryMessage(persisted) : undefined;
             if (message) {
-              validated.push(message);
+              const currentUserKey =
+                input.prepared.sessionRuntime.preparedUserTurnMessage?.idempotencyKey ??
+                admission?.idempotencyKey;
+              const savedUserRestoredByPrompt =
+                currentUserKey !== undefined &&
+                !validated.some(
+                  (candidate) =>
+                    candidate.role === "user" &&
+                    "idempotencyKey" in candidate &&
+                    candidate.idempotencyKey === currentUserKey,
+                ) &&
+                sessionManager
+                  .getBranch()
+                  .some(
+                    (entry) =>
+                      entry.type === "message" &&
+                      entry.message.role === "user" &&
+                      "idempotencyKey" in entry.message &&
+                      entry.message.idempotencyKey === currentUserKey,
+                  );
+              const queuePromptContext = Reflect.get(activeSession, agentSessionQueuePromptContext);
+              if (savedUserRestoredByPrompt && typeof queuePromptContext === "function") {
+                queuePromptContext.call(activeSession, message);
+              } else {
+                validated.push(message);
+              }
             }
           }
         }

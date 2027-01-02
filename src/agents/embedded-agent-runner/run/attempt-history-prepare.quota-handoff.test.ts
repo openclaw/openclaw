@@ -11,6 +11,7 @@ import type { QuotaSuspension } from "../../../config/sessions/types.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
+import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { sessionManagerCaptureCustomMessageWrite } from "../../sessions/session-manager-entries.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -42,7 +43,11 @@ const assistantReply = (text: string, timestamp: number) => ({
   timestamp,
 });
 
-async function seedChat(dir: string, quotaSuspension?: QuotaSuspension) {
+async function seedChat(
+  dir: string,
+  quotaSuspension?: QuotaSuspension,
+  currentUserIdempotencyKey?: string,
+) {
   setRuntimeConfigSnapshot({});
   const target: Target = {
     agentId: "main",
@@ -59,7 +64,10 @@ async function seedChat(dir: string, quotaSuspension?: QuotaSuspension) {
   const manager = await SessionManager.openAsync(target, dir);
   await manager.appendMessageAsync(makeUserMessage("Start the migration", baseTime));
   await manager.appendMessageAsync(assistantReply("Checked schema.", baseTime + 1));
-  await manager.appendMessageAsync(makeUserMessage("Continue", baseTime + 2));
+  await manager.appendMessageAsync({
+    ...makeUserMessage("Continue", baseTime + 2),
+    ...(currentUserIdempotencyKey ? { idempotencyKey: currentUserIdempotencyKey } : {}),
+  });
   return { dir, target };
 }
 
@@ -67,10 +75,27 @@ async function prepareHistory(
   target: Target,
   dir: string,
   configureManager?: (manager: SessionManager) => void,
+  savedUserIdempotencyKey?: string,
 ) {
   const manager = await SessionManager.openAsync(target, dir);
   configureManager?.(manager);
-  const agent = { state: { messages: manager.buildSessionContext().messages } };
+  const queuedPromptContext: unknown[] = [];
+  const initialMessages = manager.buildSessionContext().messages;
+  const savedUser = savedUserIdempotencyKey
+    ? initialMessages.find(
+        (message) =>
+          message.role === "user" &&
+          "idempotencyKey" in message &&
+          message.idempotencyKey === savedUserIdempotencyKey,
+      )
+    : undefined;
+  const agent = {
+    state: {
+      messages: savedUser
+        ? initialMessages.filter((message) => message !== savedUser)
+        : initialMessages,
+    },
+  };
   await prepareEmbeddedAttemptHistory(
     {
       attempt: {
@@ -97,9 +122,14 @@ async function prepareHistory(
               get messages() {
                 return agent.state.messages;
               },
+              [agentSessionQueuePromptContext]: (message: unknown) => {
+                queuedPromptContext.push(message);
+                return () => undefined;
+              },
             },
             settingsManager: SettingsManager.inMemory(),
           },
+          ...(savedUser ? { preparedUserTurnMessage: savedUser } : {}),
           boundary: {},
           sessionManager: manager,
           toolResultPromptProjectionState: createToolResultPromptProjectionState(),
@@ -125,6 +155,8 @@ async function prepareHistory(
   return {
     messages: structuredClone(agent.state.messages),
     llmMessages: structuredClone(convertToLlm(agent.state.messages)),
+    queuedPromptContext: structuredClone(queuedPromptContext),
+    savedUser: savedUser ? structuredClone(savedUser) : undefined,
   };
 }
 
@@ -322,5 +354,39 @@ it("leaves a session without a quota suspension unchanged across reload", async 
     expect(JSON.stringify(firstRun.messages)).not.toContain("[SYSTEM HANDOFF]");
     expect(reloaded.messages).toEqual(firstRun.messages);
     expect(reloaded.llmMessages).toEqual(firstRun.llmMessages);
+  });
+});
+
+it("queues the briefing after a saved keyed user turn restored by prompt submission", async () => {
+  await withOpenClawTestState({ label: "quota-handoff" }, async ({ stateDir }) => {
+    const key = "quota:saved-user";
+    const { dir, target } = await seedChat(
+      stateDir,
+      {
+        schemaVersion: 1,
+        suspendedAt: Date.now(),
+        state: "resuming",
+        reason: "quota_exhausted",
+        failedProvider: "first",
+        failedModel: "old-model",
+        summary: "Saved keyed user",
+      },
+      key,
+    );
+
+    const firstRun = await prepareHistory(target, dir, undefined, key);
+    await cleanupSessionStateForTest({ stateDir: dir });
+    const reloaded = await prepareHistory(target, dir);
+
+    expect(firstRun.messages).toHaveLength(2);
+    expect(firstRun.messages.some((message) => message.role === "custom")).toBe(false);
+    expect(firstRun.queuedPromptContext).toHaveLength(1);
+    expect(firstRun.queuedPromptContext[0]).toMatchObject({
+      role: "custom",
+      content: expect.stringContaining("Saved keyed user"),
+    });
+    expect([...firstRun.messages, firstRun.savedUser, ...firstRun.queuedPromptContext]).toEqual(
+      reloaded.messages,
+    );
   });
 });
