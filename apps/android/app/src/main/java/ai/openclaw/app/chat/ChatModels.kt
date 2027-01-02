@@ -569,6 +569,7 @@ data class ChatSessionEntry(
   val modelProvider: String? = null,
   val model: String? = null,
   val modelSelectionLocked: Boolean? = null,
+  val modelOverrideSource: String? = null,
   val agentRuntimeId: String? = null,
   val thinkingLevel: String? = null,
   val thinkingLevels: List<ChatThinkingLevelOption>? = null,

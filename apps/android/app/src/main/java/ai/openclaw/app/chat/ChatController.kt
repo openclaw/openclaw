@@ -861,6 +861,7 @@ class ChatController internal constructor(
       // Keep rejected device metadata out of raw entries/cache; all native title consumers
       // share a local fallback bound to this gateway and exact session key.
       _sessions.value = entries
+      entries.forEach { if (it.sessionId != null) newChatDrafts.remove(it.key) }
       val binding = currentCacheScope()?.let { desiredMainSessions[it.gatewayId] }
       val presented = withPendingChats(projectLocalSessionTitles(entries, binding))
       val changed = presented != presentedSessions.value
@@ -2929,9 +2930,18 @@ class ChatController internal constructor(
     val gatewayId: String,
     val agentId: String,
     val sessionKey: String,
+    val settings: ChatSessionEntry?,
   )
 
   private var newChatOrigin: NewChatOrigin? = null
+
+  private val newChatDrafts = ConcurrentHashMap<String, ChatSessionEntry>()
+
+  private fun newChatDraftFor(key: String): ChatSessionEntry? = newChatDrafts[key]?.takeIf { _sessions.value.none { row -> row.key == key && row.sessionId != null } }
+
+  private fun showsNewChatPreview(): Boolean = newChatDraftFor(_sessionKey.value) != null
+
+  internal fun newChatPreviewCarriesModel(): Boolean = newChatDraftFor(_sessionKey.value)?.model != null
 
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
@@ -2951,8 +2961,24 @@ class ChatController internal constructor(
       val agent = parent.ownerAgentId
       if (!isUnsentLocalChat()) {
         newChatOrigin =
-          NewChatOrigin(gateway.gatewayId, agent, parent.sessionKey)
-            .takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
+          NewChatOrigin(
+            gateway.gatewayId,
+            agent,
+            parent.sessionKey,
+            newChatDraftFor(_sessionKey.value) ?: currentSelectedSession()?.let {
+              val carried = it.model?.isNotBlank() == true && (it.modelOverrideSource == "user" || (it.modelOverrideSource == null && providerQualifiedModelRef(it.model, it.modelProvider) == _defaultModelRef.value))
+              val stored = it.thinkingLevel.takeUnless { level -> level == it.thinkingDefault }
+              ChatSessionEntry(
+                key = it.key,
+                updatedAtMs = null,
+                modelProvider = it.modelProvider.takeIf { carried },
+                model = it.model.takeIf { carried },
+                thinkingLevel = if (carried) it.thinkingLevel ?: it.thinkingDefault else stored,
+                thinkingLevels = it.thinkingLevels.takeIf { carried },
+                thinkingDefault = it.thinkingDefault.takeIf { carried },
+              ).takeIf { carried || stored != null }
+            },
+          ).takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
       }
       openLocalChat(agent)
     }
@@ -2969,9 +2995,11 @@ class ChatController internal constructor(
       val gateway = currentCacheScope()
       if (gateway == null || _isCreatingSession.value) return false
       val key = newLocalChatKey(agentId)
-      newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }?.let { origin ->
-        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(origin.sessionKey) ?: origin.sessionKey) } }
+      val origin = newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }
+      origin?.let {
+        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(it.sessionKey) ?: it.sessionKey) } }
       }
+      origin?.settings?.let { newChatDrafts[key] = it.copy(key = key, ownerAgentId = agentId) }
       val connected = captureRequestLease(gateway) != null
       val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
       newChatFocusGeneration = chatSelectionGeneration.value
@@ -2992,6 +3020,7 @@ class ChatController internal constructor(
     return runCatchingCancellable {
       val parent = commandOutbox.chatOrigin(sessionKey) ?: return true
       val lease = captureRequestLease(gatewayScope) ?: return false
+      var saved: SessionSettingsPatchResolution? = null
       if (!isSessionModelSelectionLocked(sessionSettingsKey(parent, gatewayScope, agentId))) {
         val params =
           buildJsonObject {
@@ -3005,12 +3034,26 @@ class ChatController internal constructor(
             put("sidebarRoot", JsonPrimitive(true))
           }
         try {
-          requestSessionCreate(gatewayScope, params, lease)
+          saved = parseSessionSettingsPatchResolution(requestSessionCreate(gatewayScope, params, lease), sessionKey)
         } catch (err: GatewayRequestRejected) {
           if (err.gatewayError.details?.retryable == true) return false
         }
       }
       commandOutbox.forgetChatOrigin(sessionKey)
+      val draft = synchronized(gatewayScopeApplyLock) { newChatDrafts.remove(sessionKey) }
+      publishGatewayState(lease, { gatewayScope == currentCacheScope() }) {
+        val entry = saved?.takeIf { agentId == resolveAgentIdForSessionKey(_sessionKey.value) }?.let { reply -> reply.entry?.let { it.copy(ownerAgentId = agentId, modelProvider = reply.modelProvider ?: it.modelProvider, model = reply.model ?: it.model) } }
+        val profile = draft?.takeIf { it.modelProvider == entry?.modelProvider && it.model == entry?.model }
+        if (entry != null) {
+          upsertSessionEntry(entry.copy(thinkingLevel = entry.thinkingLevel ?: profile?.thinkingDefault ?: _modelCatalog.value.firstOrNull { it.providerQualifiedRef() == providerQualifiedModelRef(entry.model, entry.modelProvider) }?.thinkingDefault, thinkingLevels = profile?.thinkingLevels, thinkingDefault = profile?.thinkingDefault))
+          if (sessionKey == _sessionKey.value) {
+            _modelCatalog.value = _modelCatalog.value.map { it.copy(available = null, unavailableReason = null) }
+            chatMetadataNeedsStatusRefresh = true
+          }
+        } else if (sessionKey == _sessionKey.value) {
+          publishSelectedSessionSettings(_sessions.value.firstOrNull { it.key == sessionKey })
+        }
+      }
     }.isSuccess
   }
 
@@ -3191,7 +3234,7 @@ class ChatController internal constructor(
     val normalized = normalizeThinking(thinkingLevel)
     val selection = _thinkingLevelSelection.value
     if (selection.isGatewayProvided && selection.options.none { it.id == normalized }) return
-    if (normalized == _thinkingLevel.value) return
+    if (normalized == _thinkingLevel.value && !showsNewChatPreview()) return
     val key = normalizeRequestedSessionKey(_sessionKey.value)
     val queued = enqueueSessionSettingsMutation(sessionSettingsKey(key), ThinkingIntent(normalized))
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -3930,6 +3973,7 @@ class ChatController internal constructor(
         applyThinkingMetadata(_sessions.value.firstOrNull { it.key == key })
         _selectedModelRef.value = null
         _defaultModelRef.value = null
+        newChatDraftFor(key)?.let(::publishSelectedSessionSettings)
         lastHandledTerminalRunId = null
         val nextMetadataScope = currentChatMetadataScope()
         if (chatMetadataScope != nextMetadataScope) {
@@ -4227,12 +4271,14 @@ class ChatController internal constructor(
     // must not leave with stale model or thinking state while sessions.patch is in flight.
     if (!waitForPendingSessionSettings(sessionSettingsKey(sessionKey))) return false
     if (!canAdmit() || !ownsCapturedUi()) return false
-    if (selectedChatModelSendBlockingReason(_healthOk.value, _selectedModelRef.value, _modelCatalog.value) != null) return false
+    if (selectedChatModelSendBlockingReason(_healthOk.value, _selectedModelRef.value.takeUnless { newChatPreviewCarriesModel() }, _modelCatalog.value) != null) return false
     // agent-command.ts throws for explicit unsupported levels, so hidden controls must send off.
     // Applied at enqueue time too so durable rows never persist a level the selected model
     // rejects; reconnect flushes with a cleared catalog fail open, matching pre-gating behavior.
     val thinking =
-      if (shouldSendThinkingLevel()) {
+      if (showsNewChatPreview()) {
+        ""
+      } else if (shouldSendThinkingLevel()) {
         normalizeThinking(thinkingLevel)
       } else {
         "off"
@@ -7887,6 +7933,7 @@ class ChatController internal constructor(
       val thinking =
         when {
           invited -> null
+          item.thinkingLevel.isBlank() -> null
           direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel() -> "off"
           else -> item.thinkingLevel
         }
@@ -10410,6 +10457,7 @@ class ChatController internal constructor(
       modelProvider = obj["modelProvider"].asStringOrNull()?.trim(),
       model = obj["model"].asStringOrNull()?.trim(),
       modelSelectionLocked = obj["modelSelectionLocked"].asBooleanOrNull(),
+      modelOverrideSource = obj["modelOverrideSource"].asStringOrNull(),
       agentRuntimeId = obj["agentRuntime"].asObjectOrNull().nonBlankString("id"),
       thinkingLevel = obj["thinkingLevel"].asStringOrNull()?.trim(),
       thinkingLevels = parseThinkingLevels(obj["thinkingLevels"]),
@@ -10533,6 +10581,7 @@ class ChatController internal constructor(
           applied.copy(
             modelProvider = nextProvider,
             model = nextModel,
+            modelOverrideSource = "user".takeIf { change.ref != null },
             agentRuntimeId = nextRuntime ?: base.agentRuntimeId.takeIf { sameModel },
             thinkingLevels = resolution?.thinkingLevels ?: resolvedEntry?.thinkingLevels ?: base.thinkingLevels.takeIf { sameModel },
             thinkingDefault = resolvedEntry?.thinkingDefault ?: base.thinkingDefault.takeIf { sameModel },
@@ -10600,10 +10649,17 @@ class ChatController internal constructor(
     }
   }
 
-  private fun publishSelectedSessionSettings(entry: ChatSessionEntry?) {
+  private fun publishSelectedSessionSettings(received: ChatSessionEntry?) {
+    val draft = received?.takeIf { it.sessionId == null }?.let { newChatDraftFor(it.key) }
+    val entry = received?.let { row -> draft?.let { mergeChatSessionSettings(row, it, authoritativeSessionSettings = false) } } ?: received
     val lane = pendingSettingsMutations[sessionSettingsKey(_sessionKey.value)]
     _selectedModelRef.value = providerQualifiedModelRef(entry?.model, entry?.modelProvider)
     applyThinkingMetadata(entry, lane?.confirmedThinkingLevel ?: _thinkingLevel.value)
+    val offered = _thinkingLevelSelection.value.takeIf { it.isGatewayProvided }?.options
+    if (draft?.model == null && draft?.thinkingLevel?.let { level -> offered?.none { it.id == normalizeThinking(level) } } == true) {
+      newChatDrafts.remove(draft.key)
+      return publishSelectedSessionSettings(received)
+    }
     lane?.confirmedThinkingLevel = _thinkingLevel.value
     // An unsent successor is still the latest local choice. Once dispatched,
     // canonical observations may supersede it, including before its ACK arrives.
@@ -11837,6 +11893,7 @@ private fun mergeChatSessionSettings(
   existing.copy(
     modelProvider = settings.modelProvider ?: existing.modelProvider,
     model = settings.model ?: existing.model,
+    modelOverrideSource = if (settings.model != null) settings.modelOverrideSource else existing.modelOverrideSource,
     modelSelectionLocked = settings.modelSelectionLocked ?: existing.modelSelectionLocked,
     agentRuntimeId = settings.agentRuntimeId ?: existing.agentRuntimeId,
     thinkingLevel = settings.thinkingLevel ?: existing.thinkingLevel,
