@@ -44,7 +44,7 @@ import {
   type ChatSessionSnapshot,
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { createSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -80,9 +80,9 @@ function expectOlderRequest(
     "chat.history",
     {
       sessionKey,
-      limit: 1000,
+      limit: 200,
       maxBytes: 3 * 1024 * 1024,
-      toolResultMaxChars: 2_000,
+      toolResultMaxChars: 512,
       cursor: `older-${offset}`,
     },
     { signal: expect.any(AbortSignal) },
@@ -1125,6 +1125,42 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   scroll(0);
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("starts backscroll with a smaller compact-preview page, grows continuations, and keeps search bulk", async () => {
+  const later = createDeferred<ChatHistoryResult>();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(historyPage([1199, 1200], pagination(1202, 202)))
+    .mockReturnValueOnce(later.promise)
+    .mockResolvedValueOnce(historyPage([1195, 1196], pagination(1202)));
+  const { pane, state } = createNativeShowEarlierPane(request, 1201);
+  await pane.loadOlderMessages();
+  expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+    { cursor: "older-2", limit: 200, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 512 },
+    { cursor: "older-202", limit: 1000, maxBytes: 3 * 1024 * 1024, toolResultMaxChars: 512 },
+  ]);
+  const first = pane.loadOlderMessages();
+  const second = pane.loadOlderMessages();
+  later.resolve(historyPage([1197, 1198], pagination(1202)));
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1197, 1198, 1199, 1200, 1201, 1202]);
+  await expect(pane.loadOlderMessages()).resolves.toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  state.chatHistoryPagination = pagination(1202, 402);
+  await expect(pane.loadOlderMessages(false)).resolves.toBe(true);
+  expect(request).toHaveBeenNthCalledWith(
+    3,
+    "chat.history",
+    {
+      sessionKey: state.sessionKey,
+      cursor: "older-402",
+      limit: 1000,
+      maxBytes: 3 * 1024 * 1024,
+      toolResultMaxChars: 2_000,
+    },
+    { signal: expect.any(AbortSignal) },
+  );
 });
 
 it("reuses a staged page after an incremental refresh", async () => {

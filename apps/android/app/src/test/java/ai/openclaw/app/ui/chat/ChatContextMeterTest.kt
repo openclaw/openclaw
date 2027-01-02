@@ -5,9 +5,16 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSubmittedContext
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatTranscriptMarker
+import ai.openclaw.app.chat.chatContextCategories
+import ai.openclaw.app.chat.parseSubmittedContext
+import ai.openclaw.app.chat.readChatContextReport
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -43,6 +50,13 @@ class ChatContextMeterTest {
   }
 
   @Test
+  fun contextInputsShowWhileCostsAreStillBeingAdded() {
+    val response = """{"sessions":[{"key":"main","computing":true,"contextWeight":{"systemPrompt":{"chars":400}}}]}"""
+
+    assertTrue(runBlocking { readChatContextReport(ChatSessionEntry(key = "main", updatedAtMs = 1L)) { _, _ -> response } } != null)
+  }
+
+  @Test
   fun contextMeterResolvesCanonicalMainAlias() {
     val sessions =
       listOf(
@@ -74,10 +88,34 @@ class ChatContextMeterTest {
   }
 
   @Test
-  fun contextMeterClampsOverfullSessions() {
-    val usage = ChatContextUsage(totalTokens = 150_000L, totalTokensFresh = true, contextTokens = 100_000L)
+  fun contextMeterStopsAtFullWhileTheNumberKeepsCounting() {
+    val summary = requireNotNull(chatContextSummary(ChatContextUsage(totalTokens = 24_000L, totalTokensFresh = true, contextTokens = 20_000L), Locale.US))
 
-    assertEquals(1.0f, chatContextSummary(usage)?.fraction)
+    assertEquals(1.0f, summary.fraction)
+    assertEquals(120, summary.percent)
+    assertTrue(summary.overLimit)
+    assertEquals("24k / 20k \u00b7 120%", summary.detail)
+  }
+
+  @Test
+  fun contextBreakdownUsesTheGatewayReportAndLeavesUnknownPartsUnknown() {
+    fun report(injected: String) =
+      Json
+        .parseToJsonElement(
+          """{"systemPrompt":{"chars":32000},"injectedWorkspaceFiles":[{"name":"AGENTS.md","injectedChars":$injected}],
+          "skills":{"promptChars":3600,"entries":[{"name":"review","blockChars":3600}]},
+          "tools":{"listChars":400,"schemaChars":8000,"entries":[{"name":"read","summaryChars":0,"schemaChars":8000}]}}""",
+        ).jsonObject
+
+    assertEquals(listOf(14_000L, 5_000L, 2_100L, 900L, 2_000L), chatContextCategories(report("20000"), 24_000L).map { it.tokens })
+    assertEquals(listOf(null, null, 2_100L, 900L, null), chatContextCategories(report("null"), 24_000L).map { it.tokens })
+  }
+
+  @Test
+  fun submittedContextKeepsEachItemWithItsOwnText() {
+    val metadata = Json.parseToJsonElement("""{"appContext":[{"title":"Release notes","description":"Doors open at noon."},{"title":"Checklist"},{"description":"No title"}]}""").jsonObject
+
+    assertEquals(listOf(ChatSubmittedContext("Release notes", "Doors open at noon."), ChatSubmittedContext("Checklist")), parseSubmittedContext(metadata))
   }
 
   @Test

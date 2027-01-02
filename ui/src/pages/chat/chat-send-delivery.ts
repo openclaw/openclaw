@@ -126,7 +126,7 @@ export async function sendQueuedChatMessage(
     return (
       !options?.canDispatch ||
       options.canDispatch() ||
-      (!options.retryAbortedAttempt && failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR))
+      failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR)
     );
   };
   if (!reviewed && !retryOwnerIsCurrent()) {
@@ -166,9 +166,7 @@ export async function sendQueuedChatMessage(
   const needsHistory =
     reviewed ||
     (!queued.sendAttempts &&
-      (!queued.offlineTarget ||
-        !options?.offlineAdmission ||
-        options.offlineAdmission.mode === "history"));
+      !(queued.offlineTarget && queued.queueMode && options?.offlineAdmission));
   const history = needsHistory
     ? waitForQueuedChatHistory(host, queued, queuedSessionKey, options)
     : undefined;

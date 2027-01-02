@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Base64
 import java.util.UUID
 
+/** Local reading and resizing only; delivery starts after Send. */
+enum class AttachmentPreparation { Ready, Preparing, Failed }
+
 /** Attachment staged in a composer until the next chat.send call. */
 data class PendingAttachment(
   val id: String,
@@ -20,7 +23,29 @@ data class PendingAttachment(
   val base64: String,
   val durationMs: Long? = null,
   val videoThumbnailBase64: String? = null,
+  val preparation: AttachmentPreparation = AttachmentPreparation.Ready,
+  /** Known before the payload is read, so a waiting item can already show what it is. */
+  val declaredBytes: Long? = null,
+  val previewUri: String? = null,
 )
+
+/** What a provider says about a file before its bytes are read. */
+internal data class ChatAttachmentLabel(
+  val fileName: String,
+  val mimeType: String,
+  val bytes: Long? = null,
+  val previewUri: String? = null,
+)
+
+/** One picked, captured or shared file. [read] can run again on Retry; [release] runs once nothing needs the original. */
+internal class ChatAttachmentSource(
+  val describe: () -> ChatAttachmentLabel? = { null },
+  val release: () -> Unit = {},
+  val read: suspend () -> PendingAttachment,
+)
+
+/** Retrying cannot help a file that is over the limit. */
+internal class AttachmentTooLargeException : IllegalStateException("attachment too large")
 
 internal data class ChatComposerAttachmentMigration(
   val sources: Set<ChatComposerOwner>,
@@ -53,7 +78,28 @@ internal class ChatComposerAttachmentStore(
 
   fun beginImport(owner: ChatComposerOwner): Long = (++importSequence).also { importOwners[it] = owner }
 
-  fun hasPendingImport(owner: ChatComposerOwner): Boolean = importOwners.containsValue(owner)
+  fun isImporting(owner: ChatComposerOwner): Boolean = importOwners.containsValue(owner)
+
+  fun hasPendingImport(owner: ChatComposerOwner): Boolean = isImporting(owner) || get(owner).any { it.preparation == AttachmentPreparation.Preparing }
+
+  fun ownerOf(id: String): ChatComposerOwner? =
+    _attachments.value.entries
+      .firstOrNull { (_, items) -> items.any { it.id == id } }
+      ?.key
+
+  /** Settles one item in its place. Returns false when its payload no longer fits and the item was dropped. */
+  fun settle(
+    id: String,
+    update: (PendingAttachment) -> PendingAttachment,
+  ): Boolean {
+    val owner = ownerOf(id) ?: return true
+    val items = get(owner)
+    val next = update(items.first { it.id == id })
+    val siblings = items.filterNot { it.id == id }
+    val fits = admitWithAggregateLimit(owner = owner, current = siblings, candidates = listOf(next)).omittedCount == 0
+    replaceLocked(owner, if (fits) items.map { if (it.id == id) next else it } else siblings)
+    return fits
+  }
 
   fun completeImport(
     id: Long,

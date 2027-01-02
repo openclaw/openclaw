@@ -113,61 +113,6 @@ export class SampleVault extends VaultScanner {
     }
     return result;
   }
-  async inspectOntology() {
-    const data = await this.scan(),
-      o = data.ontology;
-    return {
-      available: Boolean(o),
-      name: o?.name ?? "",
-      version: o?.version ?? "",
-      fingerprint: o?.fingerprint ?? "",
-      chain: o?.chain ?? [],
-      definitions: (o?.definitions ?? []).map((d) => ({
-        name: d.definition.name,
-        label: d.definition.label,
-        kind: d.definition.kind,
-        primitive: d.definition.primitive ?? "",
-        description: d.definition.description,
-        fields: d.definition.fields,
-        fromTypes: d.definition.from_types ?? [],
-        toTypes: d.definition.to_types ?? [],
-        directory: d.definition.directory,
-        aliases: d.definition.aliases ?? [],
-        source: d.source,
-        ontology: d.ontology,
-        version: d.version,
-        effective: JSON.stringify(d.definition, null, 2),
-        affectedRecords: eligible(data, undefined, false)
-          .filter((r) => r.kind === d.definition.kind && r.type === d.definition.name)
-          .map(summary),
-      })),
-      sources: data.sources.map((s) => ({
-        path: s.path,
-        raw: s.raw,
-        valid: s.valid,
-        name: s.manifest?.name ?? "",
-        version: s.manifest?.version ?? "",
-      })),
-      affectedRecords: data.records
-        .filter((r) =>
-          data.issues.some(
-            (i) =>
-              i.path === r.path &&
-              [
-                "ontology-unavailable",
-                "required-field",
-                "field-type",
-                "endpoint-type",
-                "filing",
-              ].includes(i.code),
-          ),
-        )
-        .map(summary),
-      issues: data.issues.slice(0, 1000),
-      totalIssues: data.issues.length,
-      truncated: data.issues.length > 1000,
-    };
-  }
   async detail(id: string, evidenceOffset = 0, evidenceLimit = 20) {
     const data = await this.scan(),
       matches = data.records.filter((r) => r.id === id);

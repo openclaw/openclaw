@@ -110,7 +110,9 @@ export async function prepareAgentOnboarding(
   });
   assertCurrent();
   if (!verification.ok) {
-    throw new Error(verification.error);
+    throw Object.assign(new Error(verification.error), {
+      accountProblem: verification.status === "auth" || verification.status === "billing",
+    });
   }
   return {
     expectedConfigHash: snapshot.hash ?? null,
