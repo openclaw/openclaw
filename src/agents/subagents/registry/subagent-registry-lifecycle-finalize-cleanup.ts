@@ -3,6 +3,7 @@ import {
   isGatewayRestartDraining,
 } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -17,6 +18,7 @@ import {
   clearSubagentPendingDelivery,
   isSubagentDeliveryClosed,
   recordRequesterHandoff,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -105,6 +107,7 @@ export const finalizeSubagentCleanup = async (
   options?: {
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
+    requesterHandedOff?: boolean;
   },
 ) => {
   const params = context.options;
@@ -179,11 +182,11 @@ export const finalizeSubagentCleanup = async (
     );
     return;
   }
-  if (action === "delivered" || action === "requester_waiting") {
+  const finishDelivered = async (handoff: "delivered" | "requester_waiting") => {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
-        resolveAnnounceCleanupOutcome(action, {
+        resolveAnnounceCleanupOutcome(handoff, {
           delivered: delivery.status === "delivered",
           handedOff: false,
         }) === "delivered";
@@ -215,7 +218,7 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackResultText = undefined;
       completion.fallbackCapturedAt = undefined;
     };
-    if (action === "delivered") {
+    if (handoff === "delivered") {
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
@@ -225,6 +228,9 @@ export const finalizeSubagentCleanup = async (
       await commit(finalizeDelivery);
       await finishCleanup(false, entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE);
     }
+  };
+  if (action === "delivered" || action === "requester_waiting") {
+    await finishDelivered(action);
     return;
   }
 
@@ -239,20 +245,26 @@ export const finalizeSubagentCleanup = async (
   }
 
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  const activeDescendantRuns = expired
-    ? 0
-    : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-        excludeSettledDelivery: true,
-      });
+  const activeDescendantRuns =
+    expired || announceOutcome === "awaiting_descendants"
+      ? 0
+      : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
+          excludeSettledDelivery: true,
+        });
   assertCurrent();
   const remainingAction = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
     outcome: announceOutcome,
     delivered: false,
+    requesterHandedOff: options?.requesterHandedOff,
     expired,
     activeDescendants: activeDescendantRuns,
   });
+  if (remainingAction === "requester_waiting") {
+    await finishDelivered(remainingAction);
+    return;
+  }
   if (remainingAction === "history") {
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
@@ -337,7 +349,7 @@ export const finalizeResumedAnnounceGiveUp = async (
   const runtimeKey = getSubagentRunRuntimeKey(entry);
   const retryHistory = (delayMs: number, drainDeferrals = 0) => {
     clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
-    const timer = setTimeout(() => {
+    const retry = () => {
       let admitted = false;
       void runWithSubagentCleanupWorkAdmission(() => {
         admitted = true;
@@ -390,7 +402,9 @@ export const finalizeResumedAnnounceGiveUp = async (
             context.scheduledResumeTimers.delete(runtimeKey);
           }
         });
-    }, delayMs);
+    };
+    // A retry arms the next one, so an inherited context would keep every earlier attempt's scope alive.
+    const timer = runInDetachedAsyncContext(() => setTimeout(retry, delayMs));
     timer.unref();
     const scheduled = { timer, historyGeneration: cleanupGeneration };
     context.scheduledResumeTimers.set(runtimeKey, scheduled);
@@ -460,8 +474,9 @@ async function finishSubagentCleanup(
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
 ): Promise<void> {
-  const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
-  let entry = args.entry;
+  const { cleanupGeneration, stateContext, isCurrent } = args;
+  let entry = getCurrentSubagentRunOwner(context.options.runs, args.entry) ?? args.entry;
+  const cleanup = keepsUndeliveredSubagentResult(entry) ? "keep" : args.cleanup;
   if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
     const childSessionCleanup = createSubagentChildSessionCleanup(
       context,

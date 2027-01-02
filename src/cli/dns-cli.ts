@@ -20,6 +20,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type RunOpts = { allowFailure?: boolean; inherit?: boolean; timeoutMs?: number };
 
@@ -107,6 +108,7 @@ export function registerDnsCli(program: Command) {
     .command("dns")
     .description("DNS helpers for wide-area discovery (Tailscale + CoreDNS)")
     .addHelpText("after", () => formatDocsHelp("/cli/dns"));
+  applyParentDefaultHelpAction(dns.helpCommand(true));
 
   dns
     .command("setup")
@@ -116,7 +118,7 @@ export function registerDnsCli(program: Command) {
     .option("--domain <domain>", "Wide-area discovery domain (e.g. openclaw.internal)")
     .option(
       "--apply",
-      "Install/update CoreDNS config and (re)start the service (requires sudo)",
+      "Install/update CoreDNS config and (re)start the service (macOS only, requires sudo)",
       false,
     )
     .action(async (opts) => {
@@ -172,7 +174,7 @@ export function registerDnsCli(program: Command) {
       defaultRuntime.log(theme.heading("Tailscale admin (DNS → Nameservers):"));
       defaultRuntime.log(
         theme.muted(
-          terminalText`- Add nameserver: ${tailnetIPv4 ?? "<this machine's tailnet IPv4>"}`,
+          terminalText`- Add nameserver: ${tailnetIPv4 ?? tailnetIPv6 ?? "<this machine's tailnet IP>"}`,
         ),
       );
       defaultRuntime.log(
@@ -183,7 +185,13 @@ export function registerDnsCli(program: Command) {
 
       if (!opts.apply) {
         defaultRuntime.log("");
-        defaultRuntime.log(theme.muted("Run with --apply to install CoreDNS and configure it."));
+        defaultRuntime.log(
+          theme.muted(
+            process.platform === "darwin"
+              ? "Run with --apply to install CoreDNS and configure it."
+              : "Plan only. --apply is only supported on macOS.",
+          ),
+        );
         return;
       }
 

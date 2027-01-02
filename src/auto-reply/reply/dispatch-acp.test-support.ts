@@ -28,6 +28,7 @@ export async function runDispatch(params: {
   originatingChannel?: string;
   originatingTo?: string;
   onReplyStart?: () => void;
+  onMediaTitleSource?: (source: string) => void;
   images?: Array<{ data: string; mimeType: string }>;
   abortSignal?: AbortSignal;
   ctxOverrides?: Record<string, unknown>;
@@ -59,6 +60,7 @@ export async function runDispatch(params: {
     ...(params.runId ? { runId: params.runId } : {}),
     onAgentRunStart: params.onAgentRunStart,
     onPreparedAgentRunStart: params.onPreparedAgentRunStart,
+    onMediaTitleSource: params.onMediaTitleSource,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     sessionKey: targetSessionKey,

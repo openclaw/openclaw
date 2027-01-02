@@ -276,7 +276,13 @@ owner, so callbacks from the closed Gateway cannot settle the recovered wake.
   child's original result or pending yield intact, except a message wait: a
   newer same-requester run that owes its own completion answers that wait, so
   the registry detaches the paused row from its requester and settles it as
-  done with its acknowledgment, without an announcement or settle wake. Explicit plugin follow-ups
+  done with its acknowledgment, without an announcement or settle wake. Any other
+  wait settles from the latest such run that itself paused and was resumed, once
+  that run has ended and nothing can wake the older row. For example, both runs
+  waited for one command and its exit resumed the newer run. A later status
+  request doesn't change the result. Whether the resumed run succeeded or failed,
+  it reports its own outcome. The older row settles as done without a result of
+  its own, except for an early reply it still holds. Explicit plugin follow-ups
   naming a new requester continue to create their own delivery obligation.
   A default-delivery follow-up admitted before the pause publishes receives
   the paused row's requester, completion custody, and settlement obligation

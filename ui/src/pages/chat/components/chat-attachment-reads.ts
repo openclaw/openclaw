@@ -1,5 +1,9 @@
 import type { ApplicationConfigCapability } from "../../../app/config.ts";
-import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
+import { trackForegroundActivity } from "../../../app/foreground-activity.ts";
+import {
+  ignoreOptionalImportFailure,
+  retryControlUiImport,
+} from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
@@ -16,11 +20,19 @@ import {
   chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
-import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
 const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
+
+async function loadOptionalAttachmentModule<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await trackForegroundActivity(load());
+  } catch (error) {
+    ignoreOptionalImportFailure(error);
+    throw error;
+  }
+}
 
 type ChatAttachmentReadDestination = {
   getAttachments: () => ChatAttachment[];
@@ -111,7 +123,7 @@ export class ChatAttachmentReadLifecycle {
     destination: ChatAttachmentReadDestination,
     limits?: ChatAttachmentLimits,
     stagedBytes = 0,
-    options?: Pick<ChatAttachment, "recordedAudio">,
+    options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision" | "recordingTarget">,
   ): PendingChatAttachmentRead[] {
     this.project(attachments);
     let total = stagedBytes;
@@ -128,7 +140,13 @@ export class ChatAttachmentReadLifecycle {
         attachment: {
           id: generateAttachmentId(),
           origin: "file",
-          ...(options?.recordedAudio ? { recordedAudio: true } : {}),
+          ...(options?.recordedAudio
+            ? {
+                recordedAudio: true,
+                recordingRevision: options.recordingRevision,
+                recordingTarget: options.recordingTarget,
+              }
+            : {}),
           mimeType: file.type || "application/octet-stream",
           fileName: file.name || undefined,
           sizeBytes: file.size,
@@ -341,7 +359,6 @@ export function readChatAttachmentFile(
     listenerOptions,
   );
   entry.destination.onPendingReadsChange?.(1);
-  setProcessing(true);
   const readPreparedFile = (prepared: File) => {
     if (settled) {
       return;
@@ -376,7 +393,6 @@ export function readChatAttachmentFile(
   const videoLimit = entry.reservedBytes ?? props.attachmentLimits?.maxBytes;
   const imageLimit = props.attachmentLimits?.maxImageBytes;
   if (videoLimit !== undefined && file.type.startsWith("video/") && file.size > videoLimit) {
-    setProcessing(false);
     entry.preparation = "offer";
     entry.compress = () => {
       if (settled || preparation.signal.aborted || !entry.compress) {
@@ -414,10 +430,11 @@ export function readChatAttachmentFile(
     };
     reads.updateProgress(entry, 0);
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
-    void resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing).then(
-      readPreparedFile,
-      () => finish("error"),
-    );
+    void loadOptionalAttachmentModule(() => import("./chat-attachment-image-resize.ts"))
+      .then(({ resizeChatAttachmentImage }) =>
+        resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing),
+      )
+      .then(readPreparedFile, () => finish("error"));
   } else {
     readPreparedFile(file);
   }

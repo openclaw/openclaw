@@ -125,10 +125,22 @@ export type UsersPersonalFileSetParams = Static<typeof UsersPersonalFileSetParam
 export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResultSchema>;
 export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
+const ChannelIdentityPartSchema = Type.String({
+  minLength: 1,
+  maxLength: 512,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+export const UserChannelIdentitySchema = closedObject({
+  channelId: ChannelIdentityPartSchema,
+  accountId: ChannelIdentityPartSchema,
+  senderId: ChannelIdentityPartSchema,
+});
+
 export const UsersSelfParamsSchema = closedObject({});
 export const UsersSelfResultSchema = closedObject({
   profile: closedObject({
     ...UserProfileSchema.properties,
+    ownerChannelSenders: Type.Optional(Type.Array(UserChannelIdentitySchema)),
     ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
   }),
 });
@@ -156,16 +168,6 @@ export const UsersMergeResultSchema = closedObject({
   ),
 });
 
-const ChannelIdentityPartSchema = Type.String({
-  minLength: 1,
-  maxLength: 512,
-  pattern: "^\\S(?:.*\\S)?$",
-});
-export const UserChannelIdentitySchema = closedObject({
-  channelId: ChannelIdentityPartSchema,
-  accountId: ChannelIdentityPartSchema,
-  senderId: ChannelIdentityPartSchema,
-});
 export const UserChannelIdentityLinkSchema = closedObject({
   profileId: UserProfileIdSchema,
   identity: UserChannelIdentitySchema,
@@ -437,8 +439,12 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubPublishingPreferenceParamsSchema = closedObject({
+  allowConversationalPublishing: Type.Boolean(),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
+  allowConversationalPublishing: Type.Optional(Type.Boolean()),
   stale: Type.Optional(Type.Boolean()),
   state: Type.Union([
     Type.Literal("connected"),

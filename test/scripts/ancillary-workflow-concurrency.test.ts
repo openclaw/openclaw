@@ -2,7 +2,6 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { runBarnacleAutoResponse } from "../../scripts/github/barnacle-auto-response.mjs";
-import { evaluatePullRequestContext } from "../../scripts/github/real-behavior-proof-policy.mjs";
 import { readWorkflow as readWorkflowDocument } from "./ci-workflow.test-support.js";
 
 type ManualPolicy =
@@ -557,49 +556,21 @@ describe("Labeler admission", () => {
   });
 });
 
-describe("PR context admission", () => {
-  const workflow = readWorkflow(workflowPath("real-behavior-proof"));
-  const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
-    targetEvent(workflow, runId, action, changes);
-
-  it.each([
-    ["contributor", "User", "NONE"],
-    ["contributor", "User", "FIRST_TIMER"],
-    ["maintainer", "User", "OWNER"],
-    ["maintainer", "User", "MEMBER"],
-    ["contributor", "User", "COLLABORATOR"],
-    ["automation", "Bot", "NONE"],
-    ["automation[bot]", "User", "NONE"],
-    ["app/automation", "User", "NONE"],
-  ])("matches the owner exemption for %s/%s/%s", async (login, type, association) => {
-    const github = event(100, "opened");
-    const pullRequest = {
-      ...github.event.pull_request!,
-      user: { login, type },
-      author_association: association,
-    };
-    github.event.pull_request = pullRequest;
-    expect((await eligibleJobs(workflow, github)).jobs["real-behavior-proof"]).toBe(
-      evaluatePullRequestContext({ pullRequest }).applies,
-    );
-  });
-
-  it("replaces body validation without allowing a skipped title edit into its group", async () => {
-    const old = await admission(workflow, event(100, "opened"));
-    const latest = await admission(workflow, event(101, "edited", { body: { from: "old" } }));
-    const irrelevant = await admission(workflow, event(102, "edited", { title: { from: "old" } }));
-    expect(old.group).toBe(latest.group);
-    expect([old.cancel, latest.cancel]).toEqual([true, true]);
-    expectUseful(old, latest);
-    expect(irrelevant.group).toBe("");
-    expect(irrelevant.eligibility.jobs["real-behavior-proof"]).toBe(false);
-  });
-});
-
 describe("Auto response admission", () => {
   const workflow = readWorkflow(workflowPath("auto-response"));
   const event = (runId: number, action: string, changes?: Github["event"]["changes"]) =>
     targetEvent(workflow, runId, action, changes);
+
+  it.each(["opened", "reopened"])(
+    "keeps the %s check separate from later pushes",
+    async (action) => {
+      const opening = await admission(workflow, event(100, action));
+      const push = await admission(workflow, event(101, "synchronize"));
+      expectUseful(opening);
+      expect(opening.cancel).toBe(false);
+      expect(opening.group).not.toBe(push.group);
+    },
+  );
 
   it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
     "rejects the owner's known %s exemption before allocation",

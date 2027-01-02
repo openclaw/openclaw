@@ -37,6 +37,7 @@ import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/me
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  MODELS_SIGN_IN_HINT,
   renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
@@ -49,7 +50,10 @@ import {
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import {
+  InlineProviderApiKeyCooldownError,
+  isProviderAuthError,
+} from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
@@ -69,11 +73,13 @@ import {
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   isProviderRefusalNoticeText,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -146,6 +152,7 @@ export function resolveReplyFailureSummary(params: {
               message: params.message,
               reason: facts.reason,
               attempts,
+              requestedAttempt: facts.requestedAttempt,
               provider: facts.provider,
               code: facts.code,
               rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,
@@ -219,7 +226,7 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    recoveryHint: "Open Models in the OpenClaw app to sign in again or choose another login.",
+    recoveryHint: MODELS_SIGN_IN_HINT,
   });
 }
 
@@ -366,7 +373,13 @@ export function buildExternalRunFailureReply(
       ? renderRuntimeCoordinationFailureCopy(failoverFacts.code)
       : undefined;
   if (runtimeCoordinationFailure) {
-    return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
+    return {
+      text: runtimeCoordinationFailure,
+      isGenericRunnerFailure: false,
+      ...(failoverFacts.code === "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED"
+        ? { summaryAsTitle: true }
+        : {}),
+    };
   }
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
@@ -470,10 +483,32 @@ export function buildExternalRunFailureReply(
   if (codexAppServerFailure) {
     return { text: codexAppServerFailure, isGenericRunnerFailure: false };
   }
+  const ownError = failoverFacts.requestedAttempt?.error ?? normalizedMessage;
+  if (ownError.includes(HISTORY_SUMMARY_FAILED_MESSAGE)) {
+    return {
+      text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
+  }
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
+  }
+  const keyCooldown =
+    options?.includeDetails && !options.shouldSurfaceToControlUi
+      ? undefined
+      : collectErrorGraphCandidates(error, readErrorCauses).find(
+          (candidate) => candidate instanceof InlineProviderApiKeyCooldownError,
+        );
+  if (keyCooldown) {
+    const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
+    return {
+      text: `⚠️ This API key is paused. Please try again in about ${minutes}.`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
   }
   return {
     text: options?.shouldSurfaceToControlUi
@@ -487,11 +522,15 @@ export function buildExternalRunFailureReply(
   };
 }
 
-export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
+export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(
+  payload: T,
+  generic = false,
+): T {
   payload.isError = true;
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
     runFailureReply: true,
+    ...(generic && payload.text ? { genericRunFailure: true as const } : {}),
   });
 }
 
@@ -517,30 +556,32 @@ export function renderPostCompactionModelFailurePayload(payload: ReplyPayload): 
     : payload;
 }
 
-export function resolveAgentRunFailureText(params: {
-  text: string;
+export function resolveAgentRunFailure(params: {
+  text?: string;
+  inputProvenance?: InputProvenance;
   replyExpectation: ReplyExpectation;
   isGenericRunnerFailure: boolean;
   visibleReplyDelivered: boolean;
-}): string {
-  return params.replyExpectation === "optional" &&
-    params.isGenericRunnerFailure &&
-    !params.visibleReplyDelivered
-    ? ""
-    : params.text;
+}): { text: string; suppressErrorNotice?: true } {
+  if (
+    !params.isGenericRunnerFailure ||
+    params.replyExpectation !== "optional" ||
+    params.visibleReplyDelivered
+  ) {
+    return { text: params.text ?? GENERIC_EXTERNAL_RUN_FAILURE_TEXT };
+  }
+  const source = params.inputProvenance;
+  return source?.kind === "internal_system" && source.sourceTool === "session_state"
+    ? { text: "", suppressErrorNotice: true }
+    : { text: "" };
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
-  return markAgentRunFailureReplyPayload({
-    text: resolveAgentRunFailureText({
-      ...params,
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-      isGenericRunnerFailure: true,
-    }),
-  });
+  const { text } = resolveAgentRunFailure({ ...params, isGenericRunnerFailure: true });
+  return markAgentRunFailureReplyPayload({ text }, true);
 }
 
 export function shouldAppendRefusalToMediaOnlyReply(

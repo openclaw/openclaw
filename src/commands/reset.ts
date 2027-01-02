@@ -122,7 +122,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
-  if (confirmPartial || (interactive && !opts.yes)) {
+  if (confirmPartial || (interactive && !opts.yes && !dryRun)) {
     const ok = await confirm(
       confirmPartial
         ? {
@@ -147,6 +147,10 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     if (!(await removePath(configPath, runtime, { dryRun, configFile: true })).ok) {
       runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
       runtime.exit(1);
+    } else if (!dryRun) {
+      runtime.log(
+        "Config-only reset does not stop a running Gateway or clear its loaded settings.",
+      );
     }
     return;
   }

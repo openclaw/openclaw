@@ -6,6 +6,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
+  isGatewayRestartDrainError,
   runWithGatewayDetachedWorkContinuation,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
@@ -14,6 +15,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
@@ -56,7 +58,9 @@ import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wak
 import {
   adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
+  hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
+  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
@@ -94,6 +98,13 @@ const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   !isSubagentPausedByYield(entry) &&
   entry.execution.suppressSessionEffects !== true;
 
+type TrackedRuntimeRun = {
+  identity: object;
+  entry: SubagentRunRecord;
+  order: number;
+  keys: readonly string[];
+};
+
 export class SubagentLifecycleController {
   readonly childSessionCleanupSources = new Map<object, SubagentChildSessionCleanupSource>();
   readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
@@ -110,7 +121,9 @@ export class SubagentLifecycleController {
   readonly cleanupReservations = new Set<object>();
   readonly activeCleanupAttempts = new Map<object, number>();
 
-  private readonly runtimeRuns = new Map<object, SubagentRunRecord>();
+  private readonly runtimeRuns = new Map<object, TrackedRuntimeRun>();
+  private readonly runtimeRunsById = new Map<string, Set<TrackedRuntimeRun>>();
+  private nextRuntimeRunOrder = 0;
   private readonly terminalEffectUsers = new Map<object, number>();
   private stopRuntimePruning?: () => void;
 
@@ -134,31 +147,76 @@ export class SubagentLifecycleController {
       this.pruneRetiredRuns(runIds),
     );
     const identity = getSubagentRunRuntimeKey(entry);
-    this.runtimeRuns.set(identity, entry);
+    let tracked = this.runtimeRuns.get(identity);
+    if (!tracked) {
+      tracked = { identity, entry, order: this.nextRuntimeRunOrder++, keys: [] };
+      this.runtimeRuns.set(identity, tracked);
+    }
+    this.updateRuntimeRun(tracked, entry);
     return identity;
   }
 
-  pruneRetiredRuns = (changedRunIds?: readonly string[]): void => {
-    const changed = changedRunIds && new Set(changedRunIds);
-    const changedOwners = changedRunIds && new Set<object>();
-    for (const runId of changedRunIds ?? []) {
-      const entry = this.options.runs.get(runId);
-      if (entry) {
-        changedOwners?.add(getSubagentRunRuntimeKey(entry));
-      }
+  private updateRuntimeRun(tracked: TrackedRuntimeRun, entry: SubagentRunRecord | undefined): void {
+    if (tracked.keys.length && tracked.entry === entry && Object.isFrozen(entry)) {
+      return;
     }
-    for (const [identity, observed] of this.runtimeRuns) {
-      if (
-        changed &&
-        !changed.has(observed.runId) &&
-        !(observed.collect && observed.swarmRunId && changed.has(observed.swarmRunId)) &&
-        !changedOwners?.has(identity)
-      ) {
+    const keys = entry ? [entry.runId] : [];
+    if (entry?.collect && entry.swarmRunId && !keys.includes(entry.swarmRunId)) {
+      keys.push(entry.swarmRunId);
+    }
+    for (const id of tracked.keys) {
+      if (keys.includes(id)) {
         continue;
       }
+      const bucket = this.runtimeRunsById.get(id);
+      bucket?.delete(tracked);
+      if (bucket?.size === 0) {
+        this.runtimeRunsById.delete(id);
+      }
+    }
+    for (const id of keys) {
+      if (tracked.keys.includes(id)) {
+        continue;
+      }
+      let bucket = this.runtimeRunsById.get(id);
+      if (!bucket) {
+        bucket = new Set();
+        this.runtimeRunsById.set(id, bucket);
+      }
+      bucket.add(tracked);
+    }
+    tracked.keys = keys;
+    if (entry) {
+      tracked.entry = entry;
+    }
+  }
+
+  private changedRuntimeRuns(runIds: readonly string[]): Iterable<TrackedRuntimeRun> {
+    const candidates = new Set<TrackedRuntimeRun>();
+    for (const id of runIds) {
+      for (const tracked of this.runtimeRunsById.get(id) ?? []) {
+        candidates.add(tracked);
+      }
+      const entry = this.options.runs.get(id);
+      const tracked = entry && this.runtimeRuns.get(getSubagentRunRuntimeKey(entry));
+      if (tracked) {
+        candidates.add(tracked);
+      }
+    }
+    return candidates.size < 2
+      ? candidates
+      : [...candidates].toSorted((left, right) => left.order - right.order);
+  }
+
+  pruneRetiredRuns = (changedRunIds?: readonly string[]): void => {
+    const candidates = changedRunIds
+      ? this.changedRuntimeRuns(changedRunIds)
+      : this.runtimeRuns.values();
+    for (const tracked of candidates) {
+      const { identity, entry: observed } = tracked;
       const current = getCurrentSubagentRunOwner(this.options.runs, observed);
       if (current) {
-        this.runtimeRuns.set(identity, current);
+        this.updateRuntimeRun(tracked, current);
       }
       if (
         (current && getSubagentRunRuntimeKey(current) === identity) ||
@@ -170,6 +228,7 @@ export class SubagentLifecycleController {
         continue;
       }
       this.runtimeRuns.delete(identity);
+      this.updateRuntimeRun(tracked, undefined);
       this.childSessionCleanupSources.delete(identity);
       this.options.resumedRuns.delete(identity);
       this.restoredRequesterSettleWakeRuns.delete(identity);
@@ -338,6 +397,8 @@ export class SubagentLifecycleController {
     this.restoredRequesterSettleWakeRuns.clear();
     this.cleanupReservations.clear();
     this.runtimeRuns.clear();
+    this.runtimeRunsById.clear();
+    this.nextRuntimeRunOrder = 0;
     this.childSessionCleanupSources.clear();
     this.stopRuntimePruning?.();
     this.stopRuntimePruning = undefined;
@@ -458,8 +519,7 @@ export class SubagentLifecycleController {
     const replay =
       wake?.status === "dispatching" &&
       wake.pauseNotice === undefined &&
-      wake.batchRunIds?.length === 1 &&
-      wake.batchRunIds[0] === entry.runId &&
+      hasSingleRunWakeBatch(entry) &&
       !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {
@@ -555,15 +615,47 @@ export class SubagentLifecycleController {
     }
   };
 
+  recoverAbandonedRequesterYield = (entry: SubagentRunRecord): boolean => {
+    const abandoned = readAbandonedRequesterYield(this.options.runs, entry);
+    if (!abandoned) {
+      return false;
+    }
+    void this.runRequesterSettleWake(
+      entry,
+      async () => {
+        const { requesterSessionKey, requesterAgentId } = abandoned;
+        const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
+        const state = await import("../announce/subagent-announce.requester-settle-state.js");
+        if (
+          !state.isRequesterStopped(requester) &&
+          !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
+        ) {
+          await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
+        }
+      },
+      () => true,
+    ).catch((error: unknown) => {
+      if (!isGatewayRestartDrainError(error)) {
+        this.options.warn("failed to settle an abandoned requester yield", {
+          runId: entry.runId,
+          error,
+        });
+      }
+    });
+    return true;
+  };
+
   resumeRequesterSettleWake = (runId: string, entry: SubagentRunRecord) => {
     this.trackRun(entry);
-    scheduleRequesterSettleWake(this, runId, entry, undefined, true);
+    if (!this.recoverAbandonedRequesterYield(entry)) {
+      scheduleRequesterSettleWake(this, runId, entry, undefined, true);
+    }
   };
 
   resumePendingRequesterSettlements = (): boolean => {
     this.pruneRetiredRuns();
     let pending = false;
-    for (const entry of this.runtimeRuns.values()) {
+    for (const { entry } of this.runtimeRuns.values()) {
       if (hasPendingRequesterSettlement(this, entry)) {
         pending = true;
         this.resumeRequesterSettleWake(entry.runId, entry);
@@ -680,6 +772,7 @@ export class SubagentLifecycleController {
   ) =>
     settleRequesterTurnAfterSessionSpawns({
       ...args,
+      abandoned: source === "restore",
       runs: this.options.runs,
       transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
       schedule: (runId, entry, kind) => {
@@ -694,7 +787,7 @@ export class SubagentLifecycleController {
         if (source === "restore") {
           this.markRequesterSettleWakeRestored(entry);
         }
-        scheduleRequesterSettleWake(this, runId, entry);
+        scheduleRequesterSettleWake(this, runId, entry, undefined, source === "restore");
       },
     });
 

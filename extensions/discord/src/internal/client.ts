@@ -10,7 +10,7 @@ import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { asOptionalObjectRecord, asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { DiscordCommandDeployHashStore } from "../command-deploy-store.js";
 import { getGuild, getGuildMember } from "./api.guild.js";
-import { getChannel } from "./api.messages.js";
+import { getChannel, getThreadMember } from "./api.messages.js";
 import { getUser } from "./api.users.js";
 import type { BaseCommand, DiscordCommand } from "./commands.js";
 import { BaseMessageInteractiveComponent, parseCustomId } from "./components.base.js";
@@ -37,6 +37,9 @@ const CACHE_KIND_BY_EVENT = new Map<string, "channel" | "guild" | "guild-emojis"
   [GatewayDispatchEvents.ThreadUpdate, "channel"],
   [GatewayDispatchEvents.ThreadDelete, "channel"],
   [GatewayDispatchEvents.GuildUpdate, "guild"],
+  [GatewayDispatchEvents.GuildRoleCreate, "guild"],
+  [GatewayDispatchEvents.GuildRoleUpdate, "guild"],
+  [GatewayDispatchEvents.GuildRoleDelete, "guild"],
   [GatewayDispatchEvents.GuildEmojisUpdate, "guild-emojis"],
   [GatewayDispatchEvents.GuildMemberAdd, "member"],
   [GatewayDispatchEvents.GuildMemberRemove, "member"],
@@ -47,6 +50,14 @@ type SerializedCommand = ReturnType<BaseCommand["serialize"]>;
 
 const DISCORD_APPLICATION_COMMAND_LIMIT_REACHED = 30032;
 const DISCORD_UNKNOWN_APPLICATION_COMMAND = 10063;
+
+function isUnknownApplicationCommand(error: unknown): boolean {
+  return (
+    error instanceof DiscordError &&
+    error.status === 404 &&
+    error.discordCode === DISCORD_UNKNOWN_APPLICATION_COMMAND
+  );
+}
 
 function stableCommandKey(command: { name: string; type?: ApplicationCommandType }) {
   return `${command.type ?? ApplicationCommandType.ChatInput}:${command.name}`;
@@ -302,6 +313,13 @@ export class Client {
     });
   }
 
+  async fetchThreadMember(id: string, userId: string) {
+    const { member } = await this.fetchCachedEntity(`thread:${id}:${userId}`, async () => ({
+      member: getThreadMember(this.rest, id, userId),
+    }));
+    return await member;
+  }
+
   async fetchGuildEmojis<T>(guildId: string, fetcher: () => Promise<T>): Promise<T> {
     return await this.fetchCachedEntity(`guild-emojis:${guildId}`, fetcher);
   }
@@ -320,7 +338,7 @@ export class Client {
         this.entityEntries.delete(`user:${user.id}`);
       }
     } else {
-      const id = kind === "guild-emojis" ? raw.guild_id : raw.id;
+      const id = kind === "channel" ? raw.id : (raw.guild_id ?? raw.id);
       if (typeof id === "string") {
         this.entityEntries.delete(`${kind}:${id}`);
       }
@@ -392,11 +410,18 @@ export class Client {
     for (const { command, key } of desiredCommands) {
       const current = existingByKey.get(key);
       if (current && !commandsEqual(current, command)) {
-        await this.requestCommandDeploy(
-          "patch",
-          Routes.applicationCommand(this.options.clientId, current.id),
-          command,
-        );
+        try {
+          await this.requestCommandDeploy(
+            "patch",
+            Routes.applicationCommand(this.options.clientId, current.id),
+            command,
+          );
+        } catch (error) {
+          if (!isUnknownApplicationCommand(error)) {
+            throw error;
+          }
+          existingByKey.delete(key);
+        }
       }
     }
     for (const { command, key } of desiredCommands) {
@@ -436,13 +461,7 @@ export class Client {
             Routes.applicationCommand(this.options.clientId, command.id),
           );
         } catch (error) {
-          if (
-            !(
-              error instanceof DiscordError &&
-              error.status === 404 &&
-              error.discordCode === DISCORD_UNKNOWN_APPLICATION_COMMAND
-            )
-          ) {
+          if (!isUnknownApplicationCommand(error)) {
             throw error;
           }
         }

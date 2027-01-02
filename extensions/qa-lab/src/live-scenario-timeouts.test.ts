@@ -25,6 +25,18 @@ type CompletionSuccessfulToolEvent = {
   toolCallId: string;
 };
 
+function spawnResult(timestamp = completionAttemptStartedAt + 1) {
+  return { name: "sessions_spawn", timestamp, toolCallId: completionSpawnToolCallId };
+}
+
+function yieldResult(timestamp = completionChildEndedAt - 1) {
+  return { name: "sessions_yield", timestamp, toolCallId: completionYieldToolCallId };
+}
+
+function execResult(timestamp = completionChildEndedAt + 1) {
+  return { name: "exec", timestamp, toolCallId: completionExecToolCallId };
+}
+
 type CompletionRunFixture = Omit<QaNativeSubagentRun, "childSessionKey"> & {
   childSessionKey?: string;
 };
@@ -57,6 +69,13 @@ const deliveredCompletionRun = {
   label: "issue-109025-completion-child-00000000",
   requesterSessionKey: completionParentSessionKey,
 } satisfies QaNativeSubagentRun;
+
+function childWithExecution(overrides: Partial<QaNativeSubagentRun["execution"]>) {
+  return {
+    ...deliveredCompletionRun,
+    execution: { ...deliveredCompletionRun.execution, ...overrides },
+  };
+}
 
 function runCompletionPolicyFlow(
   params: {
@@ -128,21 +147,9 @@ function runCompletionPolicyFlow(
       toolCallId: call.toolCallId,
       timestamp: completionAttemptStartedAt,
     })),
-    {
-      name: "sessions_spawn",
-      timestamp: params.parentSpawnCompletedAt ?? completionAttemptStartedAt + 1,
-      toolCallId: completionSpawnToolCallId,
-    },
-    {
-      name: "sessions_yield",
-      timestamp: params.parentYieldCompletedAt ?? completionChildEndedAt - 1,
-      toolCallId: completionYieldToolCallId,
-    },
-    {
-      name: "exec",
-      timestamp: params.parentExecCompletedAt ?? completionChildEndedAt + 1,
-      toolCallId: completionExecToolCallId,
-    },
+    spawnResult(params.parentSpawnCompletedAt),
+    yieldResult(params.parentYieldCompletedAt),
+    execResult(params.parentExecCompletedAt),
   ];
   const successfulChildReads = params.successfulChildReads ?? 4;
   const parentReply =
@@ -496,30 +503,15 @@ describe("live subagent scenario timeouts", () => {
     },
     {
       reason: "unfinished child run",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, status: "running" },
-        },
-      ],
+      runs: [childWithExecution({ status: "running" })],
     },
     {
       reason: "failed child run",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, outcome: { status: "error" } },
-        },
-      ],
+      runs: [childWithExecution({ outcome: { status: "error" } })],
     },
     {
       reason: "missing child outcome",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, outcome: undefined },
-        },
-      ],
+      runs: [childWithExecution({ outcome: undefined })],
     },
     {
       reason: "undelivered child completion",
@@ -531,12 +523,7 @@ describe("live subagent scenario timeouts", () => {
     },
     {
       reason: "missing child completion timestamp",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, endedAt: undefined },
-        },
-      ],
+      runs: [childWithExecution({ endedAt: undefined })],
     },
   ])("rejects a $reason despite matching Gateway completion text", async ({ runs }) => {
     await expect(runCompletionPolicyFlow({ runs }).result).rejects.toThrow(
@@ -691,18 +678,7 @@ describe("live subagent scenario timeouts", () => {
   it("rejects a missing authenticated successful yield timestamp", async () => {
     await expect(
       runCompletionPolicyFlow({
-        successfulParentToolEvents: [
-          {
-            name: "sessions_spawn",
-            timestamp: completionAttemptStartedAt + 1,
-            toolCallId: completionSpawnToolCallId,
-          },
-          {
-            name: "exec",
-            timestamp: completionChildEndedAt + 1,
-            toolCallId: completionExecToolCallId,
-          },
-        ],
+        successfulParentToolEvents: [spawnResult(), execResult()],
       }).result,
     ).rejects.toThrow("parent successful tool timeline was incomplete");
   });
@@ -716,23 +692,7 @@ describe("live subagent scenario timeouts", () => {
   it("rejects successful parent results persisted outside spawn-yield-exec order", async () => {
     await expect(
       runCompletionPolicyFlow({
-        successfulParentToolEvents: [
-          {
-            name: "sessions_spawn",
-            timestamp: completionAttemptStartedAt + 1,
-            toolCallId: completionSpawnToolCallId,
-          },
-          {
-            name: "exec",
-            timestamp: completionChildEndedAt + 1,
-            toolCallId: completionExecToolCallId,
-          },
-          {
-            name: "sessions_yield",
-            timestamp: completionChildEndedAt - 1,
-            toolCallId: completionYieldToolCallId,
-          },
-        ],
+        successfulParentToolEvents: [spawnResult(), execResult(), yieldResult()],
       }).result,
     ).rejects.toThrow("parent successful tool timeline was incomplete");
   });

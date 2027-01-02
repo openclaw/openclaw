@@ -2,6 +2,7 @@ import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { toImageDataUrl } from "../image-generation/image-assets.js";
+import { readGeneratedVideoAsset } from "../media-generation/provider-assets.js";
 import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
 import {
   assertOkOrThrowHttpError,
@@ -10,7 +11,6 @@ import {
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
   postJsonResponse,
-  readProviderBinaryResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
@@ -71,6 +71,13 @@ type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
+function readOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function resolveDashscopeWanVideoModel(
   requestedModel: string,
   inputImageCount: number,
@@ -79,7 +86,8 @@ function resolveDashscopeWanVideoModel(
   const model = requestedModel.trim();
   if (/^wan[^/]*-t2v(?:-|$)/u.test(model) && inputImageCount === 1 && !inputVideoCount) {
     const sibling = model.replace("-t2v", "-i2v");
-    if (DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[sibling]?.modes?.includes("imageToVideo")) {
+    const entry = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL, sibling);
+    if (entry?.modes?.includes("imageToVideo")) {
       return sibling;
     }
   }
@@ -115,7 +123,8 @@ export function resolveDashscopeWanVideoModelCapabilities(
   model: string,
   inputImageCount = 1,
 ): VideoGenerationProviderCapabilities {
-  const declared = DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model.trim()]?.capabilities;
+  const entry = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL, model.trim());
+  const declared = entry?.capabilities;
   if (declared) {
     return declared;
   }
@@ -276,12 +285,12 @@ export function buildDashscopeVideoGenerationParameters(
     }
   } else {
     const ratio = req.aspectRatio?.trim() || "16:9";
-    const size =
-      requestedSize ||
-      (req.resolution
-        ? (DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY[req.resolution]?.[ratio] ??
-          resolutionToSize[req.resolution])
-        : undefined);
+    let size = requestedSize;
+    if (!size && req.resolution) {
+      const sizes = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY, req.resolution);
+      size =
+        readOwnRecordValue(sizes, ratio) ?? readOwnRecordValue(resolutionToSize, req.resolution);
+    }
     if (size) {
       parameters.size = size;
     }
@@ -545,6 +554,7 @@ export async function runDashscopeVideoGenerationTask(params: {
   if (!taskId) {
     throw new Error(`${params.providerLabel} video generation response missing task_id`);
   }
+  deadline.label = `${params.providerLabel} video generation task ${taskId}`;
   const completed = await pollDashscopeVideoTaskUntilComplete({
     providerLabel: params.providerLabel,
     taskId,
@@ -642,8 +652,6 @@ export async function downloadDashscopeGeneratedVideos(params: {
       allowPrivateNetwork: params.allowPrivateNetwork,
       dispatcherPolicy: params.dispatcherPolicy,
     });
-    let buffer: Buffer;
-    let mimeType: string;
     try {
       const contentType = normalizeMimeType(result.response.headers.get("content-type"));
       if (contentType === "binary/octet-stream") {
@@ -652,23 +660,21 @@ export async function downloadDashscopeGeneratedVideos(params: {
         throw error;
       }
 
-      buffer = await readProviderBinaryResponse(result.response, downloadLabel, "video", {
-        ...bodyReadOptions,
+      const asset = await readGeneratedVideoAsset(result.response, {
+        label: downloadLabel,
         maxBytes: params.maxBytes,
-        chunkTimeoutMs: defaultTimeoutMs,
-        onOverflow: ({ maxBytes }) =>
-          new Error(`${params.providerLabel} generated video download exceeds ${maxBytes} bytes`),
+        validateBinaryResponse: true,
+        overflowUrl: url,
+        readOptions: { ...bodyReadOptions, chunkTimeoutMs: defaultTimeoutMs },
       });
-      mimeType = result.response.headers.get("content-type")?.trim() || "video/mp4";
+      videos.push({
+        ...asset,
+        fileName: `video-${index + 1}.mp4`,
+        metadata: { sourceUrl: url },
+      });
     } finally {
       await result.release();
     }
-    videos.push({
-      buffer,
-      mimeType,
-      fileName: `video-${index + 1}.mp4`,
-      metadata: { sourceUrl: url },
-    });
   }
   return videos;
 }

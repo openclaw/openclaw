@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { parseAgentSessionKey } from "../../../sessions/session-key-utils.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
@@ -80,6 +81,7 @@ vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
 }));
 
 const baseConfig: OpenClawConfig = {
+  plugins: { allow: ["openai"] },
   agents: { entries: { main: {} } },
   tools: {
     profile: "coding",
@@ -101,7 +103,9 @@ async function prepareTools(
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
   const runId = overrides.runId ?? "run";
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "test");
+  const sandboxSessionKey = overrides.sessionKey ?? sessionKey;
+  const sessionAgentId = parseAgentSessionKey(sandboxSessionKey)?.agentId ?? "main";
+  const admission = prepareSystemAgentRunAdmission(config, runId, sessionAgentId, "test");
   resources.defer(() => admission.close());
   const attempt = {
     config,
@@ -125,19 +129,20 @@ async function prepareTools(
   const result = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
-    setup: createAttemptSetupFixture({ sandboxSessionKey: sessionKey }),
+    setup: createAttemptSetupFixture({ sandboxSessionKey, sessionAgentId }),
     markCoreToolStage: () => {},
     onYield: async () => {},
     runAbortController: new AbortController(),
     runTrace: { traceId: "1234567890abcdef1234567890abcdef" },
     skillUsagePaths: [],
     skillsSnapshot: undefined,
+    skillEnv: undefined,
     codeModeSkills: [],
     toolSearchCatalogExecutor: async () => ({ content: [], details: {} }),
   });
   resources.defer(() => result.toolSurfaceRuntime.cleanup());
   resources.defer(() => result.releaseTools("test-complete"));
-  const setup = createAttemptSetupFixture({ sandboxSessionKey: sessionKey });
+  const setup = createAttemptSetupFixture({ sandboxSessionKey, sessionAgentId });
   const bundle = await prepareEmbeddedAttemptBundleTools({
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
     attempt,
@@ -191,6 +196,7 @@ async function prepareTools(
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
     catalogNames: [...catalog.toolSearchRunPlan.liveAllowedToolNames].toSorted(),
+    visible: catalog.effectiveTools.map((tool) => tool.name),
     listed: tools.map((tool) => tool.name).toSorted(),
     callable: (
       await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
@@ -349,6 +355,10 @@ it("keeps the session's tools listed on a scheduled run and refuses the rest vis
   const run = await prepareTools(scheduled, baseConfig, "exec");
   const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true });
   expect(run.listed).toEqual(user.listed);
+  const summary = await prepareTools({ ...scheduled, toolsAllow: [] }, baseConfig, "read");
+  expect(summary.visible).toEqual(user.visible);
+  expect(summary.callable).toEqual([]);
+  expect(summary.dispatched?.details).toMatchObject({ gated: true });
   expect(run.dispatched?.details).toMatchObject({ gated: true });
   expect(JSON.stringify(run.dispatched?.content)).toContain(
     "exec is outside the tools this run allows",
@@ -588,6 +598,20 @@ it("narrows an isolated cron session to its allowlist and keeps a shared session
   expect(shared.callable).toEqual(isolated.callable);
 });
 
+it("shows a setup turn only the setup tool", async () => {
+  const setup = await runWithAgentRingZeroTools([createStubTool("openclaw")], () =>
+    prepareTools({
+      runId: "setup",
+      trigger: "manual",
+      senderIsOwner: true,
+      sessionKey: "agent:openclaw:delegate-setup",
+      toolsAllow: ["openclaw"],
+      toolExecutionAllow: ["openclaw"],
+    }),
+  );
+  expect(setup.visible).toEqual(["openclaw"]);
+});
+
 it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list", "web_fetch"] }])(
   "enforces default or configured participation tools $tools through assembly and deferred dispatch",
   async ({ tools }) => {
@@ -731,12 +755,41 @@ it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
   },
 );
 
-it("keeps exact names on the direct catalog when Code Mode is configured", async () => {
-  const run = await prepareTools(
-    { ...scheduled, toolsAllow: ["write"], exactToolGrant: { mode: "exact", allow: ["write"] } },
+it("refuses Code Mode execution for an empty scheduled tool allowance", async () => {
+  const summary = await prepareTools(
+    { ...scheduled, toolsAllow: [] },
     { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
+    undefined,
+    "return 1",
+  );
+  expect(summary.cell).toMatchObject({ gated: true });
+});
+
+it.each([
+  ["Code Mode", { codeMode: true }],
+  ["Tool Search", { codeMode: false }],
+] as const)("lists only an exact grant when it turns off %s", async (_name, tools) => {
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    { ...baseConfig, tools: { ...baseConfig.tools, ...tools } },
   );
   expect(run.codeMode).toBe(false);
+  expect(run.listed).toEqual(["web_fetch"]);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+it("keeps the session's tools listed for an exact grant when the session lists tools directly", async () => {
+  const config: OpenClawConfig = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, toolSearch: false },
+  };
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    config,
+  );
+  const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true }, config);
+  expect(run.listed).toEqual(user.listed);
+  expect(run.callable).toEqual(["web_fetch"]);
 });
 
 describe("embedded current-session status fallback chain", () => {
@@ -756,7 +809,6 @@ describe("embedded current-session status fallback chain", () => {
   ) {
     const config: OpenClawConfig = {
       ...baseConfig,
-      plugins: { enabled: false },
       agents: {
         entries: { main: {} },
         defaults: {

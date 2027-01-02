@@ -21,14 +21,19 @@ import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./server/ws-types.
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
 
 export const PROVIDER_OAUTH_CALLBACK_PATH = "/oauth/provider/callback";
+export const PROVIDER_OAUTH_CONTINUE_PATH = "/oauth/provider/continue";
 const CALLBACK_MAX_URL_BYTES = 8 * 1024;
 
 type Authorization = NonNullable<ProviderAuthContext["oauth"]["authorize"]>;
 type AuthorizationResult = Awaited<ReturnType<Authorization>>;
+type PreparedAuthorization<Result> =
+  | { state: string; authorizationUrl: string; callbackRelayUrl?: string }
+  | { result: Result };
 type PendingAuthorization = {
   accept: (result: AuthorizationResult) => void;
   reject: (error: Error) => void;
   isCurrent: () => boolean;
+  relay?: { startUrl: string; continuationUrl: string; refusal?: ProviderAuthFailure };
   browserBinding?: { cookieName: string; cookieValue: string };
   onRefusal?: (failure: ProviderAuthFailure) => void;
 };
@@ -143,10 +148,7 @@ export function createProviderBrowserAuthSession(params: {
     timeoutMs: number;
     prepare: (
       redirectUrl: string,
-    ) =>
-      | { state: string; authorizationUrl: string }
-      | { result: Result }
-      | Promise<{ state: string; authorizationUrl: string } | { result: Result }>;
+    ) => PreparedAuthorization<Result> | Promise<PreparedAuthorization<Result>>;
   }): Promise<AuthorizationResult | Result> => {
     assertCurrent();
     const published = resolveBrowserAuthOrigin(browserOrigin, {
@@ -200,9 +202,16 @@ export function createProviderBrowserAuthSession(params: {
       ) {
         throw new Error("Provider sign-in requires an HTTPS authorization URL.");
       }
+      let openUrl = authorizationUrl;
+      if (prepared.callbackRelayUrl) {
+        openUrl = new URL("/oauth/relay/start", prepared.callbackRelayUrl);
+        openUrl.searchParams.set("gateway", published.origin);
+        openUrl.searchParams.set("state", state);
+        pending.relay = { startUrl: openUrl.href, continuationUrl: authorizationUrl.href };
+      }
       const [result] = await Promise.all([
         callback.promise,
-        Promise.resolve().then(() => params.openUrl(authorizationUrl.href)),
+        Promise.resolve().then(() => params.openUrl(openUrl.href)),
       ]);
       assertCurrent();
       if (!pending.isCurrent()) {
@@ -249,23 +258,40 @@ function respond(res: ServerResponse, status: number, message: string): void {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Content-Security-Policy", OAUTH_PAGE_CSP);
+  const page =
+    status === 410
+      ? { heading: "Check your sign-in status in OpenClaw", message }
+      : status >= 400
+        ? {
+            heading: "Sign-in didn’t complete",
+            message: `${message} Return to OpenClaw to try again.`,
+          }
+        : {
+            heading: "Sign-in response received",
+            message: "You can close this tab and return to OpenClaw for the sign-in result.",
+          };
   res.end(
     renderOAuthPage({
       title: "Provider sign-in",
-      heading: status >= 400 ? "Sign-in didn’t complete" : "Sign-in response received",
-      message:
-        status >= 400
-          ? `${message} Return to OpenClaw to try again.`
-          : "You can close this tab and return to OpenClaw for the sign-in result.",
+      ...page,
       state: status >= 400 ? "error" : undefined,
     }),
   );
 }
 
+function redirect(res: ServerResponse, location: string): void {
+  res.statusCode = 302;
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Location", location);
+  res.end();
+}
+
 export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerResponse): boolean {
   const rawUrl = req.url ?? "/";
   const url = new URL(rawUrl, "http://localhost");
-  if (url.pathname !== PROVIDER_OAUTH_CALLBACK_PATH) {
+  const continuation = url.pathname === PROVIDER_OAUTH_CONTINUE_PATH;
+  if (!continuation && url.pathname !== PROVIDER_OAUTH_CALLBACK_PATH) {
     return false;
   }
   if (req.method !== "GET" || Buffer.byteLength(rawUrl) > CALLBACK_MAX_URL_BYTES) {
@@ -293,10 +319,27 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
       return true;
     }
   }
+  if (url.searchParams.getAll("state").length !== 1) {
+    respond(res, 400, "Invalid sign-in response.");
+    return true;
+  }
+  if (continuation) {
+    if (!pending.relay) {
+      respond(res, 410, "This sign-in link expired or was already used.");
+      return true;
+    }
+    const { refusal } = pending.relay;
+    if (refusal) {
+      pending.relay.refusal = undefined;
+      respond(res, 400, refusal.message);
+      return true;
+    }
+    redirect(res, pending.relay.continuationUrl);
+    return true;
+  }
   const code = url.searchParams.get("code");
   const denied = url.searchParams.has("error");
   if (
-    url.searchParams.getAll("state").length !== 1 ||
     url.searchParams.getAll("iss").length > 1 ||
     (denied ? Boolean(code) : !code?.trim() || url.searchParams.getAll("code").length !== 1)
   ) {
@@ -306,6 +349,11 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
   if (denied) {
     const failure = providerAuthFailureFromOAuthError(url.searchParams.get("error") ?? "");
     pending.onRefusal?.(failure);
+    if (pending.relay) {
+      pending.relay.refusal = failure;
+      redirect(res, pending.relay.startUrl);
+      return true;
+    }
     respond(res, 400, failure.message);
     return true;
   }

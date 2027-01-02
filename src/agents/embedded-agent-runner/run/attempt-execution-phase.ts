@@ -4,7 +4,10 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import { withGuardedFetchRequestAuthority } from "../../../infra/net/fetch-request-authority.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  createInactiveAdmittedRunError,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -18,6 +21,7 @@ import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
+import { orderBlockReplies } from "./attempt-block-reply-order.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
   createEmbeddedAttemptIdleInterruption,
@@ -47,7 +51,10 @@ export async function runEmbeddedAttemptExecutionPhase(
   );
   if (!assertActive) {
     input.runAbortController.signal.throwIfAborted();
-    throw new Error("embedded attempt requires an active admitted run");
+    throw createInactiveAdmittedRunError(
+      attempt.admittedRunContext,
+      "embedded attempt requires an active admitted run",
+    );
   }
   activeSession[agentSessionSetContextReplacementHook]((tokensAfter) => {
     declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
@@ -77,6 +84,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     getPromptCacheObservation,
     isModelCallActive,
     lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames,
   } = installEmbeddedAttemptStreamGuards(input, {
     onRejectedProviderReplayRepaired: () => {
       repairedRejectedProviderReplay = true;
@@ -154,8 +162,9 @@ export async function runEmbeddedAttemptExecutionPhase(
     callback
       ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
       : undefined;
-  const onBlockReply = bindTranscriptCallback(attempt.onBlockReply);
-  const onBlockReplyFlush = bindTranscriptCallback(attempt.onBlockReplyFlush);
+  const blockReplies = orderBlockReplies(attempt, input.setup.sandbox);
+  const onBlockReply = bindTranscriptCallback(blockReplies.onBlockReply);
+  const onBlockReplyFlush = bindTranscriptCallback(blockReplies.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
@@ -187,6 +196,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     onBlockReply,
     onBlockReplyFlush,
     runtimeChannel: systemPrompt.runtimeChannel,
+    offersReminders: systemPrompt.offersReminders,
     hookAgentId: input.setup.sessionAgentId,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
     nestedToolActivityState: toolBase.nestedToolActivityState,
@@ -240,6 +250,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     isProbeSession,
     isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
     lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames,
     onBlockReplyFlush,
     promptActiveSession,
     stream: preparedStream,

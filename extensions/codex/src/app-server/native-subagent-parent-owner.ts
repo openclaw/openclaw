@@ -46,6 +46,7 @@ export type NativeParentRegistration = Pick<
     | "onDirectChildAccepted"
     | "configurationQualification"
     | "isTurnYielded"
+    | "captureNativeWaitDecisions"
   > & {
     modelSource?: NativeModelSource;
     assertCurrent?: () => void;
@@ -74,23 +75,44 @@ type ParentDependencies = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
 };
 
-export function canNativeParentConsumeCompletion(state: ParentState, turnId?: string): boolean {
+export function nativeParentCompletionOwner(
+  state: ParentState,
+  turnId?: string,
+): ParentOwner | undefined {
   if (
     !turnId ||
     !state.turnIds.has(turnId) ||
     state.completedModelTurnsBeforeBinding?.has(turnId)
   ) {
-    return false;
+    return undefined;
   }
   const owners = [...state.owners.values()];
   const bound = owners.find((owner) => owner.turnId === turnId);
   const candidates = bound ? [bound] : owners.filter((owner) => !owner.turnId);
   const owner = candidates.length === 1 ? candidates[0] : undefined;
-  return Boolean(
-    owner &&
+  return owner &&
     !owner.modelExecutionSettled &&
     !owner.modelExecutionCancelled &&
-    !owner.isTurnYielded?.(),
+    !owner.isTurnYielded?.()
+    ? owner
+    : undefined;
+}
+
+const normalReceiptTerminals = new WeakMap<ParentOwner, string>();
+
+export function isCapturedNativeReceiptCurrent(
+  state: ParentState,
+  turnId: string,
+  owner: ParentOwner,
+): boolean {
+  return (
+    nativeParentCompletionOwner(state, turnId) === owner ||
+    (normalReceiptTerminals.get(owner) === turnId &&
+      owner.turnId === turnId &&
+      state.turnIds.has(turnId) &&
+      [...state.owners.values()].includes(owner) &&
+      !owner.modelExecutionCancelled &&
+      !owner.isTurnYielded?.())
   );
 }
 
@@ -106,6 +128,15 @@ export function observeNativeParentTurn(
   if (notification.method === "turn/started") {
     state.turnIds.add(turnId);
   } else if (notification.method === "turn/completed") {
+    const receiptOwner = nativeParentCompletionOwner(state, turnId);
+    if (
+      receiptOwner &&
+      isJsonObject(params?.turn) &&
+      params.turn.status === "completed" &&
+      !params.turn.error
+    ) {
+      normalReceiptTerminals.set(receiptOwner, turnId);
+    }
     for (const owner of state.owners.values()) {
       if (owner.turnId === turnId) {
         owner.modelExecutionSettled = true;
@@ -174,6 +205,7 @@ export async function registerNativeSubagentParent(
     rejectPendingDirectChild: params.rejectPendingDirectChild,
     onDirectChildAccepted: params.onDirectChildAccepted,
     isTurnYielded: params.isTurnYielded,
+    captureNativeWaitDecisions: params.captureNativeWaitDecisions,
   };
   (state.pendingRegistrations ??= new Set()).add(owner);
   let rootModelBinding: NativeModelBinding | undefined;

@@ -33,7 +33,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
@@ -221,24 +221,14 @@ function createStubToolBridge(
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAADUlEQVR4nGP4////KwAJ5gPoxLp9owAAAABJRU5ErkJggg==";
 
-type TranscriptAppendParams = Parameters<
-  typeof import("openclaw/plugin-sdk/session-transcript-runtime").appendSessionTranscriptMessageByIdentityStrict
->[0];
+type Append = ReturnType<
+  typeof import("openclaw/plugin-sdk/session-transcript-runtime").createSessionTurnHistory
+>["append"];
+type SaveMessages = (...args: Parameters<Append>) => ReturnType<Append>;
 
 const transcriptRuntimeMock = vi.hoisted(() => ({
-  append: vi.fn(appendPreparedTranscriptMessage),
-  appendBatch: vi.fn(async (params: { messages: Array<Record<string, unknown>> }) =>
-    params.messages.map((message) => ({
-      appended: true,
-      message: message.message,
-      messageId: (message.eventId as string | undefined) ?? "transcript-message",
-    })),
-  ),
-  publish: vi.fn(async () => undefined),
-  appendStrict: vi.fn(async (params: TranscriptAppendParams) => {
-    const result = await transcriptRuntimeMock.append(params);
-    return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
-  }),
+  storageWaitSignal: undefined as AbortSignal | undefined,
+  append: vi.fn<SaveMessages>(saveMessages),
   readVisible: vi.fn(async () => []),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
@@ -246,20 +236,31 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    appendSessionTranscriptMessageByIdentity: transcriptRuntimeMock.append,
-    appendSessionTranscriptMessageByIdentityStrict: transcriptRuntimeMock.appendStrict,
-    appendSessionTranscriptMessagesByIdentity: transcriptRuntimeMock.appendBatch,
-    publishSessionTranscriptUpdateByIdentity: transcriptRuntimeMock.publish,
+    createSessionTurnHistory: ({ signal }: { signal?: AbortSignal }) => {
+      transcriptRuntimeMock.storageWaitSignal = signal;
+      return {
+        append: transcriptRuntimeMock.append,
+        user: async (persist: () => Promise<unknown>) => void (await persist()),
+      };
+    },
     readVisibleSessionTranscriptMessageEntries: transcriptRuntimeMock.readVisible,
   };
 });
 
-async function appendPreparedTranscriptMessage(params: TranscriptAppendParams) {
-  const prepare = params.preparation?.prepareMessage;
-  const message = prepare ? await prepare(params.message) : params.message;
-  return message
-    ? { appended: true, message, messageId: params.eventId ?? "transcript-message" }
-    : undefined;
+async function saveMessages(
+  ...[messages, options]: Parameters<SaveMessages>
+): ReturnType<SaveMessages> {
+  const prepared = messages.flatMap((message) => {
+    const ready = options?.prepare ? options.prepare(message) : message;
+    return ready ? [ready] : [];
+  });
+  return prepared.length < messages.length
+    ? []
+    : prepared.map((message) => ({
+        appended: true,
+        message,
+        messageId: message.idempotencyKey,
+      }));
 }
 
 const workspaceBootstrapMock = vi.hoisted(() => ({
@@ -897,11 +898,15 @@ describe("runCopilotAttempt", () => {
 
     await vi.waitFor(() => {
       expect(requireSession(sdk).send).toHaveBeenCalledWith({ prompt: "change course" });
-      expect(transcriptRuntimeMock.appendStrict).toHaveBeenCalledWith(
-        expect.objectContaining({
-          eventId: "steered-user",
-          message: expect.objectContaining({ role: "user", content: "change course" }),
-        }),
+      expect(transcriptRuntimeMock.append).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            role: "user",
+            content: "change course",
+            idempotencyKey: "copilot-sdk:sess-1:steered-user",
+          }),
+        ],
+        expect.anything(),
       );
     });
 
@@ -1257,11 +1262,20 @@ describe("runCopilotAttempt", () => {
       return makeAssistantMessageEvent("done");
     });
 
-    const result = await run({});
+    const storeDir = await fsp.mkdtemp(path.join(tmpdir(), "copilot-attempt-store-"));
+    onTestFinished(() => fsp.rm(storeDir, { recursive: true, force: true }));
+    const result = await run({
+      sessionTarget: {
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+        storePath: path.join(storeDir, "openclaw-agent.sqlite"),
+      },
+    });
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.toolMetas).toEqual([{ meta: "wrote file", toolName: "write", isError: false }]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(await fsp.readdir(storeDir)).toEqual([]);
   });
 
   it.each(["unsupported model", "request proxy override"] as const)(
@@ -1625,6 +1639,7 @@ describe("runCopilotAttempt", () => {
       ).resolves.toEqual({
         transcriptCommit: "unconfirmed",
         errorMessage: "Copilot steering user write was suppressed",
+        cause: new Error("Copilot steering user write was suppressed"),
       });
 
       turn.resolve(makeAssistantMessageEvent("done"));
@@ -1842,10 +1857,7 @@ describe("runCopilotAttempt", () => {
 
   describe("canonical transcript journal", () => {
     afterEach(() => {
-      transcriptRuntimeMock.append.mockClear();
-      transcriptRuntimeMock.appendBatch.mockClear();
-      transcriptRuntimeMock.appendStrict.mockClear();
-      transcriptRuntimeMock.publish.mockClear();
+      transcriptRuntimeMock.append.mockReset().mockImplementation(saveMessages);
       transcriptRuntimeMock.readVisible.mockClear();
     });
 
@@ -1876,6 +1888,34 @@ describe("runCopilotAttempt", () => {
         }
       },
     );
+
+    it("hides a private completion and keeps only its final reply out of later context", async () => {
+      const { messagesSnapshot } = await makeAttempt((session) => {
+        session.sendAndWait.mockImplementationOnce(async () => {
+          session.emit("assistant.message", {
+            content: "checking",
+            messageId: "tools",
+            toolRequests: [{ name: "read", toolCallId: "call-1" }],
+          });
+          emitToolResult(session, "call-1", "done");
+          const final = makeAssistantMessageEvent("1. Retry 2. Cancel");
+          session.emit("assistant.message", { __eventId: "assistant-final", ...final.data });
+          return final;
+        });
+      }).run({ privateCompletion: true });
+      expect(
+        messagesSnapshot.map((message) => [
+          message.role,
+          Reflect.get(message, "display"),
+          Reflect.get(message, "excludeFromContext"),
+        ]),
+      ).toEqual([
+        ["user", false, undefined],
+        ["assistant", false, undefined],
+        ["toolResult", false, undefined],
+        ["assistant", false, true],
+      ]);
+    });
 
     it.each(["legacy key", "current key", "text blocks", "earlier key"] as const)(
       "reconciles the current user snapshot with %s",
@@ -1918,23 +1958,16 @@ describe("runCopilotAttempt", () => {
       },
     );
 
-    it.each(["initial append", "session rebind", "tool group"] as const)(
+    it.each(["initial append", "tool group"] as const)(
       "fails closed on transcript persistence failure: %s",
       async (stage) => {
         const appendError = new Error(
           stage === "tool group" ? "tool append failed" : "sqlite unavailable",
         );
-        if (stage === "initial append") {
-          transcriptRuntimeMock.append.mockRejectedValueOnce(appendError);
-        } else if (stage === "session rebind") {
-          transcriptRuntimeMock.appendStrict.mockResolvedValueOnce({
-            kind: "rejected",
-            reason: "session-rebound",
-          } as never);
-        } else {
-          transcriptRuntimeMock.append.mockImplementationOnce(appendPreparedTranscriptMessage);
-          transcriptRuntimeMock.appendBatch.mockRejectedValueOnce(appendError);
+        if (stage === "tool group") {
+          transcriptRuntimeMock.append.mockImplementationOnce(saveMessages);
         }
+        transcriptRuntimeMock.append.mockRejectedValueOnce(appendError);
         const { sdk, run } = makeAttempt((session) => {
           if (stage === "tool group") {
             session.sendAndWait.mockImplementationOnce(async () => {
@@ -1955,20 +1988,12 @@ describe("runCopilotAttempt", () => {
         const result = await run(stage === "initial append" ? { trigger: "memory" } : {});
         expect(promptError(result)).toMatchObject({
           code: "transcript_persistence_failed",
-          cause:
-            stage === "session rebind"
-              ? expect.objectContaining({
-                  message: "Transcript session changed before singleton append",
-                })
-              : appendError,
+          cause: appendError,
         });
-        if (stage !== "session rebind") {
-          expect(requireSession(sdk).abort).toHaveBeenCalledTimes(1);
-          expect(result.replayMetadata.replaySafe).toBe(false);
-        }
+        expect(requireSession(sdk).abort).toHaveBeenCalledTimes(1);
+        expect(result.replayMetadata.replaySafe).toBe(false);
         if (stage === "tool group") {
-          expect(transcriptRuntimeMock.append).toHaveBeenCalledOnce();
-          expect(transcriptRuntimeMock.appendBatch).toHaveBeenCalledOnce();
+          expect(transcriptRuntimeMock.append).toHaveBeenCalledTimes(2);
         } else {
           expect(requireSession(sdk).sendAndWait).not.toHaveBeenCalled();
         }
@@ -1982,37 +2007,42 @@ describe("runCopilotAttempt", () => {
       },
     );
 
+    it("stops waiting for storage at the time limit after the model has finished", async () => {
+      const storageError = new Error("database or disk is full");
+      transcriptRuntimeMock.append.mockImplementationOnce(saveMessages).mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            const signal = expectDefined(transcriptRuntimeMock.storageWaitSignal, "wait signal");
+            signal.addEventListener("abort", () => reject(storageError), { once: true });
+          }),
+      );
+      const { run } = makeTurnAttempt(async (session) => {
+        session.emit("assistant.message", { content: "finished", messageId: "final" });
+        return undefined;
+      });
+
+      const result = await run({ timeoutMs: 200 });
+
+      expect(promptError(result)).toMatchObject({
+        code: "transcript_persistence_failed",
+        cause: storageError,
+      });
+    });
+
     it.each(["singleton", "tool group"] as const)(
       "invalidates replay when storage rewrites a %s payload",
       async (mode) => {
-        if (mode === "singleton") {
-          transcriptRuntimeMock.appendStrict.mockImplementationOnce(async (params) => {
-            const stored = await appendPreparedTranscriptMessage(params);
-            return stored
-              ? {
-                  kind: "result" as const,
-                  result: {
-                    ...stored,
-                    message: { ...stored.message, content: "[storage-redacted]" },
-                  },
-                }
-              : { kind: "suppressed" as const };
-          });
-        } else {
-          transcriptRuntimeMock.appendBatch.mockImplementationOnce(async (params) =>
-            params.messages.map((message, index) => ({
-              appended: true,
-              message:
-                index === 1
-                  ? {
-                      ...(message.message as object),
-                      content: [{ type: "text", text: "[storage-redacted]" }],
-                    }
-                  : message.message,
-              messageId: (message.eventId as string | undefined) ?? "transcript-message",
-            })),
-          );
-        }
+        transcriptRuntimeMock.append.mockImplementation(async (messages) =>
+          saveMessages(
+            messages.map((message) =>
+              message.role === (mode === "singleton" ? "user" : "toolResult")
+                ? Object.assign({}, message, {
+                    content: [{ type: "text" as const, text: "[storage-redacted]" }],
+                  })
+                : message,
+            ),
+          ),
+        );
         const { run } = makeAttempt((session) => {
           if (mode === "tool group") {
             session.sendAndWait.mockImplementationOnce(async () => {
@@ -2033,7 +2063,7 @@ describe("runCopilotAttempt", () => {
         if (mode === "singleton") {
           expect(result.messagesSnapshot[0]).toMatchObject({
             role: "user",
-            content: "[storage-redacted]",
+            content: [{ type: "text", text: "[storage-redacted]" }],
           });
         } else {
           expect(result.terminal).toEqual({ kind: "ok" });

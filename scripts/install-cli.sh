@@ -53,7 +53,7 @@ installer_error() {
   log "Support: https://community.openclaw.ai/"
 }
 installer_npm_version_error() {
-  log "ERROR: unable to determine npm version; no package changes were made"
+  log "ERROR: unable to determine npm version; no package changes were made" >&2
   log "Support: https://community.openclaw.ai/" >&2
 }
 installer_clone_error() {
@@ -184,7 +184,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_HOME=...
   OPENCLAW_PREFIX=...
-  OPENCLAW_VERSION=latest|next|<semver>
+  OPENCLAW_VERSION=latest|beta|<semver>
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
 EOF
@@ -217,7 +217,7 @@ sha256_file() {
 JSON_STRING=""
 quote_json_string() {
   local value="${1:-}"
-  local char code escaped index
+  local char code escaped index lead needed offset next valid
 
 
   local LC_ALL=C
@@ -232,6 +232,35 @@ quote_json_string() {
         printf -v code '%d' "'$char"
 
         if ((code >= 0 && code < 32)); then
+          printf -v escaped '\\u%04x' "$code"
+          JSON_STRING+="$escaped"
+        elif ((code >= 0xC2 && code <= 0xF4)); then
+          needed=1
+          case "$code" in
+            22[4-9] | 23[0-9]) needed=2 ;;
+            24[0-4]) needed=3 ;;
+          esac
+          valid=1
+          for ((offset = 1; offset <= needed; offset++)); do
+            next="${value:index+offset:1}"
+            printf -v lead '%d' "'$next"
+            if ((lead < 0x80 || lead > 0xBF)) ||
+              ((offset == 1 && code == 0xE0 && lead < 0xA0)) ||
+              ((offset == 1 && code == 0xED && lead > 0x9F)) ||
+              ((offset == 1 && code == 0xF0 && lead < 0x90)) ||
+              ((offset == 1 && code == 0xF4 && lead > 0x8F)); then
+              valid=0
+              break
+            fi
+          done
+          if ((valid)); then
+            JSON_STRING+="${value:index:needed+1}"
+            index=$((index + needed))
+          else
+            printf -v escaped '\\u%04x' "$code"
+            JSON_STRING+="$escaped"
+          fi
+        elif ((code >= 0x80)); then
           printf -v escaped '\\u%04x' "$code"
           JSON_STRING+="$escaped"
         else
@@ -274,30 +303,6 @@ fail() {
   exit 1
 }
 
-
-has_controlling_tty() {
-  if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
-    return 1
-  fi
-  if ! { : </dev/tty; } 2>/dev/null; then
-    return 1
-  fi
-  return 0
-}
-
-
-
-
-controlling_tty_path() {
-  local name=""
-  name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
-  if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
-    echo "/dev/$name"
-  else
-    echo "/dev/tty"
-  fi
-}
-
 fail_freebsd_source_install() {
   fail "Source/git installation is unsupported on FreeBSD. Use --install-method npm with a published version or compatible built .tgz package and the same --prefix. Keep pkg/Ports-managed installations with pkg or Ports."
 }
@@ -322,7 +327,7 @@ prepare_tmpdir() {
 require_bin() {
   local name="$1"
   if ! command -v "$name" >/dev/null 2>&1; then
-    fail "Missing required binary: $name"
+    fail "Missing required binary: $name. Install it with your system package manager, then rerun the installer."
   fi
 }
 
@@ -776,7 +781,7 @@ install_alpine_node() {
       installed_version="$("${APK_NODE_BIN_DIR}/node" -v 2>/dev/null || echo unknown)"
       required_version="$(required_node_version)"
       sqlite_version="$(node_binary_sqlite_version "${APK_NODE_BIN_DIR}/node")"
-      fail "Alpine Node package must provide Node >= ${required_version} with WAL-reset-safe SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x; found Node ${installed_version}, SQLite ${sqlite_version}."
+      fail "Alpine Node package must provide Node >= ${required_version} with WAL-reset-safe SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x; found Node ${installed_version}, SQLite ${sqlite_version}. Use the node:26.15.1-alpine container or a glibc-based host, then rerun the installer."
     fi
     link_node_runtime_paths "${APK_NODE_BIN_DIR}/node" "${APK_NODE_BIN_DIR}/npm"
   elif ! try_link_usable_node_runtime_from_path; then
@@ -939,6 +944,15 @@ publish_node_archive() {
   done
 }
 
+download_node_file() {
+  local status
+  download_file "$1" "$2" || {
+    status=$?
+    installer_error "Could not download $1. Check your network or proxy settings, then rerun the installer. If it persists, try another --node-version."
+    exit "$status"
+  }
+}
+
 install_node() {
 
 
@@ -1007,16 +1021,16 @@ install_node() {
   detect_downloader
   require_bin tar
 
-  download_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
+  download_node_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
   expected_sha="$(grep "  ${tarball}$" "$tmp/SHASUMS256.txt" | awk '{print $1}' | head -n 1 || true)"
   if [[ -z "${expected_sha}" ]]; then
-    fail "Failed to resolve Node shasum for ${tarball}"
+    fail "Failed to resolve Node shasum for ${tarball}; check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or check the published checksums at ${base_url}/SHASUMS256.txt"
   fi
 
-  download_file "$url" "$tmp/node.tgz"
+  download_node_file "$url" "$tmp/node.tgz"
   actual_sha="$(sha256_file "$tmp/node.tgz")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
-    fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
+    fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha}); check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or verify the tarball at ${url}"
   fi
 
   if [[ -L "$dir" || -L "$dir/bin" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
@@ -1059,7 +1073,7 @@ install_node() {
 
 ensure_pnpm() {
   local repo_dir="${1:-$PWD}"
-  local spec version pnpm_dir corepack_cmd="" npm_cmd lifecycle_arg selected_version
+  local spec version pnpm_dir corepack_cmd="" corepack_display="" npm_cmd lifecycle_arg selected_version
   spec="$(repo_pnpm_spec "$repo_dir" || true)"
   [[ "$spec" == pnpm@* ]] || spec="pnpm@12.15.0"
   version="${spec#pnpm@}"
@@ -1070,6 +1084,10 @@ ensure_pnpm() {
     corepack_cmd="$(node_dir)/bin/corepack"
   else
     corepack_cmd="$(command -v corepack || true)"
+  fi
+  corepack_display="$corepack_cmd"
+  if [[ "$corepack_display" == */* && "$corepack_display" != /* ]]; then
+    corepack_display="${INSTALLER_CWD}/${corepack_display#./}"
   fi
   if [[ -n "$corepack_cmd" ]]; then
     emit_json step name pnpm status start method corepack
@@ -1089,10 +1107,23 @@ ensure_pnpm() {
   npm_cmd="$(npm_bin)"
   lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
 
-  "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
+  if ! "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"}; then
+    installer_error "Could not provision pnpm ${version} for ${repo_dir}. Fix the npm error above, then rerun the installer. If npm printed no error, replace any existing npm log-level environment setting with NPM_CONFIG_LOGLEVEL=error and rerun to see the cause."
+    return 1
+  fi
   set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
-  if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
-    fail "Could not provision pnpm ${version} for ${repo_dir}"
+  if [[ ! -e "${PNPM_CMD[0]}" ]]; then
+    fail "Could not provision pnpm ${version} for ${repo_dir}. npm finished without creating the pnpm executable; make sure npm executable links (bin-links) are enabled, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+  fi
+  if [[ ! -x "${PNPM_CMD[0]}" ]]; then
+    fail "Could not provision pnpm ${version} for ${repo_dir}. npm created the pnpm launcher but it cannot be executed; check its execute permissions and whether TMPDIR is on a noexec mount, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+  fi
+  if ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
+    if [[ -n "$corepack_cmd" ]]; then
+      fail "Could not provision pnpm ${version} for ${repo_dir}. Prepare the pinned release with the Corepack the installer selected (${corepack_display}), with the installer's Node runtime ($(node_dir)/bin) first on PATH, from inside the checkout so it reads the checkout's configuration; do not activate a global default. Then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+    else
+      fail "Could not provision pnpm ${version} for ${repo_dir}. Check that your npm registry serves pnpm ${version}, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+    fi
   fi
   emit_json step name pnpm status ok
 }
@@ -1156,6 +1187,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
+  installer_warn_blank_npm_version "$OPENCLAW_VERSION"
   local requested="${OPENCLAW_VERSION:-latest}"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then
@@ -1205,7 +1237,7 @@ install_openclaw() {
   if ! env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" "${npm_install_args[@]}" || [[ ! -f "$installed_entry" || -e "$lifecycle_pending" || -e "$legacy_install_guard" ]]; then
     log "npm install openclaw@${resolved_requested} did not produce a usable package; retrying once"
     if ! env -u NPM_CONFIG_BEFORE -u npm_config_before -u NPM_CONFIG_MIN_RELEASE_AGE -u npm_config_min_release_age -u npm_config_min-release-age "$npm_cmd" "${npm_install_args[@]}" || [[ ! -f "$installed_entry" || -e "$lifecycle_pending" || -e "$legacy_install_guard" ]]; then
-      installer_error "npm install did not produce a usable OpenClaw package"
+      installer_error "npm install did not produce a usable OpenClaw package. If the requested version is not published, or npm cannot reach the registry, run \`npm view openclaw dist-tags\` and retry with latest, beta, or an exact published version."
       return 1
     fi
   fi
@@ -1534,18 +1566,30 @@ main() {
       bash|zsh)
         echo "  For this shell, run:"
         printf "    export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
+        if [[ "$shell_name" == zsh ]]; then
+          echo "  For future shells, add the same line to ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
+        else
+          local bash_login_rc=".profile"
+          if [[ -n "${HOME:-}" && -r "$HOME/.bash_profile" ]]; then
+            bash_login_rc=".bash_profile"
+          elif [[ -n "${HOME:-}" && -r "$HOME/.bash_login" ]]; then
+            bash_login_rc=".bash_login"
+          fi
+          echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc}."
+        fi
         ;;
       fish)
         echo "  For this shell, run:"
         printf "    set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        echo "  For future shells, add the same line to ~/.config/fish/config.fish (or \$XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME)."
         ;;
       *)
         echo "  Add this directory to PATH using your shell's syntax. Examples:"
         printf "    Bash/zsh: export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
         printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        echo "  For future shells, check your shell startup file."
         ;;
     esac
-    echo "  For future shells, check your shell startup file."
 
     if [[ "$RUN_ONBOARD" -eq 0 || "$RUNTIME_ONLY" -eq 1 ]]; then
       local quoted_claw=""

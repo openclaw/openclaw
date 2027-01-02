@@ -346,6 +346,7 @@ suite.define(() => {
             message: "History is temporarily unavailable",
           });
         } else {
+          await gateway.deferNext("artifacts.list", { messageRole: "assistant" });
           await gateway.resolveDeferred("chat.startup");
         }
         await gateway.waitForRequest("artifacts.list", { match: { messageRole: "assistant" } });
@@ -363,6 +364,9 @@ suite.define(() => {
           .getByRole("paragraph")
           .filter({ hasText: "The review notes were updated." })
           .waitFor();
+        if (!historyError) {
+          await gateway.resolveDeferred("artifacts.list");
+        }
         await nextPaint(page);
         expect(
           await gateway.getRequests("artifacts.list", { messageRole: "assistant" }),

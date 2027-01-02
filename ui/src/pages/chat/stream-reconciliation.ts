@@ -5,10 +5,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   accumulatedStreamText,
   advanceAccumulatedStreamText,
@@ -17,7 +14,6 @@ import {
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
-  lastUserMessageIndex,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
@@ -169,7 +165,7 @@ export function visibleCurrentAssistantStreamTail(
   );
 }
 
-function hasAssistantStreamPartReplacement(
+export function hasAssistantStreamPartReplacement(
   messages: unknown[],
   part: VisibleAssistantStreamPart,
   isHiddenAssistantMessage: AssistantMessageVisibility,
@@ -192,26 +188,37 @@ function hasAssistantStreamPartReplacement(
       (identity?.role && identity.role !== "assistant") ||
       (identity?.runId && part.runId && identity.runId !== part.runId) ||
       isHiddenAssistantMessage(message) ||
-      isKeyedAssistantStreamFallbackMessage(message)
+      (isKeyedAssistantStreamFallbackMessage(message) &&
+        !identity?.idempotencyKey?.startsWith("cli-assistant:"))
     ) {
       return null;
     }
     return extractText(message)?.trim() ?? null;
   });
-  return [part.replacementText, part.text].some((text) => {
+  const prefix = part.replacementText.slice(0, -part.text.length).trim();
+  return [part.replacementText, part.text].some((text, attempt) => {
     const candidate = text.trim();
     if (!candidate) {
       return false;
     }
+    let earlier = attempt === 1 && prefix ? `\n\n${prefix}\n\n` : "";
     let tail = candidate;
     for (const saved of persistedTexts) {
       if (!saved) {
         continue;
       }
+      if (earlier) {
+        const at = earlier.indexOf(`\n\n${saved}\n\n`);
+        if (at >= 0) {
+          earlier = earlier.slice(at + saved.length + 2);
+          continue;
+        }
+      }
       if (saved.startsWith(tail)) {
         return true;
       }
       if (tail.startsWith(saved)) {
+        earlier = "";
         tail = tail.slice(saved.length).trimStart();
       } else if (tail !== candidate) {
         break;
@@ -219,36 +226,6 @@ function hasAssistantStreamPartReplacement(
     }
     return false;
   });
-}
-
-function hasVisibleAssistantMessageAfterUser(
-  messages: unknown[],
-  isHiddenAssistantMessage: AssistantMessageVisibility,
-): boolean {
-  const startIndex = lastUserMessageIndex(messages) + 1;
-  return messages.slice(startIndex).some((message) => {
-    const role = normalizeLowercaseStringOrEmpty(asNullableRecord(message)?.role);
-    if (role !== "assistant" || isHiddenAssistantMessage(message)) {
-      return false;
-    }
-    return Boolean(extractText(message)?.trim());
-  });
-}
-
-export function historyReplacedVisibleStream(
-  messages: unknown[],
-  parts: VisibleAssistantStreamPart[],
-  opts: Pick<MaterializeVisibleStreamOptions, "isHiddenAssistantMessage" | "persistCommentary">,
-): boolean {
-  const required = opts.persistCommentary ? parts : parts.filter((part) => !part.itemId);
-  return (
-    parts.length > 0 &&
-    (required.length > 0 ||
-      hasVisibleAssistantMessageAfterUser(messages, opts.isHiddenAssistantMessage)) &&
-    required.every((part) =>
-      hasAssistantStreamPartReplacement(messages, part, opts.isHiddenAssistantMessage),
-    )
-  );
 }
 
 export function terminalMessageReplacesVisibleStream(

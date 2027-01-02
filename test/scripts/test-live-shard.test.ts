@@ -302,6 +302,9 @@ it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
+  ["test/e2e/mxc-duplex.live.test.ts", "OPENCLAW_E2E_MXC"],
+  ["test/e2e/mxc-plugin-command.live.test.ts", "OPENCLAW_E2E_MXC"],
+  ["src/gateway/gateway.background-compaction.live.test.ts", "OPENCLAW_LIVE_BACKGROUND_COMPACTION"],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [
@@ -318,24 +321,34 @@ it.each([
   const expectedFiles = [REASONING_FILE, reviewFile];
 
   expectReport(payload, undefined, expectedFiles, {});
+  expectReport(payload, undefined, expectedFiles, { [optInEnv]: "false" });
   expectReport(
     report(1, 2, reportFile(REASONING_FILE, "passed"), reportFile(reviewFile, "failed")),
     `selected live test files had no passing assertions: ${reviewFile}`,
     expectedFiles,
     {},
   );
-  expectReport(
-    payload,
-    `selected live test files had no passing assertions: ${reviewFile}`,
-    expectedFiles,
-    { [optInEnv]: "1" },
-  );
-  expectReport(
-    report(2, 2, ...expectedFiles.map((file) => reportFile(file, "passed"))),
-    undefined,
-    expectedFiles,
-    { [optInEnv]: "1" },
-  );
+  for (const enabled of ["1", "true"]) {
+    const env = { [optInEnv]: enabled };
+    expectReport(
+      report(1, 1, reportFile(REASONING_FILE, "passed")),
+      `missing selected live test file evidence: ${reviewFile}`,
+      expectedFiles,
+      env,
+    );
+    expectReport(
+      payload,
+      `selected live test files had no passing assertions: ${reviewFile}`,
+      expectedFiles,
+      env,
+    );
+    expectReport(
+      report(2, 2, ...expectedFiles.map((file) => reportFile(file, "passed"))),
+      undefined,
+      expectedFiles,
+      env,
+    );
+  }
 });
 
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {

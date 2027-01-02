@@ -3,7 +3,7 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
-import { createHarness } from "./placement-dispatch-test-harness.js";
+import { createHarness, createRecoveryService } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { providerService } from "./provider-lifecycle.test-support.js";
 import * as support from "./service.test-support.js";
@@ -183,5 +183,35 @@ describe("worker placement cleanup", () => {
       }),
     ).resolves.toMatchObject({ state: "local" });
     expect(harness.environments.destroy).toHaveBeenCalledTimes(7);
+  });
+
+  it("provisions a new worker when a session returns after its placement was retired", async () => {
+    let now = 1_000;
+    const placements = createWorkerSessionPlacementStore({
+      database: support.testState.stateDb,
+      now: () => ++now,
+    });
+    const provision = vi.fn<WorkerProvider["provision"]>(async () => {
+      throw new Error("provider interrupted");
+    });
+    const service = await createRecoveryService(
+      placements,
+      support.createService(support.createProvider({ provision })),
+    );
+    const request = { ...REQUEST, executionMode: "remote-exec" as const };
+
+    await expect(service.dispatch(request)).rejects.toThrow("provider interrupted");
+    const retired = (await placements.getAsync(REQUEST.sessionId))!;
+    await placements.retireSessionPlacementAsync({
+      sessionId: retired.sessionId,
+      expectedState: "failed",
+      expectedGeneration: retired.generation,
+    });
+
+    await expect(service.dispatch(request)).rejects.toThrow("provider interrupted");
+    expect(provision).toHaveBeenCalledTimes(2);
+    expect((await placements.getAsync(REQUEST.sessionId))?.environmentId).not.toBe(
+      retired.environmentId,
+    );
   });
 });

@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
-import { protectCodexAppServerLiveThread } from "./client-runtime.js";
+import {
+  isCodexAppServerLiveThreadBackgroundOnly,
+  protectCodexAppServerLiveThread,
+} from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { NativeModelSource } from "./native-subagent-monitor-types.js";
 import {
@@ -40,6 +43,16 @@ export function cancelRetainedCodexNativeThreadCommands(
   return (
     clients.get(client)?.cancelRetainedThreadCommands(threadId, acceptsRequest, assertCurrent) ??
     Promise.resolve({ killed: 0, errors: [] })
+  );
+}
+
+export function isCodexThreadHeldByRetainedCommands(
+  client: CodexAppServerClient,
+  threadId: string,
+): boolean {
+  return (
+    isCodexAppServerLiveThreadBackgroundOnly(client, threadId) &&
+    (clients.get(client)?.hasRetainedThreadCommands(threadId) ?? false)
   );
 }
 
@@ -262,6 +275,14 @@ export class CodexNativeProcessClient {
       [...(this.threads.get(threadId)?.values() ?? [])].filter(
         (command) => command.turnId === turnId,
       ),
+    );
+  }
+
+  hasRetainedThreadCommands(threadId: string): boolean {
+    return [...(this.threads.get(threadId)?.values() ?? [])].some(
+      (command) =>
+        !command.accepting &&
+        (command.processes.size > 0 || command.background?.confirmed === true),
     );
   }
 

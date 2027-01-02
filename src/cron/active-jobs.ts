@@ -49,7 +49,6 @@ export function bindCronSelfRemovalCommitGuard(
       !marker ||
       !owner ||
       owner.context.operationalRunInstance.instanceId !== instance.instanceId ||
-      owner.context.operationalRunInstance.runId !== instance.runId ||
       getCurrentCronActiveJobMarker(jobId) !== marker ||
       admittedJobRuns.get(marker) !== owner
     ) {
@@ -82,6 +81,19 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
+export function bindCronReportRemovalCommitGuard(
+  jobId: string,
+  reportingRunId: string | undefined,
+  commitGuard: () => void,
+): void {
+  const { admittedJobRuns, selfRemovalOwners } = getCronActiveJobState();
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  const run = marker && admittedJobRuns.get(marker)?.context.operationalRunInstance;
+  if (run && run.runId === reportingRunId) {
+    selfRemovalOwners.set(commitGuard, () => marker);
+  }
+}
+
 export type WatcherMatch = {
   completion: "blocked" | "current" | "transfer";
   retryReplacement: boolean;
@@ -95,10 +107,12 @@ export type CronActiveJobMarker = {
   storeKey?: string;
   generation: number;
   token: number;
+  operatorProfileId?: string;
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  oneShotMoved?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
   exposedNoticeThroughMs?: number;
@@ -250,6 +264,13 @@ export function noteActiveCronJobScheduleMutation(
   }
 }
 
+export function noteActiveCronJobOneShotMove(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.oneShotMoved = true;
+  }
+}
+
 export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
@@ -347,6 +368,31 @@ export function requestActiveCronJobCancellation(
   }
   requestCronActiveJobMarkerCancellation(marker, reason);
   return true;
+}
+
+export function noteActiveCronJobOperator(jobId: string, profileId: string | undefined): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.operatorProfileId = profileId;
+  }
+}
+
+export function requestActiveCronJobCancellationsFor(
+  profileId: string,
+  reason: string,
+): Set<string> {
+  const runIds = new Set<string>();
+  for (const jobId of listActiveCronJobIds()) {
+    const marker = getCurrentCronActiveJobMarker(jobId);
+    if (marker?.operatorProfileId === profileId) {
+      requestCronActiveJobMarkerCancellation(marker, reason);
+      const run = getCronActiveJobState().admittedJobRuns.get(marker)?.context;
+      if (run) {
+        runIds.add(run.operationalRunInstance.runId);
+      }
+    }
+  }
+  return runIds;
 }
 
 export function captureActiveCronJobAgentDeletion(

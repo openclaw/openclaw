@@ -3,7 +3,13 @@ import type { ChatSendIntent } from "../../../../packages/gateway-protocol/src/s
 import type { ApplicationChatSubmissions } from "../../app/chat-submissions.ts";
 import type { CommandClientPresentationAction } from "../../app/command-client-presentation.ts";
 import type { UiSettings } from "../../app/settings.ts";
-import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "../../lib/chat/chat-types.ts";
+import type {
+  RecordingSendTarget,
+  ChatAttachment,
+  ChatGoalDraftMode,
+  ChatQueueItem,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
@@ -17,16 +23,32 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  recordingSend?: RecordingSendTarget;
   recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
+  contextOverride?: Pick<ChatQueueItem, "workContext" | "appContext">;
+  autoRetryEligible?: true;
   widgetPrompt?: true;
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   resumeQueuedMessageEditId?: string;
+  replacesQueued?: string;
+};
+
+export type ChatQueueControlHost = ChatHost & {
+  handleSendChat: (
+    messageOverride?: string,
+    options?: ChatSendSubmitOptions,
+    submissionAction?: Event,
+  ) => Promise<boolean | void>;
+  editQueuedChatMessage: (id: string, source?: "transcript") => void;
+  updateQueuedChatMessageEdit: (draftText: string, mentions?: readonly HumanMention[]) => void;
+  submitQueuedChatMessageEdit: () => void;
+  cancelQueuedChatMessageEdit: () => void;
 };
 
 export type ChatHost = ToolStreamHost &
@@ -35,6 +57,7 @@ export type ChatHost = ToolStreamHost &
     onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     getWorkContext?: () => ChatWorkContext | undefined;
@@ -47,6 +70,9 @@ export type ChatHost = ToolStreamHost &
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
     chatFollowUpMode?: ControlUiFollowUpMode;
-    openSessionCompanion?: (question: string) => Promise<boolean> | boolean;
+    openSessionCompanion?: (
+      question: string,
+      attachments?: ChatAttachment[],
+    ) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

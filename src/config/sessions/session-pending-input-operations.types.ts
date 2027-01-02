@@ -8,6 +8,7 @@ import type {
   SessionPendingInputRow,
   SessionInputCompletion,
 } from "./session-pending-input.types.js";
+import type { RecordingLeaf } from "./transcript-entry-anchor.js";
 
 type PendingInputIdentity = {
   sessionKey: string;
@@ -58,11 +59,13 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: RecordingLeaf;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
       originSourceJson?: string;
       absorbedIdempotencyKeys?: readonly string[];
+      replacesIdempotencyKey?: string;
     })
   | (PendingInputSettlementIdentity & {
       kind: "complete";
@@ -71,6 +74,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "finish";
       inputId: string;
+      replayGeneration?: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
       legacyOwedOutput?: { expectedLifecycleRevision: string | null };
@@ -94,6 +98,12 @@ export type PendingInputCustodyGrant = {
   receipt: PendingInputMutationReceipt;
   authority?: SessionPendingInputAuthorityFacts;
 };
+
+export type PendingInputMutationGuard = (
+  stage: "transaction" | "commit",
+  facts: PendingInputCustodyGrant,
+  assertSourceCurrent: () => void,
+) => void;
 
 export function readPendingInputMutationReceipt(
   facts: unknown,

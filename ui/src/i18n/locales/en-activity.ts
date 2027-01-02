@@ -19,6 +19,7 @@ const enActivity = {
       usageInPeriod: "{tokens} and {sessions} in the last {days} days",
       usageSince: "{tokens} and {sessions} since {date}",
       usageUnavailable: "Usage unavailable",
+      usageUpdating: "Updating…",
       noSessions: "No sessions",
       joined: "Joined {date}",
       joinedAxis: "{date} (joined)",
@@ -272,6 +273,9 @@ const enActivity = {
     yesterday: "Yesterday",
     unknownDate: "Unknown date",
     noSessions: "No sessions match these filters.",
+    noSessionsInPeriod:
+      "No sessions in the last {days} days. Choose a longer period to see older sessions.",
+    noSessionsInLongestPeriod: "No sessions in the last {days} days.",
     runningLimit: "Showing {shown} of {total} running sessions.",
     runningUnavailable: "Running sessions unavailable",
     runningRetry: "Retry running sessions",

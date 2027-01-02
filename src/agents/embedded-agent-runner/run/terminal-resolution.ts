@@ -36,7 +36,7 @@ import {
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
+import { describeFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
@@ -75,6 +75,7 @@ import {
 import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
+  hasRecordedCollectorResult,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
@@ -190,37 +191,42 @@ export async function resolveEmbeddedRunTerminal(input: {
     timedOut: terminalTimedOut,
     attempt: completionAttempt,
   };
-  const intentionalTerminalCompletion =
-    !terminalAborted &&
-    !terminalTimedOut &&
-    resolveSettledToolBatchEvidence(attempt).intentionalTermination;
+  const settledBatch =
+    !terminalAborted && !terminalTimedOut ? resolveSettledToolBatchEvidence(attempt) : undefined;
+  const intentionalTerminalCompletion = settledBatch?.intentionalTermination === true;
+  const terminalPendingYield =
+    !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
-    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) ||
-      (intentionalTerminalCompletion &&
-        !attempt.yieldDetected &&
-        attempt.toolMetas.some(
-          (entry) => entry.toolName === "sessions_yield" && entry.terminate === true,
-        )));
+    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
   const emptyAssistantReplyIsSilent =
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
     });
+  const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
-    replyExpectation === "result-required" && classifyAssistantTurn(terminalFacts).silent;
+    replyExpectation === "result-required" &&
+    !collectorResultRecorded &&
+    classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  const toolUseWithoutCall =
+    input.attemptAssistant?.stopReason === "toolUse" &&
+    !input.attemptAssistant.content.some((block) => block.type === "toolCall");
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||
+    collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
-        !isRejectedBeforeDispatch(attempt)) ||
+        !isRejectedBeforeDispatch(attempt) &&
+        !toolUseWithoutCall &&
+        retryState.emptyResponseAttempts === 0) ||
         emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
@@ -425,7 +431,11 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
-    intentionalTerminalCompletion,
+    intentionalTerminalCompletion: intentionalTerminalCompletion
+      ? terminalPendingYield && !quietSettleWake
+        ? "pending-yield"
+        : "tool-batch"
+      : undefined,
   });
 }
 
@@ -436,7 +446,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
-    intentionalTerminalCompletion?: boolean;
+    intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
@@ -484,8 +494,7 @@ async function completeEmbeddedRun(
         providerFailure?.reason);
   const errorRateLimitResetAt =
     errorReason === "rate_limit"
-      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
-        providerFailure?.rateLimitResetAt)
+      ? (describeFailoverError(promptError).rateLimitResetAt ?? providerFailure?.rateLimitResetAt)
       : undefined;
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
@@ -744,7 +753,7 @@ async function completeEmbeddedRun(
                 : {}),
               ...(continuationPending ? { continuationPending: true as const } : {}),
               ...(input.intentionalTerminalCompletion
-                ? { intentionalTerminalCompletion: "tool-batch" as const }
+                ? { intentionalTerminalCompletion: input.intentionalTerminalCompletion }
                 : {}),
               pendingToolCalls: input.attempt.clientToolCalls?.map((call) => ({
                 id: randomBytes(5).toString("hex").slice(0, 9),

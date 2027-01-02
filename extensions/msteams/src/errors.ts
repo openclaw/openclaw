@@ -67,7 +67,6 @@ function extractRetryAfterMs(err: Record<string, unknown>): number | null {
 
   if (
     typeof headers === "object" &&
-    headers !== null &&
     "get" in headers &&
     typeof (headers as { get?: unknown }).get === "function"
   ) {

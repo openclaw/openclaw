@@ -173,6 +173,7 @@ run_remote_prepare_gates() {
   local log_file="$2"
   local lease_label="$3"
   local check_base="${5:-}"
+  local include_test_types="${7:-false}"
   local provider_args=() command_env=(env)
   case "${6:-testbox}" in
     boat)
@@ -192,6 +193,9 @@ run_remote_prepare_gates() {
     return 2
   fi
   local gate_command="corepack pnpm build && corepack pnpm check --base $check_base"
+  if [ "$include_test_types" = "true" ]; then
+    gate_command="$gate_command --include-test-types"
+  fi
   if [ "${4:-false}" != "true" ]; then
     gate_command="$gate_command && corepack pnpm test"
   fi
@@ -503,6 +507,19 @@ require_correction_publication_gates() (
   esac
 )
 
+file_list_includes_test_typecheck_inputs() {
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      test/*|*/test/*|*/test-support/*|*.test.[cm][jt]s|*.test.[jt]s|*.test.[jt]sx|*.spec.[cm][jt]s|*.spec.[jt]s|*.spec.[jt]sx|*.test-compat.d.ts|*test-helpers.[cm][jt]s|*test-helpers.[jt]s|*test-helpers.[jt]sx|*test-harness.[cm][jt]s|*test-harness.[jt]s|*test-harness.[jt]sx|*test-support.[cm][jt]s|*test-support.[jt]s|*test-support.[jt]sx|*test-utils.[cm][jt]s|*test-utils.[jt]s|*test-utils.[jt]sx)
+        return 0
+        ;;
+    esac
+  done <<< "$1"
+  return 1
+}
+
 derive_prepare_gate_change_plan() {
   PREPARE_GATE_BASE_SHA=$(pr_git merge-base "$PR_MAIN_SHA" "${1:-HEAD}") || return 1
   PREPARE_GATE_CHANGED_FILES=$(pr_git diff --name-only "$PREPARE_GATE_BASE_SHA" "${1:-HEAD}") || return 1
@@ -510,9 +527,15 @@ derive_prepare_gate_change_plan() {
   if file_list_is_docsish_only "$PREPARE_GATE_CHANGED_FILES"; then
     PREPARE_GATE_DOCS_ONLY=true
   fi
+  PREPARE_GATE_INCLUDE_TEST_TYPES=false
+  if file_list_includes_test_typecheck_inputs "$PREPARE_GATE_CHANGED_FILES"; then
+    PREPARE_GATE_INCLUDE_TEST_TYPES=true
+  fi
   PREPARE_GATE_CHANGELOG_ONLY=false
-  local changelog_mode
-  changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  local changelog_mode=none
+  if [[ $PREPARE_GATE_CHANGED_FILES == *CHANGELOG* ]]; then
+    changelog_mode=$(release_changelog_file_list_mode "$PREPARE_GATE_CHANGED_FILES") || return 1
+  fi
   PREPARE_GATE_CHANGELOG_UPDATE=false
   if [ "$changelog_mode" != "none" ]; then
     PREPARE_GATE_CHANGELOG_UPDATE=true
@@ -524,6 +547,28 @@ derive_prepare_gate_change_plan() {
   if changelog_required_for_changed_files "$PREPARE_GATE_CHANGED_FILES"; then
     PREPARE_GATE_CHANGELOG_REQUIRED=true
   fi
+}
+
+validate_no_changelog_fragments() {
+  local prefix=changelog/fragments/
+  [[ $'\n'$1 == *$'\n'"$prefix"* ]] || return 0
+
+  local IFS=$'\n' flags=$- path
+  local -a paths
+  set -f
+  # shellcheck disable=SC2206
+  paths=($1)
+  [[ $flags == *f* ]] || set +f
+
+  echo "Unsupported changelog fragment files detected:"
+  for path in "${paths[@]}"; do
+    if [[ $path == "$prefix"* ]]; then
+      printf '%s\n' "$path"
+    fi
+  done
+  echo
+  echo "Move release-note context into the PR body or commit message and remove changelog/fragments files."
+  return 1
 }
 
 prepare_gates() {
@@ -547,34 +592,12 @@ prepare_gates() {
   current_head=$(pr_git rev-parse HEAD) || return 1
   derive_prepare_gate_change_plan "$current_head" || return 1
   local check_base="$PREPARE_GATE_BASE_SHA"
-  local changed_files="$PREPARE_GATE_CHANGED_FILES"
   local docs_only="$PREPARE_GATE_DOCS_ONLY"
   local changelog_only="$PREPARE_GATE_CHANGELOG_ONLY"
   local changelog_required="$PREPARE_GATE_CHANGELOG_REQUIRED"
 
   local has_changelog_update="$PREPARE_GATE_CHANGELOG_UPDATE"
-  local unsupported_changelog_fragments=""
-  local changed_path
-  while [ -n "$changed_files" ]; do
-    changed_path="${changed_files%%$'\n'*}"
-    if [ "$changed_path" = "$changed_files" ]; then
-      changed_files=""
-    else
-      changed_files="${changed_files#*$'\n'}"
-    fi
-    [ -n "$changed_path" ] || continue
-    case "$changed_path" in
-      changelog/fragments/*)
-        unsupported_changelog_fragments="${unsupported_changelog_fragments}${changed_path}"$'\n'
-        ;;
-    esac
-  done
-  if [ -n "$unsupported_changelog_fragments" ]; then
-    echo "Unsupported changelog fragment files detected:"
-    printf '%s\n' "$unsupported_changelog_fragments"
-    echo "Move release-note context into the PR body or commit message and remove changelog/fragments files."
-    exit 1
-  fi
+  validate_no_changelog_fragments "$PREPARE_GATE_CHANGED_FILES" || exit 1
 
   local changelog_mode
   if [ "$has_changelog_update" = "true" ]; then
@@ -669,7 +692,8 @@ prepare_gates() {
       run_remote_prepare_gates \
         "prepare gates ($gates_remote_mode)" \
         ".local/gates-test.log" \
-        "pr-$pr-gates" "$docs_only" "$check_base" "$gates_remote_mode" || return $?
+        "pr-$pr-gates" "$docs_only" "$check_base" "$gates_remote_mode" \
+        "${PREPARE_GATE_INCLUDE_TEST_TYPES:-false}" || return $?
       local remote_stamp
       if [ "$gates_remote_mode" = boat ]; then
         remote_stamp=$(require_remote_boat_gate_stamp ".local/gates-test.log") || return $?
@@ -689,7 +713,11 @@ prepare_gates() {
         build_command=(env OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build)
       fi
       run_quiet_logged "pnpm build" ".local/gates-build.log" "${build_command[@]}" || return $?
-      run_quiet_logged "pnpm check" ".local/gates-check.log" pnpm check --base "$check_base"
+      local check_args=(--base "$check_base")
+      if [ "${PREPARE_GATE_INCLUDE_TEST_TYPES:-false}" = "true" ]; then
+        check_args+=(--include-test-types)
+      fi
+      run_quiet_logged "pnpm check" ".local/gates-check.log" pnpm check "${check_args[@]}"
     fi
 
     if [ "$docs_only" = "true" ]; then

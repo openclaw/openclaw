@@ -15,6 +15,19 @@ if (log) {
     });
   }
   if (isMainThread) {
+    if (process.argv[2] === "update" && process.argv[3] === "plugins") {
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ = "1";
+    } else if (
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ &&
+      process.argv[2] === "--openclaw-sqlite-readonly-child"
+    ) {
+      fs.writeFileSync(`${log}.plugin-maintenance-read`, "");
+      const turn = new Int32Array(new SharedArrayBuffer(4));
+      const deadline = Date.now() + 240_000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) {
+        Atomics.wait(turn, 0, 0, 10);
+      }
+    }
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
     const self = import.meta.url;

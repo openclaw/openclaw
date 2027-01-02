@@ -185,21 +185,14 @@ export function createRequesterDescendantReader(params: {
         ...(cfg ? { resolveRequesterAgentId: createSubagentReadRequesterResolver(cfg) } : {}),
       },
     );
-    const unsettled = index.hasDescendantRunAwaitingSettle(
+    const { unsettled, active, latestEnd } = index.readDescendantSettleFacts(
       params.requesterSessionKey,
       params.settledEntry.runId,
       params.settledBefore,
     );
-    const active = index.countActiveDescendantRuns(params.requesterSessionKey);
     const deliveryWaitUntil =
       unsettled && active === 0
-        ? index
-            .listDescendantRunsForRequester(params.requesterSessionKey)
-            .reduce(
-              (latest, run) => Math.max(latest, run.execution.endedAt ?? 0),
-              params.settledEntry.execution.endedAt ?? 0,
-            ) +
-          5 * 60_000
+        ? Math.max(latestEnd, params.settledEntry.execution.endedAt ?? 0) + 5 * 60_000
         : undefined;
     const facts = {
       unsettled,
