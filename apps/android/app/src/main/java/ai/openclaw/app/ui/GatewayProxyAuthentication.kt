@@ -8,7 +8,6 @@ import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -38,11 +37,12 @@ internal fun GatewayProxyConnectionReview(
   viewModel: MainViewModel,
   plan: GatewayConnectPlan,
   onCancel: () -> Unit,
+  note: String? = null,
   onConnect: (GatewayConnectPlan, LaunchBrowserSignIn?) -> Unit,
 ) {
   val review = rememberGatewayDestinationReview(viewModel, plan.config)
   ConnectDialog(onDismissRequest = { if (!review.back()) onCancel() }, title = nativeString("Connect to Gateway?")) {
-    GatewayDestinationReview(viewModel, review, onCancel = onCancel) { action, browser ->
+    GatewayDestinationReview(viewModel, review, onCancel = onCancel, note = note) { action, browser ->
       onConnect(if (browser == null) plan.copy(proxyAuthAction = action) else plan, browser)
     }
   }
@@ -100,6 +100,7 @@ internal fun GatewayDestinationReview(
   state: GatewayDestinationReviewState,
   onCancel: () -> Unit,
   modifier: Modifier = Modifier,
+  onBack: () -> Unit = onCancel,
   enabled: Boolean = true,
   error: String? = null,
   note: String? = null,
@@ -139,7 +140,7 @@ internal fun GatewayDestinationReview(
   val connect = confirmBrowserExit(action != GatewayProxyAuthAction.Browser && viewModel.leavesBrowserLogin(endpoint, action)) { onConnect(action, null) }
   ConnectPage(
     title = nativeString("Connect to Gateway?"),
-    onBack = onCancel,
+    onBack = onBack,
     modifier = modifier,
     secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it, enabled = enabled) },
     primary = {
@@ -209,25 +210,19 @@ internal fun GatewayProxyLoginScreen(
   onCancel: () -> Unit,
   onSave: (GatewayProxyCredentials) -> Unit,
   modifier: Modifier = Modifier,
-  onRemove: (() -> Unit)? = null,
-  saveLabel: String = nativeString("Continue"),
-  saving: Boolean = false,
-  error: String? = null,
   usernameLocked: Boolean = false,
-  leavingBrowser: Boolean = false,
 ) {
   var usernameInput by remember(endpoint) { mutableStateOf(username) }
   var passwordInput by remember(endpoint) { mutableStateOf("") }
   val credentials = runCatching { GatewayProxyCredentials(usernameInput, passwordInput) }.getOrNull()
   val supported = rememberProxyDestination(endpoint) != null
-  val save = confirmBrowserExit(leavingBrowser) { credentials?.let(onSave) }
   ConnectPage(
     title = nativeString("Proxy sign-in"),
-    onBack = { if (!saving) onCancel() },
+    onBack = onCancel,
     modifier = modifier,
-    secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it, enabled = !saving) },
+    secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onCancel, modifier = it) },
     primary = {
-      ClawPrimaryButton(text = saveLabel, onClick = save, modifier = it.testTag("proxy-save"), enabled = !saving && supported && credentials != null, loading = saving)
+      ClawPrimaryButton(text = nativeString("Continue"), onClick = { credentials?.let(onSave) }, modifier = it.testTag("proxy-save"), enabled = supported && credentials != null)
     },
   ) {
     ConnectLabel(nativeString("Proxy address"))
@@ -238,7 +233,7 @@ internal fun GatewayProxyLoginScreen(
     )
     if (!supported) ConnectNote(nativeString("HTTP Basic requires a verified HTTPS connection."))
     ConnectLabel(nativeString("HTTP Basic"))
-    ConnectField(label = nativeString("Username"), value = usernameInput, onValueChange = { usernameInput = it }, modifier = Modifier.testTag("proxy-username"), enabled = !saving && !usernameLocked)
+    ConnectField(label = nativeString("Username"), value = usernameInput, onValueChange = { usernameInput = it }, modifier = Modifier.testTag("proxy-username"), enabled = !usernameLocked)
     if (usernameLocked) ConnectNote(gatewayProxyAccountLockedMessage())
     ConnectField(
       label = if (configured) nativeString("Replacement password") else nativeString("Password"),
@@ -246,11 +241,6 @@ internal fun GatewayProxyLoginScreen(
       onValueChange = { passwordInput = it },
       secret = true,
       modifier = Modifier.testTag("proxy-password"),
-      enabled = !saving,
     )
-    error?.let { ConnectError(it) }
-    if (onRemove != null) {
-      ClawRow(nativeString("Remove login"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_delete_outline), enabled = !saving, onClick = confirmBrowserExit(leavingBrowser, onRemove))
-    }
   }
 }

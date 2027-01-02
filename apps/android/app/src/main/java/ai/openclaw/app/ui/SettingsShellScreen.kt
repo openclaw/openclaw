@@ -123,6 +123,7 @@ internal fun SettingsShellScreen(
       }
       SettingsGroup(nativeString("Tools")) {
         Page(SettingsRoute.Skills, R.drawable.ic_symbol_bolt)
+        Page(SettingsRoute.Plugins, R.drawable.ic_symbol_extension)
       }
       SettingsGroup(nativeString("Configuration")) {
         Page(SettingsRoute.ProvidersModels, R.drawable.ic_symbol_view_in_ar)
@@ -133,7 +134,7 @@ internal fun SettingsShellScreen(
           title = nativeString("Sign out"),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout),
           detail = nativeString("Return to setup"),
-          onClick = viewModel::returnToGatewaySetup,
+          onClick = { onRouteChange(SettingsRoute.SignOut) },
         )
       }
       SettingsGroup {

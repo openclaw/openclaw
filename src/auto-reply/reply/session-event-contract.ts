@@ -143,6 +143,7 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   internalPluginId?: string;
   sourceRunId?: string;
+  sharedRuns?: boolean;
   resumesRunId?: string;
   execResultStored?: boolean;
   execDelivery?: ExecExitDelivery;
@@ -160,7 +161,7 @@ export type SessionEventOptions = {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
     ) => () => void;
-    sendNotice: (
+    sendNotice?: (
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;

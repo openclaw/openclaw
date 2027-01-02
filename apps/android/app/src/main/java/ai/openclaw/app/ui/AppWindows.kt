@@ -21,7 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import androidx.compose.material3.DropdownMenu as PlatformDropdownMenu
 import androidx.compose.material3.ModalBottomSheet as PlatformModalBottomSheet
 import androidx.compose.ui.window.Dialog as PlatformDialog
@@ -155,10 +159,18 @@ internal fun AppModalBottomSheet(
   shape: Shape = BottomSheetDefaults.ExpandedShape,
   dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+  sheetGesturesEnabled: Boolean = true,
+  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets },
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
   val topGap = if (density.fontScale >= LARGE_FONT_SCALE) 0.dp else 16.dp
+  // Material shows the sheet once. A resize as that animation ends, such as the keyboard leaving,
+  // can settle it off screen while its window still blocks the app.
+  LaunchedEffect(sheetState) {
+    snapshotFlow { sheetState.isAnimationRunning }.dropWhile { !it }.first { !it }
+    while (!sheetState.isVisible) sheetState.show()
+  }
   PlatformModalBottomSheet(
     onDismissRequest = onDismissRequest,
     sheetState = sheetState,
@@ -169,6 +181,8 @@ internal fun AppModalBottomSheet(
     dragHandle = dragHandle,
     scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
+    sheetGesturesEnabled = sheetGesturesEnabled,
+    contentWindowInsets = contentWindowInsets,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }
   }

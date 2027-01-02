@@ -283,12 +283,19 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             </div>
           )}
         </Show>
-        <Show when={keepAnalytics() || props.data.creatorModelScope}>
+        <Show
+          when={
+            keepAnalytics() || props.data.creatorModelScope || props.data.retainedCreators?.length
+          }
+        >
           <UsageCreators
-            analyticsVisible={showAnalytics()}
-            groups={activeAggregates().byCreator ?? []}
+            analyticsVisible={showAnalytics() || Boolean(props.data.retainedCreators?.length)}
+            retainingRanking={Boolean(props.data.retainedCreators)}
+            groups={props.data.retainedCreators ?? activeAggregates().byCreator ?? []}
             models={activeAggregates().byModel}
             modelScope={props.data.creatorModelScope}
+            breakdown={props.data.creatorBreakdown}
+            onToggleBreakdown={props.callbacks.display.onToggleCreatorBreakdown}
             onModelChange={props.callbacks.display.onCreatorModelChange}
             selectedKey={props.filters.creatorKey}
             mode={props.display.chartMode}

@@ -24,6 +24,7 @@ type QueuedChatInputAdmission = {
   requestFingerprint: string;
   onAdmitted?: () => void;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
+  isInputPaused?: () => boolean;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };

@@ -50,7 +50,7 @@ it.each([
   ["scheduler", "a", ["runs", "refused", "refused", "refused"]],
   ["reader", "a", ["refused", "refused", "refused", "refused"]],
   ["scheduler", "no", ["runs", "runs", "runs", "runs"]],
-  ["reader", "no", ["runs", "runs", "runs", "runs"]],
+  ["reader", "no", ["refused", "refused", "refused", "refused"]],
 ] as const)(
   "starts what an owner with the %s role and %s saved sign-in may run",
   async (name, signIn, expected) => {

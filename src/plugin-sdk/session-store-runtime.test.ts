@@ -18,12 +18,14 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
+  applySessionEntryPatch,
   cleanupSessionLifecycleArtifacts,
   deleteSessionEntry,
   getSessionEntry,
   getSessionEntryAsync,
   listSessionEntries,
   patchSessionEntry,
+  prepareSessionEntryPatch,
   readSessionUpdatedAt,
   resolveSessionStoreBackupPaths,
   updateSessionStoreEntry,
@@ -195,6 +197,37 @@ describe("session-store-runtime", () => {
       providerOverride: "openai",
       sessionId: "session-1",
     });
+  });
+
+  it("allows prepareSessionEntryPatch callbacks to await another session patch on a warm store", async () => {
+    const sessionA = "agent:main:callback-a";
+    const sessionB = "agent:main:callback-b";
+    await upsertSessionEntry({
+      sessionKey: sessionA,
+      storePath,
+      entry: { sessionId: "session-a", updatedAt: 10 },
+    });
+    await upsertSessionEntry({
+      sessionKey: sessionB,
+      storePath,
+      entry: { sessionId: "session-b", updatedAt: 10 },
+    });
+
+    const patchedA = await prepareSessionEntryPatch({
+      sessionKey: sessionA,
+      storePath,
+      prepare: async () => {
+        await applySessionEntryPatch({
+          sessionKey: sessionB,
+          storePath,
+          patch: { model: "gpt-5.6-b" },
+        });
+        return { model: "gpt-5.6-a" };
+      },
+    });
+
+    expect(patchedA?.model).toBe("gpt-5.6-a");
+    expect(getSessionEntry({ sessionKey: sessionB, storePath })?.model).toBe("gpt-5.6-b");
   });
 
   it("hides the shutdown resume marker and preserves it across public mutations", async () => {

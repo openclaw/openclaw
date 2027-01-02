@@ -12,6 +12,7 @@ import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,17 +76,19 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Profile -> ProfileSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Chat -> ChatSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.EndPullShortcut -> EndPullShortcutSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.FollowUps -> FollowUpsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Verbosity -> VerbositySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenPhoneCapabilities = { onOpenRoute(SettingsRoute.PhoneCapabilities) })
     SettingsRoute.Agents -> AgentsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.ProvidersModels -> ProvidersModelsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.ProvidersModels -> ProvidersModelsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Approvals -> ApprovalsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.CronJobs -> CronJobsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Usage -> UsageSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
+    SettingsRoute.Plugins -> PluginsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
+    SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenGateway = { onOpenRoute(SettingsRoute.Gateway) }, onOpenGatewayAccess = { onOpenRoute(SettingsRoute.GatewayAccess) }, onOpenDashboard = { onOpenTab(Tab.Dashboard) })
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Channels -> ChannelsSettingsScreen(state = viewModel.channelsState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshChannels, onBack = onBack)
+    SettingsRoute.Channels -> ChannelsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Terminal -> TerminalSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Desktop -> DesktopScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Notifications -> NotificationSettingsScreen(viewModel = viewModel, onBack = onBack)
@@ -93,6 +96,8 @@ internal fun SettingsDetailScreen(
     SettingsRoute.General -> GeneralSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Language -> LanguageSettingsScreen(onBack = onBack)
     SettingsRoute.Gateway -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.GatewayConnection -> SavedGatewayConnectionScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.SignOut -> SignOutScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.GatewayAccess -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack, openAccess = true)
     SettingsRoute.Security -> SecuritySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
@@ -100,7 +105,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.TextSize -> TextSizeSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
-    SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenGateway = { onOpenRoute(SettingsRoute.Gateway) })
     SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.GatewayUpdate -> GatewayUpdateScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Licenses -> LicensesSettingsScreen(onBack = onBack)

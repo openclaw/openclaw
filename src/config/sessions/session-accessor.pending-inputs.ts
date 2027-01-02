@@ -102,7 +102,7 @@ export function bindPendingChatRecovery(
 ): void {
   const owner = receiptOwners.get(receipt);
   if (owner) {
-    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+    owner.deferredChatRecovery = marker?.admittedSource ? marker : undefined;
   }
 }
 
@@ -363,7 +363,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          {
+            ...toDatabaseOptions(admission),
+            admissionScope: {
+              chatKeys: [resolveSqliteSessionKey(captured.sessionKey, captured.agentId)],
+            },
+          },
+          stage,
+        )
       : stage();
   });
 }
@@ -889,7 +897,8 @@ async function stagePreparedPendingInput(
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
-              (options.recoverySource && options.recoverySource.kind !== "unavailable"
+              (options.recoverySource &&
+              (options.recoverySource.kind !== "unavailable" || options.recoverySource.ownerRelay)
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },

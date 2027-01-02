@@ -89,6 +89,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         ctx: params.ctx,
         config: params.cfg,
         sessionKey: params.sessionKey,
+        userTurnTranscriptRecorder: params.opts?.userTurnTranscriptRecorder,
       })
     ) {
       return rejectQuestion(

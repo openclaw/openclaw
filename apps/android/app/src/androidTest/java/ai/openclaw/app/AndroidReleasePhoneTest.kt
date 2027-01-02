@@ -34,6 +34,7 @@ class AndroidReleasePhoneTest {
         "initial" -> {
           onboard(ui, app)
           ui.requireObject(By.desc("Show Sidebar"), "Native sidebar was not available").click()
+          ui.clickText("More")
           ui.clickText("Overview")
           ui.requireObject(By.text("Online"), "Paired Gateway was not online in Overview")
           ui.capture("phone-initial-overview-online")
@@ -130,18 +131,16 @@ class AndroidReleasePhoneTest {
     check(code.isNotEmpty()) { "Host did not provide the private setup code" }
     ui.requireObject(By.clazz("android.widget.EditText"), "Setup code field was not available").text = code
     ui.clickText("Continue")
-    ui.requireObject(By.text("Connect to this Gateway?"), "Gateway connection review was not available")
+    ui.requireObject(By.text("Connect to Gateway?"), "Gateway connection review was not available")
     ui.clickText("Connect")
-    ui.requireObject(By.text("Gateway paired"), "Real Gateway setup-code pairing did not complete", 60_000)
-    ui.clickText("Continue")
     repeat(4) {
       val next =
         ui.device.wait(
           Condition<UiDevice, String?> {
             when {
               ui.device.hasObject(By.desc("Show Sidebar")) -> "done"
-              ui.device.hasObject(By.text("Approve access and continue").enabled(true)) -> "Approve access and continue"
-              ui.device.hasObject(By.text("Continue").enabled(true)) -> "Continue"
+              ui.device.hasObject(By.text("Allow node access").enabled(true)) -> "Allow node access"
+              ui.device.hasObject(By.text("Open chat").enabled(true)) -> "Open chat"
               else -> null
             }
           },

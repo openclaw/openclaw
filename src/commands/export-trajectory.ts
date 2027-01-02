@@ -82,7 +82,7 @@ export async function exportTrajectoryCommand(
   const sessionKey = resolvedOpts.sessionKey?.trim();
   if (!sessionKey) {
     throwExpectedCliError(
-      `--session-key is required. Run ${formatCliCommand("openclaw sessions")} to choose a session.`,
+      `--session-key is required. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to choose a session.`,
     );
   }
   const requestedAgent = resolvedOpts.agent?.trim();
@@ -127,7 +127,7 @@ export async function exportTrajectoryCommand(
   });
   if (!entry?.sessionId) {
     throwExpectedCliError(
-      `Session not found: ${sessionKey}. Run ${formatCliCommand("openclaw sessions")} to see available sessions.`,
+      `Session not found: ${sessionKey}. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to see available sessions.`,
     );
   }
 

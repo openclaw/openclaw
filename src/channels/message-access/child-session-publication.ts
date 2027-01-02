@@ -21,6 +21,18 @@ export class ChildSessionPublication {
     return (this.#preparation ??= this.prepareSourceAuthorization());
   }
 
+  forRetry(): ChildSessionPublication {
+    if (this.#run) {
+      throw new Error("An admitted publication cannot renew its source authority");
+    }
+    return new ChildSessionPublication(
+      this.requesterSessionKey,
+      this.assertSourceCurrent,
+      this.prepareSource,
+      this.publicAudience,
+    );
+  }
+
   private async prepareSourceAuthorization(): Promise<void> {
     try {
       if (this.#run) {
@@ -123,6 +135,13 @@ export function copyChildSessionPublication(source: object, destination: object)
   const publication: unknown = Reflect.get(source, PUBLICATION);
   if (publication instanceof ChildSessionPublication) {
     Object.assign(destination, { [PUBLICATION]: publication });
+  }
+}
+
+export function retryChildSessionPublication(context: object): void {
+  const publication: unknown = Reflect.get(context, PUBLICATION);
+  if (publication instanceof ChildSessionPublication) {
+    Object.assign(context, { [PUBLICATION]: publication.forRetry() });
   }
 }
 
