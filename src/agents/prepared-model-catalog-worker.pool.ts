@@ -6,9 +6,13 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { createDirectoryWatchChannel } from "../infra/directory-watch-host.js";
+import { hasErrnoCode, isErrno } from "../infra/errno.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import {
+  captureRetainedNativeWorkerSource,
+  type RetainedNativeWorkerSource,
+} from "../infra/worker-native-lifecycle.js";
 import { resolveWorkerPoolSize } from "../infra/worker-pool-sizing.js";
 import { WorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-pool.types.js";
@@ -35,6 +39,25 @@ export type PreparedModelCatalogWorkerData = {
 export const GATEWAY_CATALOG_WORKERS = resolveWorkerPoolSize("singleton");
 const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
+
+function isBrokerEndpointRefusal(error: unknown): boolean {
+  if (!(error instanceof Error) || !hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
+    return false;
+  }
+  const cause = error.cause;
+  if (!isErrno(cause)) {
+    return false;
+  }
+  if (cause.syscall === "mkdir") {
+    return (
+      cause.code === "ENOENT" ||
+      cause.code === "EACCES" ||
+      cause.code === "EPERM" ||
+      cause.code === "EROFS"
+    );
+  }
+  return cause.syscall === "listen" && (cause.code === "EPERM" || cause.code === "EACCES");
+}
 
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
   readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
@@ -99,21 +122,33 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
     }
     const result = await super.run(async () => {
       await (this.preparingRoot ??= runOutsideRemoteModelCatalogSnapshot(async () => {
+        let source: RetainedNativeWorkerSource | undefined;
         try {
-          this.captures ??= await createPluginCaptureOwner(
-            captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
-            {
-              native() {
-                throw new Error("Catalog execution owns its native captures locally");
-              },
+          source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+          this.captures ??= await createPluginCaptureOwner(source, {
+            native() {
+              throw new Error("Catalog execution owns its native captures locally");
             },
-          );
+          });
           this.sourceCapture = await this.captures.createSource(
             0,
             { stateDir: resolveStateDir(this.env), placement: "state" },
             "openclaw-model-catalog-",
           );
         } catch (error) {
+          if (source && !this.captures && isBrokerEndpointRefusal(error)) {
+            try {
+              await source.retireIdleBroker();
+            } catch (cleanupError) {
+              throw new AggregateError(
+                [error, cleanupError],
+                "Catalog broker startup and retirement failed",
+                { cause: cleanupError },
+              );
+            }
+            this.preparingRoot = undefined;
+            throw error;
+          }
           if (isPluginSourceAcquisitionError(error)) {
             this.preparingRoot = undefined;
             throw error;

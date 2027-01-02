@@ -7,6 +7,7 @@ import {
   captureRetainedNativeWorkerSource,
   closeDefaultRetainedNativeWorkerSource,
 } from "../infra/worker-native-lifecycle.js";
+import { SpawnBrokerError } from "../process/spawn-broker/protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CatalogWorkerTaskPool } from "./prepared-model-catalog-worker.pool.js";
@@ -77,3 +78,41 @@ it.for([
     });
   },
 );
+
+it("retires a failed catalog broker before another request without retrying transport failures", async () => {
+  await withOpenClawTestState({ label: "catalog-broker-endpoint" }, async (state) => {
+    const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const failure = (syscall: string, code: string) =>
+      new SpawnBrokerError("Spawn broker failed before readiness", {
+        cause: Object.assign(new Error(syscall), { syscall, code }),
+      });
+    const missing = failure("mkdir", "ENOENT");
+    const denied = failure("listen", "EPERM");
+    const disconnected = failure("connect", "EPERM");
+    const acquire = vi
+      .spyOn(source, "captureIndependentResource")
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(disconnected);
+    const retire = vi.spyOn(source, "retireIdleBroker");
+    const closed = vi.fn();
+    const pool = new CatalogWorkerTaskPool(state.env, () => {}, undefined, closed);
+    const input = vi.fn((): never => {
+      throw new Error("Catalog input executed before capture preparation");
+    });
+    try {
+      for (const [index, error] of [missing, denied].entries()) {
+        await expect(pool.run(input, { timeoutMs: 30_000 })).rejects.toBe(error);
+        expect(pool.isClosed).toBe(false);
+        expect(acquire).toHaveBeenCalledTimes(index + 1);
+        expect(retire).toHaveBeenCalledTimes(index + 1);
+      }
+      await expect(pool.run(input, { timeoutMs: 30_000 })).rejects.toBe(disconnected);
+      expect(closed).toHaveBeenCalledExactlyOnceWith(disconnected);
+      expect(retire).toHaveBeenCalledTimes(2);
+      expect(input).not.toHaveBeenCalled();
+    } finally {
+      await pool.close();
+    }
+  });
+});
