@@ -1011,6 +1011,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   const replyProbeOutcomes = [
     "unanswered",
     "resumed",
+    "short hide",
     "acknowledged",
     "streaming",
     "late",
@@ -1044,15 +1045,16 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await expectReplyTimeout(ws, first);
       const retry = startChat(client);
       const { id, params } = JSON.parse(ws.sent.at(-1)!);
-      const resumed = outcome === "resumed" || outcome === "late after resume";
+      const resumedWithoutAck = outcome === "resumed" || outcome === "short hide";
+      const resumed = resumedWithoutAck || outcome === "late after resume";
       if (resumed) {
         Object.assign(document, { visibilityState: "hidden" });
-        await advanceWithTicks(ws, 20_000);
+        await advanceWithTicks(ws, outcome === "short hide" ? 4_000 : 20_000);
         Object.assign(document, { visibilityState: "visible" });
-        const expiredPing = probes(ws).at(-1)!;
+        const oldPing = probes(ws).at(-1)!;
         client.checkInboundSilence();
-        expect(probes(ws).at(-1)!.id).not.toBe(expiredPing.id);
-        ws.emitMessage(gatewaySuccessFrame(expiredPing.id, {}));
+        expect(probes(ws).at(-1)!.id).not.toBe(oldPing.id);
+        ws.emitMessage(gatewaySuccessFrame(oldPing.id, {}));
       }
       expect(probes(ws).length - earlierPings).toBe(resumed ? 2 : 1);
       const activePing = probes(ws).at(-1)!;
@@ -1080,7 +1082,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
           error: { code: "UNAVAILABLE", message: "busy" },
         });
       }
-      if (!override && outcome !== "unanswered" && outcome !== "resumed") {
+      if (!override && outcome !== "unanswered" && !resumedWithoutAck) {
         if (outcome !== "acknowledged") {
           await advanceWithTicks(ws, 4_000);
         }
@@ -2449,7 +2451,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
-  it.each(["responsive", "one-way", "hidden", "retry stalls"])(
+  it.each(["responsive", "one-way", "hidden", "resumed", "retry stalls"])(
     "checks a stalled history read without dropping live chat (%s)",
     async (connection) => {
       if (connection === "responsive") {
@@ -2494,7 +2496,17 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       }
       await advanceWithTicks(ws, 14_500);
       const probe = probes(ws)[probesAtRetry];
-      await advanceWithTicks(ws, 11_000);
+      const resumed = connection === "resumed";
+      if (resumed) {
+        Object.assign(document, { visibilityState: "hidden" });
+        await advanceWithTicks(ws, 4_000);
+        Object.assign(document, { visibilityState: "visible" });
+        client.checkInboundSilence();
+        const fresh = probes(ws)[probesAtRetry + 1]!;
+        expect(fresh.id).not.toBe(probe?.id);
+        ws.emitMessage(gatewaySuccessFrame(fresh.id, {}));
+      }
+      await advanceWithTicks(ws, resumed ? 7_000 : 11_000);
       if (connection === "retry stalls") {
         assert(probe);
         expect(probe.method).toBe("health.ping");
@@ -2514,9 +2526,15 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
           await expectMissedReplyProbe(ws);
           return;
         }
+        if (resumed) {
+          await advanceWithTicks(ws, 15_000);
+          expect(ws.lastClose).toBeNull();
+        }
         ws.emitMessage(gatewaySuccessFrame(retryId, { messages: [] }));
         expect(await retry).toEqual({ messages: [] });
-        expect(probes(ws).slice(probesAtRetry)).toHaveLength(connection === "hidden" ? 0 : 1);
+        expect(probes(ws).slice(probesAtRetry)).toHaveLength(
+          connection === "hidden" ? 0 : resumed ? 2 : 1,
+        );
       }
     },
   );

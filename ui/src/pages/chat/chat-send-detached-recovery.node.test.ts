@@ -7,6 +7,8 @@ import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
@@ -17,8 +19,20 @@ import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
 const createClient = useHandshakeHarness({ randomUUID });
 
-it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost", "refused", "new leaf"])(
-  "settles one confirmed reset (%s)",
+const resetScenarios = [
+  "silent",
+  "late",
+  "native",
+  "normal ticks",
+  "lost ping",
+  "lost",
+  "refused",
+  "new leaf",
+  "new session",
+  "deferred",
+];
+it.each(resetScenarios)(
+  "settles one confirmed reset with its original submission key (%s)",
   async (scenario) => {
     const silent = scenario === "silent";
     const regular = scenario === "normal ticks";
@@ -44,62 +58,122 @@ it.each(["silent", "late", "native", "normal ticks", "lost ping", "lost", "refus
       await vi.advanceTimersByTimeAsync(16_000);
     }
     const changedLeaf = scenario === "new leaf";
-    if (changedLeaf) {
+    const changedSession = scenario === "new session";
+    const refresh = scenario === "deferred" || changedLeaf;
+    const deferred = refresh || changedSession;
+    if (refresh) {
       host.currentSessionId = "existing-chat";
       host.chatDisplayedLeafEntryId = "confirmed-branch";
     }
     const sending = handleSendChat(host);
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    const sends = () => ws.sent.map((s) => JSON.parse(s)).filter((f) => f.method === "chat.send");
+    const frames = (method: string) =>
+      ws.sent.map((s) => JSON.parse(s)).filter((f) => f.method === method);
+    const sends = () => frames("chat.send");
     const [{ id, params }] = sends();
     expect(params.message).toBe("/reset");
     const runId = params.idempotencyKey;
-    const refused = scenario === "refused";
-    if (refused || changedLeaf) {
+    const refused = scenario === "refused" || deferred;
+    if (deferred) {
+      chatHistoryRequests(host).subscriptionReady = Promise.resolve(false);
+    }
+    if (refused) {
       const refusal = startupAdmissionResponse(sends()[0], false);
       refusal.error!.retryAfterMs = GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000;
       ws.emitMessage(refusal);
-      if (changedLeaf) {
-        expect(params.expectedLeafEntryId).toBe("confirmed-branch");
-        host.chatDisplayedLeafEntryId = "another-branch";
-      }
     }
     const wait =
-      scenario === "lost" || refused || changedLeaf
+      scenario === "lost" || refused
         ? GATEWAY_STARTUP_ADMISSION_WAIT_MS + 1_000
         : silent
           ? 40_000
           : 80_000;
     await vi.advanceTimersByTimeAsync(wait);
-    clearInterval(timer);
     if (scenario === "lost ping" || scenario === "late") {
       expect(ws.sent.filter((s) => JSON.parse(s).method === "health.ping")).toHaveLength(1);
     }
-    if (changedLeaf) {
-      expect(sends().map((frame) => frame.params.expectedLeafEntryId)).toEqual([
-        "confirmed-branch",
-      ]);
-      expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendState: "held" });
+    if (deferred) {
+      expect(sends()).toHaveLength(1);
+      expect(host.chatQueue[0]).toMatchObject({
+        sendRunId: runId,
+        sendAttempts: 1,
+        sendState: "waiting-reconnect",
+      });
+      const requests = chatHistoryRequests(host);
+      const ready = Promise.withResolvers<boolean>();
+      requests.subscriptionReady = ready.promise;
+      const history = refresh ? loadChatHistory(host, { deferBranches: true }) : undefined;
+      requests.resumeOutboxOnSubscription?.();
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sends()).toHaveLength(1);
+      if (changedSession) {
+        expect(params.sessionId).toBeUndefined();
+        host.currentSessionId = "replacement-chat";
+      }
+      ready.resolve(true);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+      if (history) {
+        expect(params).toMatchObject({
+          sessionId: "existing-chat",
+          expectedLeafEntryId: "confirmed-branch",
+        });
+        expect(host.chatLoading).toBe(true);
+        expect(sends()).toHaveLength(1);
+        expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
+        const activeLeafEntryId = changedLeaf ? "another-branch" : "confirmed-branch";
+        ws.emitMessage(
+          gatewaySuccessFrame(frames("chat.history")[0].id, {
+            sessionId: params.sessionId,
+            sessionInfo: {
+              key: host.sessionKey,
+              kind: "direct",
+              sessionId: params.sessionId,
+              activeLeafEntryId,
+            },
+            messages: [],
+          }),
+        );
+        await history;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
+      }
+    }
+    const changedTarget = changedLeaf || changedSession;
+    if (changedTarget) {
+      expect(sends().map((frame) => frame.params)).toEqual([params]);
+      expect(host.chatQueue[0]).toMatchObject({
+        sendRunId: runId,
+        sendAttempts: 1,
+        sendState: "held",
+      });
     } else if (refused) {
       expect(sends()).toHaveLength(2);
       const retry = sends()[1];
       expect(retry.id).not.toBe(id);
       expect(retry.params).toEqual(params);
-      ws.emitMessage(gatewaySuccessFrame(retry.id, { runId, status: "started" }));
-      await vi.advanceTimersByTimeAsync(0);
+      if (deferred) {
+        await vi.advanceTimersByTimeAsync(wait);
+      } else {
+        ws.emitMessage(gatewaySuccessFrame(retry.id, { runId, status: "started" }));
+        await vi.advanceTimersByTimeAsync(0);
+      }
     } else if (scenario !== "lost") {
       ws.emitMessage(gatewaySuccessFrame(id, { runId, status: silent ? "ok" : "started" }));
-    } else {
+    }
+    clearInterval(timer);
+    if (scenario === "lost" || scenario === "deferred") {
       expect(host.chatQueue[0]).toMatchObject({ sendRunId: runId, sendState: "held" });
       reconcilePendingInputPage(host, undefined, [
         { runId, state: "consumed", consumedByEventId: "saved" },
       ]);
     }
     await sending;
-    expect(host.chatQueue).toHaveLength(changedLeaf ? 1 : 0);
+    expect(host.chatQueue).toHaveLength(changedTarget ? 1 : 0);
     expect(confirmConversationReset).toHaveBeenCalledOnce();
-    expect(sends()).toHaveLength(refused ? 2 : 1);
+    expect(sends()).toHaveLength(refused && !changedTarget ? 2 : 1);
     expect(wsInstances).toHaveLength(1);
   },
 );

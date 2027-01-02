@@ -173,6 +173,7 @@ export async function sendQueuedChatMessage(
   }
   const needsHistory =
     reviewed ||
+    (queued.localCommandName === "reset" && queued.sendState === "waiting-reconnect") ||
     (!queued.sendAttempts &&
       !(queued.offlineTarget && queued.queueMode && options?.offlineAdmission));
   const history = needsHistory

@@ -25,7 +25,7 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatCommandTargetAccess } from "./chat-commands.ts";
+import { readChatCommandTargetAccess, refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
@@ -66,6 +66,7 @@ import {
   prepareChatSendSettings,
   requestChatSend,
   requestStoredChatSend,
+  resolveDisplayedLeafEntryId,
 } from "./chat-send-request.ts";
 import { beginChatSending } from "./chat-send-state.ts";
 import {
@@ -270,6 +271,23 @@ export async function sendPreparedChatQueueItem(
           presentationSessionKey,
         });
       if (options?.target) {
+        const retry = queued.sendAttempts && queued.sendState === "waiting-reconnect";
+        if (approvedCommand === "reset" && retry) {
+          const refused = refusedResets.get(host);
+          if (
+            refused?.target !== options.target ||
+            (host.currentSessionId ?? null) !== (refused.item.sessionId ?? null) ||
+            (resolveDisplayedLeafEntryId(host) ?? null) !==
+              (refused.item.expectedLeafEntryId ?? null)
+          ) {
+            if (refused?.item.id === id) {
+              refusedResets.delete(host);
+            }
+            return setState("held", t("chat.sendErrors.activeLeafChanged"))
+              ? "pending"
+              : storageFailed();
+          }
+        }
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
           if (!setState(queuedChatRejectionState(queued), access.reason)) {
@@ -471,6 +489,9 @@ export async function sendPreparedChatQueueItem(
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         };
         if (params.confirmedReset) {
+          if (refusedResets.get(host)?.item.id === id) {
+            refusedResets.delete(host);
+          }
           confirmedReset = { ...sendingItem, expectedLeafEntryId: params.expectedLeafEntryId };
         }
         const ack = await request(host, params);

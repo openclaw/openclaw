@@ -194,7 +194,7 @@ type Pending = WatchTime & {
   historyAt?: WatchTime;
   historyMs?: number;
   waitMs?: number;
-  statusPings?: Set<string>;
+  checkPings?: Set<string>;
   observer?: string;
   done?: boolean;
 };
@@ -263,6 +263,7 @@ export class GatewayBrowserClient {
   #firstReplyTimer?: ReturnType<typeof setTimeout>;
   readonly #historyChecks = new Map<string, Pending>();
   #replyProbe?: { active?: WatchTime & { timeoutMs: number }; expired: Set<string> };
+  #replyPings?: AbortController;
   #lastProbeRoundTripMs = 0;
   #maxInboundSilenceMs: number | null = null;
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
@@ -529,14 +530,14 @@ export class GatewayBrowserClient {
               this.#retireReplyDeadline(id);
             }
             if (errorCode === "CLIENT_TIMEOUT" && method === "sessions.describe") {
-              waiting.statusPings = new Set();
+              waiting.checkPings = new Set();
               this.#historyChecks.set(id, waiting);
             }
           }
         }
         if (method === "health.ping") {
           this.#awaitingReply.forEach((sent, requestId) => {
-            if (!sent.statusPings?.delete(id)) {
+            if (!sent.checkPings?.delete(id)) {
               return;
             }
             if (timing.ok) {
@@ -854,9 +855,9 @@ export class GatewayBrowserClient {
   }
 
   #trackPing = (id: string) =>
-    this.#awaitingReply.forEach(({ statusPings }, requestId) => {
-      if (statusPings) {
-        statusPings.add(id);
+    this.#awaitingReply.forEach(({ checkPings }, requestId) => {
+      if (checkPings) {
+        checkPings.add(id);
         if (!this.#inboundSilenceProbe?.sent.has(id)) {
           this.#historyChecks.delete(requestId);
         }
@@ -919,6 +920,8 @@ export class GatewayBrowserClient {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.#shownAt = undefined;
       delete this.#replyProbe?.active;
+      this.#replyPings?.abort();
+      this.#replyPings = undefined;
       this.#clearInboundSilenceProbe();
       return;
     }
@@ -980,21 +983,22 @@ export class GatewayBrowserClient {
         }
       }
     }
-    const history: string[] = [];
+    let checkHistory = false;
     for (const [id, sent] of this.#historyChecks) {
       if (
-        sent.statusPings?.size ||
+        sent.checkPings?.size ||
         elapsedMs(sent, now) < FIRST_REPLY_TIMEOUT_MS - REPLY_PROBE_WINDOW_MS
       ) {
         continue;
       }
       this.#historyChecks.delete(id);
-      history.push(id);
-      if (sent.done && !sent.statusPings) {
+      if (sent.done && !sent.checkPings) {
         this.#requireReplyProbe();
       }
+      sent.checkPings ??= new Set();
+      checkHistory = true;
     }
-    if (history.length || (this.#replyProbe && !active)) {
+    if (checkHistory || (this.#replyProbe && !active)) {
       const timeoutMs = chatTimeout(this.#opts.chatTimeouts?.replyProbeMs) ?? REPLY_PROBE_WINDOW_MS;
       if (this.#replyProbe) {
         this.#replyProbe.active ??= { ...now, timeoutMs };
@@ -1003,18 +1007,10 @@ export class GatewayBrowserClient {
       void this.#client
         .request("health.ping", undefined, {
           timeoutMs,
+          signal: (this.#replyPings ??= new AbortController()).signal,
           onSent: this.#trackPing,
         })
-        .then(
-          () => {
-            if (hello === this.#connectionHello) {
-              for (const id of history) {
-                this.#retireReplyDeadline(id);
-              }
-            }
-          },
-          (error: unknown) => this.#handlePingError(hello, error),
-        );
+        .catch((error: unknown) => this.#handlePingError(hello, error));
     }
     let probe = this.#inboundSilenceProbe;
     const idleMs = this.#replyParts ? Math.min(gapMs, elapsedMs((this.#shownAt ??= now), now)) : 0;
@@ -1254,6 +1250,7 @@ export class GatewayBrowserClient {
     clearTimeout(this.#firstReplyTimer);
     this.#historyChecks.clear();
     this.#replyProbe = undefined;
+    this.#replyPings = undefined;
     this.#awaitingReply.clear();
     this.#slow = false;
     this.#lastProbeRoundTripMs = 0;
