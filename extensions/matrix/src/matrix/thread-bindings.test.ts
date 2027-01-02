@@ -2,7 +2,9 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
@@ -994,7 +996,7 @@ describe("matrix thread bindings", () => {
               ...store,
               entries: async () => {
                 reads += 1;
-                if (reads > 1) {
+                if (failure === "failed-reconciliation") {
                   throw new Error("durable reconciliation unavailable");
                 }
                 return await store.entries();
@@ -1026,7 +1028,7 @@ describe("matrix thread bindings", () => {
         release.resolve();
         await Promise.all([failedMutation, failedQueued, failedStop]);
         trackedManagers.delete(manager);
-        expect(reads).toBe(failure === "unknown-write" ? 1 : 2);
+        expect(reads).toBe(failure === "unknown-write" ? 0 : 1);
         expect(
           getSessionBindingService().getCapabilities(currentThreadConversation()),
         ).toMatchObject({
@@ -1068,4 +1070,296 @@ describe("matrix thread bindings", () => {
       }
     },
   );
+
+  it("persists only changed or removed bindings without full-table scans across many threads", async () => {
+    const manager = await createBindingManager();
+    const bindingCount = 50;
+    const bindings = [];
+    for (let index = 0; index < bindingCount; index += 1) {
+      bindings.push(
+        await bindCurrentThread({
+          conversationId: `$thread-${index}`,
+          targetSessionKey: `agent:ops:subagent:child-${index}`,
+        }),
+      );
+    }
+
+    const state = getMatrixRuntime().state;
+    const openStore = state.openKeyedStoreV2;
+    const counts = { entries: 0, register: 0, delete: 0 };
+    const open = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options, authority) => {
+      const store = openStore(options, authority);
+      return options.namespace === "thread-bindings"
+        ? {
+            ...store,
+            entries: async () => {
+              counts.entries += 1;
+              return await store.entries();
+            },
+            register: async (...args) => {
+              counts.register += 1;
+              return await store.register(...args);
+            },
+            delete: async (...args) => {
+              counts.delete += 1;
+              return await store.delete(...args);
+            },
+          }
+        : store;
+    });
+    try {
+      await manager.persist();
+      expect(counts).toEqual({ entries: 0, register: 0, delete: 0 });
+
+      await manager.setIdleTimeoutBySessionKeyAsync({
+        targetSessionKey: "agent:ops:subagent:child-17",
+        idleTimeoutMs: 12_345,
+      });
+      expect(counts).toEqual({ entries: 0, register: 1, delete: 0 });
+
+      await getSessionBindingService().unbind({
+        bindingId: bindings[0]!.bindingId,
+        reason: "manual",
+      });
+      expect(counts).toEqual({ entries: 0, register: 1, delete: 1 });
+    } finally {
+      open.mockRestore();
+    }
+
+    await manager.stop();
+    trackedManagers.delete(manager);
+
+    const reloaded = await createBindingManager();
+    expect(reloaded.listBindings()).toHaveLength(bindingCount - 1);
+    expect(reloaded.getByConversation({ conversationId: "$thread-0" })).toBeUndefined();
+    expect(reloaded.getByConversation({ conversationId: "$thread-17" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:child-17",
+      idleTimeoutMs: 12_345,
+    });
+  });
+
+  it("retries token-storage claiming until storage metadata exists, then skips redundant claims", async () => {
+    const storagePaths = await resolveMatrixStoragePaths({
+      homeserver: auth.homeserver,
+      userId: auth.userId,
+      accessToken: auth.accessToken,
+      accountId,
+      env: process.env,
+    });
+    await createBindingManager();
+    const state = getMatrixRuntime().state;
+    const openStore = state.openKeyedStoreV2;
+    const metaCounts = { observe: 0, compareAndApply: 0 };
+    const open = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options, authority) => {
+      const store = openStore(options, authority);
+      return options.namespace === "storage-meta"
+        ? {
+            ...store,
+            observe: async (...args) => {
+              metaCounts.observe += 1;
+              return await store.observe(...args);
+            },
+            compareAndApply: async (...args) => {
+              metaCounts.compareAndApply += 1;
+              return await store.compareAndApply(...args);
+            },
+          }
+        : store;
+    });
+    try {
+      await bindCurrentThread({ conversationId: "$before-meta" });
+      expect(metaCounts).toEqual({ observe: 1, compareAndApply: 0 });
+
+      await writeAuthStorageMeta(auth, storagePaths);
+      const afterInit = { ...metaCounts };
+
+      await bindCurrentThread({ conversationId: "$after-meta-1" });
+      expect(metaCounts).toEqual({
+        observe: afterInit.observe + 1,
+        compareAndApply: afterInit.compareAndApply + 1,
+      });
+
+      await bindCurrentThread({ conversationId: "$after-meta-2" });
+      expect(metaCounts).toEqual({
+        observe: afterInit.observe + 1,
+        compareAndApply: afterInit.compareAndApply + 1,
+      });
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  async function seedBindingsAtCapacity(params: {
+    owned: Array<{ conversationId: string; targetSessionKey: string }>;
+  }): Promise<string> {
+    const capacity = 10_000;
+    const otherAccountCount = capacity - params.owned.length;
+    const bindingsPath = await resolveBindingsFilePath();
+    const sqliteStateDir = path.dirname(bindingsPath);
+    const seedStore = createPluginStateKeyedStoreForTests("matrix", {
+      namespace: "thread-bindings",
+      maxEntries: capacity,
+      env: { ...process.env, OPENCLAW_STATE_DIR: sqliteStateDir },
+    });
+    await seedStore.register("seed:init", { init: true });
+    await seedStore.delete("seed:init");
+    resetPluginStateStoreForTests();
+
+    const dbPath = path.join(sqliteStateDir, "state", "openclaw.sqlite");
+    const db = new DatabaseSync(dbPath);
+    const baseTime = 1_700_000_000_000;
+    const futureOtherTime = Date.now() + 60_000;
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      const insert = db.prepare(
+        "INSERT OR REPLACE INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
+      );
+      for (const [index, item] of params.owned.entries()) {
+        const parentConversationId = "!room:example";
+        const entryKey = `${accountId}:${sha256Hex(`${accountId}\0${parentConversationId}\0${item.conversationId}`)}`;
+        const record = {
+          accountId,
+          conversationId: item.conversationId,
+          parentConversationId,
+          targetKind: "subagent",
+          targetSessionKey: item.targetSessionKey,
+          boundAt: baseTime + index,
+          lastActivityAt: baseTime + index,
+          idleTimeoutMs,
+          maxAgeMs: 0,
+        };
+        insert.run("matrix", "thread-bindings", entryKey, JSON.stringify(record), baseTime + index);
+      }
+      for (let index = 0; index < otherAccountCount; index += 1) {
+        const otherAccountId = "other-account";
+        const conversationId = `$other-${index}`;
+        const parentConversationId = "!other:example";
+        const entryKey = `${otherAccountId}:${sha256Hex(`${otherAccountId}\0${parentConversationId}\0${conversationId}`)}`;
+        const record = {
+          accountId: otherAccountId,
+          conversationId,
+          parentConversationId,
+          targetKind: "subagent",
+          targetSessionKey: `agent:other:subagent:child-${index}`,
+          boundAt: futureOtherTime + index,
+          lastActivityAt: futureOtherTime + index,
+          idleTimeoutMs,
+          maxAgeMs: 0,
+        };
+        insert.run(
+          "matrix",
+          "thread-bindings",
+          entryKey,
+          JSON.stringify(record),
+          futureOtherTime + index,
+        );
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    return bindingsPath;
+  }
+
+  it("restores an evicted thread binding via snapshot reconciliation when capacity returns at the 10,000-row limit", async () => {
+    const bindingsPath = await seedBindingsAtCapacity({
+      owned: [
+        { conversationId: "$thread-0", targetSessionKey: "agent:ops:subagent:child-0" },
+        { conversationId: "$thread-1", targetSessionKey: "agent:ops:subagent:child-1" },
+      ],
+    });
+
+    const manager = await createBindingManager();
+    expect(manager.listBindings()).toHaveLength(2);
+    expect(manager.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-0",
+    );
+
+    const overflowBinding = await bindCurrentThread({
+      conversationId: "$thread-10000",
+      targetSessionKey: "agent:ops:subagent:child-10000",
+    });
+    expect(manager.listBindings()).toHaveLength(3);
+    const duringOverflow = await readPersistedBindings(bindingsPath);
+    expect(duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-0")).toBe(
+      false,
+    );
+    expect(duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-1")).toBe(
+      true,
+    );
+    expect(
+      duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-10000"),
+    ).toBe(true);
+
+    await getSessionBindingService().unbind({
+      bindingId: overflowBinding.bindingId,
+      reason: "manual",
+    });
+
+    await manager.stop();
+    trackedManagers.delete(manager);
+
+    const reloaded = await createBindingManager();
+    expect(reloaded.listBindings()).toHaveLength(2);
+    expect(reloaded.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-0",
+    );
+    expect(reloaded.getByConversation({ conversationId: "$thread-1" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-1",
+    );
+    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toBeUndefined();
+  }, 30_000);
+
+  it("preserves eviction order on first overflow after a timeout update on the oldest binding and retains new threads across later over-capacity flushes", async () => {
+    const bindingsPath = await seedBindingsAtCapacity({
+      owned: [
+        { conversationId: "$thread-0", targetSessionKey: "agent:ops:subagent:session-oldest" },
+        { conversationId: "$thread-1", targetSessionKey: "agent:ops:subagent:session-next" },
+      ],
+    });
+
+    const manager = await createBindingManager();
+    expect(manager.listBindings()).toHaveLength(2);
+
+    await manager.setIdleTimeoutBySessionKeyAsync({
+      targetSessionKey: "agent:ops:subagent:session-oldest",
+      idleTimeoutMs: 7_200_000,
+    });
+
+    await bindCurrentThread({
+      conversationId: "$thread-10000",
+      targetSessionKey: "agent:ops:subagent:session-new",
+    });
+    expect(manager.listBindings()).toHaveLength(3);
+
+    const afterFirstOverflow = await readPersistedBindings(bindingsPath);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-0"),
+    ).toBe(false);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-1"),
+    ).toBe(true);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-10000"),
+    ).toBe(true);
+
+    await manager.setIdleTimeoutBySessionKeyAsync({
+      targetSessionKey: "agent:ops:subagent:session-next",
+      idleTimeoutMs: 3_600_000,
+    });
+
+    await manager.stop();
+    trackedManagers.delete(manager);
+
+    const reloaded = await createBindingManager();
+    expect(reloaded.listBindings()).toHaveLength(2);
+    expect(reloaded.getByConversation({ conversationId: "$thread-0" })).toBeUndefined();
+    expect(reloaded.getByConversation({ conversationId: "$thread-1" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:session-next",
+      idleTimeoutMs: 3_600_000,
+    });
+    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:session-new",
+    });
+  }, 30_000);
 });
