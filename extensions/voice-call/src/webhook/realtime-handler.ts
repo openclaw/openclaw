@@ -93,6 +93,15 @@ function hasResultError(result: unknown): result is { error: unknown } {
   );
 }
 
+function isCancelledConsult(result: unknown): boolean {
+  return (
+    result !== null &&
+    typeof result === "object" &&
+    "status" in result &&
+    result.status === "cancelled"
+  );
+}
+
 const MAPPED_CONSULT_UNAVAILABLE = "I can't check that on this call. We can keep talking.";
 
 async function invokeMappedConsult(run: () => Promise<unknown>): Promise<unknown> {
@@ -963,6 +972,10 @@ export class RealtimeCallHandler {
             return;
           }
           state.completedAt = Date.now();
+          if (mappedConsult && isCancelledConsult(result)) {
+            coordinator.markCancelled(handle);
+            return;
+          }
           coordinator.markDelivered(handle);
           const text =
             mappedConsult && hasResultError(result)
@@ -1067,13 +1080,7 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
-                if (
-                  mappedConsult &&
-                  result &&
-                  typeof result === "object" &&
-                  "status" in result &&
-                  result.status === "cancelled"
-                ) {
+                if (mappedConsult && isCancelledConsult(result)) {
                   throw new DOMException("Consult cancelled", "AbortError");
                 }
                 if (hasResultError(result)) {

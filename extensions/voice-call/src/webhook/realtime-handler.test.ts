@@ -1604,6 +1604,15 @@ describe("RealtimeCallHandler path routing", () => {
         lookup.resolve({ error: "private chat detail" });
       }
       await vi.advanceTimersByTimeAsync(0);
+      if (mode === "cancelled") {
+        requestConsult(callbacks, "late-cancelled", question);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(submitToolResult).toHaveBeenCalledExactlyOnceWith(
+          "late-cancelled",
+          expect.objectContaining({ status: "cancelled" }),
+          undefined,
+        );
+      }
       const refusal = "I can't check that on this call. We can keep talking.";
       if (mode === "native") {
         expect(submitToolResult).toHaveBeenCalledWith("same", { error: refusal }, undefined);
