@@ -38,12 +38,51 @@ async function fetchUsage(payload: unknown, baseUrl?: string) {
 
 describe("fetchMinimaxUsage", () => {
   it.each([
-    ["https://api.minimax.io/anthropic", "https://api.minimax.io/v1/token_plan/remains"],
+    [
+      "https://api.minimax.io/anthropic",
+      "https://api.minimax.io/backend/account/token_plan/remains_percent",
+    ],
+    ["https://api.minimaxi.com/v1", "https://api.minimaxi.com/v1/token_plan/remains"],
     ["not a url", "https://api.minimaxi.com/v1/token_plan/remains"],
   ])("resolves the usage endpoint from %s", async (baseUrl, expected) => {
     const { result, fetch } = await fetchUsage({ data: remainingCounts(100, 98) }, baseUrl);
     expect(fetch.mock.calls[0]?.[0]).toBe(expected);
     expect(result.windows).toEqual([window(2)]);
+  });
+
+  it("normalizes M Plan percent strings and hides unlimited windows", async () => {
+    const { result, fetch } = await fetchUsage(
+      {
+        base_resp: { status_code: 0 },
+        data: {
+          model_remains: [
+            {
+              model_name: "general",
+              start_time: String(start),
+              end_time: String(end),
+              current_interval_used_percent: "4%",
+              current_interval_total_percent: "100%",
+              current_interval_status: 1,
+              current_weekly_used_percent: "0%",
+              current_weekly_total_percent: "100%",
+              current_weekly_status: 3,
+              weekly_end_time: String(end),
+            },
+          ],
+        },
+      },
+      "https://api.minimax.io/anthropic",
+    );
+
+    expect(fetch.mock.calls[0]?.[0]).toBe(
+      "https://api.minimax.io/backend/account/token_plan/remains_percent",
+    );
+    expect(result).toEqual({
+      provider: "minimax",
+      displayName: "MiniMax",
+      windows: [window(4, "4h", end)],
+      plan: "Coding Plan · general",
+    });
   });
 
   it.each([
