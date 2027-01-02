@@ -592,10 +592,14 @@ describe("loadGatewayPlugins", () => {
       },
     );
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(outcome).toBe("pending");
       controller.abort();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(outcome).toBe("rejected");
     } finally {
       suspension?.release();
@@ -638,10 +642,14 @@ describe("loadGatewayPlugins", () => {
       },
     );
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(outcome).toBe("pending");
       controller.abort();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(outcome).toBe("rejected");
     } finally {
       suspension?.release();
