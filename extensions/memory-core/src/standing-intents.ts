@@ -16,6 +16,7 @@ import {
   DEFAULT_INTENT_COOLDOWN_SECONDS,
   DEFAULT_INTENT_EXPIRY_MS,
   DEFAULT_INTENT_MAX_FIRES,
+  hasStandingIntentTokens,
   normalizeCreatorSender,
   prepareStandingIntentMatch,
   type StandingIntent,
@@ -313,7 +314,7 @@ export async function matchStandingIntents(params: {
   nowMs?: number;
   assertCurrent?: () => void;
 }): Promise<StandingIntent[]> {
-  if (!/\S/.test(params.prompt)) {
+  if (!hasStandingIntentTokens(params.prompt)) {
     return [];
   }
   return executeStandingIntent(params, {

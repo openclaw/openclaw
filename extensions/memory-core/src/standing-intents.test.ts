@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  hasStandingIntentTokens,
   prepareStandingIntentMatch,
   STANDING_INTENT_FTS_MAX_TERMS,
 } from "./standing-intents-model.js";
@@ -398,25 +399,43 @@ describe("standing intents", () => {
     });
   });
 
-  it("matches late armed intents in large prompts without building an oversized FTS query", async () => {
+  it("matches late armed intents in large prompts while preserving indexed priority", async () => {
     for (let index = 0; index < 35; index += 1) {
       await createKeywordIntent(`decoy_token_${index}`, { nowMs: index });
     }
-    const asciiIntent = await createKeywordIntent("late_ascii_signal", { maxFires: 1, nowMs: 100 });
-    const cjkIntent = await createKeywordIntent("部署检查", { maxFires: 1, nowMs: 101 });
+    const cjkIntent = await createKeywordIntent("部署检查", { maxFires: 1, nowMs: 90 });
+    const alpha = await createKeywordIntent("alpha_signal", { maxFires: 1, nowMs: 91 });
+    const bravo = await createKeywordIntent("bravo_signal", { maxFires: 1, nowMs: 92 });
+    const charlie = await createKeywordIntent("charlie_signal", { maxFires: 1, nowMs: 93 });
     const largePrefix = Array.from(
       { length: STANDING_INTENT_FTS_MAX_TERMS + 20 },
       (_, index) => `tok${index}`,
     ).join(" ");
-    const largePrompt = `${largePrefix} late_ascii_signal`;
+    const mixedPrompt = `${largePrefix} alpha_signal bravo_signal charlie_signal 今天做部署检查`;
+    expect(hasStandingIntentTokens("👍")).toBe(false);
     expect(prepareStandingIntentMatch({ prompt: "small prompt" })?.ftsQuery).toBeDefined();
-    const prepared = prepareStandingIntentMatch({ prompt: largePrompt });
-    expect(prepared?.ftsQuery).toBeUndefined();
-    expect(prepared?.promptText).toBe("");
-    expect(await matchIds({ prompt: largePrompt, nowMs: 1_000 })).toStrictEqual([asciiIntent.id]);
+    const asciiPrepared = prepareStandingIntentMatch({ prompt: `${largePrefix} alpha_signal` });
+    expect(asciiPrepared?.ftsQuery).toBeUndefined();
+    expect(asciiPrepared?.promptText).toBe("");
+    expect(await matchIds({ prompt: mixedPrompt, nowMs: 1_000 })).toStrictEqual([
+      alpha.id,
+      bravo.id,
+      charlie.id,
+    ]);
     expect(await matchIds({ prompt: `${largePrefix} 今天做部署检查`, nowMs: 1_001 })).toStrictEqual(
       [cjkIntent.id],
     );
+  });
+
+  it("evaluates the final indexed candidate batch up to the 256-row candidate limit", async () => {
+    for (let index = 0; index < 224; index += 1) {
+      await createKeywordIntent(`launch decoy${index}`, { nowMs: index });
+    }
+    const target = await createKeywordIntent("launch", { maxFires: 1, nowMs: 224 });
+    for (let index = 225; index < 256; index += 1) {
+      await createKeywordIntent(`launch decoy${index}`, { nowMs: index });
+    }
+    expect(await matchIds({ prompt: "launch", nowMs: 1_000 })).toStrictEqual([target.id]);
   });
 
   it.each([

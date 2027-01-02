@@ -12,14 +12,15 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import {
   INTENT_INJECTION_MAX_COUNT,
+  matchStandingIntentKeyword,
   needsLiteralIntentCandidates,
   parseStoredTriggerKeywords,
   readKnownCreatorSender,
   rowToIntent,
   shouldUseStandingIntentFtsQuery,
   standingIntentsFitContext,
-  triggerKeywordMatchesPrompt,
   type StandingIntent,
+  type StandingIntentKeywordMatch,
   type StandingIntentMatchInput,
   type StandingIntentOperations,
   type StandingIntentRow,
@@ -182,14 +183,22 @@ export function cancelStandingIntentInDatabase(
   return row ? rowToIntent(row) : null;
 }
 
-function triggerMatchesPrompt(
+function matchTriggerAgainstPrompt(
   row: StandingIntentRow,
   promptTokens: ReadonlySet<string>,
   promptText: string,
-): boolean {
-  return parseStoredTriggerKeywords(row.trigger_keywords).some((keyword) =>
-    triggerKeywordMatchesPrompt(keyword, promptTokens, promptText),
-  );
+): StandingIntentKeywordMatch {
+  let matchKind: StandingIntentKeywordMatch = "none";
+  for (const keyword of parseStoredTriggerKeywords(row.trigger_keywords)) {
+    const keywordMatch = matchStandingIntentKeyword(keyword, promptTokens, promptText);
+    if (keywordMatch === "indexed") {
+      return "indexed";
+    }
+    if (keywordMatch === "literal") {
+      matchKind = "literal";
+    }
+  }
+  return matchKind;
 }
 
 export function matchStandingIntentsInDatabase(
@@ -253,6 +262,30 @@ export function matchStandingIntentsInDatabase(
       : [indexedCandidatesQuery]
     : [scopedCandidatesQuery];
   const fired: StandingIntent[] = [];
+  const fireCandidate = (current: StandingIntentRow): void => {
+    const nextFireCount = current.fire_count + 1;
+    const firedState = {
+      fire_count: nextFireCount,
+      last_fired_at: nowMs,
+      status: nextFireCount >= current.max_fires ? "done" : "fired",
+    } satisfies Pick<StandingIntentRow, "fire_count" | "last_fired_at" | "status">;
+    const firedIntent = rowToIntent({ ...current, ...firedState });
+    if (!standingIntentsFitContext([...fired, firedIntent])) {
+      return;
+    }
+    invalidateStandingIntentLifecycle(db);
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .updateTable("standing_intents")
+        .set(firedState)
+        .where("id", "=", current.id)
+        .where("status", "=", "armed"),
+    );
+    fired.push(firedIntent);
+  };
+  const deferLiteralMatches = !useIndexedQuery && needsLiteralIntentCandidates(params.promptText);
+  const literalFallbacks: StandingIntentRow[] = [];
   let scannedCandidates = 0;
   for (const candidatesQuery of candidatePasses) {
     let cursor: { createdAt: number; id: string } | undefined;
@@ -273,12 +306,10 @@ export function matchStandingIntentsInDatabase(
           ]),
         );
       }
-      const batchLimit = useIndexedQuery
-        ? Math.min(
-            INTENT_MATCH_CANDIDATE_BATCH_SIZE,
-            INTENT_MATCH_CANDIDATE_LIMIT - scannedCandidates,
-          )
-        : INTENT_MATCH_CANDIDATE_BATCH_SIZE;
+      const batchLimit = Math.min(
+        INTENT_MATCH_CANDIDATE_BATCH_SIZE,
+        INTENT_MATCH_CANDIDATE_LIMIT - scannedCandidates,
+      );
       const candidates = executeSqliteQuerySync(
         db,
         pageQuery.orderBy("intent.created_at", "asc").orderBy("intent.id", "asc").limit(batchLimit),
@@ -287,55 +318,41 @@ export function matchStandingIntentsInDatabase(
         break;
       }
       const lastCandidate = candidates.at(-1);
-      if (useIndexedQuery) {
-        scannedCandidates += candidates.length;
-      }
+      scannedCandidates += candidates.length;
       cursor = lastCandidate
         ? { createdAt: lastCandidate.created_at, id: lastCandidate.id }
         : cursor;
       for (const current of candidates) {
-        if (
-          fired.length >= INTENT_INJECTION_MAX_COUNT ||
-          scannedCandidates >= INTENT_MATCH_CANDIDATE_LIMIT
-        ) {
+        if (fired.length >= INTENT_INJECTION_MAX_COUNT) {
           break;
         }
         if (
           !readKnownCreatorSender(current.creator_sender) ||
           (current.last_fired_at !== null &&
-            !(current.last_fired_at + current.cooldown_seconds * 1_000 <= nowMs)) ||
-          !triggerMatchesPrompt(current, promptTokens, params.promptText)
+            !(current.last_fired_at + current.cooldown_seconds * 1_000 <= nowMs))
         ) {
           continue;
         }
-        if (!useIndexedQuery) {
-          scannedCandidates += 1;
-        }
-        const nextFireCount = current.fire_count + 1;
-        const firedState = {
-          fire_count: nextFireCount,
-          last_fired_at: nowMs,
-          status: nextFireCount >= current.max_fires ? "done" : "fired",
-        } satisfies Pick<StandingIntentRow, "fire_count" | "last_fired_at" | "status">;
-        const firedIntent = rowToIntent({ ...current, ...firedState });
-        if (!standingIntentsFitContext([...fired, firedIntent])) {
+        const matchKind = matchTriggerAgainstPrompt(current, promptTokens, params.promptText);
+        if (matchKind === "none") {
           continue;
         }
-        invalidateStandingIntentLifecycle(db);
-        executeSqliteQuerySync(
-          db,
-          kysely
-            .updateTable("standing_intents")
-            .set(firedState)
-            .where("id", "=", current.id)
-            .where("status", "=", "armed"),
-        );
-        fired.push(firedIntent);
+        if (deferLiteralMatches && matchKind === "literal") {
+          literalFallbacks.push(current);
+          continue;
+        }
+        fireCandidate(current);
       }
       if (candidates.length < batchLimit) {
         break;
       }
     }
+  }
+  for (const fallback of literalFallbacks) {
+    if (fired.length >= INTENT_INJECTION_MAX_COUNT) {
+      break;
+    }
+    fireCandidate(fallback);
   }
   return fired;
 }

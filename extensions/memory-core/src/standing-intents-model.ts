@@ -171,9 +171,14 @@ export function parseStoredTriggerKeywords(value: string): string[] {
 const NON_ASCII_RE = /[\u0080-\uffff]/;
 const ASCII_INTENT_TOKEN_RE = /[a-z0-9_-]+/g;
 const UNICODE_INTENT_TOKEN_RE = /[\p{L}\p{N}_-]+/gu;
+const INTENT_TOKEN_CHAR_RE = /[\p{L}\p{N}_-]/u;
 
 export const STANDING_INTENT_FTS_MAX_TERMS = 64;
 export const STANDING_INTENT_FTS_MAX_CHARS = 2_048;
+
+export function hasStandingIntentTokens(prompt: string): boolean {
+  return INTENT_TOKEN_CHAR_RE.test(prompt);
+}
 
 function normalizeIntentText(text: string): { text: string; ascii: boolean } {
   const ascii = !NON_ASCII_RE.test(text);
@@ -192,21 +197,38 @@ export function needsLiteralIntentCandidates(promptText: string): boolean {
   return UNSPACED_SCRIPT_TERM.test(promptText);
 }
 
+export type StandingIntentKeywordMatch = "none" | "indexed" | "literal";
+
+export function matchStandingIntentKeyword(
+  keyword: string,
+  promptTokens: ReadonlySet<string>,
+  promptText: string,
+): StandingIntentKeywordMatch {
+  const normalized = normalizeIntentText(keyword);
+  const terms = tokenizeNormalizedIntentText(normalized.text, normalized.ascii);
+  if (terms.length === 0) {
+    return "none";
+  }
+  let hasIndexedTerm = false;
+  for (const term of terms) {
+    if (promptTokens.has(term)) {
+      hasIndexedTerm = true;
+      continue;
+    }
+    if (!normalized.ascii && UNSPACED_SCRIPT_TERM.test(term) && promptText.includes(term)) {
+      continue;
+    }
+    return "none";
+  }
+  return hasIndexedTerm ? "indexed" : "literal";
+}
+
 export function triggerKeywordMatchesPrompt(
   keyword: string,
   promptTokens: ReadonlySet<string>,
   promptText: string,
 ): boolean {
-  const normalized = normalizeIntentText(keyword);
-  const terms = tokenizeNormalizedIntentText(normalized.text, normalized.ascii);
-  return (
-    terms.length > 0 &&
-    terms.every((term) =>
-      !normalized.ascii && UNSPACED_SCRIPT_TERM.test(term)
-        ? promptText.includes(term)
-        : promptTokens.has(term),
-    )
-  );
+  return matchStandingIntentKeyword(keyword, promptTokens, promptText) !== "none";
 }
 
 export function shouldUseStandingIntentFtsQuery(promptTokens: readonly string[]): boolean {
