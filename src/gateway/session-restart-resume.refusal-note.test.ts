@@ -34,6 +34,11 @@ type Source = NonNullable<Marker["operatorSource"]>;
 const NOTE = "The Gateway restarted and I couldn't continue your last request.";
 const MAIN = "agent:main:main";
 const chat = { channel: "discord", to: "user:999", accountId: "default" };
+const malformedThreadRoute: Marker["route"] = {
+  ...chat,
+  // @ts-expect-error Stored session data can contain an invalid thread ID.
+  threadId: false,
+};
 const person = { channelId: "discord", accountId: "default", senderId: "999" };
 const owner: Source = { kind: "channel-owner", sender: person };
 const none: Source = { kind: "unavailable", reason: "no-source" };
@@ -548,6 +553,13 @@ it.for([
     sessionKey: MAIN,
     source: owner,
     saved: { route: { channel: "discord", accountId: "default" } },
+    notices: [],
+  },
+  {
+    name: "a malformed saved thread that must not fall back to the session chat",
+    sessionKey: MAIN,
+    source: owner,
+    saved: { route: malformedThreadRoute },
     notices: [],
   },
   { name: "no outside chat", sessionKey: MAIN, source: owner, external: false, notices: [] },
