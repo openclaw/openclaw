@@ -43,9 +43,10 @@ export function createGatewayChatCronCreatorAuthority(
     recordCronDashboardReadOrigin(scope, "cli");
   }
   if (
+    scope &&
     params.isReplayedUserTurn &&
-    scope?.managementEntitlement &&
-    operator?.recoverySnapshot?.automationAdmin
+    operator?.recoverySnapshot?.sourceIngress === "control-ui" &&
+    isDirectGatewayChatUserTurn(params)
   ) {
     recordCronDashboardReadOrigin(scope);
   }
