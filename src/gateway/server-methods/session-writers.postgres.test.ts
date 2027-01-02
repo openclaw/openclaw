@@ -557,29 +557,47 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect((await reaction).changed).toBe(true);
     expect((await pause).result.goal?.status).toBe("paused");
   });
-  it("rejects a goal after an earlier queued change to its source chat", async () => {
+  it.each(["prepared", "opaque"])(
+    "rejects a goal after an earlier queued change to its %s source chat",
+    async (kind) => {
+      const [a, b] = pair();
+      const source = await goalSource(a, "goal");
+      using held = await reserve(a);
+      const earlier = track(startGoal(a));
+      const waiting = pending(a.scope.storePath);
+      await poll(waiting).toBe(1);
+      let finished = false;
+      const later = track(
+        startGoal(b, kind === "opaque" ? () => source() : source)
+          .then(
+            () => "committed",
+            (error: unknown) => error,
+          )
+          .finally(() => {
+            finished = true;
+          }),
+      );
+      await poll(() => waiting() === 2 || finished).toBe(true);
+      held.release();
+      expect((await earlier).result.goal?.status).toBe("active");
+      expect(await later).toMatchObject({ message: "source changed" });
+      expect((await exact(b))?.goal).toBeUndefined();
+    },
+  );
+  it("allows an ordered read during goal source preparation", async () => {
     const [a, b] = pair();
-    const source = await goalSource(a, "goal");
-    using held = await reserve(a);
-    const earlier = track(startGoal(a));
-    const waiting = pending(a.scope.storePath);
-    await poll(waiting).toBe(1);
-    let finished = false;
-    const later = track(
-      startGoal(b, source)
-        .then(
-          () => "committed",
-          (error: unknown) => error,
-        )
-        .finally(() => {
-          finished = true;
-        }),
-    );
-    await poll(() => waiting() === 2 || finished).toBe(true);
-    held.release();
-    expect((await earlier).result.goal?.status).toBe("active");
-    expect(await later).toMatchObject({ message: "source changed" });
-    expect((await exact(b))?.goal).toBeUndefined();
+    const abort = new AbortController();
+    const source = Object.assign(() => {}, {
+      async prepareSessionSource() {
+        await ordered([dbFor(a)], checkCurrent, abort.signal, [a.scope.sessionKey]);
+        return { checks: [], assertCurrent: checkCurrent };
+      },
+    });
+    try {
+      expect(await inTime(startGoal(b, source))).toMatchObject({ result: { goalId: "goal" } });
+    } finally {
+      abort.abort();
+    }
   });
   it("saves a goal without replaying a shared conversation label", async () => {
     const a = chat({ fresh: true }),

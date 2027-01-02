@@ -14,8 +14,10 @@ import type {
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import {
   acceptSessionSourceValidation,
+  prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
+  type SessionSourceAssertion,
   type SessionSourceValidation,
 } from "./session-source-authority.js";
 
@@ -25,12 +27,12 @@ export async function mutateSessionGoalInWorker(
   execution: OpenClawAgentDatabaseExecution,
   input: SessionGoalManagementInput,
   chatKeys: readonly string[],
-  prepareSource: () => Promise<PreparedSessionSourceAuthority>,
+  assertion: SessionSourceAssertion | undefined,
 ): Promise<SessionGoalManagementResult> {
   let source: PreparedSessionSourceAuthority;
   try {
     execution.assertCurrent();
-    source = await prepareSource();
+    source = await prepareSessionSourceAuthority(assertion);
   } catch (error) {
     await releaseSessionSourceAuthorities([execution], [error]);
     throw error;
