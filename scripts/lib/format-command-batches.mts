@@ -1,27 +1,25 @@
 const FORMAT_MAX_COMMAND_LINE_BYTES = 24 * 1024;
 
-function commandLineBytes(args: string[]) {
-  return args.reduce((total, arg) => total + Buffer.byteLength(arg, "utf8") + 3, 0);
-}
-
 export function chunkFormatFilesForCommand(
   files: string[],
   prefixArgs: string[],
-  maxBytes = FORMAT_MAX_COMMAND_LINE_BYTES,
+  maxSize = FORMAT_MAX_COMMAND_LINE_BYTES,
+  argumentSize = (value: string) => Buffer.byteLength(value, "utf8") + 3,
 ) {
+  const prefixSize = prefixArgs.reduce((total, arg) => total + argumentSize(arg), 0);
   const chunks: string[][] = [];
   let chunk: string[] = [];
-  let chunkBytes = commandLineBytes(prefixArgs);
+  let chunkSize = prefixSize;
 
   for (const file of files) {
-    const fileBytes = Buffer.byteLength(file, "utf8") + 3;
-    if (chunk.length > 0 && chunkBytes + fileBytes > maxBytes) {
+    const fileSize = argumentSize(file);
+    if (chunk.length > 0 && chunkSize + fileSize > maxSize) {
       chunks.push(chunk);
       chunk = [];
-      chunkBytes = commandLineBytes(prefixArgs);
+      chunkSize = prefixSize;
     }
     chunk.push(file);
-    chunkBytes += fileBytes;
+    chunkSize += fileSize;
   }
 
   if (chunk.length > 0) {
@@ -29,4 +27,13 @@ export function chunkFormatFilesForCommand(
   }
 
   return chunks;
+}
+
+export function chunkWindowsFileArguments(files: string[], prefix: string[]) {
+  return chunkFormatFilesForCommand(
+    files,
+    prefix,
+    32_767,
+    (arg) => arg.length + (/[ \t]/u.test(arg) || !arg ? 3 : 1),
+  );
 }

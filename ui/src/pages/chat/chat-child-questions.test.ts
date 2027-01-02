@@ -100,6 +100,15 @@ describe("projectChildSessionQuestions", () => {
     expect(
       projectChildSessionQuestions(host, parentKey, [visibleChild], [assigned]).prompts,
     ).toEqual([]);
+    const handedOver = row(assigned.sessionKey, { label: "New login page" });
+    const { sources } = projectChildSessionQuestions(
+      host,
+      requesterSessionKey,
+      [],
+      [assigned],
+      [handedOver],
+    );
+    expect([...sources]).toEqual([["assigned", "New login page"]]);
   });
 
   it("keeps a child promoted to a sidebar root", () => {

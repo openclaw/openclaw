@@ -9,7 +9,6 @@ import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-pr
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type {
   SessionForkHistoryBudget,
@@ -25,7 +24,6 @@ import {
 } from "../config/sessions/session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorEntry } from "../config/sessions/session-transcript-anchor-read.types.js";
 import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
-import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -72,6 +70,7 @@ import {
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { preparePrivateChatAudience } from "./automations-prompt.js";
+import { resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -84,6 +83,7 @@ import {
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import { parseToolSurfaceCheckpoint } from "./embedded-agent-runner/session-tool-checkpoint.js";
+import { readStoredToolCheckpoint } from "./embedded-agent-runner/stored-tool-checkpoint.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -127,6 +127,7 @@ type SessionForkTurnInput = Pick<
 type SessionForkModel = {
   provider: string;
   model: string;
+  cliBackend?: string;
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
 };
@@ -150,6 +151,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   runId: string;
   owner: string;
   model: SessionForkModel;
+  modelRef?: ModelRef;
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -457,18 +459,8 @@ async function readSessionForkPinFromBranch(
   if (index < 0 || !version || entries.slice(index + 1).some((e) => e.type === "model_change")) {
     return undefined;
   }
-  const reader = prepareSessionTranscriptHydration(scope, undefined, signal);
-  const { event } = await reader.readCurrentTurnEntry({
-    entryId: entries[index]!.id,
-    version,
-    includeEntry: true,
-    allowLaterAppends: true,
-  });
-  reader.assertCurrent();
-  const data =
-    isIndexedSessionEntry(event) && event.type === "custom"
-      ? parseToolSurfaceCheckpoint(event.data)
-      : undefined;
+  const stored = await readStoredToolCheckpoint(entries, version, scope, signal);
+  const data = parseToolSurfaceCheckpoint(stored?.data);
   const route = parseSystemPromptRouteKey(data?.routeKey);
   const historyId =
     entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
@@ -986,9 +978,10 @@ async function runSessionForkInner(
       sessionEntry: entry,
       sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
     });
-    const live = recentHistory
-      ? undefined
-      : readLiveSessionForkRequest({ sessionKey, model: params.model });
+    const live =
+      recentHistory || params.cachedReply
+        ? undefined
+        : readLiveSessionForkRequest({ sessionKey, model: params.model });
     const cacheRead = params.cachePrewarm ?? params.cachedReply;
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
@@ -1078,12 +1071,14 @@ async function runSessionForkInner(
       allowAuthProfileFallback: false,
       authProfileFailurePolicy: "local_transient",
       ...(cacheRead ? {} : { cliBackendDispatch: "subscription-auth" as const }),
+      ...(params.model.cliBackend ? { selectedCliBackend: params.model.cliBackend } : {}),
       requestedRouteResolution: "resolved",
       sessionPersistence: "detached",
       ...(entry?.promptCacheKeepWarm ? { promptCacheKeepWarm: entry.promptCacheKeepWarm } : {}),
       ...(cacheRead || params.sideForkHistory ? { disableCompactionRecovery: true } : {}),
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
+        modelRef: params.modelRef,
         ...(recentHistory
           ? { recentHistory: true as const }
           : {
@@ -1185,6 +1180,7 @@ export async function forkSessionLatestTurn<T>(
     currentModel?: {
       provider: string;
       model: string;
+      cliBackend?: string;
       auth?: { profileId?: string; source?: "auto" | "user" };
     };
     /** Runs for this owner may proceed concurrently within the background budget. */
@@ -1258,6 +1254,7 @@ export async function forkSessionLatestTurn<T>(
       ? {
           provider: sessionForkModel.provider,
           model: sessionForkModel.model,
+          ...(input.currentModel.cliBackend ? { cliBackend: input.currentModel.cliBackend } : {}),
           ...(input.currentModel.auth.profileId
             ? {
                 authProfileId: input.currentModel.auth.profileId,
@@ -1310,6 +1307,10 @@ export async function forkSessionLatestTurn<T>(
     assertOperatorModelAllowed(input.operatorAuthority, fallbackModel);
   }
   const model = fallbackModel ?? selectedModel;
+  const canonical = (provider = "") =>
+    resolveCliRuntimeCanonicalProvider({ runtime: provider, config: cfg }) ?? provider;
+  const sameModel = !override && !fallbackModel && sessionModel?.model === model.model;
+  const sameProvider = canonical(sessionModel?.provider) === canonical(model.provider);
   let admitted: SubagentForkedTurnSource | undefined;
   let readOnly: boolean | undefined;
   const value = await input.run(() =>
@@ -1338,6 +1339,7 @@ export async function forkSessionLatestTurn<T>(
         concurrentOwner: input.concurrentOwner,
         toolRefusalNote: input.toolRefusalNote,
         model,
+        modelRef: sameModel && sameProvider ? sessionModel : undefined,
         workspaceDir: prepared.workspaceDir,
         requester,
         runtimePluginToolGrant: input.runtimePluginToolGrant,

@@ -313,6 +313,7 @@ jobs:
             /.github/
             /scripts/
             /src/
+            !/src/**/*.test.ts
             /packages/
             /patches/
             /test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts
@@ -1020,12 +1021,12 @@ jobs:
           package-manager-file: package.json
           lockfile-path: pnpm-lock.yaml
           node-version: ${{ env.NODE_VERSION }}
-          cache-mode: restore
+          cache-mode: off
 
       - name: Install target dependencies
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_trusted_release_tooling
 
       - name: Check target mock exports
         env:
@@ -1071,6 +1072,10 @@ jobs:
       prepared_artifact_name: ${{ steps.artifacts.outputs.prepared_artifact_name }}
       prepared_manifest_sha256: ${{ steps.artifacts.outputs.prepared_manifest_sha256 }}
       plugin_npm_descriptor_json: ${{ steps.artifacts.outputs.descriptor_json }}
+    env:
+      RELEASE_STATE_TOOLING: &release_state_tooling |-
+        scripts
+        .github/actions/setup-pnpm-store-cache
     steps:
       - name: Checkout trusted workflow helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1078,6 +1083,7 @@ jobs:
           ref: ${{ github.sha }}
           path: workflow
           fetch-depth: 1
+          sparse-checkout: &controller_checkout_paths ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && env.RELEASE_STATE_TOOLING || '' }}
           persist-credentials: false
           submodules: false
 
@@ -1088,6 +1094,19 @@ jobs:
         with: &qualification_evidence_verifier_inputs
           ref: &qualification_verifier_sha ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
           path: qualification-verifier
+          sparse-checkout: |
+            /*
+            !/*/
+            /scripts/
+            /src/shared/
+            /src/utils/
+            /packages/
+            /patches/
+            /extensions/*/package.json
+            /examples/*/package.json
+            /ui/package.json
+            /tools/solid-lint/package.json
+          sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
           submodules: false
@@ -2497,11 +2516,14 @@ jobs:
     outputs:
       sha256: ${{ steps.plan.outputs.sha256 }}
       source_parent_attempt: ${{ steps.plan.outputs.source_parent_attempt }}
+    env:
+      RELEASE_STATE_TOOLING: *release_state_tooling
     steps:
       - name: Checkout release execution plan tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: *controller_checkout_paths
           persist-credentials: false
 
       - *qualification_evidence_verifier_checkout
@@ -2940,9 +2962,7 @@ jobs:
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 10
     env:
-      RELEASE_STATE_TOOLING: |-
-        scripts
-        .github/actions/setup-pnpm-store-cache
+      RELEASE_STATE_TOOLING: *release_state_tooling
       QUALIFICATION_VERIFIER_SUBDIR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha != github.sha && 'qualification-verifier' || '.' }}
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
       NPM_PREPARATION_RESULT: *npm_preparation_result

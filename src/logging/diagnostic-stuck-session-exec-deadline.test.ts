@@ -122,7 +122,8 @@ describe("heartbeat recovery after exec preparation", () => {
       try {
         await preparing.promise;
         await waitForDiagnosticEventsDrained();
-        vi.setSystemTime(Date.now() + 930_000);
+        await vi.advanceTimersByTimeAsync(899_999);
+        vi.setSystemTime(Date.now() + 30_001);
         expect(operation.watchdog.decide().action).toBe("stop");
 
         preparation.resolve({});

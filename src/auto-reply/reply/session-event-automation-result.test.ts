@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -13,6 +14,9 @@ import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/co
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { FailoverError } from "../../agents/failover/error.js";
+import { assembleHarnessContextEngine } from "../../agents/harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -28,19 +32,29 @@ import {
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
+import type { ContextEngine } from "../../context-engine/types.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
+import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { resolveDeliveryState } from "../../cron/service/timer-trigger.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -55,6 +69,11 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import {
+  noteReplyOperationJoinedChannelInput,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
@@ -71,6 +90,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
@@ -90,6 +110,7 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: 
 const model = vi.mocked(runEmbeddedAgent);
 const summary = "Report ready.";
 const failure = "Synthetic automation failed.";
+const toolWarning = "⚠️ Exec failed (exit 1)";
 const request = "Check the synthetic report.";
 await Promise.all([
   import("../dispatch.js"),
@@ -168,49 +189,165 @@ it("records operation-only Stop for a staged event before execution", async ({ s
   );
 });
 
+async function queueOneShotWebhook(state: OpenClawTestState, signal: AbortSignal) {
+  const { cfg, scope } = await prepareAutomationSession(state, "notice");
+  const due = Date.now();
+  const job = silentJob("notice", scope.sessionKey, request, due);
+  job.state.runningAtMs = due;
+  const text = "Import finished";
+  const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
+  await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+  return {
+    text,
+    run: () =>
+      runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      }),
+    async restore() {
+      resetSystemEventsForTest();
+      await gateway().restoreDeferredSessionEvents(job);
+      return peekSystemEventEntries(scope.sessionKey).map((event) => event.text);
+    },
+  };
+}
+
 it("does not replay a queued webhook after a transcript hook reads and blocks it", ({
   signal,
   onTestFinished,
 }) =>
   runEventFixture("notice-retry", onTestFinished, async (state) => {
-    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
-    const scope = { agentId: "main", sessionKey: "agent:main:notice" };
-    const due = Date.now();
-    await replaceSessionEntry(scope, {
-      sessionId: "notice",
-      updatedAt: due,
-      permissionMode: "full",
-    });
-    const job = makeCronJob({
-      agentId: scope.agentId,
-      sessionTarget: `session:${scope.sessionKey}`,
-      schedule: { kind: "at", at: new Date(due).toISOString() },
-      state: { runningAtMs: due, nextRunAtMs: due },
-      delivery: { mode: "none" },
-    });
-    const text = "Import finished";
-    const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
     onTestFinished(resetSystemEventsForTest);
-    await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+    const notice = await queueOneShotWebhook(state, signal);
     const block = vi.fn((_event: unknown) => ({ block: true }));
     globalHooks.initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
     );
     onTestFinished(globalHooks.resetGlobalHookRunner);
-    await runCronSessionTurn({
-      ...TEST_SCHEDULED_TURN,
-      ...scope,
-      cfg,
-      job,
-      text: request,
-      deliveryAttemptFence: null,
-      abortSignal: signal,
-    });
-    expect(JSON.stringify(block.mock.calls)).toContain(text);
-    resetSystemEventsForTest();
-    await gateway().restoreDeferredSessionEvents(job);
-    expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+    await notice.run();
+    expect(JSON.stringify(block.mock.calls)).toContain(notice.text);
+    expect(await notice.restore()).toEqual([]);
   }));
+
+it.for(["before", "after"] as const)(
+  "delivers a one-shot webhook once when the runner stops %s the inbox write",
+  (phase, { signal, onTestFinished }) =>
+    runEventFixture("notice-assembly", onTestFinished, async (state) => {
+      onTestFinished(resetSystemEventsForTest);
+      const notice = await queueOneShotWebhook(state, signal);
+      const assemble = vi.fn<ContextEngine["assemble"]>(async ({ messages }) => ({
+        messages,
+        estimatedTokens: 0,
+      }));
+      const engine = createContextEngine({ assemble });
+      const operations = await import("../../plugin-state/plugin-state-operation.js");
+      const remove = operations.deletePluginStateKeys;
+      const runner = new AbortController();
+      model.mockReset().mockImplementation(async (params) => {
+        const attempt = runner.signal.aborted ? signal : runner.signal;
+        await assembleHarnessContextEngine({
+          contextEngine: engine,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          modelId: "test",
+          messages: [],
+          prompt: params.prompt,
+          abortSignal: attempt,
+          beforePrompt: scheduledNoticePrompt(params.runId, attempt),
+        });
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      {
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockImplementationOnce(async (...args) => {
+            if (phase === "before") {
+              runner.abort();
+            }
+            await remove(...args);
+            runner.abort();
+          });
+        expect(await notice.run()).toMatchObject({
+          status: "error",
+          executionStarted: phase === "after",
+        });
+      }
+      expect(runner.signal.aborted).toBe(true);
+      if (phase === "before") {
+        expect(assemble).not.toHaveBeenCalled();
+        expect(await notice.restore()).toEqual([notice.text]);
+        expect(await notice.run()).toMatchObject({ status: "ok" });
+      }
+      expect(assemble).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ prompt: expect.stringContaining(notice.text) }),
+      );
+      expect(await notice.restore()).toEqual([]);
+    }),
+);
+
+it.for([
+  ["reminder", { kind: "systemEvent", text: request }, true],
+  ["reminder made in that other chat", { kind: "systemEvent", text: request }, false],
+  ["agent turn", { kind: "agentTurn", message: request }, false],
+] as const)(
+  "checks who may use a chat's own workspace after an edit from another chat: %s",
+  ([label, payload, runs], { signal, onTestFinished }) =>
+    runEventFixture("edited-from-chat", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const project = path.join(state.workspaceDir, "project");
+      await fs.mkdir(project, { recursive: true });
+      await replaceSessionEntry(scope, {
+        sessionId: "main-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: project,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      const job: CronStoredJob = {
+        ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
+        payload,
+        ...(label === "reminder made in that other chat"
+          ? { owner: { agentId: "main", sessionKey: "agent:main:other" } }
+          : {}),
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "123",
+          },
+        },
+      };
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        admissionSource: resolveCronRunAdmissionSource(job),
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      expect(model.mock.calls.length, result.error).toBe(runs ? 1 : 0);
+      if (runs) {
+        expect(result.status).toBe("ok");
+        expect(model.mock.calls[0]?.[0].cwd).toBe(project);
+      } else {
+        expect(result.error).toContain("can only use the workspace of the conversation");
+      }
+    }),
+);
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",
@@ -583,7 +720,12 @@ it.for([
   { result: "progress" },
   { result: "no_change" },
   { result: "failed" },
+  { result: "steered-failure" },
+  { result: "answered-steer-failure" },
+  { result: "wake-failure" },
+  { result: "tool-warning" },
   { result: "thrown" },
+  { result: "refused" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
   { result: "progress", notification: "late-one-shot" },
@@ -603,7 +745,10 @@ it.for([
   "settles automation $result ($notification/$messageTool/$alias/$labelResults) through its shared session owner",
   async (scenario, { signal }) => {
     const progress = scenario.result === "progress";
-    const failed = scenario.result === "failed" || scenario.result === "thrown";
+    const wake = scenario.result === "wake-failure";
+    const steered =
+      scenario.result === "steered-failure" || scenario.result === "answered-steer-failure";
+    const failed = scenario.result === "failed" || scenario.result === "thrown" || steered;
     const notification = "notification" in scenario ? scenario.notification : undefined;
     const nativeOnly = notification === "native-only";
     const otherConversation = notification === "other-conversation";
@@ -745,6 +890,9 @@ it.for([
             : { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: due };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
+        if (failed) {
+          job.failureAlert = false;
+        }
         let automationRunId: string | undefined;
         let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
@@ -755,17 +903,19 @@ it.for([
             text: "Unsettled reasoning must stay private.",
             isReasoning: true,
           });
-          const tool = createCronTool({
-            config: params.config,
-            runId: automationRunId,
-            agentId: params.agentId,
-            agentSessionKey: params.sessionKey,
-            selfRemoveOnlyJobId: job.id,
-          });
-          await tool.execute("result", {
-            action: "record_result",
-            ...result,
-          });
+          if (!wake) {
+            const tool = createCronTool({
+              config: params.config,
+              runId: automationRunId,
+              agentId: params.agentId,
+              agentSessionKey: params.sessionKey,
+              selfRemoveOnlyJobId: job.id,
+            });
+            await tool.execute("result", {
+              action: "record_result",
+              ...result,
+            });
+          }
           const finalPayload = nativeOnly
             ? {
                 channelData: {
@@ -784,12 +934,36 @@ it.for([
               },
             });
           }
+          if (scenario.result === "tool-warning") {
+            return {
+              payloads: [
+                setReplyPayloadMetadata(
+                  { text: toolWarning, isError: true },
+                  { toolErrorWarning: { toolName: "exec" } },
+                ),
+              ],
+              meta: { durationMs: 1, terminalReply: { disposition: "silent" } },
+            };
+          }
           if (scenario.result === "thrown") {
             throw new Error(failure);
           }
-          if (failed) {
+          if (steered) {
+            const operation = expectDefined(params.replyOperation, "cron operation");
+            noteReplyOperationSteeredUserInput(operation);
+            if (scenario.result === "answered-steer-failure") {
+              operation.markSourceReplyDelivered();
+            }
+          }
+          if (failed || wake) {
             return {
-              payloads: [{ text: failure, isError: true }],
+              payloads: [
+                {
+                  text: failure,
+                  isError: true,
+                  failure: { provider: "test", failoverReason: "rate_limit" },
+                },
+              ],
               meta: { durationMs: 1, error: { kind: "retry_limit", message: failure } },
             };
           }
@@ -805,6 +979,45 @@ it.for([
           };
         });
         try {
+          if (wake) {
+            const receipt = enqueueSessionEventForHost(request, {
+              ...scope,
+              source: "cron",
+              deliveryContext: route,
+              replyExpectation: "allow-silence",
+              abortSignal: signal,
+            });
+            const outcome = await withinTest(receipt.settled, signal);
+            expect(outcome.status).toBe("failed");
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+            return;
+          }
+          if (scenario.result === "refused") {
+            job.failureAlert = false;
+            const build = eventContext.buildSessionEventContext;
+            using context = vi.spyOn(eventContext, "buildSessionEventContext");
+            context.mockImplementationOnce((params) => {
+              const ctx = build(params);
+              bindRequesterProfile(ctx, {
+                id: "member-profile",
+                displayName: null,
+                operatorAuthority: { state: "denied", refusal: "role-denies" },
+                isCurrent: () => true,
+              });
+              return ctx;
+            });
+            const refused = await runScheduledEvent(state, signal, job, request);
+            expect(model).not.toHaveBeenCalled();
+            expect(sendText).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({
+              status: "error",
+              delivered: false,
+              deliveryAttempted: false,
+            });
+            return;
+          }
           const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
@@ -829,8 +1042,14 @@ it.for([
               message?.model === "automation-result" ||
               message?.idempotencyKey === `source-result:${automationRunId}`,
           );
+          const transcriptText =
+            scenario.result === "tool-warning"
+              ? toolWarning
+              : progress && !nativeOnly
+                ? summary
+                : undefined;
           expect(facts.map((fact) => fact?.content)).toEqual(
-            progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
+            transcriptText ? [[{ type: "text", text: transcriptText }]] : [],
           );
           if (notificationDisabled) {
             const automation = asOptionalRecord(facts[0]?.openclawAutomation);
@@ -897,8 +1116,18 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe("succeeded");
-          } else if (scenario.result === "failed") {
-            expect(sendText.mock.calls.some(([sent]) => sent.text.includes(failure))).toBe(true);
+          } else if (scenario.result === "tool-warning") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([toolWarning]);
+          } else if (scenario.result === "steered-failure") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+          } else {
+            expect(sendText).not.toHaveBeenCalled();
+            expect(outcome).toMatchObject({ delivered: false, deliveryAttempted: false });
+            if (scenario.result === "failed") {
+              expect(outcome.summary).toEqual(expect.any(String));
+            }
           }
         } finally {
           await drainGlobalSingletonLifecycleState("restart");
@@ -910,64 +1139,383 @@ it.for([
   },
 );
 
-it.for([
-  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+const joined = { text: "Joined answer", quiet: true, meta: { durationMs: 1 } };
+it.for<{
+  label: string;
+  text?: string;
+  quiet?: boolean;
+  reported?: boolean;
+  late?: boolean;
+  own?: boolean;
+  rejected?: Error;
+  noId?: boolean;
+  report?: "confirmed" | "unconfirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
+  thinking?: boolean;
+  alone?: boolean;
+  meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
+  sent: string[];
+}>([
+  { label: "announces a conflict notice", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
   {
-    label: "keeps deliberate silence over",
+    label: "keeps deliberate silence over a conflict notice",
     meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
     sent: [],
   },
-])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
+  {
+    ...joined,
+    label: "answers a person who joined after the report was sent",
+    reported: true,
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "answers a person who joined a job that started hours late",
+    late: true,
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps the job's own text back from everyone who joined",
+    own: true,
+    sent: ["First answer", "Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps the job's own text back in a job that started hours late",
+    late: true,
+    own: true,
+    sent: ["First answer", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a confirmed report as delivered when the joined answer has no message id",
+    report: "confirmed",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a rejected report as not delivered when the joined answer arrives",
+    report: "rejected",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps the report's own failure reason when the joined answer fails too",
+    report: "both rejected",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a report held back as late as not delivered when the answer has no message id",
+    late: true,
+    report: "withheld",
+    sent: ["Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a rejected report as not delivered when only the job's reasoning arrived",
+    thinking: true,
+    report: "both rejected",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
+    text: "Daily report",
+    meta: { durationMs: 1 },
+    label:
+      "records a rejected report as not delivered when its reasoning arrived and nobody joined",
+    thinking: true,
+    alone: true,
+    report: "both rejected",
+    sent: ["Checking the numbers", "Daily report"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps the joined answer's failure out of an unconfirmed report's record",
+    report: "unconfirmed",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a confirmed answer as delivered when only the job's reasoning was rejected",
+    report: "reasoning",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat rejects the joined person's answer",
+    rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat returns no message id for the joined answer",
+    noId: true,
+    sent: ["Joined answer"],
+  },
+])(
+  "$label",
+  (
+    { text, quiet, reported, late, own, rejected, noId, report, thinking, alone, meta, sent },
+    { signal },
+  ) =>
+    withOpenClawTestState(
+      { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
+        const { sendText, restore } = useTelegram();
+        if (rejected) {
+          sendText.mockRejectedValue(rejected);
+        }
+        if (noId) {
+          sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
+        }
+        if (report) {
+          sendText.mockImplementation(async ({ text: line }) => {
+            if (line.includes("Checking the numbers")) {
+              return { channel: "telegram", messageId: "thinking-1" };
+            }
+            const isReport = line.includes("Daily report");
+            const accepted = report === "confirmed" || report === "unconfirmed";
+            if (isReport ? !accepted : report === "both rejected" || report === "unconfirmed") {
+              throw new PlatformMessageNotDispatchedError(
+                isReport ? "report rejected" : "answer rejected",
+                { cause: undefined },
+              );
+            }
+            const confirmed = isReport
+              ? report === "confirmed"
+              : report === "rejected" || report === "reasoning";
+            const messageId = confirmed ? "sent-1" : "";
+            return { channel: "telegram", messageId };
+          });
+        }
+        model.mockReset().mockImplementation(async (params) => {
+          await admitModelTurn(params);
+          const route = { provider: "telegram", to: "-100001", accountId: "default" };
+          const operation = expectDefined(params.replyOperation, "job operation");
+          if (reported) {
+            noteReplyOperationSourceReply(operation);
+          }
+          if (quiet || (report && !alone)) {
+            noteReplyOperationJoinedChannelInput(operation);
+          }
+          if (quiet) {
+            const tool = createCronTool({
+              config: params.config,
+              runId: expectDefined(params.runId, "automation run id"),
+              agentId: params.agentId,
+              agentSessionKey: params.sessionKey,
+              selfRemoveOnlyJobId: "notice-only-job",
+            });
+            await tool.execute("result", { action: "record_result", outcome: "no_change" });
+            await tool.execute("next", { action: "next_check", in: "5m" });
+          }
+          return {
+            payloads: [
+              ...(own
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Nothing new here" },
+                      { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                    setReplyPayloadMetadata(
+                      { text: "First answer" },
+                      { precedingInputAnswer: true },
+                    ),
+                  ]
+                : []),
+              ...(thinking
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Checking the numbers", isReasoning: true },
+                      alone ? {} : { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                  ]
+                : []),
+              ...(report && !alone
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Daily report", isReasoning: report === "reasoning" },
+                      { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                  ]
+                : []),
+              { text: text ?? "Workspace conflict" },
+            ],
+            meta,
+            ...(reported
+              ? {
+                  didSendViaMessagingTool: true,
+                  messagingToolSentTargets: [{ tool: "message", ...route }],
+                }
+              : {}),
+          };
+        });
+        const job = makeCronJob({
+          ...silentJob("notice-only-job", scope.sessionKey, request),
+          pacing: { min: "1m" },
+          delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+          ...((thinking || report === "reasoning") && {
+            payload: { kind: "agentTurn" as const, message: request, includeReasoning: true },
+          }),
+          ...(late && {
+            schedule: { kind: "every" as const, everyMs: 3_600_000 },
+            state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
+          }),
+        });
+        try {
+          const outcome = await runScheduledEvent(state, signal, job, request);
+          expect(outcome, outcome.error).toMatchObject({
+            status: "ok",
+            ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
+          });
+          expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
+            sent.map((line) => expect.stringContaining(line)),
+          );
+          const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
+          expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
+          expect(saved).not.toContain("Nothing new here");
+          if (late) {
+            expect(outcome).toMatchObject({
+              delivered: false,
+              deliveryError: expect.stringContaining("started 240m late"),
+            });
+          }
+          if (rejected || noId || report) {
+            const delivery =
+              outcome.deliveryState ??
+              resolveDeliveryState({
+                job,
+                runStatus: outcome.status,
+                delivered: outcome.delivered,
+                error: outcome.deliveryError,
+                deliverySuppressionReason: outcome.deliverySuppressionReason,
+              });
+            if (report === "unconfirmed") {
+              expect(delivery.status).toBe("unknown");
+              expect(outcome.deliveryError ?? "").not.toContain("answer rejected");
+              return;
+            }
+            if (report) {
+              const delivered = report === "confirmed" || report === "reasoning";
+              expect(delivery.status).toBe(delivered ? "delivered" : "not-delivered");
+              if (report === "both rejected") {
+                expect(outcome.deliveryError).toContain("report rejected");
+              }
+              return;
+            }
+            expect(delivery.status).toBe(rejected ? "not-delivered" : "unknown");
+            expect(
+              resolveAdmittedCronCompletionStatus(
+                job,
+                outcome.status,
+                delivery.status,
+                delivery.deliverySuppressionReason,
+              ),
+            ).toBe("succeeded");
+          }
+        } finally {
+          await restore();
+        }
+      },
+    ),
+);
+
+it.for([
+  { label: "a first try shows a revoked key", stored: true, hidden: undefined, sent: 1 },
+  { label: "a later try shows a revoked key", stored: true, hidden: true as const, sent: 1 },
+  { label: "an automation hides a revoked key", stored: undefined, hidden: true as const, sent: 0 },
+  { label: "a blocked bot", stored: true, hidden: undefined, sent: 1, blocked: true },
+])("$label", ({ stored, hidden, sent, blocked }, { signal }) =>
   withOpenClawTestState(
-    { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+    { label: "result-error-notice", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const { scope } = await prepareAutomationSession(state, "notice-only");
-      const registry = captureActivePluginRegistrySnapshot();
-      const current = expectDefined(registry.activeRegistry, "active plugin registry");
-      const sendText = vi
-        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
-        .mockResolvedValue({ channel: "telegram", messageId: "notice" });
-      const plugin: ChannelPlugin = {
-        ...createChannelTestPluginBase({ id: "telegram" }),
-        messaging: {
-          normalizeTarget: (raw) => raw,
-          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
-        },
-        outbound: { deliveryMode: "direct", sendText },
-      };
-      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
-      setActivePluginRegistry({
-        ...current,
-        channels: channels.channels,
-        channelSetups: channels.channelSetups,
+      const route = { channel: "telegram", to: "-100001", accountId: "default" };
+      const { scope } = await prepareAutomationSession(state, "error-notice", {
+        delivery: normalizeSessionDeliveryState({ context: route }),
       });
+      const { sendText, restore } = useTelegram();
+      if (blocked) {
+        sendText.mockRejectedValue(new Error("Forbidden: bot was blocked by the user"));
+      }
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
-        return { payloads: [{ text: "Workspace conflict" }], meta };
+        throw new FailoverError("401 Incorrect API key provided", {
+          reason: blocked ? "format" : "auth_permanent",
+          provider: "openai",
+          model: "gpt-5.5",
+          authMode: "api-key",
+          status: blocked ? 400 : 401,
+        });
       });
-      const job = {
-        ...silentJob("notice-only-job", scope.sessionKey, request),
-        delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
-      };
       try {
-        const outcome = await runScheduledEvent(state, signal, job, request);
-        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
-        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+        const outcome = await enqueueSessionEventForHost("Exec completed: READY", {
+          ...scope,
+          ...(stored
+            ? { source: "exec", execResultStored: true }
+            : { source: "cron_failure_repair", replyExpectation: "optional" }),
+          contextKey: "exec:error-notice",
+          suppressErrorDelivery: hidden,
+          deliveryContext: route,
+          expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+          abortSignal: signal,
+        }).settled;
+        expect(outcome.status).toBe("failed");
+        expect(sendText).toHaveBeenCalledTimes(sent);
+        if (blocked) {
+          expect(outcome.deliveryError).toContain("bot was blocked by the user");
+        } else {
+          expect(outcome.errorReason).toBe("auth_permanent");
+        }
       } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-        restoreActivePluginRegistrySnapshot(registry);
+        await restore();
       }
     },
   ),
 );
+
+function useTelegram() {
+  const registry = captureActivePluginRegistrySnapshot();
+  const current = expectDefined(registry.activeRegistry, "active plugin registry");
+  const sendText = vi
+    .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+    .mockResolvedValue({ channel: "telegram", messageId: "notice" });
+  const plugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "telegram" }),
+    messaging: {
+      normalizeTarget: (raw) => raw,
+      targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+    },
+    outbound: { deliveryMode: "direct", sendText },
+  };
+  const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+  setActivePluginRegistry({
+    ...current,
+    channels: channels.channels,
+    channelSetups: channels.channelSetups,
+  });
+  const restore = async () => {
+    await drainGlobalSingletonLifecycleState("restart");
+    resetSystemEventsForTest();
+    restoreActivePluginRegistrySnapshot(registry);
+  };
+  return { sendText, restore };
+}
 
 async function prepareAutomationSession(
   state: OpenClawTestState,
   name: string,
   entry: Partial<Parameters<typeof replaceSessionEntry>[1]> = {},
 ) {
-  await configureEventState(state, completionConfig(state.workspaceDir));
+  const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
   const scope = { agentId: "main", sessionKey: `agent:main:automation-${name}` };
   const sessionId = `automation-${name}-session`;
   await replaceSessionEntry(scope, {
@@ -976,7 +1524,7 @@ async function prepareAutomationSession(
     permissionMode: "full",
     ...entry,
   });
-  return { scope, sessionId };
+  return { cfg, scope, sessionId };
 }
 
 function silentJob(id: string, sessionKey: string, message: string, startedAt?: number) {
@@ -1149,35 +1697,48 @@ it.for([
 
 it.for([
   ["restore", "worktree was removed and could not be restored."],
-  ["requester", "requester access ended"],
+  ["requester", operatorRefusalText("requester-access-ended", "run this automation")],
+  ["start", operatorRefusalText("requester-access-ended", "run this automation")],
 ] as const)(
-  "reports a removed session worktree's %s failure",
+  "reports a session automation's %s failure before it starts",
   async ([refusal, error], { signal }) => {
     await withOpenClawTestState(
       { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-        });
+        const { scope } = await prepareAutomationSession(
+          state,
+          "removed-worktree",
+          refusal === "start"
+            ? {}
+            : {
+                spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+                worktree: {
+                  id: "removed-worktree",
+                  branch: "removed",
+                  repoRoot: state.workspaceDir,
+                },
+              },
+        );
         model.mockReset();
         const startedAt = Date.now();
         const text = "Check the checkout.";
         const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
         try {
-          const outcome = await runScheduledEvent(state, signal, job, text, {
-            ...TEST_SCHEDULED_TURN.occurrence,
-            admitRequester: async () => {
-              if (refusal === "requester") {
-                throw new Error(error);
-              }
-            },
-          });
+          const outcome = await runScheduledEvent(
+            state,
+            signal,
+            job,
+            text,
+            refusal === "restore" ? undefined : unadmittedScheduledOccurrence(error),
+          );
           expect(outcome).toMatchObject({
             status: "error",
             error: expect.stringContaining(error),
             executionStarted: false,
           });
+          expect(readOperatorRefusalCause(outcome.error)).toBe(
+            refusal === "restore" ? undefined : "requester-access-ended",
+          );
           expect(model).not.toHaveBeenCalled();
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

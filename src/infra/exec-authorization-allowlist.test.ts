@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -28,7 +29,103 @@ function evaluate(
   });
 }
 
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "keeps inline code visible without granting a Windows Bash command through %s",
+  async (shell) => {
+    const direct = shell === "bash.exe";
+    const inspect = (script: string, padded = false) => {
+      const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+      return evaluate(
+        padded && !direct ? " \t" + command.replaceAll("\n", "\r\n") + " " : command,
+        {
+          platform: "win32",
+          shellArgv: direct ? [shell, "-c", script] : [shell, "-Command"],
+          allowlist: [{ pattern: "*" }],
+        },
+      );
+    };
+    const prefix = "printf 'part*'\n";
+    for (const middle of ["", "cat - <<EOF\n\\\\\nordinary\nEOF\n"]) {
+      const result = await inspect(prefix + middle + "node -e 'console.log(278)'", !middle);
+      expect(result).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+        allowlistMatches: [],
+      });
+      expect(
+        await resolveAllowAlwaysPersistenceDecision({
+          platform: "win32",
+          segments: result.segments,
+          authorizationPlan: result.authorizationPlan,
+        }),
+      ).toMatchObject({ kind: "one-shot" });
+      expect(detectInlineEvalInSegments(result.segments)?.argv).toEqual([
+        "node",
+        "-e",
+        "console.log(278)",
+      ]);
+    }
+    const nested = await inspect("bash -c 'node -p 278' 'part*'");
+    expect(nested.analysisOk).toBe(true);
+    expect(nested.segments).toHaveLength(1);
+    expect(nested.segments[0]?.argv[0]).toBe(direct ? "bash" : "bash.exe");
+    expect(detectInlineEvalInSegments(nested.segments)?.argv).toEqual(["node", "-p", "278"]);
+    for (const data of [
+      prefix + "node reviewed.cjs 'part*'",
+      prefix + "cat - <<'EOF'\n$(node -e 'console.log(278)')\nEOF",
+    ]) {
+      const result = await inspect(data);
+      expect(detectInlineEvalInSegments(result.segments)).toBeNull();
+    }
+  },
+);
+
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it("requires each dispatch rule with its own arguments, including for a safe bin", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const outer = { pattern: makeExecutable(cwd, "env") };
+    const lock = { pattern: makeExecutable(cwd, "flock"), argPattern: "^-n guard wc -l$" };
+    const child = { pattern: makeExecutable(cwd, "wc"), argPattern: "^-l$" };
+    const command = "env flock -n guard wc -l";
+    const safe = {
+      safeBins: new Set(["wc"]),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+    };
+    for (const allowlist of [
+      [outer, lock],
+      [outer, child],
+      [lock, child],
+    ]) {
+      expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
+    }
+    const options = { cwd, env, allowlist: [outer, lock, child] };
+    expect((await evaluate(command, options)).allowlistMatches.map((m) => m.pattern)).toEqual([
+      outer.pattern,
+      lock.pattern,
+      child.pattern,
+    ]);
+    expect((await evaluate("env flock -n other wc -l", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate(command, { cwd, env, ...safe })).allowlistSatisfied).toBe(false);
+    const granted = await evaluate(command, { cwd, env, ...safe, allowlist: [outer, lock] });
+    expect(granted.segmentSatisfiedBy).toEqual(["safeBins"]);
+    expect(granted.allowlistMatches.map((m) => m.pattern)).toEqual([outer.pattern, lock.pattern]);
+    expect(
+      (await evaluate("/usr/bin/env -- wc -l", { cwd, env, ...safe })).allowlistSatisfied,
+    ).toBe(true);
+  });
+
+  it("checks the working directory of intermediate launchers after cd", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const launcher = makeExecutable(cwd, "nice");
+    const child = makeExecutable(cwd, "report");
+    const options = { cwd, allowlist: [{ pattern: launcher }, { pattern: child }] };
+    const chain = (prefix: string) =>
+      evaluate(`cd sub && /usr/bin/env ${prefix} ${child}`, options);
+    expect((await chain("./nice")).allowlistSatisfied).toBe(false);
+    expect((await chain(launcher)).allowlistSatisfied).toBe(true);
+  });
+
   it.each([
     'sh -c $$";node -e 0"',
     'sh -c "true "$$"#; other"',
@@ -643,6 +740,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       });
     },
   );
+
+  it.each(["direct", "wrapped"])("checks the next command after a %s pipeline", async (form) => {
+    const cwd = makeExecApprovalsTempDir();
+    const allowlist = ["emit", "filter", "show"].map((name) => ({
+      pattern: makeExecutable(cwd, name),
+    }));
+    const check = (name: string) => {
+      const command = "emit one | filter | show\n" + name + " && emit ok";
+      return evaluate(form === "direct" ? command : "sh -c '" + command + "'", {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist,
+      });
+    };
+    const covered = await check("show");
+    expect(covered).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+    expect(covered.authorizationPlan?.groups.map((group) => group.candidates.length)).toEqual([
+      3, 1, 1,
+    ]);
+    const missing = await check("other");
+    expect(missing).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(missing.segments.map((segment) => segment.argv)).toContainEqual(["other"]);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...missing })).toBe(true);
+  });
 
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();

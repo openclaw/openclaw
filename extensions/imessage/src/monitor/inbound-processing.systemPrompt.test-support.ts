@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { imessagePlugin } from "../channel.js";
 import { admitIMessageContext } from "./inbound-context.test-helpers.js";
 import { createInboundDecisionParams } from "./inbound-decision.test-support.js";
 
@@ -8,8 +9,9 @@ async function admit(
   groups: Groups,
   overrides: Parameters<typeof createInboundDecisionParams>[0] = {},
 ) {
-  return admitIMessageContext({
-    cfg: { channels: { imessage: { groupPolicy: "allowlist", groups } } },
+  const cfg = { channels: { imessage: { groupPolicy: "allowlist" as const, groups } } };
+  const admitted = await admitIMessageContext({
+    cfg,
     allowFrom: ["+15555550123"],
     groupAllowFrom: ["+15555550123"],
     groupPolicy: "allowlist",
@@ -20,6 +22,16 @@ async function admit(
       ...overrides.message,
     },
   });
+  const { isGroup, groupId } = admitted.decision;
+  return {
+    ...admitted,
+    prompt: imessagePlugin.groups?.resolveSystemPrompt?.({
+      cfg,
+      chatType: isGroup ? "group" : "direct",
+      recorded: false,
+      groupId,
+    }),
+  };
 }
 
 describe("iMessage group system prompts", () => {
@@ -28,21 +40,19 @@ describe("iMessage group system prompts", () => {
     ["per-chat override", { ...wildcard, "7": { systemPrompt: "Specific." } }, "Specific."],
     ["explicit blank suppression", { ...wildcard, "7": { systemPrompt: "   " } }, undefined],
     ["absent prompt", { "7": {} }, undefined],
-  ] as const)("resolves and forwards %s", async (_name, groups, expected) => {
-    const { decision, context } = await admit(groups);
-    expect(decision.groupSystemPrompt).toBe(expected);
-    expect((await context()).ctxPayload.GroupSystemPrompt).toBe(expected);
+  ] as const)("resolves %s", async (_name, groups, expected) => {
+    const { context, prompt } = await admit(groups);
+    expect(prompt).toBe(expected);
+    expect((await context()).ctxPayload.GroupSystemPrompt).toBeUndefined();
   });
 
   it("falls back to wildcard only when the per-chat prompt key is absent", async () => {
-    const { decision } = await admit(
+    const { decision, prompt } = await admit(
       { ...wildcard, "7": { requireMention: true } },
       { opts: { requireMention: false } },
     );
-    expect(decision).toMatchObject({
-      groupSystemPrompt: "Wildcard.",
-      groupRequireMention: false,
-    });
+    expect(prompt).toBe("Wildcard.");
+    expect(decision.groupRequireMention).toBe(false);
   });
 
   it("forwards the effective group mention policy", async () => {
@@ -50,9 +60,9 @@ describe("iMessage group system prompts", () => {
     expect((await context()).ctxPayload.GroupRequireMention).toBe(true);
   });
 
-  it("never assigns or forwards group prompts to true DMs", async () => {
-    const { decision, context } = await admit(
-      { "999": { systemPrompt: "Other group." } },
+  it("never gives group prompts to true DMs", async () => {
+    const { decision, prompt } = await admit(
+      { ...wildcard, "999": { systemPrompt: "Other group." } },
       {
         groupPolicy: "open",
         message: {
@@ -64,8 +74,7 @@ describe("iMessage group system prompts", () => {
         },
       },
     );
-    expect(decision).toMatchObject({ isGroup: false, groupSystemPrompt: undefined });
-    decision.groupSystemPrompt = "should-not-leak";
-    expect((await context()).ctxPayload.GroupSystemPrompt).toBeUndefined();
+    expect(decision.isGroup).toBe(false);
+    expect(prompt).toBeUndefined();
   });
 });

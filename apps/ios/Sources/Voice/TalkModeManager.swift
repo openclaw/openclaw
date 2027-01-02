@@ -440,6 +440,7 @@ final class TalkModeManager {
     private var voiceAliases: [String: String] = [:]
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
+    @ObservationIgnored weak var chatOwner: IOSChatViewModelOwner?
     private var mainSessionKey: String = "main"
     private var fallbackVoiceId: String?
     private var lastPlaybackWasPCM: Bool = false
@@ -992,7 +993,7 @@ final class TalkModeManager {
         }
         guard self.isCurrentStartAttempt(attemptID) else { return }
         await ensureTalkConfigLoadedForStart()
-        guard self.isCurrentStartAttempt(attemptID) else { return }
+        guard await self.prepareTalkStart(attemptID) else { return }
         if self.gatewayTalkPermissionState.requiresTalkPermissionAction {
             self.setStatus(String(localized: "Gateway permission required"), phase: .idle, issue: .notAllowed)
             GatewayDiagnostics.log("talk.timeline manager start blocked gateway permission")
@@ -2325,6 +2326,24 @@ final class TalkModeManager {
             afterNativeReply: streamingOwner.replyFinished && self.isCurrentTranscriptProcessing(generation))
     }
 
+    private func prepareTalkStart(_ attempt: Int) async -> Bool {
+        guard self.isCurrentStartAttempt(attempt) else { return false }
+        guard self.runtimeRoute.usesRealtime, !self.gatewayTalkPermissionState.requiresTalkPermissionAction
+        else { return true }
+        return await self.resolveTalkProject(self.mainSessionKey) && self.isCurrentStartAttempt(attempt)
+    }
+
+    private func resolveTalkProject(_ key: String) async -> Bool {
+        guard let chat = self.chatOwner?.viewModel, chat.sessionKey == key,
+              chat.hasProjectSelection else { return true }
+        let ready = await chat.prepareProjectForTalk(sessionKey: key)
+        guard self.mainSessionKey == key, self.chatOwner?.viewModel === chat else { return false }
+        if !ready {
+            self.setStatus(String(localized: "Couldn’t open this project."), phase: .idle, issue: .replyFailed)
+        }
+        return ready
+    }
+
     private func runTranscriptProcessing(
         _ transcript: String,
         context: TalkGatewayContext,
@@ -2346,6 +2365,8 @@ final class TalkModeManager {
             gatewayRoute: context.route,
             shouldApply: { self.isCurrentTranscriptProcessing(generation) })
         guard self.isCurrentTranscriptProcessing(generation) else { return }
+        guard await self.resolveTalkProject(context.sessionKey), self.isCurrentTranscriptProcessing(generation)
+        else { return }
         guard await gateway.currentRoute() == context.route else {
             self.setStatus(String(localized: "Gateway not connected"), phase: .idle, issue: .offline)
             return
@@ -3064,6 +3085,7 @@ final class TalkModeManager {
     func prefetchRealtimeSessionIfReady(
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
+        guard self.chatOwner?.viewModel?.isNewChatDraft != true else { return }
         guard self.gatewayConnected,
               self.realtimeSession == nil,
               self.realtimeRelaySession == nil,
@@ -3494,8 +3516,6 @@ final class TalkModeManager {
                 guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
                 if !result.finished, let interruptedAt = result.interruptedAt {
                     self.lastInterruptedAtSeconds = interruptedAt
-                } else if !result.finished {
-                    self.logger.warning("elevenlabs playback did not finish")
                 }
                 return result.finished
             } else {
@@ -4140,7 +4160,7 @@ final class TalkModeManager {
             client.streamSynthesize(voiceId: voiceId, request: request)
         }
         let playbackFormat = prefetchedAudio?.outputFormat ?? context.outputFormat
-        return await self.playElevenLabsStream(
+        let playback = await self.playElevenLabsStream(
             rawStream,
             speechOverride: context.speechOverride,
             sampleRate: TalkTTSValidation.pcmSampleRate(from: playbackFormat))
@@ -4149,6 +4169,12 @@ final class TalkModeManager {
             mp3Request.outputFormat = mp3Format
             return client.streamSynthesize(voiceId: voiceId, request: mp3Request)
         }
+        if !playback.finished, playback.interruptedAt == nil {
+            throw NSError(domain: "TalkElevenLabsSpeech", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "ElevenLabs audio playback failed",
+            ])
+        }
+        return playback
     }
 
     /// Plays an ElevenLabs stream: metered PCM when the output format is raw

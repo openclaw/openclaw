@@ -5,9 +5,15 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { SystemsChart, nearestPoint, type ChartLine } from "./systems-chart.tsx";
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import { formatUptime } from "./systems-fleet.ts";
-import { clockFormat, formatBytes, formatLoad, formatRate, rangeMs } from "./systems-format.ts";
+import {
+  clockFormat,
+  formatBytes,
+  formatLoad,
+  formatRate,
+  rangeMs,
+  systemPlatform,
+} from "./systems-format.ts";
 import { CanDo, ConnectionCard, ScreenCard } from "./systems-machine-rail.tsx";
-import { systemPlatform } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
   latestValue,

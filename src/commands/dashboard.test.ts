@@ -1,5 +1,9 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import type { GatewayBindMode } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ExitError } from "../runtime.js";
@@ -414,6 +418,55 @@ describe("verified custom-bind handoff", () => {
               "`openclaw --profile work doctor --fix` or `openclaw --profile work config validate`",
             ),
       );
+    },
+  );
+
+  it.each([
+    ["--profile default", "openclaw --profile default", ".openclaw"],
+    ["--profile work", "openclaw --profile work", ".openclaw-work"],
+  ])(
+    "keeps the selected profile in dashboard recovery commands (%s) so a pasted command acts on the same profile",
+    async (profileFlag, cli, stateDirName) => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-dashboard-profile-"));
+      try {
+        vi.stubEnv("HOME", home);
+        vi.stubEnv("OPENCLAW_HOME", home);
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
+        vi.stubEnv("OPENCLAW_STATE_DIR", "");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", "");
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+        const initial = parseCliProfileArgs(["node", "openclaw", ...profileFlag.split(" ")]);
+        if (!initial.ok || !initial.profile) {
+          throw new Error("expected initial profile selector");
+        }
+        applyCliProfileEnv({ profile: initial.profile });
+        readConfigFileSnapshot.mockResolvedValue({ ...baseConfigSnapshot, valid: false });
+        await dashboardCommand(runtime);
+        const message = runtime.error.mock.calls.flat().map(String).join("\n");
+        expect(message).toContain(`Run \`${cli} doctor --fix\` or \`${cli} config validate\`.`);
+        const pasted = message.split("Run ")[1]?.split(" or ")[0]?.replace(/`/gu, "") ?? "";
+        const parsed = parseCliProfileArgs([
+          "node",
+          "openclaw",
+          ...pasted.replace(/^openclaw\s+/u, "").split(/\s+/),
+        ]);
+        if (!parsed.ok || !parsed.profile) {
+          throw new Error("expected pasted profile selector");
+        }
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
+        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-work"));
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, ".openclaw-work", "openclaw.json"));
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+        applyCliProfileEnv({ profile: parsed.profile });
+        expect(process.env.OPENCLAW_STATE_DIR).toBe(path.join(home, stateDirName));
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(
+          path.join(home, stateDirName, "openclaw.json"),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        await fs.rm(home, { recursive: true, force: true });
+      }
     },
   );
 

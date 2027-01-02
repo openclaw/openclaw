@@ -104,7 +104,11 @@ describe("registered mcp.authLogin", () => {
     const query = `code=fixture-code&iss=${encodeURIComponent(new URL(resourceUrl).origin)}`;
     expect((await callback(started.state, query)).status).toBe(200);
     expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
-    expect((await callback(started.state, query)).status).toBe(410);
+    const replay = await callback(started.state, query);
+    expect(replay.status).toBe(410);
+    const page = await replay.text();
+    expect(page).toContain("Check your sign-in status in OpenClaw");
+    expect(page).not.toMatch(/Sign-in didn’t complete|try again/);
     const stored = await store();
     expect(stored.tokens?.access_token).toBe("fixture-access");
     expect(stored.tokensAuthorizationServerUrl).toBe(new URL(resourceUrl).origin);

@@ -181,10 +181,18 @@ const sessionMenuOwnerRoots = [
   "ui/src/pages/chat/components/chat-header-session-menu.ts",
 ] as const;
 
+const pluginSignInOwnerRoots = [
+  "ui/src/pages/model-setup/wizard-runner.ts",
+  "ui/src/pages/model-setup/wizard-view-solid.tsx",
+  "ui/src/pages/plugins/plugin-mcp-login.ts",
+  "ui/src/pages/plugins/plugins-page-view.tsx",
+] as const;
+const wizardLoginSources = ["ui/src/components/wizard-login-*.tsx"] as const;
+
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
-  "ui/src/pages/chat/components/chat-transcript-virtualizer-host.ts",
+  "ui/src/pages/chat/components/chat-transcript-host.ts",
 ] as const;
 
 function pageWatch(
@@ -1510,7 +1518,8 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch(
     "ui/src/e2e/plugins-settings-admin.e2e.test.ts",
     ["config", "plugins"],
-    ["ui/src/pages/plugins/plugins-page.tsx"],
+    ["ui/src/pages/plugins/plugins-page.tsx", ...pluginSignInOwnerRoots],
+    wizardLoginSources,
   ),
   pageWatch(
     "ui/src/e2e/plugins-settings-refresh.e2e.test.ts",
@@ -1529,6 +1538,12 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
       "ui/src/pages/chat/sidebar-layout-types.ts",
     ],
+  ),
+  pageWatch(
+    "ui/src/e2e/route-asset-requests.e2e.test.ts",
+    ["model-providers", "model-setup", "plugins", "skills"],
+    pluginSignInOwnerRoots,
+    wizardLoginSources,
   ),
   pageWatch(
     "ui/src/e2e/route-css.e2e.test.ts",
@@ -1817,6 +1832,14 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     "ui/src/e2e/settings-config-recovery.e2e.test.ts",
     ["config"],
     ["ui/src/components/settings-save-indicator.ts"],
+  ),
+  pageWatch(
+    "ui/src/e2e/settings-loading-skeletons.e2e.test.ts",
+    ["model-providers", "plugins"],
+    [
+      "ui/src/pages/model-providers/model-providers-controller.ts",
+      "ui/src/pages/model-providers/view.tsx",
+    ],
   ),
   pageWatch("ui/src/e2e/settings-message-width.e2e.test.ts", ["chat", "config"]),
   pageWatch(

@@ -28,9 +28,10 @@ export function isFireworksNativeModel(
   model: { api?: string; baseUrl?: string } | undefined,
   sourceApi = model?.api,
 ): boolean {
-  return (
-    sourceApi === "openai-completions" && model?.baseUrl?.replace(/\/+$/, "") === FIREWORKS_BASE_URL
-  );
+  if (sourceApi !== "openai-completions" || !model?.baseUrl) {
+    return false;
+  }
+  return URL.parse(model.baseUrl)?.href.replace(/\/+$/u, "") === FIREWORKS_BASE_URL;
 }
 
 const FIREWORKS_DEFAULT_MODEL = FIREWORKS_MANIFEST_PROVIDER.models.find(

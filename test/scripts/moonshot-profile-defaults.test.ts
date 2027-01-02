@@ -198,14 +198,14 @@ function requiredLevel(modelId: string): "low" | "max" {
 }
 
 const moonshotProfiles = Object.entries(installedProfiles);
-it.each(moonshotProfiles)(
-  "publishes %s as plain data in all three catalogs",
-  async (modelId, profileId) => {
+it.each(["kimi-k3", "kimi-k2.7-code"] as const)(
+  "publishes every Moonshot row and verifies the mandatory default for %s",
+  async (modelId) => {
     const level = requiredLevel(modelId);
     await expectPublishedProfileDefaults({
       pluginDir: "moonshot",
       provider: "moonshot",
-      profileFile: `model-profiles/${profileId.slice("openclaw/moonshot-".length)}.yml`,
+      profileSource: "compiled",
       modelId,
       installedProfiles,
       alternate: level === "low" ? "high" : "low",
@@ -416,6 +416,13 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
       const { resolved } = preparedModelProfile.modelProfile;
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
+      expect(
+        prepareCandidateModelProfile({
+          ...route,
+          runtime: "openclaw",
+          config: { agents: { defaults: { modelProfile: profileId } } },
+        }).modelProfile.resolved,
+      ).toMatchObject({ profileId, selection: { source: "defaults-explicit" } });
       expect(resolved.ancestry.map((item) => item.profileId)).toEqual(["openclaw/base", profileId]);
       expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(level);
       expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({

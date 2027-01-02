@@ -21,7 +21,7 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { listTrustedChannelPluginCatalogEntries } from "../channel-setup/trusted-catalog.js";
 import {
   formatChannelAccountLabel,
-  NO_CONFIGURED_CHAT_CHANNELS_LINE,
+  formatNoConfiguredChatChannelsLine,
   requireValidChannelConfig,
 } from "./shared.js";
 
@@ -292,7 +292,7 @@ export async function channelsListCommand(
   }
   if (accountLines.length === 0 && catalogOnlyLines.length === 0) {
     lines.push(
-      theme.muted(showAll ? "- no chat channels found" : NO_CONFIGURED_CHAT_CHANNELS_LINE),
+      theme.muted(showAll ? "- no chat channels found" : formatNoConfiguredChatChannelsLine()),
     );
   } else {
     lines.push(...accountLines);

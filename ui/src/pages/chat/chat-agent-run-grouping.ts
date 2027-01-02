@@ -41,6 +41,9 @@ export type AgentRunFrameRenderItem = {
     | { kind: "completed"; actionOwner: MessageGroup["messages"][number] | null }
     | { kind: "interrupted" }
     | { kind: "failed" };
+  continuesAfterSend?: boolean;
+  sendContinues?: boolean;
+  peerReplyOnly?: boolean;
   parts: AgentRunFramePart[];
   wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {
@@ -50,6 +53,7 @@ export type AgentRunFrameRenderItem = {
     firstAssistant: MessageGroup | undefined;
     representative: MessageGroup | undefined;
     firstBubbleKey: string | null;
+    gap: "none" | "block" | "activity" | "opening" | null;
     work: WorkGroupRenderItem | undefined;
   };
   detachedGroups?: MessageGroup[];

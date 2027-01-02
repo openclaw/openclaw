@@ -12,6 +12,7 @@ import type { OpenClawPluginApi } from "./runtime-api.js";
 import { ACPX_NATIVE_AGENT_IDS } from "./src/config-schema.js";
 import { createAcpAgentHarness, createAcpNativeSessionControls } from "./src/harness.js";
 import { isAcpxNativeAgentEnabled, listAcpxNativeAgents } from "./src/native-agents.js";
+import { createNativeSessionBindings } from "./src/native-session-binding.js";
 import {
   createAcpxNativeSessionCommand,
   type AcpxSessionAgent,
@@ -237,6 +238,7 @@ const plugin = {
     const currentConfig = () => api.runtime.config.current().plugins?.entries?.acpx?.config;
     const registry = createAgentRegistry();
     const sessionAgents = new Map<string, AcpxSessionAgent>();
+    const bindings = createNativeSessionBindings(api.runtime.state);
     const nativeAgents = ACPX_NATIVE_AGENT_IDS.map((agentId) => {
       const agent = registry.inspect(agentId);
       if (!agent) {
@@ -251,6 +253,7 @@ const plugin = {
           label: agent.name,
           api,
           getRuntime: service.getRuntime,
+          bindings,
         }),
         containedTurns: agentId === "antigravity",
         isEnabled,
@@ -262,6 +265,7 @@ const plugin = {
           isEnabled,
           api,
           getRuntime: service.getRuntime,
+          bindings,
           shutdown: () => stopPromise ?? (ctx ? service.stop?.(ctx) : undefined),
         }),
       );

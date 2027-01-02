@@ -212,6 +212,7 @@ export async function applyResetModelOverride(params: {
   if (storePath) {
     const { persistReplySessionEntry } = await import("./session-entry-persistence.js");
     const persistence = await persistReplySessionEntry({
+      agentId: params.agentId,
       storePath,
       sessionKey,
       initialEntry: initialSessionEntry,

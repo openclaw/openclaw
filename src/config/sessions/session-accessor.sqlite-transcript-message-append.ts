@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -36,6 +37,7 @@ import {
 } from "./session-accessor.sqlite-transcript-identity.js";
 import type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-transcript-message-append.types.js";
 import {
+  assertRecordingLeaf,
   isTranscriptEntryOnActivePathInTransaction,
   resolveTranscriptMessageAppendParent,
 } from "./session-accessor.sqlite-transcript-parent.js";
@@ -113,32 +115,40 @@ function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, mess
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
 }
 
-function persistRequesterSettleRecovery(
+function persistRequesterRecovery(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
-  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+  recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
-  const { runId, originSourceJson } = recovery;
+  const { runId, originSourceJson, independentSessionOnly, sourcePolicy } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
-    entry.activeWriterRunId !== runId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
+    (independentSessionOnly && !entry.createdIndependently) ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
     return;
   }
   let admittedSource;
   try {
-    admittedSource = decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson));
+    admittedSource = { ...decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson)) };
   } catch {
     return;
   }
-  if (admittedSource.kind === "unavailable") {
+  const agentRequest = "agentRequest" in admittedSource ? admittedSource.agentRequest : undefined;
+  if (
+    admittedSource.kind === "unavailable" ||
+    (recovery.directAgentRequest && (!agentRequest || agentRequest.toolsAllow))
+  ) {
     return;
   }
+  Reflect.deleteProperty(admittedSource, "agentRequest");
+  const settings = { permissionMode: entry.permissionMode, toolOverrides: entry.toolOverrides };
   const now = Date.now();
+  const saved = entry.resumeAfterRestart;
   const lifecycle =
     entry.lifecycleRunId === runId
       ? undefined
@@ -153,7 +163,17 @@ function persistRequesterSettleRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+      resumeAfterRestart:
+        recovery.deferredChatRecovery ??
+        createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+          ...(recovery.directAgentRequest && {
+            sourcePolicy: { ...asOptionalRecord(sourcePolicy), settings },
+            route: { channel: INTERNAL_MESSAGE_CHANNEL },
+          }),
+        }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );
@@ -412,8 +432,8 @@ export function appendTranscriptMessageInTransaction<TMessage>(
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
   const consumePending = (input: SessionPendingInputAppend) => {
-    if (input.requesterSettleRecovery) {
-      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    if (input.requesterRecovery) {
+      persistRequesterRecovery(database, resolved, input.requesterRecovery);
     }
     consumeSessionPendingInput(database, input);
   };
@@ -526,6 +546,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     return undefined;
   }
 
+  if (!pending && options.recordingLeaf !== undefined) {
+    assertRecordingLeaf(database, resolved.sessionId, options.recordingLeaf);
+  }
   if (!pending && options.expectedTranscript) {
     const current = readTranscriptContextVersionInTransaction(database, resolved.sessionId);
     const expected = options.expectedTranscript;

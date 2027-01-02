@@ -47,6 +47,7 @@ import type {
   SessionRefreshOptions,
   SessionRefreshOutcome,
 } from "./session-types.ts";
+import { sessionCandidates, sessionWindowIndex } from "./session-window-index.ts";
 import { sidebarChildren } from "./sidebar-placement.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
@@ -205,10 +206,13 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
+    const candidates = sessionCandidates(result.sessions, info.key);
     let existing =
-      result.sessions.find(
-        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
-      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
+      (candidates.length
+        ? candidates.find(
+            createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
+          )
+        : undefined) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
       return false;
     }
@@ -271,6 +275,9 @@ export function canApplySessionListSnapshot(
         (options.boardFace !== undefined && excluded.boardFace !== options.boardFace) ||
         (options.includeGlobal === false && excluded.kind === "global") ||
         (options.excludeDock !== false && excluded.isDock === true) ||
+        (options.excludeSideChats &&
+          excluded.createdSurface === "side-chat" &&
+          !excluded.archived) ||
         (options.includeUnknown === false && excluded.kind === "unknown") ||
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
@@ -303,33 +310,26 @@ export function canApplySessionListSnapshot(
       result.hasMore === true &&
       sortBy === "updatedAt"
     ) {
-      const newerRows = result.sessions.filter(
-        (row) =>
-          sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&
-          compareSessionRowsByUpdatedAt(row, excluded) < 0,
-      );
+      const archived = options.archivedFilter ?? "active";
+      const boundary = sessionWindowBoundary(result.sessions, archived, viewerProfileId);
+      const last = boundary.rows[windowSize - 1];
+      const ownerLast = boundary.owned[Math.min(windowSize, SESSIONS_LIST_OWNER_LIMIT) - 1];
       if (
-        newerRows.length >= windowSize &&
+        (windowSize <= 0 || (last && compareSessionRowsByUpdatedAt(last, excluded) < 0)) &&
         (options.ownerFirst !== true ||
           (viewerProfileId &&
-            (!(
-              excluded.owner?.actor.identity?.type === "profile" &&
-              excluded.owner.actor.identity.id === viewerProfileId
-            ) ||
-              newerRows.filter(
-                (row) =>
-                  row.owner?.actor.identity?.type === "profile" &&
-                  row.owner.actor.identity.id === viewerProfileId,
-              ).length >= Math.min(windowSize, SESSIONS_LIST_OWNER_LIMIT))))
+            (excluded.owner?.actor.identity?.type !== "profile" ||
+              excluded.owner.actor.identity.id !== viewerProfileId ||
+              windowSize <= 0 ||
+              (ownerLast && compareSessionRowsByUpdatedAt(ownerLast, excluded) < 0))))
       ) {
         covered = true;
         continue;
       }
     }
     if (!existing && options.ownerId && complete) {
-      const observed = observedRow?.(info.key, info.agentId);
-      if (observed?.owner?.actor.id && observed.owner.actor.id !== options.ownerId.trim()) {
-        existing = observed;
+      if (previous?.owner?.actor.id && previous.owner.actor.id !== options.ownerId.trim()) {
+        existing = previous;
       }
     }
     const next = reconcileParsedSessionChangedRow(existing, parsedSnapshot, {
@@ -352,6 +352,7 @@ export function canApplySessionListSnapshot(
       existing.kind !== next.kind ||
       (sortBy === "activity" && next.createdVia === "cron") ||
       (options.excludeDock !== false && (existing.isDock === true || next.isDock === true)) ||
+      existing.createdSurface !== next.createdSurface ||
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
       existing.pinnedAt !== next.pinnedAt ||
@@ -425,6 +426,38 @@ export function canApplySessionListSnapshot(
   return covered;
 }
 
+type WindowBoundary = {
+  archived: NonNullable<SessionListOptions["archivedFilter"]>;
+  viewer?: string;
+  rows: GatewaySessionRow[];
+  owned: GatewaySessionRow[];
+};
+const boundaries = new WeakMap<GatewaySessionRow[], WindowBoundary>();
+
+function sessionWindowBoundary(
+  sessions: GatewaySessionRow[],
+  archived: WindowBoundary["archived"],
+  viewer?: string,
+): WindowBoundary {
+  const held = boundaries.get(sessions);
+  if (held && held.archived === archived && held.viewer === viewer) {
+    return held;
+  }
+  const rows = sessions.filter((row) => sessionMatchesArchivedFilter(row, archived));
+  if (!sessionWindowIndex(sessions).ordered) {
+    rows.sort(compareSessionRowsByUpdatedAt);
+  }
+  const owned = viewer
+    ? rows.filter(
+        (row) =>
+          row.owner?.actor.identity?.type === "profile" && row.owner.actor.identity.id === viewer,
+      )
+    : [];
+  const boundary = { archived, viewer, rows, owned };
+  boundaries.set(sessions, boundary);
+  return boundary;
+}
+
 function crossesSharedSessionWindow(
   result: SessionsListResult,
   existing: GatewaySessionRow,
@@ -484,6 +517,7 @@ function sessionListSnapshotMatcher(payload: unknown) {
   const info = parsed?.[0];
   const event = parsed?.[1] ?? asOptionalRecord(payload);
   const source = parsed?.[2];
+  const comparisonKey = normalizeDefaultMainSessionAliasForUi(info?.key);
   const matchesAgent = sessionListAgentMatcher(
     info?.agentId ??
       parseAgentSessionKey(info?.key)?.agentId ??
@@ -516,7 +550,7 @@ function sessionListSnapshotMatcher(payload: unknown) {
     }
     if (
       matchesSidebarDestination(scope, source?.sidebarParentKey) ||
-      result?.sessions.some((row) => areUiSessionKeysEquivalent(row.key, info.key)) ||
+      (result && comparisonKey && sessionWindowIndex(result.sessions).byKey.has(comparisonKey)) ||
       owners.some((owner) => typeof owner === "string" && areUiSessionKeysEquivalent(owner, parent))
     ) {
       return true;
@@ -681,6 +715,17 @@ export function sessionListsNeedingEventRefresh(
   gateway: SessionGateway["snapshot"],
 ): Set<ManagedSessionList> {
   const invalidated = new Set<ManagedSessionList>();
+  let lastKey: string | undefined;
+  let lastAgent: string | null | undefined;
+  let lastRow: GatewaySessionRow | undefined;
+  const lookup: SessionListRowLookup = (key, agentId) => {
+    if (key !== lastKey || agentId !== lastAgent) {
+      lastKey = key;
+      lastAgent = agentId;
+      lastRow = observedRow(key, agentId);
+    }
+    return lastRow;
+  };
   for (const entry of lists) {
     if (
       matches(entry.query, entry.snapshot.result) &&
@@ -692,7 +737,7 @@ export function sessionListsNeedingEventRefresh(
           payload,
           negotiatedSessionList(entry.scope, gateway),
           "updatedAt",
-          observedRow,
+          lookup,
           gateway.selfUser?.id,
         ))
     ) {
@@ -782,6 +827,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
+    !query.excludeSideChats &&
     query.includeGlobal === true &&
     query.includeUnknown === true &&
     query.configuredAgentsOnly === true

@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import Testing
 @testable import OpenClaw
 
@@ -8,7 +9,7 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: true)
+            offersArchive: true)
         #expect(sections == [
             [.newChat],
             [.pin, .moveToGroup, .hiddenPullRequests],
@@ -22,7 +23,7 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: false,
             hasContextUsage: true,
-            canArchive: true)
+            offersArchive: true)
         #expect(sections == [
             [.newChat],
             [.pin, .rename, .moveToGroup, .hiddenPullRequests],
@@ -37,7 +38,7 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: true,
-            canArchive: false)
+            offersArchive: false)
         #expect(sections == [
             [.pin, .rename, .moveToGroup, .hiddenPullRequests],
         ])
@@ -50,12 +51,13 @@ struct ChatActionsMenuTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: false,
-            canArchive: true,
+            offersArchive: true,
             canShare: true,
-            canSideChat: true)
+            canSideChat: true,
+            canCopyLink: true)
         let layout = ChatActionsMenu.railLayout(sections, foldsActions: foldsActions)
         #expect(layout.buttons == (foldsActions ? [] : [.sideChat, .share]))
-        #expect(layout.menu == (foldsActions ? [[.sideChat, .share]] : []) + [
+        #expect(layout.menu == [foldsActions ? [.sideChat, .share, .copyLink] : [.copyLink]] + [
             [.pin, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
@@ -67,13 +69,24 @@ struct ChatActionsMenuTests {
         #expect(layout.menu.isEmpty)
     }
 
+    @Test func `menus list Archive for a running chat but never for the main one`() {
+        var running = OpenClawChatSessionEntry(key: "agent:main:work", sessionId: "session-work")
+        running.hasActiveRun = true
+        #expect(ChatSessionSidebarModel.offersArchive(running, mainSessionKey: "agent:main:main"))
+        #expect(!ChatSessionSidebarModel.canArchiveSession(running, mainSessionKey: "agent:main:main"))
+        #expect(!ChatSessionSidebarModel.offersArchive(
+            OpenClawChatSessionEntry(key: "agent:main:main", sessionId: "session-main"),
+            mainSessionKey: "agent:main:main"))
+    }
+
     @Test func `a new chat before its first message offers only New Chat`() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false,
             isSaved: false,
             hasInfoPage: false,
             hasContextUsage: false,
-            canArchive: true)
+            offersArchive: true,
+            canCopyLink: true)
         #expect(sections == [[.newChat]])
     }
 }

@@ -38,7 +38,7 @@ import {
   resolveMemoryIndexManagerCacheKey,
   type MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
-import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
+import { hasMemoryReindexWork, waitForMemoryReindexLock } from "./manager-reindex-lock.js";
 import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
 import * as searchMaintenance from "./manager-search-maintenance.js";
 import { MemorySearchOrchestration } from "./manager-search-orchestration.js";
@@ -375,7 +375,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               await manager.adoptPublishedFallbackProviderIfMatched();
             });
           }
+          manager.reportedUnreadableFiles = this.reportedUnreadableFiles;
           await manager.syncBackground(syncParams);
+          this.reportedUnreadableFiles = manager.reportedUnreadableFiles;
         },
         abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
@@ -569,7 +571,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return this.syncing;
   }
 
-  /** @deprecated Use statusAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use statusAsync. Removal is pending until published plugins have migrated. */
   status(): MemoryProviderStatus {
     warnPluginSdkDeprecation({
       family: "memory-status",
@@ -693,13 +695,22 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         lastProvider: this.batchFailure.lastProvider,
       },
       custom: {
+        indexRebuilding: hasMemoryReindexWork(this.settings.store.databasePath),
         watcher: this.memoryWatcherHealth,
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        unreadableMemoryFolders: Array.from(
+          this.reportedUnreadableDirectories,
+          ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),
+        ),
         automaticRebuildNotice: this.automaticRebuildNotice,
+        unreadableMemoryFiles: Array.from(this.reportedUnreadableFiles, ([path, code]) => ({
+          path,
+          code,
+        })),
         embeddingRefusal: refusal,
       },
     };

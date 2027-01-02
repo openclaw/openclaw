@@ -754,6 +754,63 @@ describe("research recovery fault injection", () => {
     expect((await jobs.run(job, context)).state).toBe("completed");
   });
 
+  it("recovers a temporary search failure once and replays both receipts after expiry", async () => {
+    const { jobs, runtime, context, api, scheduler, readStore } = await fixture();
+    const url = "https://example.org/river";
+    const quote = "The measured river length is twelve kilometers.";
+    const calls = vi
+      .mocked(runtime.gateway.request)
+      .mockResolvedValueOnce({
+        ok: true,
+        output: {
+          details: { kind: "error", error: "provider_error" },
+          metadata: { retryable: true },
+        },
+      })
+      .mockResolvedValueOnce({ ok: true, output: { details: { results: [{ url }] } } })
+      .mockResolvedValueOnce({ ok: true, output: { details: { url, text: quote } } });
+    const answers = [
+      { questions: ["River"] },
+      {
+        findings: [{ statement: quote, evidence: [{ sourceId: "S1", quote }] }],
+        gaps: [],
+        queries: [],
+      },
+      {
+        verdicts: [{ index: 0, verdict: "supported", reason: "Exact measurement" }],
+        unanswered: [],
+      },
+    ];
+    const complete = vi.mocked(runtime.llm.complete).mockImplementation(async () => ({
+      text: JSON.stringify(answers.shift()),
+      provider: "example",
+      model: "research-model",
+      agentId: "main",
+      usage: { totalTokens: 10 },
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "codex" } },
+      audit: { caller: { kind: "plugin", id: "deep-research" } },
+    }));
+    const first = await jobs.start(
+      { question: "River", budget: { searches: 2 } },
+      "retry-search",
+      context,
+    );
+    expect(first.state).toBe("completed");
+    expect(first.result?.usage.searches).toBe(2);
+    expect(first.result?.report).toContain(quote);
+    const { result: _result, ...retained } = first;
+    await readStore().register(first.id, {
+      ...retained,
+      state: "running",
+      deadlineAt: scheduler.now() - 1,
+    });
+    const reopened = new ResearchJobs(api, scheduler);
+    const replay = await reopened.run(await reopened.get(first.id, context), context);
+    expect(replay.result?.findings).toEqual(first.result?.findings);
+    expect(calls).toHaveBeenCalledTimes(3);
+    expect(complete).toHaveBeenCalledTimes(3);
+  });
+
   it("replays retained native portable evidence after the deadline without new paid calls", async () => {
     const clock = createGatewaySchedulerClock(1_000);
     const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));

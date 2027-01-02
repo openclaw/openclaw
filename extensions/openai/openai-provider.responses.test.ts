@@ -153,6 +153,17 @@ it("declares Astra image pricing only for its native Responses routes", () => {
   expect(imageProfile("openai-responses", OPENAI_API_BASE_URL, "gpt-6.2-astra")).toBeUndefined();
 });
 
+it("declares text token counts comparable only on its own Responses endpoint", () => {
+  const profile = (baseUrl: string) =>
+    buildOpenAIProvider().normalizeResolvedModel?.({
+      provider: "openai",
+      modelId: "gpt-6.2-astra",
+      model: { ...createOpenAIResponsesTestModel(), baseUrl },
+    })?.textTokenProfile;
+  expect(profile(OPENAI_API_BASE_URL)).toBe("openai");
+  expect(profile("https://proxy.example/v1")).toBeUndefined();
+});
+
 it("owns replay policy for OpenAI and Codex transports", () => {
   const provider = buildOpenAIProvider();
   const codexProvider = buildOpenAIProvider();

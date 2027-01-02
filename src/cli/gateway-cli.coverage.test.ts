@@ -460,6 +460,18 @@ describe("gateway-cli coverage", () => {
     },
   );
 
+  it("warns about ignored stability output without changing JSON events", async () => {
+    const snapshot = { events: [{ seq: 1 }] };
+    callGateway.mockResolvedValueOnce(snapshot);
+
+    await runGatewayCommand(["stability", "--output", "report.zip", "--json"]);
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(runtimeErrors).toEqual([
+      "Warning: --output is ignored without --export. Add --export to write a ZIP file.",
+    ]);
+  });
+
   it.each([8, 9, 11])("reports omitted types for a stability summary of %i types", async (size) => {
     const byType = Object.fromEntries(Array.from({ length: size }, (_, i) => [`event.${i}`, 1]));
     callGateway.mockResolvedValue({
@@ -769,6 +781,32 @@ describe("gateway-cli coverage", () => {
     expect(fs.existsSync(outputPath)).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "rejects gateway diagnostics export --output with a directory suffix on an existing file",
+    async () => {
+      const tempDir = tempDirs.make("openclaw-gateway-cli-suffix-");
+      const outputPath = path.join(tempDir, "diagnostics.zip");
+      fs.writeFileSync(outputPath, "marker");
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
+        async () => {
+          for (const suffix of ["/", "/."]) {
+            gatewayProgram = createGatewayProgram();
+            await expectGatewayExit([
+              "diagnostics",
+              "export",
+              "--output",
+              `${outputPath}${suffix}`,
+            ]);
+          }
+        },
+      );
+
+      expect(runtimeErrors.join("\n")).toContain("ENOTDIR");
+      expect(fs.readFileSync(outputPath, "utf8")).toBe("marker");
+    },
+  );
+
   it.each<[DiscoveredBeacon, string | null]>([
     [
       {
@@ -828,5 +866,37 @@ describe("gateway-cli coverage", () => {
     const output = runtimeLogs.join("\n");
     expect(output).toContain(`ws://gateway.example:${port}`);
     expect(output).toContain(`ssh -N -L 18789:127.0.0.1:${port} <user>@gateway.example -p 2222`);
+  });
+
+  it.each(["", "help"])("prints help for gateway diagnostics %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerGatewayCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["gateway", "diagnostics", subcommand] : ["gateway", "diagnostics"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw gateway diagnostics [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

@@ -15,7 +15,7 @@ export function isXaiGrokReleaseAtLeast(id: string, minimum: readonly [number, n
   return major > minimum[0] || (major === minimum[0] && minor >= minimum[1]);
 }
 
-export function isXaiXhighModelId(id: string): boolean {
+function isXaiXhighModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 6]);
 }
 
@@ -23,11 +23,53 @@ export function isXaiFrontierModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 5]);
 }
 
-export const XAI_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export const XAI_REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 export type XaiReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
+export const XAI_GROK_5_BETA = "grok-5-beta";
+export const XAI_GROK_5_SUBSCRIPTION_WINDOW = 256000;
+
+export function isXaiDiscoveryOnlyModel(id: string): boolean {
+  return manifest.modelSupport.discoveryOnlyModelIds.includes(
+    id
+      .trim()
+      .toLowerCase()
+      .replace(/^xai\//u, ""),
+  );
+}
 
 export function normalizeXaiReasoningEfforts(values: readonly unknown[]): XaiReasoningEffort[] {
   return XAI_REASONING_EFFORTS.filter((effort) => values.includes(effort));
+}
+
+export function resolveXaiReasoningEfforts(
+  id: string,
+  compat?: {
+    supportsReasoningEffort?: boolean;
+    supportedReasoningEfforts?: readonly string[] | null;
+  } | null,
+  subscriptionWindow?: number,
+): XaiReasoningEffort[] {
+  if (compat?.supportsReasoningEffort === false) {
+    return [];
+  }
+  const listed = compat?.supportedReasoningEfforts;
+  const bundled = resolveXaiIdReasoningEfforts(id);
+  const efforts = listed ? normalizeXaiReasoningEfforts(listed) : bundled;
+  if (id !== XAI_GROK_5_BETA || subscriptionWindow === undefined) {
+    return efforts;
+  }
+  return efforts.filter(
+    (effort) =>
+      bundled.includes(effort) && (effort !== "max" || (listed && subscriptionWindow >= 576000)),
+  );
 }
 
 export function isXaiGrok43ModelId(id: string): boolean {
@@ -35,16 +77,21 @@ export function isXaiGrok43ModelId(id: string): boolean {
 }
 
 export function resolveXaiIdReasoningEfforts(id: string): XaiReasoningEffort[] {
-  if (!isXaiGrok43ModelId(id) && !isXaiFrontierModelId(id)) {
+  if (isXaiGrok43ModelId(id)) {
+    return ["none", "low", "medium", "high"];
+  }
+  const normalized = normalizeXaiModelId(id);
+  if (normalized === XAI_GROK_5_BETA) {
+    return ["low", "medium", "high", "max"];
+  }
+  const entry = manifest.modelCatalog.providers.xai.models.find((row) => row.id === normalized);
+  if (entry?.compat?.thinkingLevels) {
+    return normalizeXaiReasoningEfforts(entry.compat.thinkingLevels);
+  }
+  if (!isXaiFrontierModelId(id)) {
     return [];
   }
-  return [
-    ...(isXaiGrok43ModelId(id) ? (["none"] as const) : []),
-    "low",
-    "medium",
-    "high",
-    ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : []),
-  ];
+  return ["low", "medium", "high", ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : [])];
 }
 
 const XAI_MODEL_ALIASES = new Map<string, string>([

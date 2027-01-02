@@ -161,6 +161,25 @@ openclaw doctor --fix
 
 Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-ownership), [Docker: Permissions and EACCES](/install/docker#permissions-and-eacces)
 
+## Directory is writable by group or others
+
+If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix each directory named in the error:
+
+- For a private directory, run `chmod go-w <path>`.
+- For a shared temp directory that others need to write to, run `chmod +t <path>`.
+
+The error lists every parent directory that needs a fix. Retry the original command after fixing all of them.
+
+If you already have saved settings or data, keep your current state directory. Changing it would point OpenClaw at a different database. If Doctor reported the error, rerun Doctor after the repair so it checks the same database. To install the managed Gateway service, use the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity).
+
+### First-run workaround
+
+If you have no saved OpenClaw settings or data and only want to check Gateway status, choose a private directory outside the affected path. Its parent directories must also pass the permission check. Set `OPENCLAW_STATE_DIR` for that command only:
+
+```sh
+OPENCLAW_STATE_DIR=/path/to/private/state openclaw gateway status
+```
+
 ## Decision tree
 
 ```mermaid
@@ -199,7 +218,7 @@ Each branch has a section below.
 
     Log signatures:
 
-    - `drop guild message (mention required` → Discord mention gating blocked the message.
+    - `discord: skipping guild message` → Discord mention gating blocked the message.
     - `pairing request` → sender unapproved, waiting on DM pairing approval.
     - `blocked` / `allowlist` in channel logs → sender, room, or group filtered.
 

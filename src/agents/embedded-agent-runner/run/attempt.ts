@@ -75,6 +75,7 @@ import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import type {
   EmbeddedAttemptExecutionState,
+  EmbeddedRunAttemptInternalResult,
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "./types.js";
@@ -127,7 +128,7 @@ async function runEmbeddedAttemptOwned(
   retainToolCleanup: (release: () => Promise<void>) => void,
   resourceAbortSignal: AbortSignal | undefined,
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
-): Promise<EmbeddedRunAttemptResult> {
+): Promise<EmbeddedRunAttemptInternalResult> {
   let params = input;
   const onlyAccount = input.sessionForkRequest?.onlyAccount ?? input.onlyAccount;
   if (onlyAccount) {
@@ -160,6 +161,9 @@ async function runEmbeddedAttemptOwned(
     sandbox,
     sessionAgentId,
   } = setup;
+  params = { ...params, sandbox: sandbox ?? undefined };
+
+  sandbox?.workspaceSync?.defer();
 
   const executionState: EmbeddedAttemptExecutionState = {
     beforeAgentRunBlockedBy: undefined,
@@ -515,6 +519,7 @@ async function runEmbeddedAttemptOwned(
       );
       const preparedSystemPrompt = preparedSessionRuntime.systemPrompt;
       const promptToolPolicy = createPromptBuildToolPolicy({
+        getDeferredEditors: () => preparedToolCatalog.deferredEditors,
         diagnosticIdentity: {
           agentId: sessionAgentId,
           sessionKey: params.sessionKey,
@@ -527,18 +532,24 @@ async function runEmbeddedAttemptOwned(
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
         onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
-        onApplied: (surface) => {
+        onApplied: (surface, toolsAllow) => {
           const allowedNames = new Set([
             ...surface.callableToolNames,
             ...surface.uncompactedEffectiveTools.map((tool) => tool.name),
           ]);
           preparedToolCatalog.applyPromptToolPolicy(allowedNames);
+          preparedBundleTools.settleSessionEventTools(
+            surface.uncompactedEffectiveTools,
+            toolsAllow,
+          );
         },
         forceToolNames: [
           ...(preparedToolBase.forceDirectMessageTool ? ["message"] : []),
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      const providerRetry =
+        preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
       executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,
@@ -551,6 +562,7 @@ async function runEmbeddedAttemptOwned(
         prepared: {
           bootstrap: preparedBootstrap,
           bundleTools: preparedBundleTools,
+          providerRetry,
           sessionRuntime: preparedSessionRuntime,
           systemPrompt: preparedSystemPrompt,
           toolBase: preparedToolBase,
@@ -602,12 +614,11 @@ async function runEmbeddedAttemptOwned(
           )
         : undefined;
       const catalogSession = toolSearchCatalogRef?.current;
-      const providerRetry =
-        preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
       return {
         ...executionResult,
         codeModeEngaged: codeModeControlsEnabledForRun,
         providerRetryMaxRetries: providerRetry.maxRetries,
+        providerRetryMaxWindowMs: providerRetry.maxRetryWindowMs,
         providerRequestTimeoutExplicit:
           providerRetry.timeoutMs !== undefined || params.model.requestTimeoutMs !== undefined,
         providerRetryMaxDelayMs: providerRetry.maxRetryDelayMs,
@@ -694,6 +705,10 @@ async function runEmbeddedAttemptOwned(
             recordAgentCleanupFailure();
           }
         });
+        await cleanupStep(
+          "sandbox-workspace-sync",
+          async () => await sandbox?.workspaceSync?.finish(),
+        );
       } finally {
         setup[Symbol.dispose]();
         externalAbortController.dispose();

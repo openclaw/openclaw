@@ -2,7 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
+import {
+  getSessionCostUsageUpdatedAt,
+  onSessionCostUsagePublished,
+} from "../../infra/session-cost-usage-events.js";
+import type { UsageOverviewSqlIncremental } from "../../infra/session-cost-usage-overview-creators.worker.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
@@ -22,10 +27,20 @@ import {
   sessionChangeScopeAffectsStoredRows,
   sessionChanges,
 } from "../../sessions/session-row-changes.js";
-import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
+import {
+  onInternalSessionTranscriptUpdate,
+  readSessionTranscriptUpdateVersion,
+} from "../../sessions/transcript-events.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import type {
+  SessionUsageCreator,
+  SessionUsageEntry,
+  SessionsUsageAggregates,
+  SessionsUsageOverview,
+  SessionsUsageResult,
+  UsageFilterOptionCounts,
+} from "../../shared/usage-types.js";
 import {
   readUserProfileAliasRevision,
   readUserProfileVersion,
@@ -38,7 +53,6 @@ import {
   type UsageCacheEntry,
 } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
-import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
   mergeUsageCacheStatus,
   runUsageAgentTasks,
@@ -46,6 +60,27 @@ import {
   type UsageRequestBudget,
 } from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
+
+export type UsageOverviewSqlSummary = {
+  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
+  usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
+  attribution: SessionsUsageAggregates;
+  population: number;
+  tableTotals: { tokens: number; cost: number; errors: number };
+  durationMs: number;
+  durationCount: number;
+  filterOptionCounts: UsageFilterOptionCounts;
+  creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
+  cachedFiles: number;
+  pending: number;
+  queued: number;
+  refreshedAt: number;
+  pageKeys: string[];
+  matched?: Pick<
+    UsageOverviewSqlSummary,
+    "usage" | "attribution" | "population" | "tableTotals" | "durationMs" | "durationCount"
+  >;
+};
 
 const costUsageCache = new Map<string, UsageCacheEntry<CostUsageSummary>>();
 export type SessionsUsageSnapshot = Pick<
@@ -65,21 +100,53 @@ type SessionsUsageCacheValue = SessionsUsageSnapshot & {
   readRevision: string;
 };
 const USAGE_CHANGE_LOG_MAX = 4096;
+const ACTIVITY_INCREMENTAL_BASELINES_MAX = 16;
+const MAX_HOST_DIRTY_SESSIONS = 256;
+type ActivityIncrementalLogEntry = {
+  revision: number;
+  agentId?: string;
+  all?: true;
+  sessionKey?: string;
+  sessionId?: string;
+  sessionIds?: readonly string[];
+};
 const usageSessionChanges = resolveGlobalSingleton(
   Symbol.for("openclaw.usageSessionChanges"),
   (): {
     revision: number;
     floor: number;
     log: Array<{ revision: number; key?: string }>;
+    incrementalRevision: number;
+    incrementalFloor: number;
+    incrementalLog: ActivityIncrementalLogEntry[];
+    incrementalBaselines: Map<string, { epoch: string; revision: number }>;
     stop?: () => void;
+    stopTranscript?: () => void;
+    stopUsage?: () => void;
     snapshots: Map<string, UsageCacheEntry<SessionsUsageCacheValue>>;
-  } => ({ revision: 0, floor: 0, log: [], snapshots: new Map() }),
+  } => ({
+    revision: 0,
+    floor: 0,
+    log: [],
+    incrementalRevision: 0,
+    incrementalFloor: 0,
+    incrementalLog: [],
+    incrementalBaselines: new Map(),
+    snapshots: new Map(),
+  }),
   (changes) => {
     changes.stop?.();
     changes.stop = undefined;
+    changes.stopTranscript?.();
+    changes.stopTranscript = undefined;
+    changes.stopUsage?.();
+    changes.stopUsage = undefined;
     changes.snapshots.clear();
     changes.log.length = 0;
     changes.floor = changes.revision;
+    changes.incrementalLog.length = 0;
+    changes.incrementalFloor = changes.incrementalRevision;
+    changes.incrementalBaselines.clear();
   },
   "close-and-restart",
 );
@@ -171,6 +238,15 @@ function startSharedUsageRead<T>(params: {
   return read;
 }
 
+function pushActivityIncrementalChange(entry: Omit<ActivityIncrementalLogEntry, "revision">): void {
+  const changes = usageSessionChanges;
+  changes.incrementalRevision += 1;
+  changes.incrementalLog.push({ revision: changes.incrementalRevision, ...entry });
+  if (changes.incrementalLog.length > USAGE_CHANGE_LOG_MAX) {
+    changes.incrementalFloor = changes.incrementalLog.shift()!.revision;
+  }
+}
+
 function trackUsageSessionChanges(): number {
   usageSessionChanges.stop ??= sessionChanges.subscribeFacts((change) => {
     if (!sessionChangeScopeAffectsStoredRows(change)) {
@@ -185,8 +261,135 @@ function trackUsageSessionChanges(): number {
     if (changes.log.length > USAGE_CHANGE_LOG_MAX) {
       changes.floor = changes.log.shift()!.revision;
     }
+    if ("all" in change) {
+      const agentId =
+        typeof change.scope === "object" && change.scope.agentId
+          ? normalizeAgentId(change.scope.agentId)
+          : undefined;
+      pushActivityIncrementalChange({ all: true, ...(agentId ? { agentId } : {}) });
+    } else {
+      const agentId = change.agentId ? normalizeAgentId(change.agentId) : undefined;
+      const fullReset =
+        change.facts?.kind === "removed" ||
+        change.facts?.kind === "replacement" ||
+        change.facts?.kind === "member";
+      const sessionId =
+        change.runtimeSession?.sessionId ??
+        (change.facts && "sessionId" in change.facts ? change.facts.sessionId : undefined);
+      pushActivityIncrementalChange(
+        fullReset
+          ? { all: true, ...(agentId ? { agentId } : {}) }
+          : {
+              ...(agentId ? { agentId } : {}),
+              sessionKey: change.sessionKey,
+              ...(sessionId ? { sessionId } : {}),
+            },
+      );
+    }
+  });
+  usageSessionChanges.stopTranscript ??= onInternalSessionTranscriptUpdate((update) => {
+    const rawAgent = update.target?.agentId ?? update.agentId;
+    const agentId = rawAgent ? normalizeAgentId(rawAgent) : undefined;
+    const sessionId = update.target?.sessionId ?? update.sessionId;
+    const sessionKey = update.target?.sessionKey ?? update.sessionKey;
+    if (!sessionId && !sessionKey) {
+      pushActivityIncrementalChange({ all: true, ...(agentId ? { agentId } : {}) });
+    } else {
+      pushActivityIncrementalChange({
+        ...(agentId ? { agentId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(sessionKey ? { sessionKey } : {}),
+      });
+    }
+  });
+  usageSessionChanges.stopUsage ??= onSessionCostUsagePublished((event) => {
+    const agentId = normalizeAgentId(event.agentId);
+    if (event.sessionIds?.length) {
+      pushActivityIncrementalChange({ agentId, sessionIds: event.sessionIds });
+    } else {
+      pushActivityIncrementalChange({ agentId, all: true });
+    }
   });
   return usageSessionChanges.revision;
+}
+
+export function prepareActivitySqlIncremental(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  scopeKey: string;
+  restricted?: boolean;
+}): UsageOverviewSqlIncremental {
+  trackUsageSessionChanges();
+  const changes = usageSessionChanges;
+  const toRevision = changes.incrementalRevision;
+  const accessPart = params.restricted ? readGatewayAccessRevision() : 0;
+  const epoch = `${readUserProfileVersion()}:${readUserProfileAliasRevision()}:${accessPart}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`;
+  const baseline = changes.incrementalBaselines.get(params.scopeKey);
+  if (!baseline || baseline.epoch !== epoch || baseline.revision < changes.incrementalFloor) {
+    return { epoch, toRevision };
+  }
+  const normalizedAgent = normalizeAgentId(params.agentId);
+  const dirtySessionIds = new Set<string>();
+  const dirtySessionKeys = new Set<string>();
+  for (let i = changes.incrementalLog.length - 1; i >= 0; i -= 1) {
+    const entry = changes.incrementalLog[i]!;
+    if (entry.revision <= baseline.revision) {
+      break;
+    }
+    if (entry.revision > toRevision) {
+      continue;
+    }
+    if (entry.agentId !== undefined && entry.agentId !== normalizedAgent) {
+      continue;
+    }
+    if (entry.all) {
+      return { epoch, toRevision };
+    }
+    if (entry.sessionId) {
+      dirtySessionIds.add(entry.sessionId);
+    }
+    if (entry.sessionKey) {
+      dirtySessionKeys.add(entry.sessionKey);
+    }
+    if (entry.sessionIds) {
+      for (const id of entry.sessionIds) {
+        dirtySessionIds.add(id);
+      }
+    }
+    if (
+      dirtySessionIds.size > MAX_HOST_DIRTY_SESSIONS ||
+      dirtySessionKeys.size > MAX_HOST_DIRTY_SESSIONS
+    ) {
+      return { epoch, toRevision };
+    }
+  }
+  return {
+    epoch,
+    fromRevision: baseline.revision,
+    toRevision,
+    dirtySessionIds: [...dirtySessionIds],
+    dirtySessionKeys: [...dirtySessionKeys],
+  };
+}
+
+export function commitActivitySqlIncremental(params: {
+  scopeKey: string;
+  epoch: string;
+  toRevision: number;
+}): void {
+  const baselines = usageSessionChanges.incrementalBaselines;
+  const existing = baselines.get(params.scopeKey);
+  if (existing && existing.epoch === params.epoch && existing.revision > params.toRevision) {
+    return;
+  }
+  baselines.delete(params.scopeKey);
+  if (baselines.size >= ACTIVITY_INCREMENTAL_BASELINES_MAX) {
+    const oldest = baselines.keys().next().value;
+    if (oldest !== undefined) {
+      baselines.delete(oldest);
+    }
+  }
+  baselines.set(params.scopeKey, { epoch: params.epoch, revision: params.toRevision });
 }
 
 function sessionsChangedSince(revision: number, keys: ReadonlySet<string> | "any"): boolean {
@@ -326,6 +529,7 @@ type CostUsageSummaryParams = {
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
+  onPendingRefresh?: (request: UsageCostRefreshRequest) => void;
 };
 
 function costUsageCacheLookup(params: CostUsageSummaryParams) {
@@ -382,18 +586,14 @@ export async function loadCostUsageSummaryCached(
 }
 
 async function loadAllAgentCostUsageSummary(
-  params: {
-    startMs: number;
-    endMs: number;
-    dayBucket?: UsageDailyBucket;
-    config: OpenClawConfig;
-  },
+  params: CostUsageSummaryParams,
   onInterim?: (read: ReadInterimCostSummary) => void,
 ): Promise<CostUsageSummary> {
   let rosterChanged = false;
   let interim: ReadInterimCostSummary | undefined;
   onInterim?.(() => interim?.());
   const read = async () => {
+    const pending: UsageCostRefreshRequest[] = [];
     interim = undefined;
     const agentIds = (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
       normalizeAgentId(agent.id),
@@ -411,6 +611,7 @@ async function loadAllAgentCostUsageSummary(
           ...params,
           agentId,
           requestRefresh: true,
+          onPendingRefresh: params.onPendingRefresh ? (target) => pending.push(target) : undefined,
           onInterim: (current) => {
             available[index] = current;
           },
@@ -419,12 +620,16 @@ async function loadAllAgentCostUsageSummary(
         return summary;
       }),
     );
-    return mergeAgentCostUsageSummaries(summaries);
+    return { summary: mergeAgentCostUsageSummaries(summaries), pending };
   };
-  return readWithSessionStoreTopology(read, () => {
+  const { summary, pending } = await readWithSessionStoreTopology(read, () => {
     rosterChanged = true;
     interim = undefined;
   });
+  for (const target of pending) {
+    params.onPendingRefresh?.(target);
+  }
+  return summary;
 }
 
 function mergeAgentCostUsageSummaries(summaries: CostUsageSummary[]): CostUsageSummary {

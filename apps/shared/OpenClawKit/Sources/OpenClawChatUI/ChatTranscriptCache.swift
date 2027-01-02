@@ -110,6 +110,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     private var sendOwnership: OpenClawChatSendOwnership?
     private var pendingEnqueues = 0
     let databases: OpenClawClientDatabases
+    nonisolated let projectCatalog = ChatProjectCatalog()
     public nonisolated let gatewayID: String
     private(set) var isRetired = false
     private var hasRecoveredInterruptedSends = false
@@ -552,8 +553,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gateway_id, client_uuid, session_key, delivery_session_key,
                         routing_contract, agent_id, text, thinking, queue_mode, reply_to_id, expected_settings_json,
                         new_chat_settings_json, created_at, status, attempt_version, branch_epoch, retry_count,
-                        last_error, attachment_bytes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_error, attachment_bytes, expected_session_id, mentions_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
                         gatewayID,
@@ -575,6 +576,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.retryCount,
                         command.lastError ?? "",
                         attachmentByteCount,
+                        command.expectedSessionID,
+                        Self.encodeMentions(command.mentions),
                     ])
                 if let consumption {
                     try Self.consumeComposerDraft(consumption, in: db, gatewayID: gatewayID)
@@ -648,11 +651,12 @@ extension OpenClawChatSQLiteTranscriptCache {
         do {
             try await self.databases.stateQueue.write { db in
                 // A send interrupted by process death may have reached the gateway;
-                // keep that uncertainty so a post-park retry mints a fresh identity.
+                // keep that uncertainty so the next flush asks for its receipt first.
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
-                    SET status = 'failed', last_error = ?, had_unacknowledged_send = 1
+                    SET status = 'queued', last_error = ?, had_unacknowledged_send = 1,
+                        attempt_version = attempt_version + 1
                     WHERE gateway_id = ? AND status = 'sending'
                     """,
                     arguments: [Self.outboxUnconfirmedError, gatewayID])
@@ -715,8 +719,21 @@ extension OpenClawChatSQLiteTranscriptCache {
                     """,
                     arguments: [gatewayID])
                 guard let row = try heads.first(where: { row in
-                    scopes?.contains(OpenClawChatOutboxScope(
-                        sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true
+                    guard scopes?.contains(OpenClawChatOutboxScope(
+                        sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true else { return false }
+                    return try !String.fetchAll(
+                        db,
+                        sql: """
+                        SELECT text FROM outbox_commands
+                        WHERE gateway_id = ? AND status = 'awaiting_confirmation'
+                          AND (delivery_session_key = ? OR session_key = ?)
+                          AND (agent_id = ? OR '' IN (agent_id, ?))
+                        """,
+                        arguments: [
+                            gatewayID, row["delivery_session_key"], row["session_key"],
+                            row["agent_id"], row["agent_id"],
+                        ])
+                        .contains(where: OpenClawChatOutboxCommand.resetsConversation)
                 })?.copy() else { return (nil, expiredScopes) }
                 let id: String = row["client_uuid"]
                 try db.execute(
@@ -732,6 +749,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                 var command = try Self.command(from: row, in: db, gatewayID: gatewayID)
                 command.status = .sending
                 command.expectedLeafEntryID = row["last_active_leaf_id"]
+                command.expectedSessionID = row["expected_session_id"]
+                command.mentions = Self.decodeMentions(row["mentions_json"])
                 return (command, expiredScopes)
             }
             for scope in result.1 {
@@ -856,7 +875,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         queue_mode_authorization = COALESCE(queue_mode_authorization, 0) + 1,
                         retry_count = 0, last_error = ?, created_at = ?,
                         agent_id = ?, delivery_session_key = ?, routing_contract = ?,
-                        expected_settings_json = ?
+                        expected_settings_json = ?,
+                        expected_session_id = CASE WHEN ? THEN expected_session_id END
                     WHERE gateway_id = ? AND client_uuid = ? AND status = 'failed'
                       AND attempt_version = ? AND retry_count = ? AND last_error = ?
                     """,
@@ -870,6 +890,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         normalizedDeliverySessionKey,
                         normalizedRoutingContract,
                         Self.encodeSessionSettingsExpectation(expectedSessionSettings),
+                        unconfirmed,
                         gatewayID,
                         id,
                         expectation.attemptVersion,
@@ -1045,7 +1066,9 @@ extension OpenClawChatSQLiteTranscriptCache {
         let gatewayID = self.gatewayID
         do {
             let deleted = try await databases.stateQueue.write { db in
-                try Self.deleteConfirmedAttempt(db, gatewayID: gatewayID, id: id, attemptVersion: attemptVersion)
+                try Self.releaseSession(db, behindOwnReset: id, attemptVersion: attemptVersion, gatewayID: gatewayID)
+                return try Self.deleteConfirmedAttempt(
+                    db, gatewayID: gatewayID, id: id, attemptVersion: attemptVersion)
             }
             guard deleted else { return .missing }
             self.outboxChangeHub.yield(.confirmed(gatewayID: gatewayID, id: id))
@@ -1275,7 +1298,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway
+                            ? (previousState.lastActiveLeafEntryID ?? state.lastActiveLeafEntryID) : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)
@@ -1368,6 +1392,28 @@ extension OpenClawChatSQLiteTranscriptCache {
             self.hasRecoveredInterruptedSends = false
             return .unavailable
         }
+    }
+
+    private nonisolated static func releaseSession(
+        _ db: Database, behindOwnReset id: String, attemptVersion: Int, gatewayID: String) throws
+    {
+        let reset = try Row.fetchOne(
+            db,
+            sql: """
+            SELECT * FROM outbox_commands
+            WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
+            """,
+            arguments: [gatewayID, id, attemptVersion])
+        guard let reset, OpenClawChatOutboxCommand.resetsConversation(reset["text"]) else { return }
+        try db.execute(sql: """
+        UPDATE outbox_commands SET expected_session_id = NULL
+        WHERE gateway_id = ? AND (delivery_session_key = ? OR session_key = ?)
+          AND (agent_id = ? OR '' IN (agent_id, ?)) AND (created_at, enqueue_sequence) > (?, ?)
+        """, arguments: [
+            gatewayID, reset["delivery_session_key"] as String, reset["session_key"] as String,
+            reset["agent_id"] as String, reset["agent_id"] as String,
+            reset["created_at"] as Double, reset["enqueue_sequence"] as Int64,
+        ])
     }
 
     private nonisolated static func applyOutboxStaleness(

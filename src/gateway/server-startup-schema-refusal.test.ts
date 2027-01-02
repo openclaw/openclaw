@@ -43,7 +43,7 @@ it.each([
       await closeStateDatabaseForTest();
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
         database
           .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
           .run("9999.1.1");
@@ -73,7 +73,7 @@ it.each([
         refusal = error;
       }
       expect(refusal).toBeInstanceOf(Error);
-      const facts = `uses schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}; It was written by OpenClaw 9999.1.1; it is newer than this Gateway (${VERSION}).`;
+      const facts = `uses schema ${OPENCLAW_STATE_SCHEMA_VERSION + 2}; this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}; It was written by OpenClaw 9999.1.1; it is newer than this Gateway (${VERSION}).`;
       await expect(handleGatewayStartupMaintenance(refusal)).rejects.toBe(exited);
       const output = runtimeError.mock.calls.flat().join("\n");
       expect(output).toContain("Gateway failed to start: Gateway refused startup");

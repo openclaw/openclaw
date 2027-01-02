@@ -53,6 +53,21 @@ function request(
   };
 }
 
+async function prepareRpcService(h: Harness) {
+  const service = createWorkerComputerService(h.options);
+  const prepared = await service.prepare(h.claim);
+  if (!prepared) {
+    throw new Error("Expected a prepared session desktop");
+  }
+  prepared.bind(h.run, h.workerSource);
+  return { service, prepared };
+}
+
+function rpcFrame(action: "snapshot" | "type" | "close") {
+  const input = request(action);
+  return { command: input.command, paramsJson: JSON.stringify(input.commandParams) };
+}
+
 const revocations: Array<{ name: string; revoke(harness: Harness): void }> = [
   { name: "turn claim", revoke: (h) => h.releaseClaim() },
   {
@@ -269,26 +284,15 @@ describe("session computer transport", () => {
 
   it("preserves bounded native close causes in the worker RPC error", async () => {
     const h = createHarness();
-    const service = createWorkerComputerService(h.options);
-    const prepared = await service.prepare(h.claim);
-    if (!prepared) {
-      throw new Error("Expected a prepared session desktop");
-    }
-    prepared.bind(h.run, h.workerSource);
+    const { service } = await prepareRpcService(h);
     const rpc = createWorkerComputerRpc({
       execute: service.execute,
       validate: () => ({ ok: true }),
     });
     const connection = new AbortController();
-    const invoke = (action: "snapshot" | "close") => {
-      const input = request(action);
-      return rpc(
-        connectionIdentity(h),
-        { command: input.command, paramsJson: JSON.stringify(input.commandParams) },
-        connection.signal,
-      );
-    };
-    await expect(invoke("snapshot")).resolves.toMatchObject({ ok: true });
+    await expect(
+      rpc(connectionIdentity(h), rpcFrame("snapshot"), connection.signal),
+    ).resolves.toMatchObject({ ok: true });
     const secret = "sk-abcdefghijklmnopqrstuv";
     h.state.afterDispatch = async () => {
       throw new AggregateError(
@@ -297,7 +301,7 @@ describe("session computer transport", () => {
       );
     };
     try {
-      const result = await invoke("close");
+      const result = await rpc(connectionIdentity(h), rpcFrame("close"), connection.signal);
       expect(result).toMatchObject({
         ok: false,
         reason: "gateway-unavailable",
@@ -509,12 +513,7 @@ describe("session computer transport", () => {
     "withholds native input when only the RPC grant closes during $boundary (shared host: $sharedHost)",
     async ({ sharedHost, boundary }) => {
       const h = createHarness(sharedHost);
-      const service = createWorkerComputerService(h.options);
-      const prepared = await service.prepare(h.claim);
-      if (!prepared) {
-        throw new Error("Expected a prepared session desktop");
-      }
-      prepared.bind(h.run, h.workerSource);
+      const { service } = await prepareRpcService(h);
       const identity = connectionIdentity(h);
       let granted = true;
       const rpc = createWorkerComputerRpc({
@@ -522,24 +521,13 @@ describe("session computer transport", () => {
         validate: () => (granted ? { ok: true } : { ok: false, closeReason: "method-not-allowed" }),
       });
       const connection = new AbortController();
-      const invoke = (action: "snapshot" | "type") => {
-        const input = request(action);
-        return rpc(
-          identity,
-          { command: input.command, paramsJson: JSON.stringify(input.commandParams) },
-          connection.signal,
-        );
-      };
-      await expect(invoke("snapshot")).resolves.toMatchObject({ ok: true });
+      await expect(rpc(identity, rpcFrame("snapshot"), connection.signal)).resolves.toMatchObject({
+        ok: true,
+      });
       const physicalId = h.nativeExecutionIds[0];
       const gate = createEnteredGate();
-
-      if (boundary === "policy") {
-        h.state.beforePolicy = gate.wait;
-      } else {
-        h.state.beforeDispatch = gate.wait;
-      }
-      const operation = invoke("type");
+      h.state[boundary === "policy" ? "beforePolicy" : "beforeDispatch"] = gate.wait;
+      const operation = rpc(identity, rpcFrame("type"), connection.signal);
       await gate.entered;
       granted = false;
       expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
@@ -554,12 +542,10 @@ describe("session computer transport", () => {
       h.state.beforeDispatch = undefined;
       await service.close();
       expect(h.nativeExecutionIds).toEqual([physicalId, physicalId]);
-      const calls = sharedHost ? h.publicInvoke.mock.calls : h.privateInvoke.mock.calls;
-      expect(calls.at(-1)?.[0].params).toMatchObject(
-        sharedHost
-          ? { action: "__close_execution", executionId: physicalId }
-          : { operation: "close", executionId: physicalId },
-      );
+      expect(h.publicInvoke.mock.calls.at(-1)?.[0].params).toMatchObject({
+        action: "__close_execution",
+        executionId: physicalId,
+      });
     },
   );
 
@@ -570,12 +556,7 @@ describe("session computer transport", () => {
     "cancels worker input during $boundary and joins cleanup (close fails: $closeFails)",
     async ({ boundary, closeFails }) => {
       const h = createHarness();
-      const service = createWorkerComputerService(h.options);
-      const prepared = await service.prepare(h.claim);
-      if (!prepared) {
-        throw new Error("Expected a prepared session desktop");
-      }
-      prepared.bind(h.run, h.workerSource);
+      const { service, prepared } = await prepareRpcService(h);
       const rpc = createWorkerComputerRpc({
         execute: service.execute,
         validate: () => ({ ok: true }),
@@ -603,12 +584,7 @@ describe("session computer transport", () => {
         },
       });
       const gate = createEnteredGate();
-
-      if (boundary === "policy") {
-        h.state.beforePolicy = gate.wait;
-      } else {
-        h.state.beforeDispatch = gate.wait;
-      }
+      h.state[boundary === "policy" ? "beforePolicy" : "beforeDispatch"] = gate.wait;
       if (closeFails) {
         h.state.afterDispatch = async () => {
           throw new Error("native close failed");
@@ -930,8 +906,7 @@ describe("session computer transport", () => {
       const identity = connectionIdentity(h);
       const original = new AbortController();
       const replacement = new AbortController();
-      const input = request("type");
-      const frame = { command: input.command, paramsJson: JSON.stringify(input.commandParams) };
+      const frame = rpcFrame("type");
       try {
         await expect(rpc(identity, frame)).resolves.toMatchObject({
           ok: false,

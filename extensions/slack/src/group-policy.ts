@@ -1,4 +1,5 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
+import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   resolveScopeRequireMention,
@@ -16,7 +17,10 @@ import {
   resolveDefaultSlackAccountId,
   type ResolvedSlackAccount,
 } from "./accounts.js";
-import { getSlackChannelPolicyKeys } from "./channel-policy-state.js";
+import {
+  getSlackChannelPolicyKeys,
+  resolveSlackNamedChannelEntries,
+} from "./channel-policy-state.js";
 import { getSlackInstallationKind } from "./installation-identity-state.js";
 import { parseSlackTarget } from "./target-parsing.js";
 
@@ -24,6 +28,7 @@ type SlackChannelPolicyEntry = {
   requireMention?: boolean;
   tools?: GroupToolPolicyConfig;
   toolsBySender?: GroupToolPolicyBySenderConfig;
+  systemPrompt?: string;
 };
 
 export function hasPotentialSlackNamedPolicy(params: {
@@ -99,7 +104,7 @@ export function buildSlackChannelPolicyScope<T extends ScopeNode>(params: {
   };
 }
 
-function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
+function resolveSlackGroupPolicyScope(params: ChannelGroupContext, prompt?: { recorded: boolean }) {
   const accountId = normalizeAccountId(
     params.accountId ?? resolveDefaultSlackAccountId(params.cfg),
   );
@@ -122,6 +127,9 @@ function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
       }
     } catch {}
   }
+  if (prompt) {
+    channelId = channelId?.toUpperCase();
+  }
   const candidates = buildChannelKeyCandidates(
     ...buildSlackChannelIdCandidates(channelId, teamId, { allowUnscoped }),
     ...getSlackChannelPolicyKeys(accountId, channelId),
@@ -129,7 +137,28 @@ function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
     channelName,
     normalizeHyphenSlug(channelName),
   );
-  return buildSlackChannelPolicyScope({ channels, candidates });
+  return buildSlackChannelPolicyScope({
+    channels:
+      prompt && allowUnscoped
+        ? resolveSlackNamedChannelEntries({
+            accountId,
+            channels,
+            channelId,
+            channelName: prompt.recorded ? params.groupChannel : undefined,
+          })
+        : channels,
+    candidates,
+  });
+}
+
+export function resolveSlackGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string; recorded: boolean },
+): string | undefined {
+  if (params.chatType !== "channel") {
+    return undefined;
+  }
+  const { entry, wildcardEntry } = resolveSlackGroupPolicyScope(params, params);
+  return firstDefined(entry?.systemPrompt, wildcardEntry?.systemPrompt);
 }
 
 export function resolveSlackGroupRequireMention(params: ChannelGroupContext): boolean {

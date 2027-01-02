@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readChannelContextAdmissionEvidence } from "../channels/message-access/admission-evidence.js";
@@ -25,6 +25,7 @@ import {
   type AssembledInboundReply,
   type BuildChannelInboundEventContextParams,
   type ChannelInboundEventRunnerParams,
+  type ChannelInboundTurnPlan,
 } from "./channel-inbound.js";
 import * as channelIngressRuntime from "./channel-ingress-runtime.js";
 
@@ -60,11 +61,13 @@ function replyFixture() {
     disableTools: true,
     internalEventExecution: { onStarted: callback },
     onReplyOperationOwned: callback,
+    onMediaTitleSource: callback,
   };
   const dispatch = vi.fn<AssembledInboundReply["dispatchReplyWithBufferedBlockDispatcher"]>(
     async ({ replyOptions: options }) => {
       expect(options).not.toHaveProperty("internalEventExecution");
       expect(options).not.toHaveProperty("onReplyOperationOwned");
+      expect(options).not.toHaveProperty("onMediaTitleSource");
       expect(options?.disableTools).toBe(true);
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     },
@@ -95,6 +98,14 @@ describe("channel-inbound public helpers", () => {
       expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
     }),
   );
+
+  it("keeps media title observation out of public channel turns", () => {
+    type Plan = ChannelInboundTurnPlan<"provider_message_sending">;
+    expectTypeOf<NonNullable<Plan["replyOptions"]>>().not.toHaveProperty("onMediaTitleSource");
+    expectTypeOf<NonNullable<AssembledInboundReply["replyOptions"]>>().not.toHaveProperty(
+      "onMediaTitleSource",
+    );
+  });
 
   it("keeps event custody out of assembled inbound reply dispatch", async () => {
     const { turn, callback, dispatch, replyOptions } = replyFixture();

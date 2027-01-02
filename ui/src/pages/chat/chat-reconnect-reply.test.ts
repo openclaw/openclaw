@@ -1224,7 +1224,7 @@ it("releases after the first queued prompt sends and paints without adopting its
     }
     return {};
   });
-  await requestChatSend(host, { message: "Question", runId, sessionId, requireIdle: true });
+  await requestChatSend(host, { message: "Question", runId, sessionId });
   await expect(first?.ready).resolves.toBe(true);
   expect(pendingReconnectDispatch(client)).toBeUndefined();
   applyChatPendingInputs(

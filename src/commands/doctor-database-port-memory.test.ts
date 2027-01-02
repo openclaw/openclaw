@@ -5,7 +5,16 @@ import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/hos
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import type {
+  OpenKeyedStoreOptions,
+  PluginStateKeyedStore,
+} from "../plugin-sdk/plugin-state-runtime.js";
+import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
+import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
+import type { MemoryPluginRuntime } from "../plugins/registry-contribution-types.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { resolveGlobalMap } from "../shared/global-singleton.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -14,6 +23,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -106,6 +116,124 @@ const fail = (message: string) => async () => {
 };
 const memoryAgent = (id: string) => ({
   memory: { search: { remote: { apiKey: { source: "env" as const, provider: "default", id } } } },
+});
+
+it("keeps a completed rebuild successful while another manager builds the same index", async () => {
+  const { createMemoryRuntime } = await loadBundledPluginFacade<{
+    createMemoryRuntime(
+      this: void,
+      host: {
+        runInBackgroundContext: <T>(run: () => T) => T;
+        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
+      },
+    ): Omit<MemoryPluginRuntime, "getMemorySearchManager"> & {
+      getMemorySearchManager(
+        params: Parameters<typeof getActiveMemorySearchManagerCore>[0],
+      ): Promise<{ manager: MemorySearchManager | null }>;
+    };
+  }>({ pluginId: "memory-core", artifactBasename: "runtime-api.js" });
+  const runtime = createMemoryRuntime({
+    runInBackgroundContext: (run) => run(),
+    openKeyedStore: <T>(options: OpenKeyedStoreOptions) =>
+      createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env: state.env }),
+  });
+  const entered = [createDeferredCore(), createDeferredCore()];
+  const releases = [createDeferredCore(), createDeferredCore()];
+  const adapter = getRegisteredEmbeddingProvider("openai-compatible")?.adapter;
+  expect(adapter).toBeDefined();
+  if (!adapter) {
+    throw new Error("Expected the builtin embedding adapter");
+  }
+  let calls = 0;
+  let nextBuild: Promise<void> | undefined;
+  using provider = vi.spyOn(adapter, "create").mockImplementation(async ({ model }) => ({
+    provider: {
+      id: "openai-compatible",
+      model,
+      embed: async () => [1, 0, 0],
+      embedBatch: async (inputs) => {
+        const index = calls++;
+        entered[index]?.resolve();
+        await releases[index]?.promise;
+        return inputs.map(() => [1, 0, 0]);
+      },
+    },
+  }));
+  const stores = await agentStores(["main"]);
+  await fs.writeFile(path.join(state.workspaceDir, "MEMORY.md"), "A queued memory note.");
+  await state.writeConfig({
+    agents: { entries: { main: { workspace: state.workspaceDir } } },
+    memory: {
+      search: {
+        provider: "openai-compatible",
+        model: "queued-fixture",
+        cache: { enabled: false },
+        sources: ["memory"],
+        rememberAcrossConversations: false,
+      },
+    },
+  });
+  plugin.open.mockImplementation(async (params) => {
+    const first = (await runtime.getMemorySearchManager(params)).manager;
+    const second = (
+      await runtime.getMemorySearchManager({
+        ...params,
+        cfg: {
+          ...params.cfg,
+          memory: {
+            ...params.cfg.memory,
+            search: { ...params.cfg.memory?.search, model: "second-fixture" },
+          },
+        },
+      })
+    ).manager;
+    if (!first?.sync || !first.close || !second?.sync) {
+      throw new Error("Expected two writable builtin managers");
+    }
+    expect(first).not.toBe(second);
+    const sync = first.sync.bind(first);
+    const close = first.close.bind(first);
+    vi.spyOn(first, "sync").mockImplementation(async (options) => {
+      const current = sync(options);
+      await Promise.race([entered[0]!.promise, current]);
+      const builds = resolveGlobalMap<string, Promise<void>>(
+        Symbol.for("openclaw.memoryCore.reindexBuilds"),
+      );
+      const queued = createDeferredCore();
+      const set = builds.set.bind(builds);
+      const dbPath = first.status().dbPath;
+      using enqueued = vi.spyOn(builds, "set").mockImplementation((key, tail) => {
+        const result = set(key, tail);
+        if (key === dbPath) {
+          queued.resolve();
+        }
+        return result;
+      });
+      nextBuild = second.sync!({ reason: "test", force: true });
+      await Promise.race([queued.promise, nextBuild]);
+      expect(enqueued).toHaveBeenCalled();
+      releases[0]!.resolve();
+      await current;
+      await Promise.race([entered[1]!.promise, nextBuild]);
+    });
+    vi.spyOn(first, "close").mockImplementation(async () => {
+      releases[1]!.resolve();
+      await nextBuild;
+      await close();
+    });
+    return { manager: first, searchRuntimeRegistered: true };
+  });
+  try {
+    const results = await rebuildPortedAgentMemory({ stateDir: state.stateDir, stores });
+    expect(results[0]?.warning).toBeUndefined();
+    expectStatuses(results, { main: "rebuilt" });
+    expect(calls).toBe(2);
+    expect(provider).toHaveBeenCalled();
+  } finally {
+    releases.forEach((release) => release.resolve());
+    await nextBuild?.catch(() => undefined);
+    await runtime.closeAllMemorySearchManagers?.();
+  }
 });
 
 it("rebuilds under fresh configured custody and keeps that custody through plugin close", async () => {

@@ -463,7 +463,6 @@ struct ChatStreamReplayTests {
             OpenClawChatView(
                 viewModel: vm,
                 displayOptions: options,
-                showsAssistantAvatars: false,
                 showsComposer: false)
         }
         let host = NSHostingView(rootView: content(options: []))
@@ -542,7 +541,6 @@ struct ChatStreamReplayTests {
         let host = NSHostingView(rootView: OpenClawChatView(
             viewModel: harness.vm,
             displayOptions: [],
-            showsAssistantAvatars: false,
             showsComposer: false))
         window.contentView = host
         defer {

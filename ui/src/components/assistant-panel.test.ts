@@ -939,6 +939,8 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
     await update(restored, { pageRouteId: "sessions" });
     expect(restored.assistantPanelOpen).toBe(true);
+    vi.stubGlobal("innerWidth", 393);
+    expect((await mountPanel({ custodianSuppressed: false })).panel.assistantPanelOpen).toBe(false);
   });
 
   it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {

@@ -22,18 +22,29 @@ const diagnose = (indexIdentity: Record<string, unknown>) =>
   resolveMemoryIndexIdentityDiagnostic(withIdentity(indexIdentity));
 
 describe("memory search staleness", () => {
-  it("reports pending index work without discarding published results", () => {
-    const status: MemoryProviderStatus = {
-      backend: "builtin",
-      provider: "none",
-      dirty: true,
-    };
-    expect(staleness(status, "support")).toMatchObject({
-      stale: true,
-      warning: expect.stringContaining("pending updates"),
-      action:
-        "Retry after background indexing, or run: openclaw memory status --index --agent support. Rebuilding uses keyword indexing only and does not call an embedding provider.",
-    });
+  it.each([{ dirty: true }, { dirty: false, custom: { indexRebuilding: true } }])(
+    "reports pending index work without discarding published results: %j",
+    (pending) => {
+      const status: MemoryProviderStatus = {
+        backend: "builtin",
+        provider: "none",
+        ...pending,
+      };
+      expect(staleness(status, "support")).toMatchObject({
+        stale: true,
+        warning: expect.stringContaining("pending updates"),
+        action: "Retry the search after background indexing completes.",
+      });
+    },
+  );
+
+  it("shows the restart trigger only when the index scope alone changed", () => {
+    const scope = mismatch("index scope changed", "scope", "configuration");
+    const pending = staleness(withIdentity({ ...scope, scopeOnly: true }));
+    expect(pending?.warning).toContain(
+      "After a Gateway restart, the next memory search triggers it.",
+    );
+    expect(staleness(withIdentity(scope))?.warning).not.toContain("next memory search");
   });
 
   it("reports the latest automatic sync failure", () => {
@@ -42,7 +53,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: embedding request timed out. Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
     });
   });
 
@@ -111,7 +122,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: index provenance classifier changed (owner: openclaw, code: provenance_version). Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
     });
   });
 
@@ -146,7 +157,7 @@ describe("memory search staleness", () => {
       warning:
         "Memory index is stale: index sources changed (owner: configuration, code: sources). Search results may be incomplete.",
       action:
-        "Run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
     });
   });
 

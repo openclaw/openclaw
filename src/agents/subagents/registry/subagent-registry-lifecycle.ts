@@ -6,6 +6,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
+  isGatewayRestartDrainError,
   runWithGatewayDetachedWorkContinuation,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
@@ -14,6 +15,7 @@ import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
@@ -58,6 +60,7 @@ import {
   commitRequesterTransfer,
   hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
+  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
@@ -612,9 +615,41 @@ export class SubagentLifecycleController {
     }
   };
 
+  recoverAbandonedRequesterYield = (entry: SubagentRunRecord): boolean => {
+    const abandoned = readAbandonedRequesterYield(this.options.runs, entry);
+    if (!abandoned) {
+      return false;
+    }
+    void this.runRequesterSettleWake(
+      entry,
+      async () => {
+        const { requesterSessionKey, requesterAgentId } = abandoned;
+        const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
+        const state = await import("../announce/subagent-announce.requester-settle-state.js");
+        if (
+          !state.isRequesterStopped(requester) &&
+          !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
+        ) {
+          await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
+        }
+      },
+      () => true,
+    ).catch((error: unknown) => {
+      if (!isGatewayRestartDrainError(error)) {
+        this.options.warn("failed to settle an abandoned requester yield", {
+          runId: entry.runId,
+          error,
+        });
+      }
+    });
+    return true;
+  };
+
   resumeRequesterSettleWake = (runId: string, entry: SubagentRunRecord) => {
     this.trackRun(entry);
-    scheduleRequesterSettleWake(this, runId, entry, undefined, true);
+    if (!this.recoverAbandonedRequesterYield(entry)) {
+      scheduleRequesterSettleWake(this, runId, entry, undefined, true);
+    }
   };
 
   resumePendingRequesterSettlements = (): boolean => {
@@ -737,6 +772,7 @@ export class SubagentLifecycleController {
   ) =>
     settleRequesterTurnAfterSessionSpawns({
       ...args,
+      abandoned: source === "restore",
       runs: this.options.runs,
       transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
       schedule: (runId, entry, kind) => {

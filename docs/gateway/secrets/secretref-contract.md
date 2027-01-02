@@ -10,11 +10,7 @@ This page lists the SecretRef sources, their `id` formats, and the settings for 
 
 ## SecretRef contract
 
-A SecretRef always has exactly these three fields:
-
-```json5
-{ source: "env" | "file" | "exec" | "store", provider: "default", id: "..." }
-```
+A SecretRef has exactly three fields. Choose one `source` (`env`, `file`, `exec` or `store`), name its `provider` and supply the `id` it expects.
 
 `env` and `store` work without a provider entry when `provider` is the default alias (`default`, or `secrets.defaults.env` / `secrets.defaults.store`). Every other alias, and all `file` and `exec` refs, need a `secrets.providers` entry with the same `source`.
 
@@ -30,12 +26,7 @@ In every tab, `provider` must match `^[a-z][a-z0-9_-]{0,63}$`.
     { source: "env", provider: "default", id: "OPENAI_API_KEY" }
     ```
 
-    Shorthand strings also work on SecretRef fields:
-
-    ```json5
-    "${OPENAI_API_KEY}"
-    "$OPENAI_API_KEY"
-    ```
+    With the default environment provider, you can also use either `"${OPENAI_API_KEY}"` or `"$OPENAI_API_KEY"` on a SecretRef field.
 
     `id` must match `^[A-Z][A-Z0-9_]{0,127}$`.
 
@@ -45,7 +36,13 @@ In every tab, `provider` must match `^[a-z][a-z0-9_-]{0,63}$`.
     { source: "file", provider: "filemain", id: "/providers/openai/apiKey" }
     ```
 
-    `id` must be an absolute JSON pointer (`/...`), or `value` for a `singleValue` provider. In a pointer, write `~` as `~0` and `/` as `~1`.
+    For a JSON file, use an absolute JSON pointer. Inside a key, write `~` as `~0` and `/` as `~1`.
+
+    If you configured `filemain` with `mode: "singleValue"`, use `"value"` to read the file contents.
+
+    ```json5
+    { source: "file", provider: "filemain", id: "value" }
+    ```
 
   </Tab>
   <Tab title="exec">
@@ -125,7 +122,11 @@ A missing or empty variable fails. OpenClaw does not try another credential.
 | `timeoutMs` | `5000`   | Read timeout.                                                                                   |
 | `maxBytes`  | 1 MiB    | Largest file to read.                                                                           |
 
-The file must be private and owned by the Gateway user. Symlinks and hardlinks are rejected. On Windows, resolution fails if OpenClaw cannot verify the file's ACL; move the file to a path where it can.
+With `mode: "json"`, the file must be private and owned by the Gateway user. Symlinks and hardlinks are rejected.
+
+With `mode: "singleValue"` on Linux and macOS, OpenClaw also reads mounted and linked files, such as Docker and Kubernetes secrets. The file, its links, and every folder on the way must belong to root or the Gateway user, and no other user may be able to change them. A shared folder with the sticky bit is accepted. A private file that isn't linked is accepted in any folder, as before. If other users can read a file you own, `openclaw doctor` and `openclaw secrets audit` tell you how to restrict it.
+
+On Windows, both modes need a private file, and resolution fails if OpenClaw cannot verify the file's ACL; move the file to a path where it can.
 
 If you see `must not be hardlinked`, replace the file with a new private copy. On Linux or macOS, run this as the Gateway user with your credential path:
 

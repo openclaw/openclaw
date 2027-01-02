@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,10 +182,17 @@ async function cachedTemplateImage(template) {
     dir,
     `${template.id}-${template.imgflipId}${extFromUrl(template.imageUrl)}`,
   );
-  if (existsSync(file)) return { file, buffer: await readFile(file) };
+  if (existsSync(file)) return readFile(file);
   const buffer = await fetchBuffer(template.imageUrl);
-  await writeFile(file, buffer);
-  return { file, buffer };
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, buffer);
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  return buffer;
 }
 
 function escapeXml(value) {
@@ -231,15 +239,13 @@ function textSvg(text, box, width, height, index) {
   const centerX = x + w / 2;
   const centerY = y + h / 2;
   const maxChars = Math.max(8, Math.floor(w / Math.max(12, width * 0.032)));
-  let lines = wrapText(text, maxChars).slice(0, 5);
-  const fontSize = Math.max(
-    18,
-    Math.min(
-      h / (lines.length * 1.15),
-      (w / Math.max(...lines.map((line) => line.length), 1)) * 1.65,
-      width * 0.07,
-    ),
+  let lines = wrapText(text, maxChars);
+  const fontSize = Math.min(
+    h / (lines.length * 1.15),
+    (w / Math.max(...lines.map((line) => line.length), 1)) * 1.65,
+    width * 0.07,
   );
+  const strokeWidth = Math.min(Math.max(3, Math.round(width / 250)), fontSize / 10);
   const lineHeight = fontSize * 1.08;
   const totalHeight = lineHeight * lines.length;
   const rotate = box.rotate ? ` rotate(${box.rotate} ${centerX} 0)` : "";
@@ -250,7 +256,7 @@ function textSvg(text, box, width, height, index) {
       return `<tspan x="${centerX.toFixed(1)}" dy="${dy.toFixed(1)}">${line}</tspan>`;
     })
     .join("");
-  return `<text class="meme-text" data-box="${index}" transform="translate(0 ${centerY.toFixed(1)})${rotate}" font-size="${fontSize.toFixed(1)}">${tspans}</text>`;
+  return `<text class="meme-text" data-box="${index}" transform="translate(0 ${centerY.toFixed(1)})${rotate}" font-size="${fontSize.toFixed(1)}" stroke-width="${strokeWidth.toFixed(1)}">${tspans}</text>`;
 }
 
 function defaultBoxes(count) {
@@ -270,7 +276,7 @@ function defaultBoxes(count) {
 }
 
 async function renderLocal(template, texts, flags) {
-  const { buffer } = await cachedTemplateImage(template);
+  const buffer = await cachedTemplateImage(template);
   const imageMime = mimeFromExt(extFromUrl(template.imageUrl));
   const imageData = `data:${imageMime};base64,${buffer.toString("base64")}`;
   const boxes = template.boxes?.length
@@ -290,7 +296,6 @@ async function renderLocal(template, texts, flags) {
       font-weight: 900;
       fill: #fff;
       stroke: #000;
-      stroke-width: ${Math.max(3, Math.round(width / 250))};
       paint-order: stroke;
       text-anchor: middle;
       dominant-baseline: middle;
@@ -308,10 +313,18 @@ async function renderLocal(template, texts, flags) {
     try {
       const { chromium } = await import("playwright-core");
       const executablePath = chromium.executablePath();
-      browser = await chromium.launch({
-        headless: true,
-        ...(existsSync(executablePath) ? { executablePath } : { channel: "chrome" }),
-      });
+      try {
+        browser = await chromium.launch({
+          headless: true,
+          ...(existsSync(executablePath) ? { executablePath } : { channel: "chrome" }),
+        });
+      } catch (error) {
+        const systemChromium =
+          process.platform === "linux" &&
+          ["/usr/bin/chromium", "/usr/bin/chromium-browser"].find(existsSync);
+        if (!systemChromium) throw error;
+        browser = await chromium.launch({ headless: true, executablePath: systemChromium });
+      }
     } catch {
       // Keep this message free of package-install advice: agents follow it
       // literally and can corrupt pnpm-managed OpenClaw installs.

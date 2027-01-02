@@ -14,6 +14,7 @@ import {
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import * as owedNotes from "../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
@@ -51,20 +52,25 @@ export const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 export const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
 
 type GatewayConfig = {
+  helpers?: number;
   plugins?: "memory";
   contextWindow?: number;
   otherWindow?: number;
   usesFallback?: boolean;
+  utility?: boolean;
   price?: typeof FREE;
 };
 
 const createDefaultFx = () => ({
+  memoryNotes: true,
+  keepWarm: true,
   helpers: 0,
   measured: 1_000,
   answerText: "Short answer.",
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  utility: false,
   fastModeDefault: undefined as "auto" | undefined,
   automatic: true,
   primaryDown: false,
@@ -77,6 +83,7 @@ const createDefaultFx = () => ({
     | "fail"
     | "fail once"
     | "break once"
+    | "disconnect once"
     | "stall"
     | "too long"
     | "unusable",
@@ -90,16 +97,38 @@ const createDefaultFx = () => ({
   notes: "write" as "write" | "hold" | "fail",
 });
 
+export type ToolStep = {
+  size: number;
+  calls?: number;
+  reads?: true;
+  before?: () => Promise<unknown>;
+  final?: boolean;
+  refuse?: boolean;
+};
+
 export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
   const answers: string[] = [];
   const summaryBodies: string[] = [];
   const notesBodies: string[] = [];
   const summaryKeys: unknown[] = [];
+  const answerKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
+  const pendingOwedNotes = new Set<Promise<unknown>>();
+  const track = (pending: Set<Promise<unknown>>, work: Promise<unknown>) => {
+    pending.add(work);
+    const forget = () => pending.delete(work);
+    void work.then(forget, forget);
+  };
+
+  const maintenanceSettled = async (key: string) => {
+    await Promise.all(pendingOwedNotes);
+    await waitForSessionMaintenance(key);
+  };
   const refused: RequestKind[] = [];
+  const toolSteps: ToolStep[] = [];
   const fx = createDefaultFx();
   let acceptingRequests = false;
 
@@ -108,7 +137,7 @@ export function createBackgroundCompactionHarness() {
     text: string,
     promptTokens: number,
     ends?: "breaks" | "stalls",
-    tool?: { name: string; input: object },
+    tool?: { name: string; input: object; calls?: number },
   ) => {
     const send = (type: string, data: object = {}) =>
       response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -137,19 +166,21 @@ export function createBackgroundCompactionHarness() {
       response.end();
       return;
     }
-    send("content_block_start", {
-      index: 0,
-      content_block: tool
-        ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: tool.name, input: {} }
-        : { type: "text", text: "" },
-    });
-    send("content_block_delta", {
-      index: 0,
-      delta: tool
-        ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
-        : { type: "text_delta", text },
-    });
-    send("content_block_stop", { index: 0 });
+    for (let index = 0; index < (tool?.calls ?? 1); index += 1) {
+      send("content_block_start", {
+        index,
+        content_block: tool
+          ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: tool.name, input: {} }
+          : { type: "text", text: "" },
+      });
+      send("content_block_delta", {
+        index,
+        delta: tool
+          ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
+          : { type: "text_delta", text },
+      });
+      send("content_block_stop", { index });
+    }
     send("message_delta", {
       delta: { stop_reason: tool ? "tool_use" : "end_turn" },
       usage: { output_tokens: fx.outputTokens },
@@ -185,6 +216,16 @@ export function createBackgroundCompactionHarness() {
             ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
+            ...(fx.memoryNotes ? {} : { compaction: { memoryFlush: { enabled: false } } }),
+            ...(fx.keepWarm ? {} : { promptCacheKeepWarm: false }),
+            ...(fx.utility
+              ? {
+                  utilityModel: {
+                    primary: `${model.providerId}/${OTHER_MODEL}`,
+                    fallbacks: [model.modelRef],
+                  },
+                }
+              : {}),
             ...(fx.usesFallback
               ? {
                   model: {
@@ -226,7 +267,7 @@ export function createBackgroundCompactionHarness() {
                   name: id,
                   api: "anthropic-messages" as const,
                   reasoning: false,
-                  input: ["text" as const],
+                  input: ["text" as const, "image" as const],
                   contextWindow:
                     id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
                   maxTokens: fx.maxTokens,
@@ -277,6 +318,11 @@ export function createBackgroundCompactionHarness() {
         requests.push("summary");
         summaryBodies.push(body);
         summaryKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
+        if (fx.summaries === "disconnect once") {
+          fx.summaries = "write";
+          response.destroy();
+          return undefined;
+        }
         if (
           fx.summaries === "fail" ||
           fx.summaries === "fail once" ||
@@ -307,12 +353,33 @@ export function createBackgroundCompactionHarness() {
           return undefined;
         }
         const finish = () =>
-          write(response, fx.summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
+          write(
+            response,
+            fx.summaries === "unusable"
+              ? "No sections here."
+              : body.includes("## Lasting facts")
+                ? [
+                    `${CHECKPOINT}\n\n## Lasting facts\n- lasting-fact-from-history`,
+                    ...new Set(
+                      body.match(
+                        body.includes("carried-by-checkpoint")
+                          ? /(?<=\\n- )stated-fact-\w+/gu
+                          : /stated-fact-\w+/gu,
+                      ),
+                    ),
+                  ].join("\n- ")
+                : CHECKPOINT,
+            size,
+          );
         if (fx.summaries !== "hold") {
           finish();
         } else {
           held.push(finish);
         }
+        return undefined;
+      }
+      if (fx.utility && (JSON.parse(body) as { model: string }).model === OTHER_MODEL) {
+        write(response, "Short title.", 100);
         return undefined;
       }
       if (body.includes(NOTES_REQUEST)) {
@@ -352,7 +419,7 @@ export function createBackgroundCompactionHarness() {
       }
       if (fx.helpers > 0 && !body.includes(DELEGATE)) {
         const index = [1, 2].find((candidate) => body.includes(helperTask(candidate)));
-        if (index) {
+        if (index && toolSteps.length === 0) {
           helperReplies.set(index, () => write(response, helperResult(index), 1_000));
           return undefined;
         }
@@ -373,6 +440,7 @@ export function createBackgroundCompactionHarness() {
       }
       requests.push("answer");
       answers.push(body);
+      answerKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
       if (fx.overflows > 0) {
         fx.overflows -= 1;
         response.writeHead(400, { "content-type": "application/json" });
@@ -387,7 +455,31 @@ export function createBackgroundCompactionHarness() {
         );
         return undefined;
       }
-      write(response, fx.answerText, fx.measured);
+      const step = toolSteps.shift();
+      await step?.before?.();
+      if (step?.refuse) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "request refused" },
+          }),
+        );
+        return undefined;
+      }
+      if (step && !step.final) {
+        write(response, "", step.size, undefined, {
+          ...(fx.helpers > 0 || step.reads
+            ? {
+                name: "read",
+                input: { path: path.resolve("package.json"), offset: answers.length, limit: 100 },
+              }
+            : { name: "session_status", input: { changesSince: answers.length } }),
+          calls: step.calls,
+        });
+        return undefined;
+      }
+      write(response, fx.answerText, step?.size ?? fx.measured);
       return undefined;
     },
   });
@@ -432,7 +524,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}/${fx.keepWarm}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
@@ -455,10 +547,12 @@ export function createBackgroundCompactionHarness() {
   const useSharedGateway = (config: GatewayConfig = {}) => {
     beforeAll(async () => {
       Object.assign(fx, createDefaultFx(), {
+        helpers: config.helpers ?? 0,
         plugins: config.plugins,
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,
         usesFallback: config.usesFallback ?? false,
+        utility: config.utility ?? false,
         price: config.price ?? FREE,
       });
       await stop();
@@ -486,16 +580,25 @@ export function createBackgroundCompactionHarness() {
     summaryBodies.length = 0;
     notesBodies.length = 0;
     summaryKeys.length = 0;
+    answerKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
+    toolSteps.length = 0;
     helperReplies.clear();
     pendingEarlySummaries.clear();
+    pendingOwedNotes.clear();
     const originalStartEarlySummary = promptCacheKeepWarm.startEarlySummary;
     vi.spyOn(promptCacheKeepWarm, "startEarlySummary").mockImplementation((...args) => {
       const promise = originalStartEarlySummary(...args);
-      pendingEarlySummaries.add(promise);
-      const forget = () => pendingEarlySummaries.delete(promise);
-      void promise.then(forget, forget);
+      track(pendingEarlySummaries, promise);
+      return promise;
+    });
+    const originalScheduleOwedNotes = owedNotes.scheduleOwedNotes;
+    vi.spyOn(owedNotes, "scheduleOwedNotes").mockImplementation((...args) => {
+      const promise = originalScheduleOwedNotes(...args);
+      if (promise) {
+        track(pendingOwedNotes, promise);
+      }
       return promise;
     });
     restarted = false;
@@ -533,7 +636,7 @@ export function createBackgroundCompactionHarness() {
             expect(pendingEarlySummaries.size).toBe(0);
           });
         const drainMaintenance = () =>
-          vi.waitFor(() => Promise.all([...chats].map((key) => waitForSessionMaintenance(key))), {
+          vi.waitFor(() => Promise.all([...chats].map((key) => maintenanceSettled(key))), {
             timeout: 30_000,
           });
         await drainSummaries();
@@ -649,7 +752,7 @@ export function createBackgroundCompactionHarness() {
   const summaryReady = async (key: string) => {
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
     await settled();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
   };
   const lastHeld = (lookups: MockInstance<typeof promptCacheKeepWarmState.held.get>) => {
     const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
@@ -666,7 +769,7 @@ export function createBackgroundCompactionHarness() {
     await fill(sessionKey, ABOVE_EARLY_MARK);
     await until(() => expect(stored(sessionKey)?.idleSummary).toBeDefined());
     await settled();
-    await waitForSessionMaintenance(sessionKey);
+    await maintenanceSettled(sessionKey);
     requests.length = 0;
   };
   const billedSummaries = async (sessionKey: string) => {
@@ -861,7 +964,7 @@ export function createBackgroundCompactionHarness() {
     requests.length = 0;
     const chatRequest = answers.at(-1)!;
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["notes", "summary", "answer"]);
+    await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
     expectReusedPrefix(chatRequest, notesBodies.at(-1)!);
     expect(compactions(key)).toBe(1);
   };
@@ -874,10 +977,13 @@ export function createBackgroundCompactionHarness() {
     summaryBodies,
     notesBodies,
     summaryKeys,
+    answerKeys,
     held,
     pendingEarlySummaries,
+    maintenanceSettled,
     helperReplies,
     refused,
+    toolSteps,
     compactionPhases,
     stored,
     compactions,

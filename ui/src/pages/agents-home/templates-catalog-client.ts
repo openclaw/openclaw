@@ -179,8 +179,9 @@ export async function applyTemplateUpload(
   client: GatewayBrowserClient,
   source: TemplateUploadSource,
   plan: TemplateAddReviewPlan,
+  onSent: () => void,
 ): Promise<TemplatesAddApplyResult> {
-  return await client.request<TemplatesAddApplyResult>("templates.add.apply", {
+  const params = {
     source,
     planIntegrity: plan.planIntegrity,
     ...(plan.riskAcknowledgementRequired ? { acknowledgeClawHubRisk: true } : {}),
@@ -212,5 +213,6 @@ export async function applyTemplateUpload(
             acknowledgeRiskWarning: true,
           },
     ),
-  });
+  };
+  return await client.request<TemplatesAddApplyResult>("templates.add.apply", params, { onSent });
 }

@@ -204,7 +204,7 @@ export function ChatThread(input: ChatThreadInput) {
               ) : (
                 <div
                   class={[
-                    "chat-thread",
+                    "chat-thread chat-thread--from-end",
                     {
                       "chat-thread--annotations": input.props.commentAttachments !== undefined,
                       "chat-thread--direct": resolveTranscriptAvatarPlacement(input.props, [])
@@ -216,7 +216,7 @@ export function ChatThread(input: ChatThreadInput) {
                   {!heldWarmBoot && input.props.selectedSession?.hasMessages === true && (
                     <div class="chat-thread-content">
                       <div class="chat-thread-inner">
-                        <ChatConversationLoading route />
+                        <ChatConversationLoading />
                       </div>
                     </div>
                   )}
@@ -431,7 +431,7 @@ function ChatThreadContent(
     if (!renderReady()) {
       return (
         <div class="chat-thread-inner">
-          {input.props.selectedSession?.hasMessages === true && <ChatConversationLoading route />}
+          {input.props.selectedSession?.hasMessages === true && <ChatConversationLoading />}
         </div>
       );
     }
@@ -439,7 +439,7 @@ function ChatThreadContent(
     if (routeLoading() && mobile()) {
       return (
         <div class="chat-thread-inner">
-          <ChatConversationLoading route />
+          <ChatConversationLoading />
         </div>
       );
     }
@@ -449,7 +449,7 @@ function ChatThreadContent(
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
             mobile() ? (
-              <ChatConversationLoading route={false} />
+              <ChatConversationLoading />
             ) : routeLoading() ? (
               <LoadingState messagesOnly />
             ) : (
@@ -513,6 +513,7 @@ function ChatThreadContent(
           "chat-thread",
           {
             "chat-thread--direct": current().projection.isDirectThread,
+            "chat-thread--from-end": !(mobile() && routeLoading()),
             "chat-thread--route-loading": mobile() && routeLoading(),
             "chat-thread--comment-pins": commentPins(),
             "chat-thread--annotations": input.props.commentAttachments !== undefined,

@@ -282,7 +282,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
 
   const releaseConnection = connectionWork.registerConnection(() => {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
-  });
+  }, connId);
 
   const transportWritable = () => {
     if (closed) {
@@ -388,6 +388,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          GATEWAY_SERVER_CAPS.NODE_INVOKE_TRACEPARENT,
         ],
       },
     });

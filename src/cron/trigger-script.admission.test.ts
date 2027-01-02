@@ -15,6 +15,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -22,6 +23,8 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { admitScheduledOccurrence } from "./execution-context-admission.js";
+import { cronHostRefusal } from "./host-refusal.js";
+import { failedScheduledExecution } from "./scheduled-occurrence.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronScriptRuntime as createAdmittedCronScriptRuntime } from "./trigger-script.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
@@ -196,6 +199,30 @@ it.each([undefined, "required"] as const)(
     expect(prepare).toHaveBeenCalledTimes(sandbox ? 0 : 1);
   },
 );
+
+it.each([
+  "channel-access-ended",
+  "requester-access-ended",
+  "role-denies",
+  "agent-not-in-role",
+] as const)("scripts and condition checks wait for access before they start: %s", async (cause) => {
+  const execute = vi.fn(async () => jsonResult("ran"));
+  const { runtime, input } = fixture(execute);
+  const error = operatorRefusalText(cause, "run this automation");
+  const occurrence = {
+    ...TEST_SCHEDULED_OCCURRENCE,
+    mint: async () => failedScheduledExecution(error),
+  };
+  for (const run of [runtime.executePayload, runtime.evaluateTrigger]) {
+    await expect(run({ ...input, occurrence }).catch(cronHostRefusal)).resolves.toEqual({
+      status: "error",
+      error,
+      executionStarted: false,
+      errorClassification: { kind: "permanent", recovery: "schedule" },
+    });
+  }
+  expect(execute).not.toHaveBeenCalled();
+});
 
 it("applies the current requester's sandbox to old scripts and condition checks", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
