@@ -1,5 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveGatewayPort } from "../config/config.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -413,9 +413,9 @@ export async function maybeRepairGatewayDaemon(params: {
     if (disabled) {
       const state = "Gateway service is installed but disabled.";
       note(
-        serviceRepairDeferred
+        serviceRepairDeferred || conflict
           ? state
-          : `${state} Run ${formatCliCommand("openclaw gateway start")} to start it now.`,
+          : `${state} Run ${formatRecoveryCommand("openclaw gateway start")} to start it now.`,
         "Gateway",
       );
     } else {

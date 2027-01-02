@@ -652,17 +652,30 @@ describe("maybeRepairGatewayDaemon", () => {
     });
   }
 
-  it("suggests starting a disabled systemd unit instead of installing it again", async () => {
+  it("preserves an explicit default profile when suggesting a disabled systemd unit start", async () => {
     mockDisabledSystemdUnit();
 
-    await runNonInteractiveRepair();
+    await withEnvAsync({ OPENCLAW_PROFILE: "default" }, runNonInteractiveRepair);
 
     expectNote(
-      `Gateway service is installed but disabled. Run ${formatCliCommand("openclaw gateway start")} to start it now.`,
+      "Gateway service is installed but disabled. Run openclaw --profile default gateway start to start it now.",
     );
     expect(note).not.toHaveBeenCalledWith("Gateway service not installed.", "Gateway");
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
+  });
+
+  it("reports the occupied port without suggesting a disabled systemd unit start", async () => {
+    mockDisabledSystemdUnit();
+    inspectPortUsage.mockResolvedValueOnce(
+      portUsage({ status: "busy", listeners: [{ pid: 1234, command: "other-process" }] }),
+    );
+
+    await runNonInteractiveRepair();
+
+    expectNote("Port 18789 is already in use.", "Gateway port");
+    expectNote("Gateway service is installed but disabled.");
+    expect(note).not.toHaveBeenCalledWith(expect.stringContaining("gateway start"), "Gateway");
   });
 
   it("defaults to keeping a disabled systemd unit disabled", async () => {
