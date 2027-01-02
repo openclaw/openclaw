@@ -830,7 +830,8 @@ class ChatController internal constructor(
           buildJsonObject {
             put("agentId", JsonPrimitive(requestedAgentId))
           }
-        requestChatMetadata(requestCacheScope, requestedAgentId, params).swarmEnabled
+        val root = requestGatewayJson(requestCacheScope.gatewayId, "chat.metadata", params).asObjectOrNull()
+        root?.get("swarmEnabled").asBooleanOrNull() == true
       }.getOrNull() ?: return null
     if (!enabled) {
       return ChatSwarmSnapshot(

@@ -107,15 +107,13 @@ class ChatControllerCommandControlsTest {
       assertEquals("r1", sentRevision { controller.switchSession("agent:main:dashboard:other") })
       assertEquals(listOf("/r1"), names())
 
-      assertEquals(
-        "r1",
-        sentRevision {
-          assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
-        },
-      )
       revision = "r2"
-      assertEquals("r1", sentRevision { controller.readSwarmSnapshotFor("agent:main:watch", "main") })
-      assertEquals("The watch keeps the list it received", "r2", sentRevision { controller.refreshCommands() })
+      val beforeWearRead = requests.size
+      assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
+      val wearRequest = requests.drop(beforeWearRead).single { it.first == "chat.metadata" }
+      assertEquals("""{"agentId":"main"}""", wearRequest.second)
+
+      assertEquals("r1", sentRevision { controller.refreshCommands() })
       assertEquals(listOf("/r2"), names())
 
       controller.clearGatewayCache("gateway-test") {}
