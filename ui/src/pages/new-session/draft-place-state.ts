@@ -181,7 +181,7 @@ export class DraftPlaceState {
     );
     this.modelControl = new NewSessionModelControl(
       callbacks.changed,
-      (selection) => void this.gateway.persistModelPreference(this.agentIdValue, selection),
+      (...change) => void this.gateway.persistModelPreference(this.agentIdValue, ...change),
       (catalogId) =>
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
@@ -226,7 +226,6 @@ export class DraftPlaceState {
   get worktree(): boolean {
     return (
       !this.deviceFolder &&
-      !this.execNode &&
       !this.hostedEnvironment &&
       (this.remotePlacement || this.repositoryState.worktree) &&
       !this.remoteRepository
@@ -240,7 +239,6 @@ export class DraftPlaceState {
   get checkoutVisible(): boolean {
     return (
       !this.deviceFolder &&
-      !this.execNode &&
       !this.hostedEnvironment &&
       !this.freshWorkspace &&
       this.repositoryState.checkoutVisible(Boolean(this.browser.projectId))
@@ -276,10 +274,6 @@ export class DraftPlaceState {
     return this.requiredPlacement || this.hostedEnvironment ? "" : this.selection.deviceId;
   }
 
-  get execNode() {
-    return this.deviceId.startsWith("ssh:") ? this.deviceId : undefined;
-  }
-
   get autoDevice(): boolean {
     return !this.requiredPlacement && !this.hostedEnvironment && this.selection.autoDevice;
   }
@@ -288,9 +282,7 @@ export class DraftPlaceState {
     return Boolean(
       this.requiredPlacement ||
       (!this.hostedEnvironment &&
-        ((this.selection.deviceId && !this.execNode) ||
-          this.selection.autoDevice ||
-          this.selection.cloudProfileId)),
+        (this.selection.deviceId || this.selection.autoDevice || this.selection.cloudProfileId)),
     );
   }
 
@@ -335,7 +327,7 @@ export class DraftPlaceState {
   get placementPreferenceReady(): boolean {
     return (
       Boolean(this.deviceFolder) ||
-      Boolean(this.hostedEnvironment || this.execNode) ||
+      Boolean(this.hostedEnvironment) ||
       draftPlacePreferenceReady(
         this.selection,
         this.freshWorkspace || this.repositoryState.preferenceReady,
@@ -407,7 +399,7 @@ export class DraftPlaceState {
     if (this.deviceFolder) {
       return !this.deviceFolderAvailable || !isAbsolutePath(this.deviceFolder.path.trim());
     }
-    if (this.hostedEnvironment || this.execNode || this.freshWorkspace) {
+    if (this.hostedEnvironment || this.freshWorkspace) {
       return false;
     }
     if (this.browser.projectId || this.browser.remoteProject) {
@@ -516,7 +508,9 @@ export class DraftPlaceState {
     this.repositoryState.invalidate();
     this.agentsHydrated = false;
     this.modelControl.invalidate(resetHostSelection);
-    this.browser.close();
+    if (this.gateway.connectionEpoch > 0) {
+      this.browser.close();
+    }
     this.folderValidation.reset();
     this.browser.resetProjectSearch();
     this.browser.resetProjects(resetHostSelection);

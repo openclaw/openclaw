@@ -1,14 +1,41 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
+import { isImmutableGitCommitRef } from "./git-commit-ref.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 
 type GitSourceFailure = {
   action: "clone" | "checkout" | "resolve ref" | "resolve commit for";
   stdout: string;
   stderr: string;
-};
+} & Partial<Pick<SpawnResult, "code" | "signal" | "termination">>;
+
+function describeGitStop(
+  result: Partial<Pick<SpawnResult, "signal" | "termination">>,
+): string | undefined {
+  if (result.termination === "timeout" || result.termination === "no-output-timeout") {
+    return `termination ${result.termination}`;
+  }
+  if (result.termination === "signal") {
+    return result.signal ? `signal ${result.signal}` : "termination signal";
+  }
+  return undefined;
+}
+
+function describeGitFailure(failure: GitSourceFailure): string {
+  const output = failure.stderr.trim() || failure.stdout.trim();
+  const stopped = describeGitStop(failure);
+  if (stopped) {
+    return output ? `${stopped}: ${output}` : `${stopped} (no output from git)`;
+  }
+  if (output) {
+    return output;
+  }
+  return typeof failure.code === "number"
+    ? `exit code ${failure.code} (no output from git)`
+    : "git failed";
+}
 
 export async function acquireGitSource(params: {
   url: string;
@@ -41,12 +68,16 @@ export async function acquireGitSource(params: {
     const safe = (value: string) => sanitizeForLog(redactSensitiveUrlLikeString(value));
     const label = safe(params.label);
     const ref = safe(params.ref ?? "");
-    const detail = safe(details.stderr.trim() || details.stdout.trim() || "git failed");
+    const detail = describeGitFailure({
+      ...details,
+      stdout: safe(details.stdout.trim()),
+      stderr: safe(details.stderr.trim()),
+    });
     return {
       ok: false as const,
       error:
         details.action === "resolve ref"
-          ? `failed to resolve ref ${ref} in ${label}`
+          ? `failed to resolve ref ${ref} in ${label}${describeGitStop(details) ? `: ${detail}` : ""}`
           : `failed to ${details.action}${details.action === "checkout" ? ` ${ref}` : ""} ${label}: ${detail}`,
     };
   };
@@ -82,6 +113,9 @@ export async function acquireGitSource(params: {
           ["git", "rev-parse", "--verify", "--quiet", `${candidate}^{commit}`],
           params.repoDir,
         );
+        if (describeGitStop(resolved)) {
+          return await failure({ action: "resolve ref", ...resolved });
+        }
         const commit = normalizeOptionalString(resolved.stdout);
         if (resolved.code === 0 && commit) {
           commitish = commit;
@@ -103,12 +137,22 @@ export async function acquireGitSource(params: {
     }
   }
 
-  if (params.recordCommit === false) {
+  const pin = isImmutableGitCommitRef(params.ref) ? params.ref?.toLowerCase() : undefined;
+  if (params.recordCommit === false && !pin) {
     return { ok: true };
   }
   const rev = await run(["git", "rev-parse", "HEAD"], params.repoDir);
   if (rev.code !== 0) {
     return await failure({ action: "resolve commit for", ...rev });
   }
-  return { ok: true, commit: normalizeOptionalString(rev.stdout) };
+  const commit = normalizeOptionalString(rev.stdout);
+  if (pin && commit?.toLowerCase() !== pin) {
+    return await failure({
+      action: "checkout",
+      stdout: "",
+      stderr:
+        "HEAD does not match the requested commit. Verify the repository URL and pinned commit before retrying.",
+    });
+  }
+  return params.recordCommit === false ? { ok: true } : { ok: true, commit };
 }

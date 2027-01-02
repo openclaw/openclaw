@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
@@ -8,18 +9,81 @@ import {
   readModelPromptProjection,
 } from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
+import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
 import type {
   SessionPendingInput,
   SessionPendingInputCustodyRow,
+  SessionPendingInputWorkerFacts,
   SessionPendingInputRow,
 } from "./session-pending-input.types.js";
 
-export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
+export function withoutPolicy(messageJson: string): string {
+  const message = safeParseJsonRecord(messageJson);
+  delete asOptionalRecord(message?.originFacts)?.sourcePolicy;
+  return message ? JSON.stringify(message) : messageJson;
+}
+
+export function readReplacedPendingInput(
+  row: SessionPendingInputRow | undefined,
+): SessionPendingInputRow {
+  if (row?.state !== "queued" || row.consumed_event_id !== null) {
+    throw new SessionPendingInputCustodyError("The queued message is no longer waiting");
+  }
+  return row;
+}
+
+export function pendingInputWithdrawal(
+  message: PersistedUserTurnMessage,
+  endCause: SessionPendingInputEndCause,
+) {
+  return {
+    state: "cancelled",
+    end_cause: endCause,
+    origin_source_json: null,
+    message_json: withoutPolicy(JSON.stringify({ ...message, display: false })),
+  } as const;
+}
+
+export function withdrawnPendingInput(row: SessionPendingInputRow): SessionPendingInputRow {
+  const message = parseSessionPendingInputMessage(row.message_json);
+  return { ...row, ...pendingInputWithdrawal(message, "delete") };
+}
+
+export function parseSessionPendingInputMessage(
+  messageJson: string,
+  locations?: SessionPendingInputWorkerFacts["redeliveredMedia"],
+): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
   if (asOptionalRecord(value)?.role !== "user") {
     throw new Error("Pending input has an invalid persisted user message");
+  }
+  if (locations) {
+    const media = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"])?.media;
+    if (!Array.isArray(media) || media.length !== locations.length) {
+      throw new Error("Pending input media changed before redelivery");
+    }
+    for (const [index, location] of locations.entries()) {
+      if (!location) {
+        continue;
+      }
+      const fact = asOptionalRecord(media[index]);
+      if (!fact || typeof fact.path !== "string") {
+        throw new Error("Pending input media is missing before redelivery");
+      }
+      fact.path = location.path;
+      if (location.url === undefined) {
+        delete fact.url;
+      } else {
+        fact.url = location.url;
+      }
+      if (location.workspaceDir === undefined) {
+        delete fact.workspaceDir;
+      } else {
+        fact.workspaceDir = location.workspaceDir;
+      }
+    }
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.
   return value as PersistedUserTurnMessage;
@@ -105,8 +169,17 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
   if (!row || readOwedKind(stored) === undefined) {
     return stored;
   }
-  const { kind, originFacts } = row;
-  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+  const { kind } = row;
+  const update = JSON.parse(next);
+  const originFacts = asOptionalRecord(row.originFacts);
+  const sharedRuns = asOptionalRecord(update.originFacts)?.sharedRuns === true;
+  return JSON.stringify({
+    ...update,
+    kind,
+    ...(originFacts
+      ? { originFacts: sharedRuns ? { ...originFacts, sharedRuns } : originFacts }
+      : {}),
+  });
 }
 
 export function consumedPendingInputReceipt(

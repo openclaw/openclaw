@@ -46,15 +46,16 @@ import {
 import { prepareGitHubPublicationTarget } from "./github-publication-target.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-/** @deprecated Use PersonalGitHubSessionActionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+/** @deprecated Use PersonalGitHubSessionActionV2; removal is pending until published plugins have migrated. */
 export type PersonalGitHubSessionAction = PersonalGitHubAction & {
   sessionId: string;
   sessionKey: string;
   agentId: string;
   lifecycleRevision: string | null;
 };
-export type PersonalGitHubSessionActionV2 = PersonalGitHubSessionAction &
-  Pick<
+export type PersonalGitHubSessionActionV2 = PersonalGitHubSessionAction & {
+  requireConfirmation?: boolean;
+} & Pick<
     GitHubPublicationRequesterV2,
     "version" | "signal" | "prepareSource" | "prepareDispatchCredential"
   >;
@@ -440,7 +441,9 @@ export function createPersonalGitHubPublicationCoordinator(
         } finally {
           await source.release();
         }
-        return await execute(action, accepted, workspace);
+        return action.requireConfirmation
+          ? (await status(accepted, action, action)).result
+          : await execute(action, accepted, workspace);
       });
     },
     async personalStatusAsync(
@@ -510,7 +513,7 @@ export function createPersonalGitHubPublicationCoordinator(
   };
   return {
     ...methods,
-    /** @deprecated Await personalStatusAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Await personalStatusAsync; removal is pending until published plugins have migrated. */
     personalStatus(
       _action: PersonalGitHubAction,
       _session: SessionIdentity & { archivedAt?: number | null },
@@ -524,7 +527,7 @@ export function createPersonalGitHubPublicationCoordinator(
       });
       throw new Error("GitHub publication requires awaiting personalStatusAsync.");
     },
-    /** @deprecated Use requestPersonalForSessionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use requestPersonalForSessionV2; removal is pending until published plugins have migrated. */
     async requestPersonalForSession(
       _input: SessionGitHubPublishParams,
       _action: PersonalGitHubSessionAction,
@@ -539,7 +542,7 @@ export function createPersonalGitHubPublicationCoordinator(
         "GitHub publication requires requestPersonalForSessionV2 with a host-prepared V2 action.",
       );
     },
-    /** @deprecated Use confirmPersonalV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use confirmPersonalV2; removal is pending until published plugins have migrated. */
     async confirmPersonal(
       _input: SessionGitHubConfirmParams,
       _action: PersonalGitHubSessionAction,

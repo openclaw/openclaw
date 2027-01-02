@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { getCliParentPid } from "../../../cli-parent-lifetime.mjs";
 import * as restartTrace from "../../gateway/restart-trace.js";
 import type { GatewayServer } from "../../gateway/server-public.js";
 import type { GatewayInstallationReplacement } from "../../gateway/stale-install.js";
@@ -505,6 +506,12 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
               restartKind,
               reason: restartReason,
               processInstanceId,
+              pid:
+                process.platform === "win32" &&
+                supervisorMode === "external" &&
+                process.env.CLAWCTL_GATEWAY_ISOLATION === "enabled"
+                  ? getCliParentPid()
+                  : undefined,
               supervisorMode: supervisorMode ?? "external",
               restartTrace: restartTrace.captureGatewayRestartTraceHandoff(),
             },
@@ -744,7 +751,11 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         const updateRunId = managedUpdateOwner
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
-        if (isRestart && updateRunId) {
+        const localUpdate =
+          !managedUpdateOwner &&
+          updateRunId === undefined &&
+          activeRestartRequest?.restartReason === "update.run";
+        if (isRestart && updateRunId !== null && (updateRunId || localUpdate)) {
           await eagerLifecycleRuntime.recordUpdateRestartFence(
             updateRunId,
             Date.now() - (performance.now() - acceptedRequest.acceptedAtMs),

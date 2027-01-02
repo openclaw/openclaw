@@ -18,21 +18,18 @@ openclaw browser --browser-profile openclaw open https://example.com
 openclaw browser --browser-profile openclaw snapshot
 ```
 
-"Browser disabled" means the plugin or `browser.enabled` is off; see
-[Configuration](/tools/browser/configuration#configuration) and [Plugin control](#plugin-control).
-
-Browser control errors name the recorded policy refusal or plugin load failure.
-If `browser` is excluded from `plugins.allow`, add it to the existing list before
-running `openclaw plugins enable browser`; restarting alone cannot repair that
-policy. Follow the error's enablement or Doctor command. If no availability
-reason is recorded, run `openclaw doctor` and check the Gateway logs.
-
-If `openclaw browser` is missing entirely, or the agent says the browser tool
-is unavailable, jump to [Missing browser command or tool](#missing-browser-command-or-tool).
+- **"Browser disabled"**: the plugin or `browser.enabled` is off. See
+  [Plugin control](#plugin-control).
+- **`openclaw browser` is unknown, or the agent has no browser tool**: see
+  [Missing browser command or tool](#missing-browser-command-or-tool).
+- **Other errors**: follow the command in the error message. If it gives no reason, run
+  `openclaw doctor` and check the Gateway logs.
 
 ## Plugin control
 
-The default `browser` tool is a bundled plugin. Disable it to replace it with another plugin that registers the same `browser` tool name:
+The `browser` tool is a bundled plugin. It needs both `plugins.entries.browser.enabled`
+and `browser.enabled`, which are on by default. Disable the plugin to replace it with
+another one that registers the same tool name:
 
 ```json5
 {
@@ -46,20 +43,16 @@ The default `browser` tool is a bundled plugin. Disable it to replace it with an
 }
 ```
 
-Defaults need both `plugins.entries.browser.enabled` **and** `browser.enabled=true`. Disabling only the plugin removes the `openclaw browser` CLI, `browser.request` gateway method, agent tool, and control service as one unit; your `browser.*` config stays intact for a replacement.
+This removes the `openclaw browser` CLI, the `browser.request` Gateway method, the agent
+tool, and the control service. Your `browser.*` config stays intact.
 
-Profiles, launch settings, snapshot defaults, tab cleanup, and
-`browser.allowSystemProfileImport` hot-reload. Import permission changes apply to
-new imports; an import already in progress keeps its admission. Browser
-enablement, evaluation, SSRF policy, and extension relay settings require a Gateway
-restart. See [Config hot reload](/gateway/configuration#config-hot-reload).
+Browser settings apply without a Gateway restart when hot reload is on. See
+[Browser configuration](/tools/browser/configuration#configuration).
 
 ## Agent guidance
 
-Tool-profile note: `tools.profile: "coding"` includes `web_search` and
-`web_fetch`, but not the full `browser` tool. To let the agent or a
-spawned sub-agent use browser automation, add browser at the profile
-stage:
+`tools.profile: "coding"` includes `web_search` and `web_fetch`, but not the `browser`
+tool. To let the agent and its sub-agents use the browser, add it:
 
 ```json5
 {
@@ -71,31 +64,21 @@ stage:
 ```
 
 For a single agent, use `agents.entries.*.tools.alsoAllow: ["browser"]`.
-`tools.subagents.tools.allow: ["browser"]` alone is not enough because sub-agent
-policy is applied after profile filtering.
+`tools.subagents.tools.allow: ["browser"]` alone is not enough, because the profile filter
+applies first.
 
-The browser plugin ships two levels of agent guidance:
+The plugin includes a `browser-automation` skill that agents load for multi-step work.
+Agents report logins, 2FA, CAPTCHAs, and camera or microphone prompts as manual steps for
+you.
 
-- The `browser` tool description carries the compact always-on contract: pick
-  the right profile, keep refs on the same tab, use `tabId`/labels for tab
-  targeting, and load the browser skill for multi-step work.
-- The bundled `browser-automation` skill carries the longer operating loop:
-  check status/tabs first, label task tabs, snapshot before acting, resnapshot
-  after UI changes, recover stale refs once, and report login/2FA/captcha or
-  camera/microphone blockers as manual action instead of guessing.
-
-Plugin-bundled skills are listed in the agent's available skills when the
-plugin is enabled. The full skill instructions load on demand, so routine
-turns do not pay the full token cost.
-
-For page text, use a selector-scoped snapshot or `act:evaluate` that returns
-only the relevant text or structured data, then let the active agent model
-reason over that bounded result. Use efficient snapshots for controls and
-action discovery; they intentionally omit most non-interactive prose.
+To save tokens on long pages, have the agent use a selector-scoped snapshot or an
+`act:evaluate` that returns only the relevant text. Efficient snapshots omit most prose.
 
 ## Missing browser command or tool
 
-If `openclaw browser` is unknown after an upgrade, `browser.request` is missing, or the agent reports the browser tool as unavailable, the usual cause is a `plugins.allow` list that omits `browser` without other browser activation settings. Add it:
+If `openclaw browser` is unknown, `browser.request` is missing, or the agent reports the
+browser tool as unavailable, the usual cause is a `plugins.allow` list without `browser`.
+Restarting does not fix this. Add it to your existing list:
 
 ```json5
 {
@@ -105,10 +88,15 @@ If `openclaw browser` is unknown after an upgrade, `browser.request` is missing,
 }
 ```
 
-An explicit root `browser` block (such as `browser.enabled=true` or
-`browser.profiles.<name>`) activates the bundled browser plugin even under a
-restrictive `plugins.allow`, matching bundled channel config behavior. A block
-containing only `browser.extensionRelay.allowLegacyAuth=false` hardens relay
-authentication without activating browser control. Existing browser plugin entries
-and explicit browser tool references still apply. Removing `plugins.allow`
-entirely also restores the default.
+Then run `openclaw plugins enable browser`.
+
+A root `browser` block, such as `browser.enabled=true` or `browser.profiles.<name>`, also
+activates the plugin under a restrictive `plugins.allow`. A block that contains only
+`browser.extensionRelay.allowLegacyAuth=false` does not. Removing `plugins.allow` restores
+the default.
+
+## Related
+
+- [Browser](/tools/browser)
+- [Browser configuration](/tools/browser/configuration)
+- [Browser troubleshooting](/tools/browser/troubleshooting)

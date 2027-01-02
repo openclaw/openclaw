@@ -2,6 +2,7 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import {
   pendingInputSetupStatus,
   type PendingInputDisplayOptions,
@@ -10,14 +11,13 @@ import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
   buildMessageItems,
-  hasRenderableNormalizedMessage,
   insertChatItemsByTimestamp,
   isPendingSendMessage,
   queuedSendThreadMessage,
+  rawMessageTimestamp,
   readPendingSendStatus,
 } from "./chat-thread-items.ts";
-import { createRunTurnLookup } from "./chat-thread-run-identity.ts";
-import { chatInputSuccessors, selectChatInputDisplay } from "./history-merge.ts";
+import { selectChatInputDisplay } from "./history-merge.ts";
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
@@ -25,15 +25,11 @@ type InputBlock = {
   items: ChatItem[];
   runId?: string;
   initial?: boolean;
-  local?: boolean;
-  bypassesQueue?: boolean;
-  targetRunId?: string;
-  beforeKey?: string;
+  handoffAt?: number;
 };
 
-export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string> };
-
 export type ChatInputPlacementProps = PendingInputDisplayOptions & {
+  runActive?: boolean;
   queue?: ChatQueueItem[];
   initialTurnId?: string;
   pendingInputs?: ChatPendingInputsPage["items"];
@@ -43,7 +39,6 @@ export function placeChatInputs(
   items: ChatItem[],
   history: readonly unknown[],
   props: ChatInputPlacementProps,
-  orderState: ChatInputOrderState,
   currentRunId: string | null,
   hideSearchMiss: (message: unknown, key: string) => void,
 ) {
@@ -54,22 +49,12 @@ export function placeChatInputs(
     props.pendingInputs ?? [],
     (message, input) =>
       readPendingSendStatus(message)?.state === "sending" &&
-      Boolean(input.steerNow || pendingInputSetupStatus(input, props)),
+      Boolean(pendingInputSetupStatus(input, props)),
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
-  const previousTargets = orderState.targets;
-  orderState.targets = undefined;
-  const rememberTarget = (key: string, sendId?: string | null) => {
-    const target = previousTargets?.get(key) ?? currentRunId;
-    if (!target || sendId === target) {
-      return undefined;
-    }
-    (orderState.targets ??= new Map()).set(key, target);
-    return target;
-  };
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
@@ -92,7 +77,7 @@ export function placeChatInputs(
       blocks.push({
         items: inputItems,
         runId: input.runId,
-        targetRunId: input.steerNow ? rememberTarget(first.key, input.runId) : undefined,
+        handoffAt: isRealUserInput(input.message) ? undefined : input.acceptedAt,
       });
       if (currentRunId ? input.runId === currentRunId : !hasHistory && !activeInputKey) {
         activeInputKey = first.key;
@@ -115,176 +100,85 @@ export function placeChatInputs(
     }
   }
 
-  const acceptedBlocks = new Map(
-    blocks.flatMap((block) => (block.runId ? [[block.runId, block] as const] : [])),
-  );
-  const acceptedKeys = new Map(blocks.map((block) => [block.items[0]!.key, block]));
-  const historyItems = new Map<string, ChatItem>();
-  let lookupTurn: ReturnType<typeof createRunTurnLookup> | undefined;
-  const nextTurn = (runId: string) => {
-    lookupTurn ??= createRunTurnLookup(
-      items.filter(
-        (item) =>
-          !pendingKeys.has(item.key) &&
-          (item.kind !== "message" ||
-            !isPendingSendMessage(item.message) ||
-            readSessionMessageIdentity(item.message)?.sendId === currentRunId),
-      ),
-    );
-    return lookupTurn(runId)?.beforeKey;
-  };
-  for (const [index, item] of items.entries()) {
-    if (
-      (currentRunId || previousTargets) &&
-      item.kind === "message" &&
-      isPendingSendMessage(item.message) &&
-      !steerTargetRunId(item.message) &&
-      (previousTargets?.has(item.key) || readPendingSendStatus(item.message)?.state === "sending")
-    ) {
-      const target = rememberTarget(item.key, readSessionMessageIdentity(item.message)?.sendId);
-      const before = target && nextTurn(target);
-      const anchor = before && historyItems.get(before);
-      if (anchor) {
-        const turnEnd = items.indexOf(anchor);
-        items.splice(index, 1);
-        items.splice(turnEnd, 0, item);
-      }
-    }
-    historyItems.set(item.key, item);
-  }
-  let followingChatInput: ReturnType<typeof chatInputSuccessors> | undefined;
-  for (const block of blocks) {
-    const key = block.items[0]!.key;
-    const existing = historyItems.get(key);
-    if (existing?.kind === "message" && isPendingSendMessage(existing.message)) {
-      continue;
-    }
-    if (block.targetRunId ? !previousTargets?.has(key) : !orderState.keys.includes(key)) {
-      continue;
-    }
-    followingChatInput ??= chatInputSuccessors(
-      orderState.keys,
-      historyItems,
-      (item) =>
-        item.kind === "message" && !historicalKeys.has(item.key)
-          ? readSessionMessageIdentity(item.message)
-          : null,
-      (candidate) => historicalKeys.has(candidate) || acceptedKeys.has(candidate),
-    );
-    block.beforeKey = followingChatInput(key, block.targetRunId);
-  }
+  const acceptedRunIds = new Set(blocks.map((block) => block.runId));
   for (const queued of queue) {
-    if (!shouldRenderQueuedSendInThread(queued)) {
-      continue;
-    }
-    const message = queuedSendThreadMessage(queued);
+    const message = shouldRenderQueuedSendInThread(queued) && queuedSendThreadMessage(queued);
     if (!message) {
       continue;
     }
     const key = queued.sendRunId
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
-    const block: InputBlock = {
-      items: [{ kind: "message", key, message }],
-      runId: queued.sendRunId,
-      targetRunId: queued.queueMode === "steer" ? rememberTarget(key, queued.sendRunId) : undefined,
-      initial: queued.id === props.initialTurnId,
-      local: true,
-      bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
-    };
     hideSearchMiss(message, key);
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {
       activeInputKey = key;
     }
-    const position = orderedQueue.indexOf(queued);
-    const previousPosition = orderState.keys.indexOf(key);
-    const previousSuccessor =
-      previousPosition < 0 || block.initial
-        ? undefined
-        : orderState.keys
-            .slice(previousPosition + 1)
-            .find((candidate) => acceptedKeys.has(candidate) || historyItems.has(candidate));
-    if (previousSuccessor && historyItems.has(previousSuccessor)) {
-      block.beforeKey = previousSuccessor;
-    }
-    const nextAccepted =
-      orderedQueue
-        .slice(position + 1)
-        .map((candidate) =>
-          candidate.sendRunId ? acceptedBlocks.get(candidate.sendRunId) : undefined,
-        )
-        .find((candidate) => candidate !== undefined) ??
-      (previousSuccessor ? acceptedKeys.get(previousSuccessor) : undefined);
-    const index = nextAccepted ? blocks.indexOf(nextAccepted) : -1;
-    blocks.splice(index < 0 ? blocks.length : index, 0, block);
+    const nextAccepted = orderedQueue
+      .slice(orderedQueue.indexOf(queued) + 1)
+      .find((candidate) => candidate.sendRunId && acceptedRunIds.has(candidate.sendRunId));
+    const index = nextAccepted
+      ? blocks.findIndex((block) => block.runId === nextAccepted.sendRunId)
+      : blocks.length;
+    blocks.splice(index, 0, {
+      items: [{ kind: "message", key, message }],
+      runId: queued.sendRunId,
+      initial: queued.id === props.initialTurnId,
+    });
   }
 
-  let insertionCeiling = items.length;
-  for (const block of blocks.toReversed()) {
-    const key = block.items[0]!.key;
-    const existing = historyItems.get(key);
-    if (!block.local && existing?.kind === "message" && isPendingSendMessage(existing.message)) {
-      const index = items.indexOf(existing);
-      items.splice(index, 1, ...block.items);
-      insertionCeiling = Math.min(insertionCeiling, index);
-      pendingKeys.add(key);
+  let end = items.length;
+  for (const { items: input, runId, initial, handoffAt } of blocks.toReversed()) {
+    const key = input[0]!.key;
+    pendingKeys.add(key);
+    const shown = items.findIndex((item) => item.key === key);
+    if (shown >= 0) {
+      items.splice(shown, 1, ...input);
+      end = Math.min(end, shown);
       continue;
     }
-    const turnEnd = block.targetRunId ? nextTurn(block.targetRunId) : undefined;
-    let index = block.initial ? 0 : insertionCeiling;
-    let hasOwnedOutput = false;
-    for (const [at, item] of items.entries()) {
-      if (at >= index && (block.initial || !block.bypassesQueue)) {
-        break;
-      }
-      if (item.key === block.beforeKey || item.key === turnEnd) {
-        index = Math.min(index, at);
-      }
-      if (!block.runId || item.kind !== "message") {
-        continue;
-      }
-      const identity = readSessionMessageIdentity(item.message);
-      if (
-        block.local &&
-        (isLiveTerminalForRun(item.message, block.runId) ||
-          (identity?.role === "assistant" &&
-            !identity.isImported &&
-            identity.runId === block.runId))
-      ) {
-        hasOwnedOutput = true;
-        index = Math.min(index, at);
-        break;
-      }
-      if (
-        identity?.role === "user" &&
-        !identity.isImported &&
-        steerTargetRunId(item.message) === block.runId
-      ) {
-        index = Math.min(index, at);
-      }
+    const output = initial
+      ? 0
+      : items.findIndex(
+          (item) =>
+            (runId && startsAfterInput(item, runId)) ||
+            (handoffAt !== undefined && startsLaterTurn(item, handoffAt)),
+        );
+    if (output >= 0) {
+      end = Math.min(end, output);
     }
-    items.splice(index, 0, ...block.items);
-    insertionCeiling =
-      block.initial || (block.bypassesQueue && hasOwnedOutput)
-        ? insertionCeiling + block.items.length
-        : index;
-    pendingKeys.add(key);
+    items.splice(end, 0, ...input);
   }
-  orderState.keys = [];
   for (const item of items) {
-    if (item.kind === "message") {
-      if (!hasRenderableNormalizedMessage(item.message)) {
-        continue;
-      }
-      if (isPendingSendMessage(item.message) && !pendingKeys.has(item.key)) {
-        const sendId = readSessionMessageIdentity(item.message)?.sendId;
-        if (sendId && sendId !== currentRunId) {
-          pendingKeys.add(item.key);
-          historicalKeys.add(item.key);
-        }
+    if (item.kind === "message" && isPendingSendMessage(item.message)) {
+      const sendId = readSessionMessageIdentity(item.message)?.sendId;
+      if (sendId && sendId !== currentRunId && !pendingKeys.has(item.key)) {
+        pendingKeys.add(item.key);
+        historicalKeys.add(item.key);
       }
     }
-    orderState.keys.push(item.key);
   }
   return { pendingKeys, historicalKeys, activeInputKey };
+}
+
+function startsLaterTurn(item: ChatItem, time: number): boolean {
+  return (
+    item.kind === "message" &&
+    readSessionMessageIdentity(item.message)?.role === "user" &&
+    (rawMessageTimestamp(item.message) ?? 0) > time
+  );
+}
+
+function startsAfterInput(item: ChatItem, runId: string): boolean {
+  if (item.kind !== "message") {
+    return false;
+  }
+  const identity = readSessionMessageIdentity(item.message);
+  return (
+    isLiveTerminalForRun(item.message, runId) ||
+    (identity !== null &&
+      !identity.isImported &&
+      (identity.role === "assistant"
+        ? identity.runId === runId
+        : identity.role === "user" && steerTargetRunId(item.message) === runId))
+  );
 }

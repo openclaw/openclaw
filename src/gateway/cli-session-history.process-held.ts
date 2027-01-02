@@ -90,19 +90,22 @@ async function readProcessHeldCliHistoryQuery(
                 request.options,
                 requestSignal,
               )
-            : await readers.readSessionMessageByIdAsync(
-                scope,
-                request.messageId,
-                request.options,
-                requestSignal,
-              );
+            : request.kind === "by-ids"
+              ? await readers.readSessionMessagesByIdsAsync(scope, request.batch, requestSignal)
+              : await readers.readSessionMessageByIdAsync(
+                  scope,
+                  request.messageId,
+                  request.options,
+                  requestSignal,
+                );
       requestSignal.throwIfAborted();
       if (readResult === undefined) {
         throw new Error("Unsupported process-held history request");
       }
       assertCurrent();
-      const messages =
-        "messages" in readResult
+      const messages = Array.isArray(readResult)
+        ? readResult.flatMap((item) => (item.message === undefined ? [] : [item.message]))
+        : "messages" in readResult
           ? readResult.messages
           : readResult.message === undefined
             ? []

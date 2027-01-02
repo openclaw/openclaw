@@ -8,6 +8,7 @@ import { isValidCronExpression } from "../../cron/expression.js";
 import type { CronSchedule } from "../../cron/types.js";
 import { CronCliError } from "./cron-cli-error.js";
 import {
+  INVALID_CRON_TIMEZONE_MESSAGE,
   parseAt,
   parseCronStaggerMs,
   parseCronStreamCommandArgv,
@@ -93,6 +94,11 @@ export async function resolveCronEditSchedule(
       return { ...merged, command: schedule.command };
     }
     validateStreamScheduleMetadata(schedule);
+  } else if (schedule?.kind === "on-exit" && !normalized.onExitCwdSupplied) {
+    const { schedule: existing } = await loadExistingJob();
+    if (existing.kind === "on-exit" && existing.cwd !== undefined) {
+      return { ...schedule, cwd: existing.cwd };
+    }
   } else if (schedule?.kind === "cron" && schedule.tz === undefined) {
     const { schedule: existing } = await loadExistingJob();
     if (existing.kind === "cron" && existing.tz !== undefined) {
@@ -163,6 +169,10 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
   if (onExitCwd && !onExitCommand) {
     throw new CronCliError("--on-exit-cwd requires --on-exit.");
   }
+  const tz = normalizeOptionalString(options.tz);
+  if (typeof options.tz === "string" && !tz) {
+    throw new CronCliError(INVALID_CRON_TIMEZONE_MESSAGE);
+  }
   const staggerRaw = normalizeOptionalString(options.stagger) ?? "";
   if (typeof options.stagger === "string" && !staggerRaw) {
     throw new CronCliError("Invalid --stagger; use e.g. 30s, 1m, 5m");
@@ -195,6 +205,7 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
     cronExpr: normalizeOptionalString(options.cron) ?? "",
     onExitCommand,
     onExitCwd,
+    onExitCwdSupplied: options.onExitCwd !== undefined,
     streamCommand: parseCronStreamCommandArgv(options.streamCommand),
     streamCwd: readNonBlankString(options.streamCwd),
     streamCwdSupplied: options.streamCwd !== undefined,
@@ -207,7 +218,7 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
       options.streamMaxBatchBytes,
       "--stream-max-batch-bytes",
     ),
-    tz: normalizeOptionalString(options.tz),
+    tz,
     requestedStaggerMs: parseCronStaggerMs({ staggerRaw, useExact }),
   };
 }

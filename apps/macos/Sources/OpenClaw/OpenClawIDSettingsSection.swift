@@ -27,6 +27,8 @@ final class OpenClawIDSettingsModel {
         case stopTools(claw: String, device: String)
         case startTools(claw: String, device: String)
         case remove(claw: String, device: String)
+        /// The claw already ended this pairing; only this Mac still has it.
+        case forget(claw: String)
 
         var id: String {
             switch self {
@@ -34,6 +36,7 @@ final class OpenClawIDSettingsModel {
             case .stopTools: "stop"
             case .startTools: "start"
             case .remove: "remove"
+            case .forget: "forget"
             }
         }
     }
@@ -44,7 +47,25 @@ final class OpenClawIDSettingsModel {
     private(set) var revision = 0
     private(set) var pendingTools: MacOpenClawIDOwnerTools.Pending?
 
+    var issue: MacOpenClawIDConnectionIssue? {
+        MacOpenClawIDConnectionIssue.visible(self.store)
+    }
+
+    /// The saved pairing's own controls can't work until the issue is settled.
+    var issueReplacesPairing: Bool {
+        MacOpenClawIDConnectionIssue.blocking(self.store) != nil
+    }
+
+    func perform(_ action: MacOpenClawIDConnectionIssue.Action) {
+        if action == .removePairing, let device = self.store.load() {
+            self.confirmation = .forget(claw: device.hostname)
+        } else {
+            MacOpenClawIDIssueActions.perform(action)
+        }
+    }
+
     var runsTools: Bool {
+        self.store.reconnect.observe()
         _ = self.revision
         return self.store.load()?.nodeEnrollmentID != nil
     }
@@ -62,6 +83,7 @@ final class OpenClawIDSettingsModel {
 
     func presentation(state: AppState) -> OpenClawIDSettingsPresentation? {
         _ = self.revision
+        self.store.reconnect.observe()
         if let enrolled = self.store.load() {
             return Self.enrolledPresentation(
                 enrolled, device: InstanceIdentity.displayName, needsSignIn: self.store.needsSignIn(enrolled))
@@ -128,7 +150,7 @@ final class OpenClawIDSettingsModel {
             MacOpenClawIDSignInPresenter.shared.present()
         case .stopTools: self.run { try await self.stopTools() }
         case .startTools: self.run { try await self.startTools() }
-        case .remove: self.run { try await self.removeDevice() }
+        case .remove, .forget: self.run { try await self.removeDevice() }
         }
     }
 
@@ -264,6 +286,10 @@ final class OpenClawIDSettingsModel {
 
     private func removeDevice() async throws {
         guard let device = self.store.load() else { return }
+        guard self.store.reconnect.retirement(of: device) == nil else {
+            await self.store.removeRetired(device)
+            return
+        }
         self.store.beginLocalRemoval(device)
         defer { self.store.endLocalRemoval(device) }
         do {
@@ -288,6 +314,8 @@ final class OpenClawIDSettingsModel {
             _ = try await credential.verifiedTarget()
             return false
         } catch OpenClawIDNodeEnrollmentError.notAdmitted {
+            return true
+        } catch OpenClawIDRetirementError.retired {
             return true
         } catch {
             return false
@@ -321,7 +349,12 @@ struct OpenClawIDSettingsSection: View {
 
     var body: some View {
         Section("OpenClaw ID") {
+            if let issue = self.model.issue {
+                OpenClawIDIssueRow(issue: issue, disabled: self.model.busy) { self.model.perform($0) }
+            }
             switch self.presentation {
+            case _ where self.model.issueReplacesPairing:
+                EmptyView()
             case let .signIn(removal):
                 if let removal {
                     self.header(
@@ -359,10 +392,12 @@ struct OpenClawIDSettingsSection: View {
                     icon: "checkmark.seal.fill")
                 Group {
                     if let pending = self.model.pendingTools {
-                        Text(verbatim: pending.join.code).font(.title.monospaced())
-                        Text(verbatim: pending.commands).font(.callout)
-                        Button("Approve this Mac’s tools") { self.model.approveTools() }
-                        Button("Cancel request") { self.model.cancelTools() }
+                        OpenClawIDToolsReview(
+                            claw: claw,
+                            device: InstanceIdentity.displayName,
+                            access: pending.access,
+                            onApprove: { self.model.approveTools() },
+                            onCancel: { self.model.cancelTools() })
                     } else if self.model.runsTools {
                         Button("Stop using this Mac for tools…") {
                             self.model.confirmation = .stopTools(claw: claw, device: InstanceIdentity.displayName)
@@ -471,6 +506,38 @@ struct OpenClawIDSettingsSection: View {
     }
 }
 
+/// The one state this Mac's OpenClaw ID connection is in, and what the person can do about it.
+struct OpenClawIDIssueRow: View {
+    let issue: MacOpenClawIDConnectionIssue
+    let disabled: Bool
+    let perform: (MacOpenClawIDConnectionIssue.Action) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: self.issue.action == .resumeTools ? "wrench.and.screwdriver" :
+                self.issue.isNextStep ? "checkmark.shield" : "exclamationmark.shield")
+                .font(.system(size: 22, weight: .medium)).foregroundStyle(.tint).frame(width: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(self.issue.title).font(.headline)
+                ForEach([self.issue.message] + self.issue.details, id: \.self) { line in
+                    Text(line).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        HStack {
+            Spacer()
+            if let secondary = self.issue.secondaryAction {
+                Button(self.issue.label(secondary)) { self.perform(secondary) }
+            }
+            Button(self.issue.label(self.issue.action)) { self.perform(self.issue.action) }
+                .buttonStyle(.borderedProminent)
+        }
+        .disabled(self.disabled)
+    }
+}
+
 /// Confirms an OpenClaw ID change to this Mac's access before it is made.
 struct OpenClawIDConfirmationSheet: View {
     let kind: OpenClawIDSettingsModel.Confirmation
@@ -532,6 +599,10 @@ struct OpenClawIDConfirmationSheet: View {
                     "To use it again, sign in and approve it from another device or with your recovery kit.",
                     icon: "key")
                 self.buttons(cancel: "Cancel", confirm: "Remove this Mac", destructive: true)
+            case let .forget(claw):
+                self.title(MacOpenClawIDIssueActions.removalTitle(claw: claw))
+                self.detail(MacOpenClawIDIssueActions.removalMessage)
+                self.buttons(cancel: "Cancel", confirm: "Remove", destructive: true)
             }
         }
         .padding(24)

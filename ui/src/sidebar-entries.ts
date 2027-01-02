@@ -19,7 +19,7 @@ export const SIDEBAR_NAV_ROUTES = [
 type PersistedSidebarRoute = (typeof SIDEBAR_NAV_ROUTES)[number];
 
 function isPersistedSidebarRoute(value: unknown): value is PersistedSidebarRoute {
-  return SIDEBAR_NAV_ROUTES.includes(value as PersistedSidebarRoute);
+  return SIDEBAR_NAV_ROUTES.some((route) => route === value);
 }
 
 export type SidebarZoneEntry =

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gateway.normalizeGatewayContextPath
@@ -54,7 +55,9 @@ internal data class GatewayConnectConfig(
   val password: String,
   val contextPath: String = "",
   val tlsFingerprintSha256: String? = null,
-)
+) {
+  val endpoint: GatewayEndpoint get() = GatewayEndpoint.manual(host, port, tls, contextPath)
+}
 
 /** How a connection attempt may update credentials already owned by the runtime. */
 internal enum class GatewaySavedAuthAction {
@@ -66,6 +69,8 @@ internal enum class GatewaySavedAuthAction {
 
 internal sealed interface GatewayProxyAuthAction {
   data object Keep : GatewayProxyAuthAction
+
+  data object Browser : GatewayProxyAuthAction
 
   data object Remove : GatewayProxyAuthAction
 
@@ -290,7 +295,12 @@ internal fun parseGatewayEndpointResult(rawInput: String): GatewayEndpointParseR
   if (!tls && !isLocalCleartextGatewayHost(host)) {
     return GatewayEndpointParseResult(error = GatewayEndpointValidationError.INSECURE_REMOTE_URL)
   }
-  val defaultPort = if (tls) 443 else 18789
+  val defaultPort =
+    when (scheme) {
+      "https", "wss" -> 443
+      "http" -> 80
+      else -> 18789
+    }
   val port = gatewayPort(uri.port, defaultPort) ?: return GatewayEndpointParseResult(error = GatewayEndpointValidationError.INVALID_URL)
   val contextPath = normalizeGatewayContextPath(uri.rawPath)
   val displayHost = if (host.contains(":")) "[$host]" else host
@@ -403,6 +413,9 @@ internal fun resolveDefaultManualGatewayPort(
   hostInput: String,
   tls: Boolean,
 ): Int {
+  if (hostInput.contains("://")) {
+    parseGatewayEndpointResult(hostInput).config?.let { return it.port }
+  }
   val host =
     hostInput
       .trim()
@@ -476,6 +489,16 @@ internal fun composeGatewayManualUrl(
   if (port !in 1..65535) return null
   val scheme = if (tls) "https" else "http"
   return "$scheme://${ai.openclaw.app.gateway.formatGatewayAuthority(bareHost, port)}"
+}
+
+internal fun gatewayManualAddressForEditing(
+  hostInput: String,
+  portInput: String,
+  tls: Boolean,
+): String {
+  val transport = gatewayManualTransportPresentation(hostInput, tls)
+  val url = composeGatewayManualUrl(hostInput, portInput, transport.effectiveTls) ?: return hostInput
+  return parseGatewayEndpointResult(url).config?.displayUrl ?: hostInput
 }
 
 /** Keeps manual transport controls aligned with the runtime's remote-host TLS policy. */

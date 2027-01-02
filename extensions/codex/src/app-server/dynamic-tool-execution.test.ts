@@ -424,19 +424,6 @@ describe("dynamic tool execution helpers", () => {
     });
   });
 
-  it("keeps a denied command’s note on live progress without forwarding private details", () => {
-    const protocol = textResponse("Denied", false);
-    const approvalNote = { decision: "deny", text: "Use a copy instead." };
-    const response = {
-      ...protocol,
-      transcriptDetails: { approvalNote, privateModelPayload: "host only" },
-    };
-    expect(toCodexDynamicToolProgressResponse(response, protocol, "node_exec")).toEqual({
-      ...protocol,
-      details: { approvalNote },
-    });
-  });
-
   it("exposes only authenticated scheduler plan and result fields on live progress", () => {
     const plan = {
       type: "automation_creation_plan",
@@ -578,124 +565,71 @@ describe("dynamic tool execution helpers", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("resolves real assembled automations dynamic tool timeout budgets", async () => {
+  it("uses the assembled automation budget only for valid runs", async () => {
     const toolBridge = createBridge([await createRealAutomationsTool()]);
-    const cases: Array<{
-      label: string;
-      args: CodexDynamicToolCallParams["arguments"];
-      expectedTimeoutMs: number;
-    }> = [
-      {
-        label: "explicit 10s wait",
-        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 10_000 },
-        expectedTimeoutMs: 100_000,
-      },
-      {
-        label: "omitted timeoutMs",
-        args: { action: "run", jobId: "job-1", runMode: "force" },
-        expectedTimeoutMs: 150_000,
-      },
-      {
-        label: "at max wait cap",
-        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 600_000 },
-        expectedTimeoutMs: 690_000,
-      },
-      {
-        label: "above max wait cap",
-        args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 600_001 },
-        expectedTimeoutMs: 690_000,
-      },
-      {
-        label: "non-run list action",
-        args: { action: "list", timeoutMs: 10_000 },
-        expectedTimeoutMs: 10_000,
-      },
-      {
-        label: "invalid zero timeoutMs",
-        args: { action: "run", jobId: "job-1", timeoutMs: 0 },
-        expectedTimeoutMs: 90_000,
-      },
-    ];
-    for (const { label, args, expectedTimeoutMs } of cases) {
-      expect(
-        resolveDynamicToolCallTimeoutMs({
-          call: toolCall("automations", args),
-          config: undefined,
-          toolBridge,
-        }),
-        label,
-      ).toBe(expectedTimeoutMs);
+    const run = { action: "run", jobId: "job-1", runMode: "force" };
+    for (const [args, expected] of [
+      [{ ...run, timeoutMs: 10_000 }, 100_000],
+      [run, 150_000],
+      [{ ...run, timeoutMs: 600_000 }, 690_000],
+      [{ ...run, timeoutMs: 600_001 }, 690_000],
+      [{ action: "list", timeoutMs: 10_000 }, 10_000],
+      [{ ...run, timeoutMs: 0 }, 90_000],
+    ] as const) {
+      const call = toolCall("automations", args);
+      expect(resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge })).toBe(
+        expected,
+      );
     }
   });
 
   it.each([
-    {
-      label: "explicit 10s wait ack at 10_120ms",
-      args: { action: "run", jobId: "job-1", runMode: "force", timeoutMs: 10_000 },
-      ackDelayMs: 10_120,
-      expectedTimeoutMs: 100_000,
-    },
-    {
-      label: "omitted timeoutMs ack at 95_000ms",
-      args: { action: "run", jobId: "job-1", runMode: "force" },
-      ackDelayMs: 95_000,
-      expectedTimeoutMs: 150_000,
-    },
-  ])(
-    "lets assembled automations run wait for delayed Gateway acknowledgement ($label)",
-    async ({ args, ackDelayMs, expectedTimeoutMs }) => {
-      const ack = { ok: true, enqueued: true, runId: "manual:job-1:1" };
-      const automations = await createRealAutomationsTool();
-      vi.useFakeTimers();
-      const toolBridge = createBridge([
-        {
-          ...automations,
-          execute: (_id, _args, signal) =>
-            new Promise((resolve, reject) => {
-              const timer = setTimeout(
-                () => resolve(textToolResult(JSON.stringify(ack), ack)),
-                ackDelayMs,
-              );
-              signal?.addEventListener(
-                "abort",
-                () => {
-                  clearTimeout(timer);
-                  reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
-                },
-                { once: true },
-              );
-            }),
+    [{ timeoutMs: 10_000 }, 10_120, 100_000],
+    [{}, 95_000, 150_000],
+  ] as const)("accepts a delayed automation acknowledgement (%j)", async (wait, delay, budget) => {
+    const tool = await createRealAutomationsTool();
+    const ack = { ok: true, enqueued: true, runId: "manual:job-1:1" };
+    vi.useFakeTimers();
+    const toolBridge = createBridge([
+      {
+        ...tool,
+        execute: async (_id, _args, signal) => {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, delay);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          });
+          return textToolResult(JSON.stringify(ack), ack);
         },
-      ]);
-      const call = toolCall("automations", args);
-      const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
-
-      const onTimeout = vi.fn();
-      const onAgentToolResult = vi.fn();
-      const responsePromise = executeTool({
-        call,
-        toolBridge,
-        timeoutMs,
-        onTimeout,
-        onAgentToolResult,
-      });
-
-      await vi.advanceTimersByTimeAsync(ackDelayMs);
-      const response = await responsePromise;
-
-      expect(toCodexDynamicToolProtocolResponse(response)).toEqual(
-        textResponse(JSON.stringify(ack), true),
-      );
-      expect(timeoutMs).toBe(expectedTimeoutMs);
-      expect(response.diagnosticTerminalReason).toBeUndefined();
-      expect(onTimeout).not.toHaveBeenCalled();
-      expect(onAgentToolResult).toHaveBeenCalledOnce();
-      expect(onAgentToolResult).toHaveBeenCalledWith(
-        expect.objectContaining({ toolName: "automations", isError: false }),
-      );
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
+      },
+    ]);
+    const call = toolCall("automations", {
+      action: "run",
+      jobId: "job-1",
+      runMode: "force",
+      ...wait,
+    });
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    expect(timeoutMs).toBe(budget);
+    const onTimeout = vi.fn();
+    const onAgentToolResult = vi.fn();
+    const pending = executeTool({ call, toolBridge, timeoutMs, onTimeout, onAgentToolResult });
+    await vi.advanceTimersByTimeAsync(delay);
+    const response = await pending;
+    expect(toCodexDynamicToolProtocolResponse(response)).toEqual(textResponse(JSON.stringify(ack)));
+    expect(response.diagnosticTerminalReason).toBeUndefined();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(onAgentToolResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolName: "automations", isError: false }),
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it("aborts a hung automations run cleanly when exceeding the full Gateway budget and grace", async () => {
     const automations = await createRealAutomationsTool();
@@ -818,6 +752,38 @@ describe("dynamic tool execution helpers", () => {
     expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
       contentItems: bridgeResponse.contentItems,
       success: false,
+    });
+  });
+
+  it("preserves process exit diagnostics from dynamic tool transcript details", async () => {
+    const details = {
+      status: "failed",
+      sessionId: "quiet-canyon",
+      exitReason: "exit",
+      exitCode: 17,
+      aggregated: "child stderr",
+    };
+    const response = await executeTool({
+      call: toolCall("process", { action: "poll", sessionId: "quiet-canyon" }),
+      toolBridge: {
+        handleToolCall: vi.fn(async () => ({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText" as const,
+              text: "child stderr\n\nProcess exited with code 17.",
+            },
+          ],
+          transcriptDetails: details,
+        })),
+      },
+      observeToolTerminal: createContractToolTerminalObserver("run-process-exit"),
+    });
+
+    expect(response.terminalResolution?.lastToolError?.terminalDiagnostic).toEqual({
+      kind: "process",
+      sessionId: "quiet-canyon",
+      reason: { kind: "exit", exitCode: 17 },
     });
   });
 

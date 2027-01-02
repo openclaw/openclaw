@@ -7,8 +7,8 @@ import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { channelSnapshotEntryIsActive, resolveChannelAccounts } from "../../lib/channels/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { formatChannelAge } from "./channel-time.ts";
 import type { ChannelsProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -107,7 +107,7 @@ export function channelLastActivity(key: string, props: ChannelsProps): string |
     key,
   ).reduce((latest, account) => Math.max(latest, account.lastInboundAt ?? 0), 0);
   return lastInbound
-    ? t("channels.hub.lastMessageAgo", { ago: formatRelativeTimestamp(lastInbound) })
+    ? t("channels.hub.lastMessageAgo", { ago: formatChannelAge(lastInbound) })
     : null;
 }
 
@@ -153,7 +153,7 @@ export function ChannelRefresh(params: {
 }) {
   const updatedLabel = createMemo(() =>
     params.updatedAt
-      ? t("channels.hub.updatedAgo", { ago: formatRelativeTimestamp(params.updatedAt) })
+      ? t("channels.hub.updatedAgo", { ago: formatChannelAge(params.updatedAt) })
       : t("common.na"),
   );
   return (
@@ -183,7 +183,7 @@ export function ChannelAccount(params: { title: JSX.Element; account: ChannelAcc
       params.title === account().accountId ? "" : account().accountId,
       account().lastInboundAt
         ? t("channels.hub.lastMessageAgo", {
-            ago: formatRelativeTimestamp(account().lastInboundAt ?? null),
+            ago: formatChannelAge(account().lastInboundAt ?? null),
           })
         : "",
     ]

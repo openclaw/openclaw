@@ -380,6 +380,7 @@ class WearVoiceLayoutTest {
           for (text in texts) {
             failures += textErrors(key, text)
           }
+          val scrolling = centerVoiceTarget(hasContentDescription(resources.getString(R.string.talk)))
           if (next.permissionRequired) {
             val before = recoveryClicks
             compose.onNodeWithText(texts.last()).performClick()
@@ -397,16 +398,25 @@ class WearVoiceLayoutTest {
             }
           }
           if (!next.permissionRequired) {
+            centerVoiceTarget(hasText(resources.getString(R.string.double_tap)))
             failures += textErrors(key, resources.getString(R.string.double_tap))
+            centerVoiceTarget(hasText(resources.getString(R.string.thread)))
             failures += textErrors(key, resources.getString(R.string.thread))
             val threadBounds = compose.onNodeWithText(resources.getString(R.string.thread), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val orbBounds = compose.onNodeWithContentDescription(resources.getString(R.string.talk)).fetchSemanticsNode().boundsInRoot
-            if (threadBounds.bottom > orbBounds.top) failures += "$key Thread overlaps the Talk control: $threadBounds / $orbBounds"
+            val threadTargetBounds = threadTarget().fetchSemanticsNode().boundsInRoot
+            compose.onAllNodes(hasContentDescription(resources.getString(R.string.talk))).fetchSemanticsNodes().forEach { talk ->
+              val orbBounds = talk.boundsInRoot
+              val overlaps = if (scrolling) threadTargetBounds.top < orbBounds.bottom && orbBounds.top < threadTargetBounds.bottom else threadBounds.bottom > orbBounds.top
+              if (overlaps) failures += "$key Thread overlaps the Talk control: $threadBounds / $orbBounds"
+            }
           }
           if (!next.permissionRequired && status != null) {
+            centerVoiceTarget(hasText(status))
             val statusBounds = compose.onNodeWithText(status, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val orbBounds = compose.onNodeWithContentDescription(resources.getString(R.string.talk)).fetchSemanticsNode().boundsInRoot
-            if (orbBounds.bottom > statusBounds.top) failures += "$key status overlaps the Talk control: $orbBounds / $statusBounds"
+            compose.onAllNodes(hasContentDescription(resources.getString(R.string.talk))).fetchSemanticsNodes().forEach { talk ->
+              val orbBounds = talk.boundsInRoot
+              if (orbBounds.bottom > statusBounds.top) failures += "$key status overlaps the Talk control: $orbBounds / $statusBounds"
+            }
           }
         }
         compose.runOnIdle { scenario.value = Scenario("idle") }

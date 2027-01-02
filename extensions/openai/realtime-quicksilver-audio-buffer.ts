@@ -74,10 +74,15 @@ export class OpenAIQuicksilverAudioAdapter {
   }
 }
 
+const INPUT_JITTER_ALLOWANCE_BYTES = OPENAI_QUICKSILVER_RELAY_FRAME_BYTES * 20;
+
 export class OpenAIQuicksilverAudioClock {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly onFrame: (skippedFrames: number) => void) {}
+  constructor(
+    private readonly onFrame: (skippedFrames: number) => void,
+    private readonly backlogBytes: () => number,
+  ) {}
 
   start(): void {
     if (this.timer) {
@@ -90,8 +95,12 @@ export class OpenAIQuicksilverAudioClock {
         Math.floor((performance.now() - nextFrameAt) / OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS),
       );
       nextFrameAt += (skippedFrames + 1) * OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS;
-      this.timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
+      const timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
+      this.timer = timer;
       this.onFrame(skippedFrames);
+      if (this.timer === timer && this.backlogBytes() > INPUT_JITTER_ALLOWANCE_BYTES) {
+        this.onFrame(0);
+      }
     };
     tick();
   }

@@ -69,8 +69,20 @@ extension OpenClawChatViewModel {
         }
     }
 
+    func observeActivityChildren(
+        page: [OpenClawChatSessionEntry],
+        parentKey: String,
+        advertised: [String],
+        source: ChatActivityChildren.Source = .partial)
+    {
+        var children = self.activityChildren
+        children.observe(page: page, parentKey: parentKey, advertised: advertised, source: source)
+        if children != self.activityChildren { self.activityChildren = children }
+    }
+
     func observeActivityChildChange(_ change: OpenClawChatSessionsChangedEvent) {
-        guard let key = change.sessionKey ?? change.session?.key, key != self.activityParentKey else { return }
+        guard let key = change.sessionKey ?? change.session?.key, key != self.activityParentKey,
+              change.session?.isSideChat != true else { return }
         let row = self.activityChildren.rows[key]
         let parent = change.parentSessionKey ?? change.spawnedBy ??
             change.session?.parentSessionKey ?? change.session?.spawnedBy
@@ -83,7 +95,7 @@ extension OpenClawChatViewModel {
         if let row, let update = ChatSessionSidebarModel.applying(
             sessionChange: change, to: [row], activeAgentId: self.currentSessionSnapshot().deliveryAgentID)?.first
         {
-            self.activityChildren.observe(
+            self.observeActivityChildren(
                 page: [update],
                 parentKey: self.activityParentKey,
                 advertised: [key],
@@ -123,6 +135,18 @@ extension OpenClawChatViewModel {
         if let result { self.activityChildren.receive(result) } else { self.activityChildren.load = .failed }
     }
 
+    func progressPlan(_ card: ProgressCard) -> ChatActivityPlan {
+        let session = self.currentSessionEntry()
+        return ChatActivityPlan(
+            steps: card.steps ?? [],
+            note: card.markdown,
+            runActive: self.hasBlockingRunActivity,
+            helperActive: !self.activeSwarmGroups.isEmpty ||
+                !ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true).isEmpty,
+            sessionStatus: session?.status,
+            refreshPending: self.progressCardRefreshPending)
+    }
+
     /// What the activity row above the composer reads. The approval card's presence comes from the view.
     func activityInput(approvalPending: Bool, showsProgress: Bool) -> ChatActivityInput {
         let session = self.currentSessionEntry()
@@ -132,14 +156,7 @@ extension OpenClawChatViewModel {
             children: ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true),
             goal: session?.goal,
             goalOperationLabel: session?.goal.flatMap { self.goalOperationLabel(for: $0) },
-            plan: card.map { card in
-                ChatActivityPlan(
-                    steps: card.steps ?? [],
-                    note: card.markdown,
-                    runActive: self.hasBlockingRunActivity,
-                    sessionStatus: session?.status,
-                    refreshPending: self.progressCardRefreshPending)
-            },
+            plan: card.map(self.progressPlan),
             pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil,
             suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
                 .sessionParticipation.suggestions

@@ -1,4 +1,3 @@
-import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult, ConfigSnapshot, GatewayAgentRow } from "../../api/types.ts";
@@ -35,11 +34,35 @@ export function completeAgentCreation(
   pending.clear();
 }
 
-export class AgentCreationUncertainError extends Error {
-  constructor() {
-    super(t("agentChip.creationUncertain"));
-    this.name = "AgentCreationUncertainError";
+async function readSavedAgent(
+  client: GatewayBrowserClient,
+  attempt: AgentCreationAttempt,
+): Promise<AgentCreationResult | undefined> {
+  const snapshot = await client.request<ConfigSnapshot>("config.get", {});
+  const config = snapshot?.sourceConfig;
+  if (!snapshot?.valid || !snapshot.exists || snapshot.writeError || !isRecord(config)) {
+    throw new Error(t("agentChip.rosterUnavailable"));
   }
+  const entries = isRecord(config.agents) ? config.agents.entries : undefined;
+  const entry = isRecord(entries) ? entries[attempt.agentId] : undefined;
+  if (!isRecord(entry)) {
+    return undefined;
+  }
+  const mainKey = isRecord(config.session) ? config.session.mainKey : undefined;
+  const sessionKey = buildAgentMainSessionKey({
+    agentId: attempt.agentId,
+    mainKey: typeof mainKey === "string" ? mainKey : undefined,
+  });
+  const history = await client
+    .request<{ messages?: unknown[] }>("chat.history", { sessionKey, limit: 1 })
+    .catch(() => undefined);
+  return {
+    agentId: attempt.agentId,
+    name: typeof entry.name === "string" && entry.name.trim() ? entry.name : attempt.name,
+    onboarding: history?.messages?.length
+      ? { sessionKey, status: "completed" }
+      : { sessionKey, status: "error", error: t("agentChip.creationRecovered") },
+  };
 }
 
 async function executeAgentCreation(
@@ -49,13 +72,8 @@ async function executeAgentCreation(
   attempts: Map<string, AgentCreationAttempt>,
   isCurrent: () => boolean,
 ): Promise<AgentCreationResult | null> {
-  if (!isCurrent()) {
-    return null;
-  }
-  const target = client.gatewayUrl;
-  let created = attempt.receipt;
-  if (!previous) {
-    attempts.set(target, attempt);
+  let created = attempt.receipt ?? (previous ? await readSavedAgent(client, attempt) : undefined);
+  if (!created && isCurrent()) {
     try {
       created = await client.request<AgentCreationResult>("agents.create", {
         agentId: attempt.agentId,
@@ -66,52 +84,19 @@ async function executeAgentCreation(
       });
       attempt.receipt = created;
     } catch (error) {
-      attempt.rejection = error;
-      attempt.responseReceived = isGatewayProtocolResponseError(error);
+      created = isCurrent()
+        ? await readSavedAgent(client, attempt).catch(() => undefined)
+        : undefined;
+      if (!created && isCurrent()) {
+        throw error;
+      }
     }
   }
-  if (!isCurrent()) {
+  if (!created || !isCurrent()) {
     return null;
   }
-  if (created === undefined || created === null) {
-    let snapshot: ConfigSnapshot;
-    try {
-      snapshot = await client.request<ConfigSnapshot>("config.get", {});
-    } catch {
-      throw new AgentCreationUncertainError();
-    }
-    const config = snapshot?.sourceConfig;
-    if (!snapshot?.valid || !snapshot.exists || snapshot.writeError || !isRecord(config)) {
-      throw new AgentCreationUncertainError();
-    }
-    const entries = isRecord(config.agents) ? config.agents.entries : undefined;
-    const entry = isRecord(entries) ? entries[attempt.agentId] : undefined;
-    if (isRecord(entry)) {
-      const mainKey = isRecord(config.session) ? config.session.mainKey : undefined;
-      created = {
-        agentId: attempt.agentId,
-        name: typeof entry.name === "string" && entry.name.trim() ? entry.name : attempt.name,
-        onboarding: {
-          sessionKey: buildAgentMainSessionKey({
-            agentId: attempt.agentId,
-            mainKey: typeof mainKey === "string" ? mainKey : undefined,
-          }),
-          status: "error",
-          error: t("agentChip.creationRecovered"),
-        },
-      };
-    } else if (!attempt.responseReceived) {
-      throw new AgentCreationUncertainError();
-    }
-  }
-  if (!isCurrent()) {
-    return null;
-  }
-  if (attempts.get(target) === attempt) {
-    attempts.delete(target);
-  }
-  if (!created) {
-    throw attempt.rejection;
+  if (attempts.get(client.gatewayUrl) === attempt) {
+    attempts.delete(client.gatewayUrl);
   }
   return created;
 }

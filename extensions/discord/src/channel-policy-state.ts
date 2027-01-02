@@ -1,5 +1,7 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import { normalizeChannelSlug } from "openclaw/plugin-sdk/channel-targets";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type DiscordChannelPolicyBinding = {
   guildKey: string;
@@ -47,4 +49,27 @@ export function findDiscordChannelPolicyKey(
     .get(normalizeAccountId(accountId))
     ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelId === channelId)
     ?.channelKey;
+}
+
+export function isDiscordChannelIdKey(key = ""): boolean {
+  return /^#?\d{17,20}$/.test(key);
+}
+
+export function normalizeDiscordDisplaySlug(value?: string | null) {
+  return normalizeLowercaseStringOrEmpty(value)
+    .normalize("NFC")
+    .replace(/[\uFE0E\uFE0F\u20E3]/g, "")
+    .replace(/^#/, "")
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^\p{L}\p{M}\p{N}-]+/gu, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function listDiscordChannelNameKeys(name?: string | null): string[] {
+  return [
+    normalizeDiscordDisplaySlug(name),
+    name?.trim(),
+    normalizeChannelSlug(name ?? ""),
+  ].flatMap((key) => (key && key !== "*" && !isDiscordChannelIdKey(key) ? [key, `#${key}`] : []));
 }

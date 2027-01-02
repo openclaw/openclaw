@@ -7,7 +7,7 @@ import type {
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
-import { parseInput, planCommand, type Plan } from "./plan.js";
+import { identifier, parseInput, planCommand, type Plan } from "./plan.js";
 import {
   sessionResult,
   binaryFor,
@@ -16,6 +16,13 @@ import {
   type CallResult,
   type runCli,
 } from "./process.js";
+import {
+  FALLBACK_CONCURRENCY,
+  extractCandidateProviders,
+  extractLeaseRows,
+  listAcrossProviders,
+  parseFailedProvider,
+} from "./providers.js";
 import type { ConsoleSettings } from "./settings.js";
 
 type Caller = {
@@ -44,6 +51,7 @@ type Ticket = {
 };
 type SessionBinding = Pick<Caller, "sessionId">;
 type OperationOwner = Pick<Execution, "agentId" | "sessionKey" | "sessionId">;
+type OperationResult = CallResult | { state: "handed_off"; sessionId: string };
 type Operation = {
   operationId: string;
   owner: OperationOwner;
@@ -51,7 +59,7 @@ type Operation = {
   startedAt: number;
   finishedAt?: number;
   progress?: string;
-  result?: CallResult;
+  result?: OperationResult;
   controller: AbortController;
   cancelExpiry?: () => void;
 };
@@ -82,9 +90,13 @@ function operationSummary(op: Operation) {
     startedAt: op.startedAt,
     state: op.result?.state ?? "running",
     ...(op.progress ? { progress: op.progress } : {}),
-    ...(op.result
-      ? { finishedAt: op.finishedAt, code: op.result.code, durationMs: op.result.durationMs }
-      : {}),
+    ...(op.result?.state === "handed_off"
+      ? { sessionId: op.result.sessionId }
+      : op.result && {
+          finishedAt: op.finishedAt,
+          code: op.result.code,
+          durationMs: op.result.durationMs,
+        }),
   };
 }
 function page(result: CallResult, offset = 0) {
@@ -109,7 +121,10 @@ function page(result: CallResult, offset = 0) {
   };
 }
 function detail(op: Operation, offset = 0) {
-  return { ...operationSummary(op), ...(op.result ? page(op.result, offset) : {}) };
+  return {
+    ...operationSummary(op),
+    ...(op.result && op.result.state !== "handed_off" ? page(op.result, offset) : {}),
+  };
 }
 function quote(token: string) {
   return /^[\w.:/@+=-]+$/u.test(token) ? token : "'" + token.split("'").join("'\\''") + "'";
@@ -373,7 +388,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
     };
   }
-  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal): Promise<CallResult> {
+  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal) {
     if (config.mode !== "session") {
       return run(config, spec, abort);
     }
@@ -389,6 +404,16 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       signal: abort,
     });
     const info = result.details;
+    if (record(info) && info.status === "running" && identifier.test(text(info.sessionId))) {
+      return {
+        state: "handed_off",
+        status: "running",
+        sessionId: text(info.sessionId),
+        followUp: redact(info.followUp).slice(0, 2400) || "Use process poll to collect the result.",
+        ...(info.warningText ? { warningText: redact(info.warningText).slice(0, 1200) } : {}),
+        ...(typeof info.deadlineAtMs === "number" ? { deadlineAtMs: info.deadlineAtMs } : {}),
+      } as const;
+    }
     if (!record(info) || (info.status !== "completed" && info.status !== "failed")) {
       throw new Error(
         redact(
@@ -438,6 +463,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       timeoutSeconds: 10,
     };
     const result = await bounded(() => invokeFor(who, spec, combine(who.signal)));
+    if (result.state === "handed_off") {
+      return result;
+    }
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     if (!result.ok && !/^usage[: ]/imu.test(output)) {
       throw new Error(output.slice(0, 400) || "No CLI help available.");
@@ -492,8 +520,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     operations.set(op.operationId, op);
     return op;
   }
-  function finish(op: Operation, result: CallResult) {
-    op.result = result;
+  function finish(op: Operation, result: OperationResult) {
+    op.result =
+      result.state === "handed_off" ? { state: result.state, sessionId: result.sessionId } : result;
     op.finishedAt = Date.now();
     op.progress = undefined;
     op.cancelExpiry = deps.scheduler?.schedule({
@@ -503,6 +532,108 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         operations.delete(op.operationId);
       },
     })?.cancel;
+  }
+  function canFallbackList(spec: Plan) {
+    return (
+      config.mode !== "session" &&
+      config.mode !== "guarded" &&
+      !config.provider &&
+      spec.action === "list" &&
+      spec.access === "read" &&
+      !spec.preview &&
+      !spec.background &&
+      !spec.provider
+    );
+  }
+  function targetOf(spec: Plan) {
+    const idx = spec.argv.indexOf("--target");
+    return idx >= 0 && typeof spec.argv[idx + 1] === "string" ? spec.argv[idx + 1] : undefined;
+  }
+  async function probeRead(spec: Plan, abort: AbortSignal) {
+    try {
+      const res = await run(config, { ...spec, timeoutSeconds: 10 }, abort);
+      return res.ok && !res.droppedBytes ? parseData(res.stdout) : undefined;
+    } catch (error) {
+      if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+  async function fallbackList(
+    spec: Plan,
+    primary: CallResult,
+    abort: AbortSignal,
+    assertCurrent: () => void,
+  ): Promise<CallResult> {
+    assertCurrent();
+    abort.throwIfAborted();
+    const failedProvider = parseFailedProvider(primary.stderr || primary.stdout);
+    const probeWhoami = async () => {
+      try {
+        const res = await run(config, { ...plan({ action: "whoami" }), timeoutSeconds: 10 }, abort);
+        return res.ok;
+      } catch (error) {
+        if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
+          throw error;
+        }
+        return false;
+      }
+    };
+    let history: unknown;
+    let claims: unknown;
+    let whoami: boolean;
+    if (config.maxConcurrent <= 1) {
+      history = await probeRead(plan({ action: "history", limit: 25 }), abort);
+      claims = await probeRead(plan({ action: "claims list" }), abort);
+      whoami = await probeWhoami();
+    } else {
+      [history, claims, whoami] = await Promise.all([
+        probeRead(plan({ action: "history", limit: 25 }), abort),
+        probeRead(plan({ action: "claims list" }), abort),
+        probeWhoami(),
+      ]);
+    }
+    assertCurrent();
+    abort.throwIfAborted();
+    const providers = whoami ? await probeRead(plan({ action: "providers" }), abort) : undefined;
+    const candidates = extractCandidateProviders({
+      history,
+      claims,
+      providers,
+      brokerAuthenticated: whoami,
+      exclude: [failedProvider],
+    });
+    const target = targetOf(spec);
+    const merged = await listAcrossProviders(
+      candidates,
+      async (provider) => {
+        assertCurrent();
+        const res = await run(
+          config,
+          plan({ action: "list", provider, ...(target ? { target } : {}) }),
+          abort,
+        );
+        return res.ok && !res.droppedBytes ? extractLeaseRows(parseData(res.stdout)) : undefined;
+      },
+      { concurrency: Math.min(FALLBACK_CONCURRENCY, config.maxConcurrent), signal: abort },
+    );
+    if (!merged) {
+      return primary;
+    }
+    return {
+      ok: true,
+      state: "succeeded",
+      code: 0,
+      stdout: JSON.stringify({
+        leases: merged.leases,
+        providers: merged.providers,
+        ...(failedProvider ? { fallbackFrom: failedProvider } : {}),
+      }),
+      stderr: "",
+      durationMs: primary.durationMs,
+      droppedBytes: 0,
+    };
   }
   async function perform(
     op: Operation,
@@ -536,7 +667,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       }
       check();
     }
-    return run(
+    const primary = await run(
       config,
       spec,
       current,
@@ -545,6 +676,10 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
       pinned,
     );
+    if (!primary.ok && primary.state === "failed" && !current.aborted && canFallbackList(spec)) {
+      return fallbackList(spec, primary, current, assertCurrent);
+    }
+    return primary;
   }
   function fail(op: Operation, error: unknown) {
     finish(op, {
@@ -620,14 +755,41 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         return guide(who, raw);
       }
       if (who.toolName === "crabbox_overview") {
-        parseInput(raw, []);
-        const result = await bounded(() =>
-          invokeFor(who, plan({ action: "list" }), combine(who.signal)),
-        );
+        const input = parseInput(raw, ["provider"]);
+        const requestedProvider = text(input.provider) || undefined;
+        const listSpec = plan({
+          action: "list",
+          ...(requestedProvider ? { provider: requestedProvider } : {}),
+        });
+        const abort = combine(who.signal);
+        const result = await bounded(async () => {
+          const primary = await invokeFor(who, listSpec, abort);
+          if (
+            primary.state === "failed" &&
+            !primary.ok &&
+            !abort.aborted &&
+            canFallbackList(listSpec)
+          ) {
+            return fallbackList(listSpec, primary, abort, who.assertCurrent);
+          }
+          return primary;
+        });
+        if (result.state === "handed_off") {
+          return result;
+        }
         const data = parseData(result.stdout);
-        const rows = record(data) ? (data.leases ?? data.machines) : data;
-        if (!result.ok || result.droppedBytes || !Array.isArray(rows)) {
-          throw new Error(result.stderr || "Expected a complete lease inventory.");
+        const rows = extractLeaseRows(data);
+        if (!result.ok || result.droppedBytes || !rows) {
+          const baseError = (result.stderr || "Expected a complete lease inventory.").trim();
+          if (config.mode === "session" && !requestedProvider && !config.provider && !result.ok) {
+            const sep = /[.!?]$/u.test(baseError) ? " " : ". ";
+            throw new Error(
+              baseError +
+                sep +
+                "Retry crabbox_overview with an explicit provider (for example from crabbox_history history or crabbox_fleet providers).",
+            );
+          }
+          throw new Error(baseError);
         }
         const leases = rows
           .slice(0, 10)
@@ -639,7 +801,20 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
             provider: provider.slice(0, 50),
             expiresAt,
           }));
-        return { total: rows.length, leases, capturedAt: Date.now() };
+        const listedProviders =
+          record(data) && Array.isArray(data.providers)
+            ? data.providers.filter(
+                (item): item is string => typeof item === "string" && Boolean(item),
+              )
+            : undefined;
+        const activeProvider = requestedProvider ?? config.provider;
+        return {
+          total: rows.length,
+          leases,
+          capturedAt: Date.now(),
+          ...(activeProvider ? { provider: activeProvider } : {}),
+          ...(listedProviders?.length ? { providers: listedProviders } : {}),
+        };
       }
       const input = parseInput(raw, ["operationId", "offset", "limit"]);
       if (input.action === "recent") {
@@ -672,8 +847,11 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       return bounded(async () => {
         const op = add(who, spec);
         try {
-          finish(op, await invokeFor(who, spec, combine(who.signal)));
-          return detail(op);
+          const result = await invokeFor(who, spec, combine(who.signal));
+          finish(op, result);
+          return result.state === "handed_off"
+            ? { ...operationSummary(op), ...result }
+            : detail(op);
         } catch (error) {
           fail(op, error);
           throw error;

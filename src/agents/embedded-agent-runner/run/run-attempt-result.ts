@@ -1,7 +1,6 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { readModelProfileReport } from "../../system-prompt-profile-report.js";
 import { copyCoreTtsAttemptResultProvenance } from "../../tools/tts-tool-result-provenance.js";
-import { hasOutboundDeliveryEvidence } from "../delivery-evidence.js";
 import type { ToolSummaryTrace } from "../types.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
@@ -43,18 +42,6 @@ export function normalizeEmbeddedRunAttemptResult(
     normalized.systemPromptReport = modelProfile ? { ...report, modelProfile } : report;
   }
   return normalized;
-}
-
-export function hasCompletedModelProgressForIdleBreaker(
-  attempt: EmbeddedRunAttemptResult,
-): boolean {
-  return (
-    attempt.assistantTexts.some((text) => text.trim().length > 0) ||
-    attempt.toolMetas.length > 0 ||
-    (attempt.clientToolCalls?.length ?? 0) > 0 ||
-    hasOutboundDeliveryEvidence(attempt) ||
-    attempt.itemLifecycle.completedCount > 0
-  );
 }
 
 export function buildTraceToolSummary(params: {

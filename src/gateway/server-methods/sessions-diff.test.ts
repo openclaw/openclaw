@@ -118,6 +118,44 @@ describe("loadSessionDiff", () => {
     repoGit("commit", "-qm", message);
   };
   const revision = () => repoGit("rev-parse", "HEAD").trim();
+  const captureAt = (base: string) =>
+    captureSessionDiffBaseline({
+      cwd: repoRoot,
+      workspaceRoot: repoRoot,
+      baseCommit: base,
+      sessionId: "s1",
+    });
+  const isolateGitConfig = () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+  };
+  const setOriginMainToHead = () => {
+    repoGit("update-ref", "refs/remotes/origin/main", revision());
+    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  };
+  async function withReviewState(prefix: string, run: (stateRoot: string) => Promise<void>) {
+    isolateGitConfig();
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir(prefix);
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    try {
+      openOpenClawStateDatabase();
+      await run(stateRoot);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  }
+  async function seedTaskReview(stateRoot: string, baseCommit: string) {
+    const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+    await seedManagedReview(
+      worktree,
+      { sessionKey: "agent:main:s1", sessionId: "s1" },
+      stateRoot,
+      baseCommit,
+    );
+    return worktree;
+  }
   const useBaseline = async (sessionId = "s1", cwd = repoRoot) => {
     const captured = await baseline(sessionId, cwd);
     mockSession(cwd, { sessionDiffBaseline: captured });
@@ -439,8 +477,7 @@ describe("loadSessionDiff", () => {
   it.each(["clipped", "failed"])(
     "only accepts complete following tracked patches after a %s read",
     async (outcome) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      isolateGitConfig();
       seedRepo({ "a.txt": "a\n", "b.txt": "b\n", "z.txt": "z\n" });
       write("a.txt", "changed\n");
       write("b.txt", "prefix diff --git a/a.txt b/a.txt\n");
@@ -521,8 +558,7 @@ describe("loadSessionDiff", () => {
   it.each(["inside", "between"])(
     "retains complete records when live inventory clips %s Git records",
     async (cut) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      isolateGitConfig();
       const second = process.platform === "win32" ? "b.txt" : "b\tfile.txt";
       seedRepo({
         "a.txt": "earlier\n",
@@ -763,16 +799,9 @@ describe("loadSessionDiff", () => {
   it.each([false, true])(
     "matches a rename across a rewritten base (restored=%s)",
     async (restored) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      await drainGlobalSingletonLifecycleState("restart");
-      const stateRoot = tempDir("openclaw-review-rename-");
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-      try {
-        openOpenClawStateDatabase();
+      await withReviewState("openclaw-review-rename-", async (stateRoot) => {
         seedRepo({ "old.txt": "one\n" });
-        repoGit("update-ref", "refs/remotes/origin/main", revision());
-        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        setOriginMainToHead();
         repoGit("checkout", "-qb", "task");
         write("old.txt", "two\n");
         commitFiles("rewrite");
@@ -791,13 +820,7 @@ describe("loadSessionDiff", () => {
           restored ? ["new.txt"] : ["new.txt", "new.txt", "old.txt"],
         );
         expect(copy?.files).not.toEqual(moved?.files);
-        const managed = { id: randomUUID(), repoRoot, branch: "task" };
-        await seedManagedReview(
-          managed,
-          { sessionKey: "agent:main:s1", sessionId: "s1" },
-          stateRoot,
-          accepted,
-        );
+        const managed = await seedTaskReview(stateRoot, accepted);
         const rename = { path: "new.txt", status: "renamed", oldPath: "old.txt" };
         const deletion = { path: "old.txt", status: "deleted" };
         for (const worktree of [undefined, managed]) {
@@ -840,10 +863,7 @@ describe("loadSessionDiff", () => {
             });
           }
         }
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        await drainGlobalSingletonLifecycleState("restart");
-      }
+      });
     },
   );
 
@@ -854,8 +874,7 @@ describe("loadSessionDiff", () => {
   ] as const)(
     "keeps a later source change for a saved rename from $basePath on the base ($format)",
     async ({ format, basePath, additions, deletions }) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      isolateGitConfig();
       const lines = "01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n";
       const replacement = lines.replace("10", "11");
       seedRepo({ [basePath]: basePath === "old.txt" ? replacement : lines }, "base", format);
@@ -905,8 +924,7 @@ describe("loadSessionDiff", () => {
   );
 
   it("keeps complete changes and drafts when the raw baseline inventory fills the buffer", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    isolateGitConfig();
     const first = "file0001.txt";
     seedRepo({ [first]: "base\n" });
     const object = repoGit("rev-parse", "HEAD:" + first).trim();
@@ -947,11 +965,9 @@ describe("loadSessionDiff", () => {
   });
 
   it("matches pre-session deletions to the removed object for each comparison", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    isolateGitConfig();
     seedRepo({ "old.txt": "base\n", "same.txt": "unchanged\n" }, "base", "sha256");
-    repoGit("update-ref", "refs/remotes/origin/main", revision());
-    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    setOriginMainToHead();
     repoGit("checkout", "-qb", "task");
     write("old.txt", "first\n");
     write("task.txt", "second\n");
@@ -988,8 +1004,7 @@ describe("loadSessionDiff", () => {
   });
 
   it("keeps later index and replacement removals separate from saved files", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    isolateGitConfig();
     seedRepo({ "old.txt": "prior\n" });
     repoGit("branch", "original");
     repoGit("checkout", "-qb", "task");
@@ -1051,13 +1066,7 @@ describe("loadSessionDiff", () => {
   });
 
   it("matches a saved chained rename and both records of a file removed from the index", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-    await drainGlobalSingletonLifecycleState("restart");
-    const stateRoot = tempDir("openclaw-review-chain-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-    try {
-      openOpenClawStateDatabase();
+    await withReviewState("openclaw-review-chain-", async (stateRoot) => {
       seedRepo({ "first.txt": "original source\n", "notes.txt": "earlier\n" });
       repoGit("branch", "original");
       repoGit("checkout", "-qb", "task");
@@ -1072,23 +1081,10 @@ describe("loadSessionDiff", () => {
       repoGit("rm", "-q", "--cached", "notes.txt");
       write("last.txt", "original source\n");
       repoGit("add", "last.txt");
-      const capture = () =>
-        captureSessionDiffBaseline({
-          cwd: repoRoot,
-          workspaceRoot: repoRoot,
-          baseCommit,
-          sessionId: "s1",
-        });
-      const copies = [await baseline(), await capture()];
+      const copies = [await baseline(), await captureAt(baseCommit)];
       repoGit("rm", "-q", "middle.txt");
-      const moves = [await baseline(), await capture()];
-      const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-      await seedManagedReview(
-        worktree,
-        { sessionKey: "agent:main:s1", sessionId: "s1" },
-        stateRoot,
-        baseCommit,
-      );
+      const moves = [await baseline(), await captureAt(baseCommit)];
+      const worktree = await seedTaskReview(stateRoot, baseCommit);
       const rename = { path: "last.txt", status: "renamed", oldPath: "middle.txt" };
       const check = async (
         baselines: typeof moves,
@@ -1119,7 +1115,7 @@ describe("loadSessionDiff", () => {
       await check(moves, [], 0);
       write("middle.txt", "original source\n");
       const original = await baseline();
-      const retained = [original, await capture()];
+      const retained = [original, await captureAt(baseCommit)];
       const legacy = await singleComparison("original");
       expect(legacy).toEqual(prior);
       const untracked = { path: "middle.txt", status: "added", untracked: true };
@@ -1131,27 +1127,11 @@ describe("loadSessionDiff", () => {
       await check(retained, [untracked], 2);
       write("middle.txt", "original source\n");
       await check(retained, [], 0);
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      await drainGlobalSingletonLifecycleState("restart");
-    }
+    });
   });
 
-  const captureAt = (base: string) =>
-    captureSessionDiffBaseline({
-      cwd: repoRoot,
-      workspaceRoot: repoRoot,
-      baseCommit: base,
-      sessionId: "s1",
-    });
   it("keeps working edits when the managed inventory fills all tracked rows", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-    await drainGlobalSingletonLifecycleState("restart");
-    const stateRoot = tempDir("openclaw-review-coverage-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-    try {
-      openOpenClawStateDatabase();
+    await withReviewState("openclaw-review-coverage-", async (stateRoot) => {
       seedRepo({ "z.txt": "original\n" });
       const object = repoGit("rev-parse", "HEAD:z.txt").trim();
       const entries = Array.from(
@@ -1167,13 +1147,7 @@ describe("loadSessionDiff", () => {
       repoGit("commit", "-qm", "updated main");
       repoGit("update-ref", "refs/remotes/origin/main", revision());
       repoGit("checkout", "-qb", "task");
-      const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-      await seedManagedReview(
-        worktree,
-        { sessionKey: "agent:main:s1", sessionId: "s1" },
-        stateRoot,
-        base,
-      );
+      const worktree = await seedTaskReview(stateRoot, base);
       write("z.txt", "earlier\n");
       write("draft.txt", "draft\n");
       const saved = await captureAt(base);
@@ -1201,10 +1175,7 @@ describe("loadSessionDiff", () => {
           deletions: 1,
         });
       }
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      await drainGlobalSingletonLifecycleState("restart");
-    }
+    });
   });
 
   it.each(["managed", "HEAD", "untracked"])(
@@ -1264,19 +1235,12 @@ describe("loadSessionDiff", () => {
   });
 
   it("preserves a later removal when Git pairs its source with different destinations", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-    await drainGlobalSingletonLifecycleState("restart");
-    const stateRoot = tempDir("openclaw-review-pairing-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-    try {
-      openOpenClawStateDatabase();
+    await withReviewState("openclaw-review-pairing-", async (stateRoot) => {
       const lines = (count: number) =>
         Array.from({ length: count }, (_, i) => String(i + 1).padStart(2, "0") + "\n").join("");
       seedRepo({ "a.txt": lines(9), "b.txt": lines(10) });
       repoGit("branch", "original");
-      repoGit("update-ref", "refs/remotes/origin/main", revision());
-      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      setOriginMainToHead();
       repoGit("rm", "-q", "a.txt");
       write("b.txt", "replaced\n");
       commitFiles("accepted base");
@@ -1297,13 +1261,7 @@ describe("loadSessionDiff", () => {
       const moves = await captureComparisons(baseCommit);
       expect(moves.accepted).toEqual(beforeReplacement);
       expect(copies.original).not.toEqual(moves.original);
-      const managed = { id: randomUUID(), repoRoot, branch: "task" };
-      await seedManagedReview(
-        managed,
-        { sessionKey: "agent:main:s1", sessionId: "s1" },
-        stateRoot,
-        baseCommit,
-      );
+      const managed = await seedTaskReview(stateRoot, baseCommit);
       const check = async (
         scope: "all" | "uncommitted",
         change?: ReturnType<typeof changedFile> & { oldPath?: string },
@@ -1346,10 +1304,7 @@ describe("loadSessionDiff", () => {
         await check("all", changedFile("c.txt", "added", 10));
         await check("uncommitted", { ...changedFile("c.txt", "renamed", 1, 1), oldPath: "b.txt" });
       }
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      await drainGlobalSingletonLifecycleState("restart");
-    }
+    });
   });
 
   it.each([
@@ -1360,19 +1315,12 @@ describe("loadSessionDiff", () => {
   ])(
     "keeps the new source when Git changes a saved rename (reversed=$reversed, retainFirst=$retainFirst)",
     async ({ reversed, retainFirst }) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      await drainGlobalSingletonLifecycleState("restart");
-      const stateRoot = tempDir("openclaw-review-source-");
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-      try {
-        openOpenClawStateDatabase();
+      await withReviewState("openclaw-review-source-", async (stateRoot) => {
         const original = "01\n02\n03\n04\n05\n06\n07\n08\n09\n";
         const longer = original + "10\n";
         seedRepo({ "a.txt": original, ...(reversed ? { "b.txt": longer } : {}) });
         repoGit("branch", "original");
-        repoGit("update-ref", "refs/remotes/origin/main", revision());
-        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        setOriginMainToHead();
         if (reversed) {
           repoGit("rm", "-q", "b.txt");
         } else {
@@ -1405,13 +1353,7 @@ describe("loadSessionDiff", () => {
         expect(tie).toEqual(prior);
         const fresh = reversed ? before.fresh : before.managed;
         expect(filePaths(fresh)).toEqual(retainFirst ? ["c.txt"] : ["c.txt", "c.txt"]);
-        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-        await seedManagedReview(
-          worktree,
-          { sessionKey: "agent:main:s1", sessionId: "s1" },
-          stateRoot,
-          baseCommit,
-        );
+        const worktree = await seedTaskReview(stateRoot, baseCommit);
         const check = async (sessionDiffBaseline: typeof prior, later: boolean) => {
           mockSession(repoRoot, { worktree, sessionDiffBaseline });
           for (const scope of ["all", "uncommitted"] as const) {
@@ -1487,26 +1429,16 @@ describe("loadSessionDiff", () => {
           fs.linkSync(path.join(repoRoot, "c.txt"), path.join(tempDir("unreadable-"), "c.txt"));
           await checkDefault(saved, 1);
         }
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        await drainGlobalSingletonLifecycleState("restart");
-      }
+      });
     },
   );
 
   it.each([false, true])(
     "keeps a removal when the refreshed base replaces the rename source (reversed=%s)",
     async (reversed) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      await drainGlobalSingletonLifecycleState("restart");
-      const stateRoot = tempDir("openclaw-review-refresh-");
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-      try {
-        openOpenClawStateDatabase();
+      await withReviewState("openclaw-review-refresh-", async (stateRoot) => {
         seedRepo({ "a.txt": "same\n" });
-        repoGit("update-ref", "refs/remotes/origin/main", revision());
-        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        setOriginMainToHead();
         repoGit("checkout", "-qb", "accepted");
         repoGit("mv", "a.txt", "b.txt");
         commitFiles("accepted base");
@@ -1519,13 +1451,7 @@ describe("loadSessionDiff", () => {
         commitFiles("earlier move");
         repoGit("checkout", "-qb", "task", reversed ? "origin/main" : "accepted");
         repoGit("restore", "--source=saved", "--worktree", "--staged", "c.txt");
-        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-        await seedManagedReview(
-          worktree,
-          { sessionKey: "agent:main:s1", sessionId: "s1" },
-          stateRoot,
-          baseCommit,
-        );
+        const worktree = await seedTaskReview(stateRoot, baseCommit);
         const rename = { ...changedFile("c.txt", "renamed", 0), oldPath: source };
         const visible = reversed ? [] : [rename];
         const check = async (
@@ -1558,31 +1484,21 @@ describe("loadSessionDiff", () => {
         commitFiles("later removal");
         await check(prior, visible, []);
         await check(await captureAt(baseCommit), [], []);
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        await drainGlobalSingletonLifecycleState("restart");
-      }
+      });
     },
   );
 
   it.each([false, true])(
     "keeps the later source removal after a partial commit (reversed=%s)",
     async (reversed) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      await drainGlobalSingletonLifecycleState("restart");
-      const stateRoot = tempDir("openclaw-review-partial-");
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-      try {
-        openOpenClawStateDatabase();
+      await withReviewState("openclaw-review-partial-", async (stateRoot) => {
         const shorter = "01\n02\n03\n04\n05\n06\n07\n08\n09\n";
         const longer = shorter + "10\n";
         const first = { "a.txt": longer };
         const second = { "b.txt": longer, "c.txt": shorter };
         seedRepo(reversed ? second : first);
         repoGit("branch", "original");
-        repoGit("update-ref", "refs/remotes/origin/main", revision());
-        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        setOriginMainToHead();
         repoGit("rm", "-q", ...Object.keys(reversed ? second : first));
         for (const [name, data] of Object.entries(reversed ? first : second)) {
           write(name, data);
@@ -1608,13 +1524,7 @@ describe("loadSessionDiff", () => {
         repoGit("add", "c.txt");
         repoGit("rm", "-q", "b.txt");
         expect(await singleComparison(reversed ? "accepted" : "original")).toEqual(prior);
-        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-        await seedManagedReview(
-          worktree,
-          { sessionKey: "agent:main:s1", sessionId: "s1" },
-          stateRoot,
-          baseCommit,
-        );
+        const worktree = await seedTaskReview(stateRoot, baseCommit);
         const check = async (sessionDiffBaseline: typeof prior, later: boolean) => {
           mockSession(repoRoot, { worktree, sessionDiffBaseline });
           for (const summaryOnly of [false, true]) {
@@ -1633,23 +1543,14 @@ describe("loadSessionDiff", () => {
         await check(prior, true);
         await check(prior && { ...prior, truncated: true }, true);
         await check(await captureAt(baseCommit), false);
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        await drainGlobalSingletonLifecycleState("restart");
-      }
+      });
     },
   );
 
   it.each(["copies", "rewritten", "restored", "replaced", "existing destination"])(
     "keeps a later source removal across managed comparisons (%s)",
     async (history) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      await drainGlobalSingletonLifecycleState("restart");
-      const stateRoot = tempDir("openclaw-review-copy-");
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-      try {
-        openOpenClawStateDatabase();
+      await withReviewState("openclaw-review-copy-", async (stateRoot) => {
         const source = "middle.txt";
         const destination = "last.txt";
         const restored = history === "restored";
@@ -1657,8 +1558,7 @@ describe("loadSessionDiff", () => {
         const rewritten = history === "rewritten" || existingDestination;
         seedRepo({ [restored ? source : rewritten ? "base.txt" : "first.txt"]: "original\n" });
         repoGit("branch", "original");
-        repoGit("update-ref", "refs/remotes/origin/main", revision());
-        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        setOriginMainToHead();
         let beforeRefresh: Awaited<ReturnType<typeof baseline>>;
         if (history === "replaced") {
           repoGit("mv", "first.txt", destination);
@@ -1718,13 +1618,7 @@ describe("loadSessionDiff", () => {
         } else if (restored) {
           expect(moves.accepted).toEqual(copies.original);
         }
-        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
-        await seedManagedReview(
-          worktree,
-          { sessionKey: "agent:main:s1", sessionId: "s1" },
-          stateRoot,
-          baseCommit,
-        );
+        const worktree = await seedTaskReview(stateRoot, baseCommit);
         const check = async (
           sessionDiffBaseline: typeof moves.original,
           later: boolean,
@@ -1751,16 +1645,12 @@ describe("loadSessionDiff", () => {
         await check(moves.accepted, restored, restored || changedSource);
         await check(moves.fresh, false);
         await check(moves.managed, false);
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        await drainGlobalSingletonLifecycleState("restart");
-      }
+      });
     },
   );
 
   it("distinguishes earlier and later renames of branch-added files in Uncommitted", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    isolateGitConfig();
     seedRepo({ "first.txt": "same file across renames\n" });
     repoGit("checkout", "-qb", "task");
     write("duplicate.txt", "staged copy\n");
@@ -1806,8 +1696,7 @@ describe("loadSessionDiff", () => {
   });
 
   it("keeps new renames visible and filters pre-session restorations to the managed base", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    isolateGitConfig();
     await drainGlobalSingletonLifecycleState("restart");
     const stateRoot = tempDir("openclaw-review-baseline-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
@@ -1815,8 +1704,7 @@ describe("loadSessionDiff", () => {
     try {
       openOpenClawStateDatabase();
       seedRepo({ "upstream.txt": "zero\n" });
-      repoGit("update-ref", "refs/remotes/origin/main", revision());
-      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      setOriginMainToHead();
       write("upstream.txt", "one\n");
       write("old.txt", "original\n");
       commitFiles("accepted");
@@ -1835,12 +1723,7 @@ describe("loadSessionDiff", () => {
       write("copy.txt", "original\n");
       repoGit("add", "copy.txt");
       repoGit("mv", "branch.txt", "moved.txt");
-      const fresh = await captureSessionDiffBaseline({
-        cwd: repoRoot,
-        workspaceRoot: repoRoot,
-        baseCommit,
-        sessionId: "s1",
-      });
+      const fresh = await captureAt(baseCommit);
       const saved = await baseline();
       expect.soft(fresh).toMatchObject({
         version: 1,

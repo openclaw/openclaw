@@ -94,6 +94,7 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   ) => Promise<ModelCatalogSnapshot>;
   loadNativeModelCatalog: (
     selection?: PreparedNativeModelSelection,
+    options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
   ) => Promise<ModelCatalogSnapshot>;
   loadAuth: (scope: PreparedModelRuntimeAuthScope) => Promise<PreparedModelRuntimeAuth>;
 }>;

@@ -13,7 +13,7 @@ import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronJob } from "../../cron/types.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { projectCronListJobs } from "../../gateway/server-methods/cron-list-projection.js";
+import { projectCronListPage } from "../../gateway/server-methods/cron-list-projection.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
@@ -218,8 +218,10 @@ describe("automations output contract", () => {
     const blocked: CronJob = {
       ...job,
       enabled: false,
+      lifetime: "temporary",
       schedule: { kind: "at", at: new Date(1000).toISOString() },
       state: {
+        retiredAtMs: 1100,
         oneShotEnded: true,
         review: {
           reviewedAtMs: 1000,
@@ -238,9 +240,11 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(blocked))],
       snapshotRevision: "blocked-inventory",
     };
-    const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
     expect(compactList.jobs[0]).toMatchObject({
+      lifetime: "temporary",
+      retiredAtMs: 1100,
       oneShotEnded: true,
       reauthorizationRequired: true,
       review: blocked.state.review,
@@ -251,7 +255,7 @@ describe("automations output contract", () => {
       .mockResolvedValueOnce(await cron.status())
       .mockResolvedValueOnce(details)
       .mockResolvedValueOnce(compactList)
-      .mockResolvedValueOnce({ ...source, jobs: projectCronListJobs(cron, source, false) });
+      .mockResolvedValueOnce(projectCronListPage(cron, source, false));
     const gatewaySpy = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(gatewayCall);
     onTestFinished(() => gatewaySpy.mockRestore());
     const tool = createCronTool();
@@ -311,115 +315,37 @@ describe("automations output contract", () => {
     expectOutput(tool, result.details);
   });
 
+  const runArgs = { action: "run", jobId: "job", runMode: "force" };
   it.each([
-    {
-      label: "omitted timeoutMs",
-      args: { action: "run", jobId: "job", runMode: "force" },
-      expectedWaitMs: 60_000,
-    },
-    {
-      label: "minimum positive integer",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 1 },
-      expectedWaitMs: 1,
-    },
-    {
-      label: "explicit 10s wait",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 10_000 },
-      expectedWaitMs: 10_000,
-    },
-    {
-      label: "below max wait cap",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 599_999 },
-      expectedWaitMs: 599_999,
-    },
-    {
-      label: "at max wait cap",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 600_000 },
-      expectedWaitMs: 600_000,
-    },
-    {
-      label: "just above max wait cap",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 600_001 },
-      expectedWaitMs: 600_000,
-    },
-    {
-      label: "far above max wait cap",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: 3_600_000 },
-      expectedWaitMs: 600_000,
-    },
-    {
-      label: "MAX_SAFE_INTEGER clamped",
-      args: {
-        action: "run",
-        jobId: "job",
-        runMode: "force",
-        timeoutMs: Number.MAX_SAFE_INTEGER,
-      },
-      expectedWaitMs: 600_000,
-    },
-    {
-      label: "null timeoutMs",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: null },
-      expectedWaitMs: 60_000,
-    },
-    {
-      label: "empty string timeoutMs",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: "" },
-      expectedWaitMs: 60_000,
-    },
-    {
-      label: "blank string timeoutMs",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: "   " },
-      expectedWaitMs: 60_000,
-    },
-    {
-      label: "numeric string timeoutMs",
-      args: { action: "run", jobId: "job", runMode: "force", timeoutMs: "10000" },
-      expectedWaitMs: 10_000,
-    },
-    {
-      label: "snake_case timeout_ms alias",
-      args: { action: "run", jobId: "job", runMode: "force", timeout_ms: 10_000 },
-      expectedWaitMs: 10_000,
-    },
-    {
-      label: "trimmed run action",
-      args: { action: " run ", jobId: "job", runMode: "force", timeoutMs: 10_000 },
-      expectedWaitMs: 10_000,
-    },
-    {
-      label: "null-prototype object",
-      args: Object.assign(Object.create(null), {
-        action: "run",
-        jobId: "job",
-        runMode: "force",
-        timeoutMs: 10_000,
-      }),
-      expectedWaitMs: 10_000,
-    },
-  ])(
-    "aligns run execution timeout budget with cron.run Gateway timeout ($label)",
-    async ({ args, expectedWaitMs }) => {
-      const expectedGatewayTimeoutMs = expectedWaitMs + 60_000;
-      const gatewayCall = vi.fn().mockResolvedValue({
-        ok: true,
-        enqueued: true,
-        runId: "manual:job:1",
-      });
-      mockGateway(gatewayCall);
-      const tool = createCronTool();
-
-      await tool.execute("call-run-timeout-budget", args);
-
-      expect(gatewayCall).toHaveBeenCalledOnce();
-      const [method, gatewayOpts, params] = gatewayCall.mock.calls[0] ?? [];
-      expect(method).toBe("cron.run");
-      expect(params).toMatchObject({ id: "job", mode: "force", waitTimeoutMs: expectedWaitMs });
-      expect(gatewayOpts).toMatchObject({ timeoutMs: expectedGatewayTimeoutMs });
-      expect(tool.getExecutionTimeoutMs?.(args)).toBe(expectedGatewayTimeoutMs);
-      expect(tool.getExecutionTimeoutMs?.(args)).toBe(gatewayOpts?.timeoutMs);
-    },
-  );
+    ["omitted", runArgs, 60_000],
+    ["minimum", { ...runArgs, timeoutMs: 1 }, 1],
+    ["explicit", { ...runArgs, timeoutMs: 10_000 }, 10_000],
+    ["below cap", { ...runArgs, timeoutMs: 599_999 }, 599_999],
+    ["at cap", { ...runArgs, timeoutMs: 600_000 }, 600_000],
+    ["above cap", { ...runArgs, timeoutMs: 600_001 }, 600_000],
+    ["large", { ...runArgs, timeoutMs: 3_600_000 }, 600_000],
+    ["largest safe integer", { ...runArgs, timeoutMs: Number.MAX_SAFE_INTEGER }, 600_000],
+    ["null", { ...runArgs, timeoutMs: null }, 60_000],
+    ["empty", { ...runArgs, timeoutMs: "" }, 60_000],
+    ["blank", { ...runArgs, timeoutMs: "   " }, 60_000],
+    ["numeric string", { ...runArgs, timeoutMs: "10000" }, 10_000],
+    ["alias", { ...runArgs, timeout_ms: 10_000 }, 10_000],
+    ["trimmed action", { ...runArgs, action: " run ", timeoutMs: 10_000 }, 10_000],
+    ["null prototype", { __proto__: null, ...runArgs, timeoutMs: 10_000 }, 10_000],
+  ] as const)("matches the cron.run transport deadline: %s", async (_, args, waitTimeoutMs) => {
+    const gatewayCall = vi
+      .fn()
+      .mockResolvedValue({ ok: true, enqueued: true, runId: "manual:job:1" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    await tool.execute("run-budget", args);
+    expect(gatewayCall).toHaveBeenCalledOnce();
+    const [method, options, params] = gatewayCall.mock.calls[0] ?? [];
+    expect(method).toBe("cron.run");
+    expect(params).toMatchObject({ id: "job", mode: "force", waitTimeoutMs });
+    expect(options).toMatchObject({ timeoutMs: waitTimeoutMs + 60_000 });
+    expect(tool.getExecutionTimeoutMs?.(args)).toBe(waitTimeoutMs + 60_000);
+  });
 
   it("returns undefined without throwing for non-run, malformed, or hostile timeout budget inputs", async () => {
     const gatewayCall = vi.fn().mockResolvedValue({ ok: true });
@@ -567,7 +493,7 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(compactSourceJob))],
       snapshotRevision: "inventory-revision",
     };
-    const list = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const list = projectCronListPage(cron, source, true);
     const replies: Record<string, unknown> = {
       "cron.list": list,
       "cron.status": { enabled: true, jobs: 1 },

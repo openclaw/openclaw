@@ -24,7 +24,6 @@ function viewLifetime(application: ApplicationContext, snapshot: ControlUiSettin
       gatewayPresentationScope(application.gateway).key,
       gateway.hello ? hasOperatorReadAccess(gateway.hello.auth ?? null) : null,
       snapshot.agentId,
-      snapshot.engine.kind,
       snapshot.engine.id,
       snapshot.advertisedMethods,
       snapshot.routeIntent,

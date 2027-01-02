@@ -546,7 +546,8 @@ async function runGatewayUpdateCheckOwned(
     (shouldRunAutoUpdate &&
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
-  if (!keepManualPackageResult) {
+  // Dev Git discovery below publishes or retires its own availability.
+  if (!keepManualPackageResult && !isDevGit) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
       setSchedule({
@@ -595,8 +596,15 @@ async function runGatewayUpdateCheckOwned(
     if (!updateCampaign.reconcileTarget(target)) {
       return;
     }
-    setAvailable(available);
-    setSchedule({ ...(getUpdateSchedule() ?? initialSchedule), target });
+    const autoCampaign = shouldRunAutoUpdate && canRunDevGitCampaign(git);
+    if (!autoCampaign) {
+      updateCampaign.clear();
+    }
+    // An open campaign keeps the commit and preview it announced until it ends.
+    if (!updateCampaign.getState()) {
+      setAvailable(available);
+      setSchedule({ ...(getUpdateSchedule() ?? initialSchedule), target });
+    }
 
     if (autoEnabled && autoDisabledByExternalSupervisor) {
       params.log.info("auto-update delegated to external supervisor", {
@@ -605,12 +613,8 @@ async function runGatewayUpdateCheckOwned(
         reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
       });
     }
-    if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
-      if (!recentAttempt) {
-        await announceUpdate(target, installStatus, "dev", "dev");
-      }
-    } else {
-      updateCampaign.clear();
+    if (autoCampaign && !recentAttempt) {
+      await announceUpdate(target, installStatus, "dev", "dev");
     }
     await writeState(nextState);
     return;

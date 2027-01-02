@@ -197,8 +197,8 @@ struct ChatAttachmentRailTests {
         model.reportAttachmentFailure("Couldn’t attach draft.png.", preparation: tile)
         #expect(composer.phonePrimaryRole == .send)
         #expect(!composer.canSendMessage)
-        #expect(composer.disabledSendButtonFill == OpenClawChatTheme.accent.opacity(0.4))
-        #expect(composer.sendButtonForeground == Color.white.opacity(0.7))
+        #expect(composer.disabledSendButtonFill == OpenClawChatTheme.composerAction.opacity(0.4))
+        #expect(composer.sendButtonForeground == OpenClawChatTheme.composerActionInk.opacity(0.7))
     }
 
     @Test func `removing a tile while it prepares cancels the file`() async throws {
@@ -280,12 +280,16 @@ struct ChatAttachmentRailTests {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("voice-note-\(UUID()).m4a")
         await model.addVoiceNoteAttachment(fileURL: missing, durationSeconds: 4)
         let tooLong = FileManager.default.temporaryDirectory.appendingPathComponent("voice-note-\(UUID()).m4a")
-        try Data(count: OpenClawChatViewModel.maxAttachmentBytes + 1).write(to: tooLong)
+        defer { try? FileManager.default.removeItem(at: tooLong) }
+        try Data().write(to: tooLong)
+        let handle = try FileHandle(forWritingTo: tooLong)
+        try handle.truncate(atOffset: UInt64(GatewayAttachmentLimits.legacyClientFallback.maxBytes + 1))
+        try handle.close()
         await model.addVoiceNoteAttachment(fileURL: tooLong, durationSeconds: 300)
 
         #expect(model.preparingAttachments.map(\.failure) == [
             "Couldn’t attach voice note. Try recording again.",
-            "Voice note is over the 5 MB limit. Record a shorter one.",
+            "Voice note is too large to send.",
         ])
         #expect(model.preparingAttachments.allSatisfy { $0.retry == nil })
         #expect(model.errorText == nil)

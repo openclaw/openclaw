@@ -11,6 +11,7 @@ import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import { startPairedNodeWorkerLifecycleProvider } from "./paired-node-worker-lifecycle-provider.js";
 import {
+  bundleInstallFrames,
   closeWireServer,
   connectWireClient,
   createPairedNodeWorkerHost,
@@ -59,7 +60,7 @@ async function describeSession(gateway: WireGateway): Promise<DescribedSession> 
 
 describe("paired node worker Gateway upgrade wire", () => {
   it(
-    "keeps a completed workspace across a same-version build update and continues the same session",
+    "continues the same device session after a Gateway build update without sending a build",
     { timeout: PROOF_TIMEOUT_MS + 180_000 },
     async () => {
       const root = tempDirs.make("openclaw-paired-node-upgrade-");
@@ -140,7 +141,7 @@ describe("paired node worker Gateway upgrade wire", () => {
         });
         const created = await describeSession(gateway);
         expect(created.sessionId).toBeTruthy();
-        phase = "dispatching the original worker build";
+        phase = "dispatching the session to the device";
         await gateway.call(
           "sessions.dispatch",
           {
@@ -160,7 +161,7 @@ describe("paired node worker Gateway upgrade wire", () => {
         if (!remoteWorkspaceDir) {
           throw new Error("node placement omitted its workspace");
         }
-        phase = "completing a device turn on the original build";
+        phase = "completing a device turn before the update";
         const runId = `paired-node-upgrade-before-${Date.now()}`;
         const started = await operator.request("chat.send", {
           sessionKey: SESSION_KEY,
@@ -210,7 +211,7 @@ describe("paired node worker Gateway upgrade wire", () => {
           ),
         ).toBe(RESULT_BYTES);
 
-        phase = "continuing the same session on the replacement worker build";
+        phase = "continuing the same session after the update";
         const continuation = `paired-node-upgrade-after-${Date.now()}`;
         await operator.request("chat.send", {
           sessionKey: SESSION_KEY,
@@ -241,7 +242,8 @@ describe("paired node worker Gateway upgrade wire", () => {
           activeOwnerEpoch: before.placement?.activeOwnerEpoch,
           remoteWorkspaceDir,
         });
-        expect(after.placement?.workerBundleHash).not.toBe(before.placement?.workerBundleHash);
+        expect(after.placement?.workerBundleHash).toBe(before.placement?.workerBundleHash);
+        expect(bundleInstallFrames(workerNode)).toEqual([]);
         expect(
           await fs.readFile(path.join(after.placement!.remoteWorkspaceDir!, RESULT_FILE), "utf8"),
         ).toBe(RESULT_BYTES);

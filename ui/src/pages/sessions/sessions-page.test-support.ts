@@ -254,11 +254,12 @@ export function createManagedSessions(overrides: Partial<SessionCapability> = {}
 export function createContext(
   gateway: ApplicationContext["gateway"],
   sessions: SessionCapability,
+  search = "",
 ): ApplicationContext {
   const subscribe = () => () => undefined;
   return {
     basePath: "",
-    router: { getState: () => ({ matches: [] }) },
+    router: { getState: () => ({ matches: [], location: { pathname: "/sessions", search } }) },
     gateway,
     navigation: createNavigationPreferencesFixture(),
     sessions,

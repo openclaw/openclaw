@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { within } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { WizardNextResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -9,6 +9,7 @@ import type { ConfigPatchAck } from "../../lib/config/config-draft-model.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -22,10 +23,7 @@ import {
 } from "./model-providers-page.test-support.tsx";
 type Page = ModelProvidersPageTestElement;
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 const agent = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
   id,
@@ -37,6 +35,10 @@ const agent = (id: string, name: string, overrides: Record<string, unknown> = {}
 });
 const inventory = (enabled = true) => ({ agents: [agent("opencode", "OpenCode", { enabled })] });
 const catalogModel = (provider = "acp-opencode") => ({ provider, id: "cedar", name: "Cedar" });
+beforeAll(async () => {
+  await import("./provider-catalog.tsx");
+});
+
 type Request = ReturnType<typeof createHarness>["request"];
 type RequestParams = { answer?: { value?: unknown }; refresh?: boolean };
 
@@ -681,9 +683,17 @@ it("releases the initial provider gate after inventory failure and recovers on r
   await waitForSolid(() => expect(requestCount(request, "acpx.agents.list")).toBe(1));
   expect(agentRow(page, "opencode")).toBeNull();
   expect(page.querySelector("[data-models-catalog]")).toBeNull();
+  expect(page.querySelector("[data-models-add-provider]")).toBeNull();
   initial.reject(new Error("Inventory unavailable"));
   await waitForProviders(page);
+  await waitForSolid(() =>
+    expect(page.querySelector<HTMLButtonElement>("[data-models-add-provider]")?.disabled).toBe(
+      false,
+    ),
+  );
+  page.querySelector<HTMLButtonElement>("[data-models-add-provider]")!.click();
   await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
+  page.querySelector<HTMLButtonElement>("[data-models-catalog] .oc-dialog__close")!.click();
   const section = page.querySelector<HTMLElement>(".model-providers__installed-agents")!;
   const message = "Couldn’t complete the request. Try again. Inventory unavailable";
   await waitForSolid(() =>

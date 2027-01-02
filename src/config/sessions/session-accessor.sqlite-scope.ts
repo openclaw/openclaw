@@ -53,7 +53,6 @@ import type { SessionEntryReadSource } from "./session-entry-read-source.types.j
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
 import { describeSessionWriteCaller } from "./session-write-caller.js";
-import type { InternalSessionEntry } from "./types.js";
 
 export {
   getSessionKysely,
@@ -86,25 +85,7 @@ const writeEnvironmentKeys = [
   "OPENCLAW_CONFIG_READONLY",
 ];
 
-export function transcriptWriteScopeIsCurrent(
-  entry:
-    | Pick<InternalSessionEntry, "sessionId" | "activeWriterRunId" | "lifecycleRevision">
-    | undefined,
-  sessionId: string,
-  scope: SessionTranscriptWriteScope,
-): boolean {
-  return (
-    entry !== undefined &&
-    entry.sessionId === sessionId &&
-    (scope.expectedOwner === undefined ||
-      (entry.lifecycleRevision === scope.expectedOwner.lifecycleRevision &&
-        entry.activeWriterRunId === scope.expectedOwner.activeWriterRunId)) &&
-    (scope.expectedLifecycleRevision === undefined ||
-      entry.lifecycleRevision === scope.expectedLifecycleRevision) &&
-    (scope.expectedWriterRunId === undefined ||
-      entry.activeWriterRunId === scope.expectedWriterRunId)
-  );
-}
+export { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 
 export function withSqliteSessionDatabase<T>(
   options: OpenClawAgentDatabaseOptions,
@@ -178,6 +159,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
     | "background-worker"
     | AgentBackgroundWriteBudget = "foreground",
   signal?: AbortSignal,
+  chatKeys?: readonly string[],
+  priority?: "stop",
+  sqliteScoped?: boolean,
 ): Promise<T> {
   const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
@@ -202,6 +186,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
       ? { artifactPreparation: artifactPreparationLogFields(diagnostics.artifactPreparation) }
       : {}),
     elapsedMs: Math.round(completedAt - startedAt),
+    ...(timing.backgroundDeferralMs !== undefined
+      ? { backgroundDeferralMs: Math.round(timing.backgroundDeferralMs) }
+      : {}),
     ...(timing.startedAt !== undefined && timing.finishedAt !== undefined
       ? {
           queueWaitMs: Math.round(timing.startedAt - startedAt),
@@ -224,6 +211,12 @@ export async function runExclusiveSqliteSessionWrite<T>(
   });
   let completedAt = startedAt;
   let outcome: "ok" | "error" = "ok";
+  const reservation = chatKeys
+    ? {
+        ...databaseOptions,
+        admissionScope: sqliteScoped ? { chatKeys, sqlite: true as const } : { chatKeys },
+      }
+    : databaseOptions;
   const admitted = () => {
     assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
     return fn();
@@ -234,7 +227,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
       () =>
         writer === "worker"
           ? runOpenClawAgentWorkerWrite(
-              databaseOptions,
+              reservation,
               admitted,
               timing,
               signal,
@@ -245,7 +238,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
                   : undefined,
             )
           : runOpenClawAgentWriteAdmission(
-              databaseOptions,
+              priority ? { ...reservation, priority } : reservation,
               admitted,
               writer === "foreground-reentrant",
               timing,

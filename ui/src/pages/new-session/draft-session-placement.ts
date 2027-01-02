@@ -34,7 +34,6 @@ export function resolveDraftSessionPlacement(
     requiredPlacement?: boolean;
     cloudProfileId: string;
     deviceId: string;
-    execNode?: string;
     cloudSelection: Readonly<{ os: string; machineClass: string }>;
   },
 ) {
@@ -49,7 +48,7 @@ export function resolveDraftSessionPlacement(
           ...(os ? { os } : {}),
           ...(machineClass ? { machineClass } : {}),
         }
-      : place.deviceId && !place.execNode
+      : place.deviceId
         ? { kind: "device" as const, deviceId: place.deviceId }
         : place.autoDevice
           ? { kind: "auto-device" as const }
@@ -132,6 +131,10 @@ export async function completeDraftSessionPlacement(params: {
       if (ownsSubmissionRecovery()) {
         pending.promoteToDispatching(sessionKey);
         pending.retryAllowed = true;
+        const captured = pending.capture();
+        if (captured) {
+          pauseSessionPlacementRecovery(captured, cleanupError, pending.persistent);
+        }
       }
       params.setError(t("newSession.placementStartFailed", { error: cleanupError }));
     } else if (ownsSubmissionRecovery()) {

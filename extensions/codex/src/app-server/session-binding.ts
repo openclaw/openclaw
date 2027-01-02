@@ -43,6 +43,7 @@ import {
   readCurrentCodexAppServerBinding,
   prepareCurrentCodexAppServerBindingRead,
   prepareCodexNativeSubagentBindingGuard,
+  prepareCodexBindingGuard,
   readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
@@ -161,6 +162,10 @@ export type CodexAppServerBindingStore = {
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
   ): ReturnType<typeof prepareCodexNativeSubagentBindingGuard>;
+  prepareGuard(
+    identity: CodexAppServerBindingIdentity,
+    assertBinding: (binding: CodexAppServerThreadBinding | undefined) => void,
+  ): ReturnType<typeof prepareCodexBindingGuard>;
   readMany: (
     identities: readonly CodexAppServerBindingIdentity[],
   ) => AsyncGenerator<CodexAppServerThreadBinding | undefined, undefined, void>;
@@ -408,6 +413,8 @@ export function createCodexAppServerBindingStore(
     prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
+    prepareGuard: (identity, assertBinding) =>
+      prepareCodexBindingGuard(state, identity, assertBinding),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
     readNativeSubagentAssignments: (...args) =>
       readCurrentNativePendingAssignments(state.asyncReads, ...args),
