@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { spawnCommand } from "../../process/exec.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { resolvePreparedExecEnvironment } from "../bash-tools.exec-request-preparation.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
@@ -756,6 +757,60 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
+it.runIf(process.platform !== "win32").each(["default", "prefix", "override"])(
+  "resolves remote commands with the SSH %s PATH",
+  async (mode) => {
+    const root = await fs.realpath(tempDirs.make("remote-exec-path-"));
+    const workspace = path.join(root, "source");
+    const bin = path.join(root, "remote bin");
+    await fs.mkdir(workspace);
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, "remote-command"), '#!/bin/sh\nprintf "remote\\n"\n', {
+      mode: 0o755,
+    });
+    const remotePath = bin + ":/usr/bin:/bin";
+    const cfg = sandboxConfig(path.join(root, "remote"));
+    if (mode === "override") {
+      cfg.docker.env = { PATH: "/usr/bin:/bin" };
+    }
+    const backend = await createBackend(
+      workspace,
+      async () => sessionFor(root, undefined, { PATH: remotePath }),
+      { cfg, skillsWorkspaceDir: undefined },
+    );
+    const pathPrepend = mode === "default" ? [] : [bin];
+    const command = 'set -e; remote-command; printf "%s\\n" "$PATH"';
+    const { env } = resolvePreparedExecEnvironment({
+      execParams: { command },
+      host: "sandbox",
+      defaultPathPrepend: pathPrepend,
+      warnings: [],
+      sandbox: {
+        backendId: backend.id,
+        containerName: backend.runtimeId,
+        containerWorkdir: backend.workdir,
+        workspaceDir: workspace,
+        env: backend.env,
+      },
+    });
+    const prepared = await backend.buildExecSpec({ command, env, pathPrepend, usePty: false });
+    try {
+      const result = await spawnCommand(prepared.argv, {
+        baseEnv: prepared.env,
+        cwd: prepared.cwd,
+      });
+      expect(result.stdout).toBe("remote\n" + (mode === "prefix" ? bin + ":" : "") + remotePath);
+    } finally {
+      await backend.finalizeExec?.({
+        token: prepared.finalizeToken,
+        status: "completed",
+        exitCode: 0,
+        timedOut: false,
+      });
+    }
+  },
+);
+
 it.runIf(process.platform === "linux" || process.platform === "darwin").each([false, true])(
   "checks SSH helpers in the seeded workspace without uploading skills (exec prefix=%s)",
   async (configured) => {
@@ -777,7 +832,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     const upload = vi.spyOn(session, "uploadDirectory");
     const runCommand = vi.spyOn(session, "runCommand");
     const cfg = sandboxConfig(path.join(root, "remote"));
-    cfg.docker.env = { PATH: root, CHECK_ENV: "ssh-exec" };
+    cfg.docker.env = { ...(configured ? { PATH: root } : {}), CHECK_ENV: "ssh-exec" };
     const createSession = vi
       .fn<() => Promise<RemoteShellSandboxSession>>()
       .mockResolvedValueOnce(bootstrap)

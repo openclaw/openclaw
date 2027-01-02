@@ -69,6 +69,7 @@ export type SandboxBackendHandle = {
   };
   buildExecSpec(params: {
     command: string;
+    pathPrepend?: string[];
     argv?: readonly string[];
     workdir?: string;
     env: Record<string, string>;

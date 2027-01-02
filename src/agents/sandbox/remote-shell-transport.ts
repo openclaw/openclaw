@@ -43,6 +43,7 @@ type RemoteShellUploadParams = {
 type RemoteShellExecParams = {
   remoteCommand: string;
   env: Record<string, string>;
+  pathPrepend?: string[];
   tty?: boolean;
 };
 export type RemoteShellSandboxSession = {
@@ -128,7 +129,7 @@ export function createRemoteShellSandboxSession(
         "#!/bin/sh",
         "set -e",
         `rm -rf -- ${shellEscape(remoteDir)}`,
-        ...remoteExecEnvironment(env),
+        ...remoteExecEnvironment(env, params.pathPrepend),
         `exec ${params.remoteCommand}`,
         "",
       ].join("\n");

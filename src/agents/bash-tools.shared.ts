@@ -10,6 +10,7 @@ import type { SandboxContext } from "./sandbox/types.js";
 const CHUNK_LIMIT = 8 * 1024;
 
 export type BashSandboxConfig = {
+  backendId?: string;
   containerName: string;
   workspaceDir: string;
   containerWorkdir: string;
@@ -34,6 +35,7 @@ export function createBashSandboxConfig(
 ): BashSandboxConfig {
   const backend = sandbox.backend;
   return {
+    backendId: backend?.id,
     containerName: sandbox.containerName,
     workspaceDir: sandbox.workspaceDir,
     containerWorkdir: sandbox.containerWorkdir,
@@ -57,14 +59,17 @@ const DEFAULT_PATH =
   process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 export function buildSandboxEnv(params: {
-  defaultPath?: string;
+  defaultPath?: string | null;
   pathPrepend?: string[];
   paramsEnv?: Record<string, string>;
   sandboxEnv?: Record<string, string>;
   containerWorkdir: string;
 }): Record<string, string> {
   const env = Object.assign(
-    { PATH: params.defaultPath ?? DEFAULT_PATH, HOME: params.containerWorkdir },
+    {
+      ...(params.defaultPath === null ? {} : { PATH: params.defaultPath ?? DEFAULT_PATH }),
+      HOME: params.containerWorkdir,
+    },
     params.sandboxEnv,
     params.paramsEnv,
   );

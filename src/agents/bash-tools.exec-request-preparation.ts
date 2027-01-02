@@ -544,17 +544,18 @@ export function resolvePreparedExecEnvironment(params: {
   }
 
   const sandbox = params.host === "sandbox" ? params.sandbox : undefined;
+  const sshSandbox = sandbox?.backendId === "ssh";
   const pathPrepend =
     params.host === "node" || params.sandbox?.placementNodeId
       ? omitGatewayAgentCliPath(params.defaultPathPrepend)
       : params.defaultPathPrepend;
   const env = sandbox
     ? buildSandboxEnv({
-        defaultPath: sandbox.placementNodeId ? "" : undefined,
+        defaultPath: sshSandbox ? null : sandbox.placementNodeId ? "" : undefined,
         paramsEnv: untrustedExecutionEnv,
         sandboxEnv: sandbox.env,
         containerWorkdir: sandbox.containerWorkdir,
-        pathPrepend,
+        pathPrepend: sshSandbox ? undefined : pathPrepend,
       })
     : (hostEnvResult?.env ?? inheritedBaseEnv);
 

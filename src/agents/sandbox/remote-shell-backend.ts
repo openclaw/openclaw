@@ -147,9 +147,9 @@ export async function createRemoteShellSandboxBackend(
         const workdir = handle.workdir;
         const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
         const env = buildSandboxEnv({
+          defaultPath: null,
           containerWorkdir: workdir,
           sandboxEnv: handle.env,
-          pathPrepend,
         });
         return backend.runRemoteShellScript(
           {
@@ -157,7 +157,7 @@ export async function createRemoteShellSandboxBackend(
             script: "exec /bin/sh -s",
             stdin: [
               "imagePath=$PATH",
-              ...remoteExecEnvironment(env),
+              ...remoteExecEnvironment(env, pathPrepend),
               `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
               buildRemoteCommand(["set", "--", ...(args ?? [])]),
               script,
@@ -205,7 +205,7 @@ class RemoteShellSandboxBackendImpl {
       ],
       remoteWorkspaceDir: this.params.runtimePaths.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: this.params.runtimePaths.remoteAgentWorkspaceDir,
-      buildExecSpec: async ({ command, workdir, env, usePty }) => {
+      buildExecSpec: async ({ command, workdir, env, usePty, pathPrepend }) => {
         const remoteWorkdir = workdir ?? this.params.runtimePaths.remoteWorkspaceDir;
         const remoteCommand = buildValidatedExecRemoteCommand({
           command,
@@ -222,6 +222,7 @@ class RemoteShellSandboxBackendImpl {
           const prepared = await session.prepareExec({
             remoteCommand,
             env,
+            pathPrepend: this.params.backendId === "ssh" ? pathPrepend : undefined,
             tty: usePty,
           });
           try {
