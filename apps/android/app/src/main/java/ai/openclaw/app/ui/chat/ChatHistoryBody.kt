@@ -385,7 +385,8 @@ internal fun ChatMessageList(
                 onToggleListen = onToggleListen,
                 inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
                 embedScriptsAllowed = embedScriptsAllowed,
-                inlineWidgetResolverReady = chatMediaResolverReady(healthOk = healthOk, gatewayOffline = gatewayOffline),
+                inlineWidgetResolverReady = healthOk,
+                photoWaitingForHealth = !healthOk && !gatewayOffline,
                 resolveInlineWidgetResource = resolveInlineWidgetResource,
                 loadImageArtifact = loadImageArtifact,
                 loadMediaArtifact = loadMediaArtifact,
@@ -616,7 +617,7 @@ internal fun ChatMessageList(
                           onToggleListen = onToggleListen,
                           inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
                           embedScriptsAllowed = embedScriptsAllowed,
-                          inlineWidgetResolverReady = chatMediaResolverReady(healthOk = healthOk, gatewayOffline = gatewayOffline),
+                          inlineWidgetResolverReady = healthOk,
                           resolveInlineWidgetResource = resolveInlineWidgetResource,
                           loadImageArtifact = loadImageArtifact,
                           loadMediaArtifact = loadMediaArtifact,
@@ -832,11 +833,6 @@ private fun SkeletonBlock(
 ) {
   Box(modifier.fillMaxWidth(fraction).height(height).background(ClawTheme.colors.surface, RoundedCornerShape(radius)))
 }
-
-internal fun chatMediaResolverReady(
-  healthOk: Boolean,
-  gatewayOffline: Boolean,
-): Boolean = healthOk || !gatewayOffline
 
 internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, GatewayOffline, NotReady }
 

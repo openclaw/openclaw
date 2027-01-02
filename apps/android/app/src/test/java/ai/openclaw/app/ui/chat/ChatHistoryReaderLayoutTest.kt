@@ -3,8 +3,10 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -47,6 +50,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,6 +59,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w360dp-h800dp-420dpi", application = Application::class)
@@ -82,10 +88,55 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun mediaResolverStaysReadyWhileConnectedChatSwitchChecksHealth() {
-    assertEquals(true, chatMediaResolverReady(healthOk = false, gatewayOffline = false))
-    assertEquals(true, chatMediaResolverReady(healthOk = true, gatewayOffline = false))
-    assertEquals(false, chatMediaResolverReady(healthOk = false, gatewayOffline = true))
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
+    var healthOk by mutableStateOf(false)
+    var gatewayOffline by mutableStateOf(false)
+    var fetches = 0
+    val out = ByteArrayOutputStream()
+    val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+    bmp.recycle()
+    val png = out.toByteArray()
+    composeRule.setContent {
+      CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
+        ClawDesignTheme {
+          ChatBubble(
+            messageId = "m1",
+            entryId = "e1",
+            role = "user",
+            live = false,
+            content = listOf(ChatMessageContent(type = "image", alt = "Switched photo", mimeType = "image/png", artifactId = "art-1")),
+            onReplyMessage = {},
+            sessionActionsEnabled = false,
+            onRewindMessage = {},
+            onForkMessage = {},
+            speechState = null,
+            onToggleListen = { _, _ -> },
+            inlineMediaPlaybackBlocked = false,
+            inlineWidgetResolverReady = healthOk,
+            photoWaitingForHealth = !healthOk && !gatewayOffline,
+            resolveInlineWidgetResource = { _, _ -> null },
+            loadImageArtifact = {
+              fetches += 1
+              GatewayLoadedImage(png, "image/png")
+            },
+            loadMediaArtifact = { _, _, _ -> null },
+          )
+        }
+      }
+    }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertDoesNotExist()
+    assertEquals(0, fetches)
+    composeRule.runOnIdle { gatewayOffline = true }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle {
+      gatewayOffline = false
+      healthOk = true
+    }
+    composeRule.onNodeWithContentDescription("Switched photo").assertExists()
+    assertEquals(1, fetches)
   }
 
   @Test
