@@ -411,7 +411,7 @@ it("includes legacy delivery confirmations before paging cron history", () =>
     db.prepare(
       "INSERT INTO task_runs (task_id, runtime, owner_key, scope_kind, task, delivery_status, notify_policy, source_id, created_at, ended_at, status, detail_json) VALUES ('dup-status', 'cron', '', 'system', 'job', 'not_applicable', 'silent', 'job', 40, 40, 'succeeded', ?)",
     ).run(
-      `{"kind":"cron-run","storeKey":${JSON.stringify(storeKey)},"status":"error","status":"ok","runId":"dup-run"}`,
+      `{"kind":"cron-run","storeKey":${JSON.stringify(storeKey)},"status":"error","st\\u0061tus":"ok","delivered":false,"delivered":true,"runId":"old-dup","runId":"dup-run"}`,
     );
     expect(
       runIds(
@@ -424,9 +424,13 @@ it("includes legacy delivery confirmations before paging cron history", () =>
       runIds(
         readCronRunHistoryPageInDatabase(db, storeKey, "job", undefined, undefined, {
           statuses: ["ok"],
+          deliveryStatus: "delivered",
         }).entries,
       ),
     ).toContain("dup-run");
+    expect(
+      readCronRunHistoryBindingInDatabase(db, storeKey, "job", { runId: "dup-run" }),
+    ).toHaveLength(1);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>

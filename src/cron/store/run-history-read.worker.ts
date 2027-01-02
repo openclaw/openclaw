@@ -9,13 +9,12 @@ import {
   type SelectQueryBuilder,
 } from "kysely";
 import {
-  jsonExtractText,
   jsonLastStringValue,
   jsonNativeFieldsValid,
-  jsonPathValue,
   jsonPickObject,
   jsonType,
   jsonValid,
+  jsonExtractText,
 } from "../../infra/database-engine/json-values.js";
 import {
   beginOwnedReadSnapshot,
@@ -125,8 +124,15 @@ function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
 
 type HistoryRow = Awaited<ReturnType<ReturnType<typeof historyQuery>["execute"]>>[number];
 
-function jsonTextType(db: EngineConnection): string {
-  return isPostgresSqlConnection(db) ? "string" : "text";
+function sqliteNeedsLastKeyScan(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  key: string,
+): RawBuilder<number> {
+  const needle = JSON.stringify(key);
+  const firstPos = engineStringPosition(db, detail, sql.val(needle));
+  const hasEscape = engineStringPosition(db, detail, sql.val("\\u"));
+  return /* kysely-allow-raw: Fast duplicate-or-escape guard preserves JSON.parse last-key semantics without json_each on normal rows. */ sql<number>`CASE WHEN ${hasEscape} > 0 OR (${firstPos} > 0 AND instr(substr(${detail}, ${firstPos} + ${sql.val(needle.length)}), ${sql.val(needle)}) > 0) THEN 1 ELSE 0 END`;
 }
 
 function jsonLastTextFast(
@@ -138,14 +144,39 @@ function jsonLastTextFast(
   if (isPostgresSqlConnection(db)) {
     return jsonLastStringValue(db, detailText, [key]);
   }
-  const needle = JSON.stringify(key);
-  const firstPos = engineStringPosition(db, detail, sql.val(needle));
-  const hasSecond = /* kysely-allow-raw: Fast duplicate-key guard preserves JSON.parse last-key semantics without json_each on normal rows. */ sql<number>`CASE WHEN ${firstPos} > 0 AND instr(substr(${detail}, ${firstPos} + ${sql.val(needle.length)}), ${sql.val(needle)}) > 0 THEN 1 ELSE 0 END`;
-  return /* kysely-allow-raw: Use json_extract when key is unique; fall back to jsonLastStringValue on duplicate keys. */ sql<
+  const needsScan = sqliteNeedsLastKeyScan(db, detail, key);
+  return /* kysely-allow-raw: Use json_extract when key is unique and unescaped; fall back to jsonLastStringValue otherwise. */ sql<
     string | null
-  >`CASE WHEN ${hasSecond} = 1 THEN ${jsonLastStringValue(db, detailText, [key])}
+  >`CASE WHEN ${needsScan} = 1 THEN ${jsonLastStringValue(db, detailText, [key])}
     WHEN ${jsonType(db, detail, [key])} = 'text' THEN ${jsonExtractText(db, detail, key)}
     ELSE NULL END`;
+}
+
+function jsonLastDeliveredTrueFast(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+): RawBuilder<number> {
+  if (isPostgresSqlConnection(db)) {
+    return /* kysely-allow-raw: Native JSONB boolean check preserves last-key semantics on PostgreSQL. */ sql<number>`CASE WHEN (${detail}::jsonb -> 'delivered') = 'true'::jsonb THEN 1 ELSE 0 END`;
+  }
+  const needsScan = sqliteNeedsLastKeyScan(db, detail, "delivered");
+  return /* kysely-allow-raw: Use json_type when delivered is unique and unescaped; fall back to last json_each member otherwise. */ sql<number>`CASE WHEN ${needsScan} = 1 THEN coalesce((SELECT CASE WHEN type = 'true' THEN 1 ELSE 0 END FROM json_each(${detail}) WHERE key = 'delivered' ORDER BY id DESC LIMIT 1), 0)
+    WHEN ${jsonType(db, detail, ["delivered"])} = 'true' THEN 1
+    ELSE 0 END`;
+}
+
+function jsonLastRunAtMsEqualsFast(
+  db: EngineConnection,
+  detail: Expression<string | null>,
+  runAtMs: number,
+): RawBuilder<number> {
+  if (isPostgresSqlConnection(db)) {
+    return /* kysely-allow-raw: Native JSONB numeric equality avoids double precision overflow on out-of-range JSON numbers. */ sql<number>`CASE WHEN (${detail}::jsonb -> 'runAtMs') = to_jsonb(${sql.val(runAtMs)}::bigint) THEN 1 ELSE 0 END`;
+  }
+  const needsScan = sqliteNeedsLastKeyScan(db, detail, "runAtMs");
+  return /* kysely-allow-raw: Use json_extract when runAtMs is unique and unescaped; fall back to last json_each member otherwise. */ sql<number>`CASE WHEN ${needsScan} = 1 THEN coalesce((SELECT CASE WHEN type IN ('integer', 'real') AND value = ${sql.val(runAtMs)} THEN 1 ELSE 0 END FROM json_each(${detail}) WHERE key = 'runAtMs' ORDER BY id DESC LIMIT 1), 0)
+    WHEN ${jsonType(db, detail, ["runAtMs"])} IN ('integer', 'real') AND json_extract(${detail}, '$.runAtMs') = ${sql.val(runAtMs)} THEN 1
+    ELSE 0 END`;
 }
 
 const taskRunsEb = expressionBuilder<Pick<DB, "task_runs">, "task_runs">();
@@ -201,17 +232,12 @@ function exactRunIdPredicate(
   detail: Expression<string | null>,
   runId: string,
 ): RawBuilder<number> {
-  const textType = jsonTextType(db);
-  const detailRunId = taskRunsEb.fn.coalesce(
-    jsonExtractText(db, detail, "runId"),
-    taskRunsEb.val(""),
-  );
+  const detailRunId = jsonLastTextFast(db, detail, "runId");
   const fallbackRunId = taskRunsEb.fn.coalesce("run_id", taskRunsEb.val(""));
-  const detailRunIdType = jsonType(db, detail, ["runId"]);
-  return /* kysely-allow-raw: Guarded JSON runId fallback matches cronRunRecordToRunLogEntry. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
+  return /* kysely-allow-raw: Guarded JSON runId fallback matches cronRunRecordToRunLogEntry last-key semantics. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
     CASE WHEN (
-      (${detailRunIdType} = ${sql.val(textType)} AND ${detailRunId} = ${sql.val(runId)})
-      OR (coalesce(${detailRunIdType}, '') != ${sql.val(textType)} AND ${fallbackRunId} = ${sql.val(runId)})
+      (${detailRunId} IS NOT NULL AND ${detailRunId} = ${sql.val(runId)})
+      OR (${detailRunId} IS NULL AND ${fallbackRunId} = ${sql.val(runId)})
     ) THEN 1 ELSE 0 END
   ELSE 0 END`;
 }
@@ -221,13 +247,8 @@ function aliasRunIdPredicate(
   detail: Expression<string | null>,
   runId: string,
 ): RawBuilder<number> {
-  const textType = jsonTextType(db);
-  const detailSessionId = taskRunsEb.fn.coalesce(
-    jsonExtractText(db, detail, "sessionId"),
-    taskRunsEb.val(""),
-  );
-  const detailSessionIdType = jsonType(db, detail, ["sessionId"]);
-  const sessionClause = sql`(${detailSessionIdType} = ${sql.val(textType)} AND ${detailSessionId} = ${sql.val(runId)})`;
+  const detailSessionId = jsonLastTextFast(db, detail, "sessionId");
+  const sessionClause = sql`(${detailSessionId} IS NOT NULL AND ${detailSessionId} = ${sql.val(runId)})`;
   const linkMatch = CRON_EXECUTION_ID_RE.exec(runId);
   if (!linkMatch) {
     return /* kysely-allow-raw: Guarded sessionId alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${sessionClause} THEN 1 ELSE 0 END ELSE 0 END`;
@@ -241,13 +262,8 @@ function aliasRunIdPredicate(
   ) {
     return /* kysely-allow-raw: Guarded sessionId alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${sessionClause} THEN 1 ELSE 0 END ELSE 0 END`;
   }
-  const runAtType = jsonType(db, detail, ["runAtMs"]);
-  const runAtNum = jsonPathValue<number | null>(db, detail, sql.val("$.runAtMs"), "number");
-  const runAtTypeClause = isPostgresSqlConnection(db)
-    ? sql`${runAtType} = 'number'`
-    : sql`${runAtType} IN ('integer', 'real')`;
   return /* kysely-allow-raw: Guarded alias check matches cronRunEntryMatchesLink. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
-    CASE WHEN ${sessionClause} OR (source_id = ${sql.val(linkedJobId)} AND ${runAtTypeClause} AND ${runAtNum} = ${sql.val(linkedRunAtMs)})
+    CASE WHEN ${sessionClause} OR (source_id = ${sql.val(linkedJobId)} AND ${jsonLastRunAtMsEqualsFast(db, detail, linkedRunAtMs)} = 1)
     THEN 1 ELSE 0 END
   ELSE 0 END`;
 }
@@ -269,15 +285,12 @@ function deliveryStatusesPredicate(
   deliveryStatuses: readonly string[],
 ): RawBuilder<number> {
   const deliveryStatusText = jsonLastTextFast(db, detail, "deliveryStatus");
-  const deliveredTrue = isPostgresSqlConnection(db)
-    ? sql`(${jsonType(db, detail, ["delivered"])} = 'boolean' AND ${jsonExtractText(db, detail, "delivered")} = 'true')`
-    : sql`${jsonType(db, detail, ["delivered"])} = 'true'`;
   return /* kysely-allow-raw: Guarded effective deliveryStatus matches legacy delivered fallback. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN
     CASE WHEN (
       CASE
         WHEN ${deliveryStatusText} IN ('delivered', 'not-delivered', 'unknown', 'not-requested')
           THEN ${deliveryStatusText}
-        WHEN ${deliveredTrue} THEN 'delivered'
+        WHEN ${jsonLastDeliveredTrueFast(db, detail)} = 1 THEN 'delivered'
         ELSE 'not-requested'
       END
     ) IN (${sql.join(deliveryStatuses.map((value) => sql.val(value)))})
@@ -490,23 +503,35 @@ export function readCronRunHistoryBindingInDatabase(
   }
   if (selector.runAtMs !== undefined) {
     const runAtMs = selector.runAtMs;
-    select = select.where((eb) => {
-      const detail = eb.ref("detail_json");
-      const runAtType = jsonType(db, detail, ["runAtMs"]);
-      const runAtNum = jsonPathValue<number | null>(db, detail, sql.val("$.runAtMs"), "number");
-      const runAtTypeClause = isPostgresSqlConnection(db)
-        ? sql`${runAtType} = 'number'`
-        : sql`${runAtType} IN ('integer', 'real')`;
-      return eb(
-        /* kysely-allow-raw: Guarded runAtMs equality matches selectTranscriptBinding. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, detail)} THEN CASE WHEN ${runAtTypeClause} AND ${runAtNum} = ${sql.val(runAtMs)} THEN 1 ELSE 0 END ELSE 0 END`,
+    select = select.where((eb) =>
+      eb(
+        /* kysely-allow-raw: Guarded runAtMs equality matches selectTranscriptBinding. */ sql<number>`CASE WHEN ${jsonNativeFieldsValid(db, eb.ref("detail_json"))} THEN ${jsonLastRunAtMsEqualsFast(db, eb.ref("detail_json"), runAtMs)} ELSE 0 END`,
         "=",
         1,
-      );
-    });
+      ),
+    );
   }
-  return executeSqliteQuerySync(db, select.limit(2))
-    .rows.map(decodeCronRunHistoryRow)
-    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
+  const ordered = select.orderBy("created_at", "asc").orderBy("task_id", "asc");
+  const matched: CronRunRecord[] = [];
+  for (const row of readHistoryCandidateRows(db, ordered, 8)) {
+    const record = decodeCronRunHistoryRow(row);
+    if (cronRunRecordStoreKey(record) !== storeKey) {
+      continue;
+    }
+    const entry = cronRunRecordToRunLogEntry(record);
+    if (
+      !entry ||
+      (selector.runId && entry.runId !== selector.runId) ||
+      (selector.runAtMs !== undefined && entry.runAtMs !== selector.runAtMs)
+    ) {
+      continue;
+    }
+    matched.push(record);
+    if (matched.length >= 2) {
+      break;
+    }
+  }
+  return matched;
 }
 
 export function readCronRunHistoryPageInDatabase(
