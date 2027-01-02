@@ -186,6 +186,7 @@ export function createRequestBoundaryCompaction(params: {
   summaryHandOff?: SummaryHandOff;
   rejectedPrompt?: RejectedPrompt;
   beforeBoundaryCompaction?: (route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>;
+  holdCompactionReadiness?: () => (() => void) | undefined;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -248,6 +249,15 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.isCompacting) {
       return undefined;
     }
+    let releaseReadiness: (() => void) | undefined;
+    using readiness = {
+      hold() {
+        releaseReadiness ??= params.holdCompactionReadiness?.();
+      },
+      [Symbol.dispose]() {
+        releaseReadiness?.();
+      },
+    };
     const requestOptions = { ...options, authProfileId: params.authProfileId };
     const historyLimits = resolveEmbeddedSessionContextLimits({
       contextTokenBudget: params.contextTokenBudget,
@@ -326,6 +336,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
     const continueFromChangedHistory: (active: boolean) => never = (active) => {
+      readiness.hold();
       if (params.runId && active) {
         getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
           context.messages,
@@ -484,6 +495,7 @@ export function createRequestBoundaryCompaction(params: {
         onExtensionCancel?: () => void;
       },
     ): Promise<Error | undefined> => {
+      readiness.hold();
       const idle = source.precomputed;
       let compactionError: Error | undefined;
       const announce = !startAnnounced && !retryingHandOff;
@@ -537,6 +549,7 @@ export function createRequestBoundaryCompaction(params: {
     };
     let memoryCheckpointed = false;
     const runBoundaryMemoryCheckpoint = async (route?: ServedRoute): Promise<boolean> => {
+      readiness.hold();
       const checkpoint = params.beforeBoundaryCompaction;
       if (!checkpoint || memoryCheckpointed) {
         return false;

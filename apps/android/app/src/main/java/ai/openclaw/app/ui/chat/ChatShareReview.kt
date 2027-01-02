@@ -53,9 +53,9 @@ internal class ChatShareReviewStore {
 
   fun migrateMatching(
     to: ChatComposerOwner,
-    mainSessionKey: String,
+    matches: (ChatComposerOwner) -> Boolean,
   ): Set<ChatComposerOwner> {
-    val sources = state.value.keys.filterTo(linkedSetOf()) { shouldMigrateComposerDraft(it, to, mainSessionKey) }
+    val sources = state.value.keys.filterTo(linkedSetOf(), matches)
     for (source in sources) {
       val moved = state.value.getValue(source)
       state.value -= source

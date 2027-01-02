@@ -93,7 +93,7 @@ async function withAvailableWriter<T>(
   storePath: string,
   run: () => T | Promise<T>,
   signal?: AbortSignal,
-  selection?: PostgresWriterSelection,
+  selection?: PostgresWriterSelection | "stop",
   preferOldestIdle = false,
 ): Promise<T> {
   signal?.throwIfAborted();
@@ -130,6 +130,7 @@ async function withAvailableWriter<T>(
       : await new Promise<number>((resolve, reject) => {
           const entry = {
             required,
+            stop: selection === "stop",
             grant(value: number) {
               listener?.[Symbol.dispose]();
               resolve(value);
@@ -148,7 +149,12 @@ async function withAvailableWriter<T>(
                 );
               }
             });
-          waiting.push(entry);
+          const ordinary = entry.stop ? waiting.findIndex((waiter) => !waiter.stop) : -1;
+          if (ordinary === -1) {
+            waiting.push(entry);
+          } else {
+            waiting.splice(ordinary, 0, entry);
+          }
         });
   const ownsWriter = captureStoreWriterOwnership();
   let active = true;
@@ -220,8 +226,12 @@ export function holdsOpenClawAgentWriteAdmission(options: OpenClawAgentDatabaseO
   );
 }
 
-function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
-  const holder = currentHolder(storePath);
+function observeBlockingWriter(
+  storePath: string,
+  observed: ReservationTiming,
+  keys: readonly string[] | undefined,
+): void {
+  const holder = currentHolder(storePath, keys);
   if (!holder || observed.holderAtEnqueue) {
     return;
   }
@@ -334,7 +344,10 @@ function observeWriteAdmission<T>(
 }
 
 export function runOpenClawAgentWriteAdmission<T>(
-  options: ScopedDatabase & { resolveChatKeys?: () => Promise<readonly string[]> },
+  options: ScopedDatabase & {
+    resolveChatKeys?: () => Promise<readonly string[]>;
+    priority?: "stop";
+  },
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
   reentrant = false,
   timing?: AgentDatabaseWriteTiming,
@@ -353,7 +366,7 @@ export function runOpenClawAgentWriteAdmission<T>(
     false,
     undefined,
     admissionKeys(options.admissionScope),
-    undefined,
+    options.priority,
     options.resolveChatKeys,
   );
 }
@@ -467,10 +480,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
-  readWriter?: PostgresWriterSelection | "history",
+  readWriter?: PostgresWriterSelection | "history" | "stop",
   resolveChatKeys?: () => Promise<readonly string[]>,
 ): Promise<T> {
-  let queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
+  let queueKeys: readonly string[] | undefined =
+    keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
   let retained =
@@ -501,7 +515,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         throw new Error("Agent database target changed before write admission");
       }
     };
-    observeBlockingWriter(storePath, observed);
+    observeBlockingWriter(storePath, observed, queueKeys);
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
       () =>
@@ -524,9 +538,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
               await checkLookup();
               const resolved = await resolveChatKeys();
               await checkLookup();
-              queueKeys = admissionKeys({ chatKeys: resolved });
-              return queueKeys;
+              return admissionKeys({ chatKeys: resolved });
             }),
+          onKeysResolved(resolved) {
+            queueKeys = resolved;
+            observeBlockingWriter(storePath, observed, queueKeys);
+          },
           reentrant: reentrant && !currentHolder(storePath, keys)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
@@ -581,7 +598,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 return run(currentIdentity, assertCurrent);
               };
               return readWriter !== "history" &&
-                ((worker && getDatabaseEngineInput("agent")) ||
+                (((worker || readWriter === "stop") && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
                 ? await withAvailableWriter(
                     storePath,
@@ -621,7 +638,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
       pathname,
       timing,
       (observed) => {
-        observeBlockingWriter(pathname, observed);
+        observeBlockingWriter(pathname, observed, queueKeys);
         const reentrantIdentity =
           reentrant &&
           retained &&
@@ -884,7 +901,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                     readWriter,
                   );
                 }
-                observeBlockingWriter(pathname, timing);
+                observeBlockingWriter(pathname, timing, keys);
                 return runQueuedStoreWrite({
                   queues: admission.queues,
                   storePath: pathname,

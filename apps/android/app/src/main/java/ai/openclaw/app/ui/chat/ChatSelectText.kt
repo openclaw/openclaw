@@ -3,9 +3,11 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LITERAL_TEXT_FEATURES
 import android.text.Selection
 import android.text.Spannable
 import android.util.TypedValue
@@ -51,9 +53,16 @@ internal class ChatTextSelection {
   }
 }
 
+/** Where a selected passage can go. Neither sends anything. */
+internal class ChatPassageQuotes(
+  val here: ((String) -> Unit)? = null,
+  val newChat: ((String) -> Unit)? = null,
+)
+
 @Composable
 internal fun ChatSelectTextSheet(
   text: String,
+  quotes: ChatPassageQuotes,
   onBack: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -62,7 +71,7 @@ internal fun ChatSelectTextSheet(
     title = nativeString("Select text"),
     onDismissRequest = onDismiss,
     onBack = onBack,
-    footer = { ChatSelectedTextActions(selection, onDismiss) },
+    footer = { ChatSelectedTextActions(selection, quotes, onDismiss) },
   ) {
     ChatSelectableText(text, selection)
   }
@@ -85,6 +94,7 @@ internal fun ChatSelectableText(
       factory = { context ->
         TextView(context).apply {
           typeface = resources.getFont(R.font.manrope_500_medium)
+          fontFeatureSettings = LITERAL_TEXT_FEATURES
           includeFontPadding = false
           setTextIsSelectable(true)
           setText(text.substring(pages[page]), TextView.BufferType.SPANNABLE)
@@ -116,17 +126,21 @@ internal fun ChatSelectableText(
 @Composable
 internal fun ChatSelectedTextActions(
   selection: ChatTextSelection,
+  quotes: ChatPassageQuotes,
   onDismiss: () -> Unit,
 ) {
   val context = LocalContext.current
-  val copy = {
+  val padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+  val use = { action: (String) -> Unit ->
     val passage = selection.passage()
     if (passage == null) {
       Toast.makeText(context, nativeString("Select some text"), Toast.LENGTH_SHORT).show()
     } else {
-      copyChatText(context, passage)
       onDismiss()
+      action(passage)
     }
   }
-  ClawTextButton(nativeString("Copy"), copy, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+  ClawTextButton(nativeString("Copy"), { use { copyChatText(context, it) } }, contentPadding = padding)
+  quotes.newChat?.let { ClawTextButton(nativeString("New chat"), { use(it) }, contentPadding = padding) }
+  quotes.here?.let { ClawPrimaryButton(nativeString("Quote"), { use(it) }, contentPadding = padding) }
 }

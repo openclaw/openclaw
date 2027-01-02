@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -86,6 +87,8 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -172,6 +175,9 @@ private fun stackedLineHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
+  containerColor: Color = ClawTheme.colors.surface,
+  gutter: Dp = 10.dp,
+  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -185,6 +191,7 @@ internal fun ChatComposer(
   focusRequest: ComposerFocus?,
   onFocusHandled: () -> Unit,
   onFocusEnd: () -> Unit,
+  editorFocus: MutableState<Boolean>,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -196,6 +203,7 @@ internal fun ChatComposer(
   gatewayName: String,
   offlineStatus: String,
   activeRunCount: Int,
+  stopping: Boolean,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -233,6 +241,7 @@ internal fun ChatComposer(
   onRetryConnection: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
+  onOpenSendOptions: (() -> Unit)?,
 ) {
   val value = readValue()
   val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
@@ -243,19 +252,22 @@ internal fun ChatComposer(
     }
   val dictationActive = dictationState.isActive
   val hasContent = value.trim().isNotEmpty() || attachments.isNotEmpty()
+  val openSendOptions = onOpenSendOptions?.takeIf { chatMessageCanSteer(value) }
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
   // to the connected one; admission errors keep the draft when the durable queue refuses it.
+  // Writing can start before the destination is known; sending cannot.
   val sendEnabled =
-    chatComposerSendEnabled(
-      voiceNoteState = voiceNoteState,
-      talkActive = talkActive,
-      hasContent = hasContent,
-      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
-      sendInFlight = sendInFlight,
-      dictationActive = dictationActive,
-      modelUnavailable = modelUnavailableMessage != null,
-      workspaceBlocked = workspaceBlocksSend,
-    )
+    owner.routingVerified &&
+      chatComposerSendEnabled(
+        voiceNoteState = voiceNoteState,
+        talkActive = talkActive,
+        hasContent = hasContent,
+        shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+        sendInFlight = sendInFlight,
+        dictationActive = dictationActive,
+        modelUnavailable = modelUnavailableMessage != null,
+        workspaceBlocked = workspaceBlocksSend,
+      )
 
   val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
@@ -307,7 +319,7 @@ internal fun ChatComposer(
     val softwareKeyboard = LocalSoftwareKeyboardController.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val imeVisible = WindowInsets.isImeVisible
-    var editorFocused by remember { mutableStateOf(false) }
+    var editorFocused by editorFocus
     var keyboardShown by remember { mutableStateOf(false) }
     var coveredBySheet by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -338,7 +350,8 @@ internal fun ChatComposer(
     val showSecondaryControls = expanded && (!singleRow || paneWidth >= 600.dp)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+      color = containerColor,
     ) {
       ChatComposerFrame(
         stacked = expanded && (!singleRow || dictationActive),
@@ -566,14 +579,18 @@ internal fun ChatComposer(
                   lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
                   onSend()
                 },
+                onLongClickLabel = openSendOptions?.let { nativeString("Send options") },
+                onLongClick = openSendOptions,
               )
             }
 
             ChatComposerPrimaryAction.Stop -> {
               ClawActionButton(
                 icon = ImageVector.vectorResource(R.drawable.ic_symbol_stop),
-                contentDescription = nativeString("Stop response"),
+                contentDescription = nativeString(if (stopping) "Stopping…" else "Stop response"),
                 neutral = true,
+                enabled = !stopping,
+                loading = stopping,
                 onClick = {
                   if (replacementActionReady()) {
                     lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
@@ -603,7 +620,6 @@ internal fun ChatComposer(
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     ClawSnackbarAbove(snackbar, maxWidth)
     val paneWidth = maxWidth
-    val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
       modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
@@ -682,13 +698,14 @@ internal fun ChatComposer(
 private fun ComposerSurface(
   radius: Dp,
   modifier: Modifier,
+  color: Color = ClawTheme.colors.surface,
   content: @Composable () -> Unit,
 ) {
   val shape = RoundedCornerShape(radius)
   Surface(
     modifier = modifier.dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
     shape = shape,
-    color = ClawTheme.colors.surface,
+    color = color,
     contentColor = ClawTheme.colors.text,
     border = BorderStroke(1.dp, ClawTheme.colors.hairline),
     content = content,

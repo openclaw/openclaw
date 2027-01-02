@@ -4,6 +4,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -123,7 +124,9 @@ class SecurePrefs(
     private const val currentAppearanceSyncMigrationVersion = 1
     private const val chatModelFavoritesKey = "chat.modelFavorites"
     private const val chatModelRecentsKey = "chat.modelRecents"
+    private const val hiddenChatPluginResultsKey = "chat.hiddenPluginResults"
     private const val sessionCustomGroupsKey = "sessions.customGroups"
+    private const val hiddenChatPullRequestsKey = "chat.hiddenPullRequests"
     private const val sidebarPageOrderKey = "sidebar.pageOrder"
     private const val sidebarVisiblePagesKey = "sidebar.visiblePages"
     private val appearanceSyncKeys = setOf("ui.theme", "ui.themeMode", "ui.accent")
@@ -281,6 +284,9 @@ class SecurePrefs(
 
   private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
+
+  private val _chatFollowUpMode = MutableStateFlow(ChatFollowUpMode.fromRawValue(plainPrefs.getString("chat.followUpMode", null)))
+  val chatFollowUpMode: StateFlow<ChatFollowUpMode> = _chatFollowUpMode
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -335,10 +341,16 @@ class SecurePrefs(
   private val _modelRecents = MutableStateFlow(loadStringList(chatModelRecentsKey))
   val modelRecents: StateFlow<List<String>> = _modelRecents
 
+  private val _hiddenChatPluginResults = MutableStateFlow(loadStringList(hiddenChatPluginResultsKey))
+  val hiddenChatPluginResults: StateFlow<List<String>> = _hiddenChatPluginResults
+
   // Custom session group names the user created locally; assigned groups also
   // persist server-side via the session category field (mirrors web localStorage).
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
+
+  private val hiddenChatPullRequestState = MutableStateFlow(loadStringList(hiddenChatPullRequestsKey))
+  internal val hiddenChatPullRequests: StateFlow<List<String>> = hiddenChatPullRequestState
 
   private val _sidebarPages = MutableStateFlow(loadSidebarPages())
   val sidebarPages: StateFlow<List<String>> = _sidebarPages
@@ -829,6 +841,16 @@ class SecurePrefs(
     plainPrefs.edit { remove("gateway.tls.$stableId") }
   }
 
+  /** Who this device last signed in as, so its own messages stay recognizable without a connection. */
+  internal fun loadGatewayProfileId(stableId: String): String? = plainPrefs.getString("gateway.profile.$stableId", null)
+
+  internal fun saveGatewayProfileId(
+    stableId: String,
+    profileId: String?,
+  ) {
+    plainPrefs.edit { putString("gateway.profile.$stableId", profileId) }
+  }
+
   fun clearNotificationForwardingSessionKey(stableId: String) {
     plainPrefs.edit { remove(notificationForwardingSessionKeyKey(stableId)) }
   }
@@ -962,6 +984,11 @@ class SecurePrefs(
   fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
 
   fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
+  internal fun setChatFollowUpMode(value: ChatFollowUpMode) {
+    plainPrefs.edit { putString("chat.followUpMode", value.rawValue) }
+    _chatFollowUpMode.value = value
+  }
 
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 
@@ -1416,7 +1443,24 @@ class SecurePrefs(
     _modelRecents.persistStringList(chatModelRecentsKey, (listOf(trimmed) + _modelRecents.value.filterNot { it == trimmed }).take(maxChatModelRecents))
   }
 
+  fun setChatPluginResultHidden(
+    resultKey: String,
+    hidden: Boolean,
+  ) {
+    val others = _hiddenChatPluginResults.value - resultKey
+    _hiddenChatPluginResults.persistStringList(hiddenChatPluginResultsKey, if (hidden) others + resultKey else others)
+  }
+
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
+
+  internal fun setChatPullRequestHidden(
+    id: String,
+    hidden: Boolean,
+  ) {
+    val ids = hiddenChatPullRequestState.value.filterNot { it == id } + listOfNotNull(id.takeIf { hidden })
+    persistStringList(hiddenChatPullRequestsKey, ids)
+    hiddenChatPullRequestState.value = ids
+  }
 
   fun setSidebarPages(pageIds: List<String>) {
     val pages = pageIds.distinct()

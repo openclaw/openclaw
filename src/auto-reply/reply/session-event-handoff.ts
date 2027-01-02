@@ -688,7 +688,9 @@ export function enqueueSessionEventForHost(
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
-        ...(failure ? { error: String(failure) } : {}),
+        ...(failure
+          ? { error: (failure instanceof Error && failure.message) || String(failure) }
+          : {}),
         ...(failure instanceof SessionWorkStartError
           ? {
               retryable:
@@ -724,6 +726,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    errorReason: () => errorReason,
     shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&

@@ -721,6 +721,7 @@ async function resumeRestartStore(
           | {
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              savedMarker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
@@ -824,7 +825,16 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? {
+                    entry,
+                    marker,
+                    savedMarker: selected.resumeAfterRestart,
+                    parked,
+                    skip,
+                    childResume,
+                  }
+                : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -844,7 +854,7 @@ async function resumeRestartStore(
           }
           return undefined;
         }
-        const { entry, marker, parked, skip, childResume } = resumed;
+        const { entry, marker, savedMarker, parked, skip, childResume } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -958,8 +968,13 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
+            const shellRoute = unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const originalRoute =
-              unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
+              shellRoute ?? (marker.route?.channel && marker.route.to ? marker.route : undefined);
+            const local =
+              browser ||
+              marker.route?.channel === INTERNAL_MESSAGE_CHANNEL ||
+              Boolean(marker.route && !originalRoute);
             const showProgress =
               !childResume &&
               !memoryImport &&
@@ -1010,12 +1025,11 @@ async function resumeRestartStore(
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
-                    ...(unresolved &&
-                      !browser &&
+                    ...(!local &&
                       !memoryImport &&
                       (originalRoute
                         ? {
-                            restartReplyToId: originalRoute.replyToId,
+                            restartReplyToId: shellRoute?.replyToId,
                             deliveryContext: {
                               channel: originalRoute.channel,
                               to: originalRoute.to,
@@ -1023,8 +1037,8 @@ async function resumeRestartStore(
                               threadId: originalRoute.threadId,
                             },
                           }
-                        : { deliver: false })),
-                    ...((memoryImport || browser) && {
+                        : unresolved && { deliver: false })),
+                    ...((memoryImport || local) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -1070,6 +1084,7 @@ async function resumeRestartStore(
               await recordRestartResumeFailure({
                 target: { ...target, agentId, sessionKey },
                 entry,
+                savedMarker,
                 runId:
                   snapshotEntry.activeWriterRunId ??
                   snapshotEntry.lifecycleRunId ??

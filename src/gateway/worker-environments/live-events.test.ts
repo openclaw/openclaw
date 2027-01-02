@@ -160,6 +160,29 @@ describe("worker live events", () => {
         activeWriterRunId: RUN,
       },
     );
+  const trajectoryRows = (storePath = store) =>
+    loadSqliteTrajectoryRuntimeEventRowsSync({ agentId: "main", sessionId: SID, storePath });
+  const bufferedEnd = (seq: number, lastAckedSeq: number, runId: string) => ({
+    ...live(seq, lifecycle({ phase: "end", endedAt: 200 }), runId),
+    lastAckedSeq,
+  });
+  const resyncRun = async (runId: string) => {
+    await fail(msg(2, "stale", 1, runId), "resync-required");
+    await ack(msg(1, "fresh", 0, runId));
+  };
+  const rotateProcess = (credentialHash: string, ackedSeq: number) => {
+    expect(
+      rx.rotateCredential({
+        ackedSeq,
+        credentialHash,
+        environmentId: ID.environmentId,
+        newProcessTurn: true,
+        previousCredentialHash: ID.credentialHash,
+        runEpoch: EPOCH,
+        sessionId: SID,
+      }),
+    ).toBe(true);
+  };
   const deltas = () => events.map((event) => event.data.delta);
 
   beforeEach(async () => {
@@ -253,11 +276,7 @@ describe("worker live events", () => {
     await ack(terminal);
     await ack(terminal);
 
-    const rows = loadSqliteTrajectoryRuntimeEventRowsSync({
-      agentId: "main",
-      sessionId: SID,
-      storePath: store,
-    });
+    const rows = trajectoryRows();
     expect(rows.map((row) => row.event.type)).toEqual([
       "session.started",
       "tool.call",
@@ -309,11 +328,7 @@ describe("worker live events", () => {
     await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
     await ack(live(2, terminal));
 
-    const rows = loadSqliteTrajectoryRuntimeEventRowsSync({
-      agentId: "main",
-      sessionId: SID,
-      storePath: store,
-    });
+    const rows = trajectoryRows();
     expect(rows.slice(-2).map((row) => row.event)).toMatchObject([
       { type: "model.completed", data: { stopReason } },
       { type: "session.ended", data: { status, stopReason } },
@@ -425,13 +440,7 @@ describe("worker live events", () => {
       writer.release();
       await writer.done;
       expect(await result).toBe(failure);
-      expect(
-        loadSqliteTrajectoryRuntimeEventRowsSync({
-          agentId: "main",
-          sessionId: SID,
-          storePath: store,
-        }).map((row) => row.event.type),
-      ).toEqual(["session.started"]);
+      expect(trajectoryRows().map((row) => row.event.type)).toEqual(["session.started"]);
     } finally {
       writer.release();
       await writer.done;
@@ -502,17 +511,7 @@ describe("worker live events", () => {
     await ack(live(2, lifecycle({ phase: "end", startedAt: 100, endedAt: 200 })));
     const credentialHash = ["next", "process", "credential"].join("-");
 
-    expect(
-      rx.rotateCredential({
-        ackedSeq: 2,
-        credentialHash,
-        environmentId: ID.environmentId,
-        newProcessTurn: true,
-        previousCredentialHash: ID.credentialHash,
-        runEpoch: EPOCH,
-        sessionId: SID,
-      }),
-    ).toBe(true);
+    rotateProcess(credentialHash, 2);
 
     const nextProcess = { ...ID, credentialHash };
     await ack(live(3, lifecycle({ phase: "start", startedAt: 300 })), 3, nextProcess);
@@ -538,13 +537,7 @@ describe("worker live events", () => {
       expect(record).not.toHaveBeenCalled();
       expect(events).toEqual([]);
       expect(getAgentRunContext(RUN)).toBeUndefined();
-      expect(
-        loadSqliteTrajectoryRuntimeEventRowsSync({
-          agentId: "main",
-          sessionId: SID,
-          storePath: store,
-        }),
-      ).toEqual([]);
+      expect(trajectoryRows()).toEqual([]);
     } finally {
       receipt.mockRestore();
       owner.mockRestore();
@@ -557,17 +550,7 @@ describe("worker live events", () => {
     const credentialHash = "replacement-process-credential";
     const runId = "replacement-worker-run";
 
-    expect(
-      rx.rotateCredential({
-        ackedSeq: 0,
-        credentialHash,
-        environmentId: ID.environmentId,
-        newProcessTurn: true,
-        previousCredentialHash: ID.credentialHash,
-        runEpoch: EPOCH,
-        sessionId: SID,
-      }),
-    ).toBe(true);
+    rotateProcess(credentialHash, 0);
 
     const replacement = { ...ID, credentialHash, runId };
     await ack(live(1, lifecycle({ phase: "start", startedAt: 300 }), runId), 1, replacement);
@@ -596,10 +579,7 @@ describe("worker live events", () => {
     const first = msg(1, "first", 0, "run-prefix");
     const second = msg(2, "second", 0, "run-buffered");
     const retry = msg(2, "replacement", 1, second.runId);
-    const terminal = {
-      ...live(3, lifecycle({ phase: "end", endedAt: 200 }), first.runId),
-      lastAckedSeq: 1,
-    };
+    const terminal = bufferedEnd(3, 1, first.runId);
 
     await ack(second, 0);
     await ack(first);
@@ -631,10 +611,7 @@ describe("worker live events", () => {
     const first = msg(1, "first", 0, "run-prefix");
     const second = msg(2, "second", 0, "run-buffered");
     const third = msg(3, "third", 0, "run-intervening");
-    const terminal = {
-      ...live(4, lifecycle({ phase: "end", endedAt: 200 }), first.runId),
-      lastAckedSeq: 0,
-    };
+    const terminal = bufferedEnd(4, 0, first.runId);
 
     await ack(second, 0);
     await ack(third, 0);
@@ -669,8 +646,7 @@ describe("worker live events", () => {
     });
 
     await fail(msg(2, "blocked", 1, second.runId), "capacity-exceeded");
-    await fail(msg(2, "stale", 1, second.runId), "resync-required");
-    await ack(msg(1, "fresh", 0, second.runId));
+    await resyncRun(second.runId);
     expect(deltas()).toEqual(["first", "fresh"]);
   });
 
@@ -689,16 +665,9 @@ describe("worker live events", () => {
     start({ maxActiveRuns: 1 });
     const activeRunId = "run-active";
     await ack(msg(1, "active", 0, activeRunId));
-    await ack(
-      {
-        ...live(3, lifecycle({ phase: "end", endedAt: 200 }), activeRunId),
-        lastAckedSeq: 1,
-      },
-      1,
-    );
+    await ack(bufferedEnd(3, 1, activeRunId), 1);
     await fail(msg(2, "overlap", 1, "run-overlap"), "capacity-exceeded");
-    await fail(msg(2, "stale", 1, "run-overlap"), "resync-required");
-    await ack(msg(1, "fresh", 0, "run-overlap"));
+    await resyncRun("run-overlap");
   });
 
   it.each([RUN, "run-sibling"])("resyncs after a swept context before %s", async (runId) => {
@@ -706,14 +675,13 @@ describe("worker live events", () => {
     expect(getAgentRunContext(RUN)).toBeDefined();
     sweepStaleRunContexts(-1);
     expect(getAgentRunContext(RUN)).toBeUndefined();
-    await fail(msg(2, "stale", 1, runId), "resync-required");
-    await ack(msg(1, "fresh", 0, runId));
+    await resyncRun(runId);
     expect(deltas()).toEqual(["before", "fresh"]);
   });
 
   it("keeps buffered and new trajectory writes on the admitted store after config changes", async () => {
     await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
-    await ack({ ...live(3, lifecycle({ phase: "end", endedAt: 200 })), lastAckedSeq: 1 }, 1);
+    await ack(bufferedEnd(3, 1, RUN), 1);
     const replacementStore = path.join(root, "replacement.sqlite");
     await sessions.upsertSessionEntryCore(
       { agentId: "main", sessionKey: KEY, storePath: replacementStore },
@@ -725,20 +693,13 @@ describe("worker live events", () => {
     expect(
       events.filter((event) => event.stream !== "item").map((event) => event.data.phase),
     ).toEqual(["start", "start", "end"]);
-    expect(
-      loadSqliteTrajectoryRuntimeEventRowsSync({
-        agentId: "main",
-        sessionId: SID,
-        storePath: store,
-      }).map((row) => row.event.type),
-    ).toEqual(["session.started", "tool.call", "model.completed", "session.ended"]);
-    expect(
-      loadSqliteTrajectoryRuntimeEventRowsSync({
-        agentId: "main",
-        sessionId: SID,
-        storePath: replacementStore,
-      }),
-    ).toEqual([]);
+    expect(trajectoryRows().map((row) => row.event.type)).toEqual([
+      "session.started",
+      "tool.call",
+      "model.completed",
+      "session.ended",
+    ]);
+    expect(trajectoryRows(replacementStore)).toEqual([]);
   });
 
   it("fences a committed reset", async () => {
@@ -822,13 +783,7 @@ describe("worker live events", () => {
           stream === "item" ? ["item"] : ["item", "tool"],
         );
         expect(diagnostic).not.toHaveBeenCalled();
-        expect(
-          loadSqliteTrajectoryRuntimeEventRowsSync({
-            agentId: "main",
-            sessionId: SID,
-            storePath: store,
-          }),
-        ).toEqual([]);
+        expect(trajectoryRows()).toEqual([]);
       } finally {
         stop();
         recorder.mockRestore();
@@ -851,17 +806,7 @@ describe("worker live events", () => {
 
     await ack(msg(1, "worker"));
     await ack(live(2, lifecycle({ phase: "end", startedAt: 100, endedAt: 200 })));
-    expect(
-      rx.rotateCredential({
-        ackedSeq: 2,
-        credentialHash: "next-process-credential-hash",
-        environmentId: ID.environmentId,
-        newProcessTurn: true,
-        previousCredentialHash: ID.credentialHash,
-        runEpoch: EPOCH,
-        sessionId: SID,
-      }),
-    ).toBe(true);
+    rotateProcess("next-process-credential-hash", 2);
 
     expect(getAgentRunContext(RUN)).toBeUndefined();
     expect(

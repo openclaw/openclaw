@@ -54,6 +54,7 @@ import type {
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
@@ -907,7 +908,11 @@ export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
     localDeliveryScope?: boolean;
     processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
-    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
+    workerDatabase?: Readonly<{
+      engine: DatabaseEngineId;
+      failed?: true;
+      postgresTiming?: PostgresWorkerTiming;
+    }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;

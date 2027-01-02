@@ -6,19 +6,13 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
-  loadSessionEntry,
-  replaceSessionEntrySync,
+  deleteSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { getSessionColdStorageStatus } from "../../config/sessions/session-cold-storage-status.js";
-import { runSessionColdStorageMaintenance } from "../../config/sessions/session-cold-storage.js";
-import { setTranscriptActivity } from "../../config/sessions/session-cold-storage.test-support.js";
-import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -48,7 +42,7 @@ vi.mock("../../media/input-files.js", async (importOriginal) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("prepareHarnessContextMedia", () => {
-  it("restores saved assistant images for their owning reply and verified forks", () =>
+  it("restores saved assistant images for their reply and for forks that outlive it", () =>
     withOpenClawTestState({ label: "assistant-context-media" }, async (state) => {
       const target = {
         agentId: "main",
@@ -57,7 +51,7 @@ describe("prepareHarnessContextMedia", () => {
         storePath: state.statePath("sessions.sqlite"),
       };
       const config = {
-        session: { store: target.storePath, maintenance: { coldStorage: { afterDays: 1 } } },
+        session: { store: target.storePath },
       };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
@@ -160,58 +154,7 @@ describe("prepareHarnessContextMedia", () => {
       const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
       await child.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
       expect((await bind(inherited)(request)).images).toEqual([]);
-      const middle = { ...target, ...inherited };
-      const twoDaysAgo = Date.now() - 2 * 86_400_000;
-      replaceSessionEntrySync(middle, {
-        ...loadSessionEntry(middle)!,
-        updatedAt: twoDaysAgo,
-        lastActivityAt: twoDaysAgo,
-        lastInteractionAt: twoDaysAgo,
-      });
-      setTranscriptActivity(
-        { agentId: target.agentId, path: target.storePath },
-        middle.sessionId,
-        twoDaysAgo,
-      );
-      expect((await runSessionColdStorageMaintenance({ config })).archivedTranscripts).toBe(1);
       expect((await bind(nested)(request)).images).toEqual(restored.images);
-      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
-      const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
-      const coldDir = state.statePath("cold");
-      await fs.rename(coldDir, `${coldDir}.offline`);
-      try {
-        expect((await bind(nested)(request)).images).toEqual(restored.images);
-        db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(middle.sessionId);
-        db.prepare("DELETE FROM session_transcript_index_state WHERE session_id = ?").run(
-          middle.sessionId,
-        );
-        expect(await bind(nested)(request)).toMatchObject({
-          text: "[2 referenced images not included in this context]",
-          images: [],
-        });
-      } finally {
-        await fs.rename(`${coldDir}.offline`, coldDir);
-      }
-      {
-        using reads = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
-        expect((await bind(nested)(request)).images).toEqual(restored.images);
-        expect(
-          reads.mock.calls.filter(
-            ([, selection]) => selection.inheritedMessage?.sessionId === middle.sessionId,
-          ),
-        ).toHaveLength(1);
-      }
-      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
-      db.exec(
-        "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN first_seq TO offline_first_seq",
-      );
-      try {
-        await expect(bind(nested)(request)).rejects.toThrow(/no such column: "?first_seq"?/i);
-      } finally {
-        db.exec(
-          "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN offline_first_seq TO first_seq",
-        );
-      }
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },
@@ -236,9 +179,17 @@ describe("prepareHarnessContextMedia", () => {
         images: [],
         text: "[Attachment images omitted: this model does not support image input]",
       });
-      await manager.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
-      expect((await bind(nested)(request)).images).toEqual([]);
       expect(JSON.stringify(saved)).toBe(source);
+      for (const { sessionKey, sessionId } of [target, inherited]) {
+        await deleteSessionEntryLifecycle({
+          archiveTranscript: false,
+          storePath: target.storePath,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          expectedSessionId: sessionId,
+        });
+      }
+      expect((await prepare(request)).images).toEqual([]);
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
       active = false;
       await expect(prepare(request)).rejects.toThrow("host closed");
     }));

@@ -526,6 +526,7 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
       "e.g. America/New_York",
       "current-step-alpha",
       "gateway-progress",
+      "ClawHub",
       "iMessage",
       "main, isolated, current, or session:<id>",
       "n/a",
@@ -553,12 +554,24 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
     new Set(["12:34:56:78:9A:BC:…"]),
   ],
   [
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt",
+    new Set(["H:mm", "h:mm"]),
+  ],
+  [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarShell.kt",
     new Set(["sidebar-content-translation"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatCommandControls.kt",
     new Set(["/$name", "help"]),
+  ],
+  [
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatInfoMedia.kt",
+    new Set(["MMMMd", "yMMMMd"]),
+  ],
+  [
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatPullRequestSheet.kt",
+    new Set(["${pullRequest.owner}/${pullRequest.repo} #${pullRequest.number}"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageActions.kt",

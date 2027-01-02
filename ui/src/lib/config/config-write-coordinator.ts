@@ -141,8 +141,17 @@ export function createConfigWriteCoordinator({
     refreshSnapshot: () =>
       run(() => loadConfig(state, { background: true, draftWrites: writes }), "config"),
     isDisposed,
+    canSave: () => canCallConfigMethod("config.set"),
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
+    resendDraft: () => {
+      if (writesSuspended) {
+        pauseAutoSaveDraftConnection();
+        return;
+      }
+      captureAutoSaveDraftConnection(true);
+      scheduleAutoSave();
+    },
     publish,
     reconcileAppliedRefresh: appliedRefresh.reconcile,
   });
