@@ -108,7 +108,9 @@ export type RequesterSettleWakeState = {
   requesterRunId?: string;
   afterRequesterYield?: true;
   yieldedFinalDeliverable?: true;
-  personAwaitsReply?: true;
+  /** A person is owed the yielded turn's reply (true) or only an agent is (false); a batch saved
+   * before this was recorded has neither and keeps its alert. */
+  personAwaitsReply?: boolean;
   rearmGeneration?: number;
   progressOperationId?: string;
   lastError?: string | null;

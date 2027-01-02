@@ -618,8 +618,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             wake.requesterYieldBatch = true;
             wake.requesterRunId = requesterTurnRunId;
             wake.yieldedFinalDeliverable = true;
-            if (params.personAwaitsReply) {
-              wake.personAwaitsReply = true;
+            if (params.personAwaitsReply !== undefined) {
+              wake.personAwaitsReply = params.personAwaitsReply;
             }
             wake.progressOperationId = params.progressPresentation?.operationId;
             if (hasSubagentRunEnded(entry)) {

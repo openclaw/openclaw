@@ -664,9 +664,17 @@ describe("requester settle dispatch deadline", () => {
     },
   );
 
-  it.each([true, false])(
-    "tells the dispatch a person awaits the wake's reply: %s",
-    async (person) => {
+  it.each([
+    { name: "a person's request", personAwaitsReply: true, owed: true },
+    { name: "an agent's request", personAwaitsReply: false, owed: false },
+    {
+      name: "a request saved before its owner was recorded",
+      personAwaitsReply: undefined,
+      owed: true,
+    },
+  ])(
+    "tells the dispatch whether a person awaits the wake's reply: $name",
+    async ({ personAwaitsReply, owed }) => {
       const requesterSessionKey = "agent:main:subagent:middle";
       const requester: SubagentRunRecord = {
         ...settledChild(),
@@ -690,7 +698,7 @@ describe("requester settle dispatch deadline", () => {
         batchRunIds: [child.runId],
         requesterYieldBatch: true,
         rearmGeneration: 1,
-        ...(person ? { personAwaitsReply: true as const } : {}),
+        ...(personAwaitsReply === undefined ? {} : { personAwaitsReply }),
       };
       const { params } = dispatchFixture(child);
       deliver.mockResolvedValue({ delivered: true, path: "direct" });
@@ -698,9 +706,7 @@ describe("requester settle dispatch deadline", () => {
       await expect(maybeWakeRequesterAfterAllChildrenSettled(params)).resolves.toBe(true);
       expect(deliver).toHaveBeenCalledOnce();
       expect(deliver.mock.calls[0]?.[0]).toMatchObject({ sourceTool: "subagent_settle" });
-      expect(deliver.mock.calls[0]?.[0]?.settleWakePersonAwaitsReply).toBe(
-        person ? true : undefined,
-      );
+      expect(deliver.mock.calls[0]?.[0]?.settleWakePersonAwaitsReply).toBe(owed ? true : undefined);
     },
   );
 

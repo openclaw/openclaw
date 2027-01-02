@@ -277,6 +277,33 @@ export function waitForRequesterDescendants(
   return true;
 }
 
+/**
+ * Whether a person is owed the reply of a settle wake that answers these batches. One batch owed
+ * to a person is enough, because the wake answers every batch it consumes. A yielded batch saved
+ * before its owner was recorded keeps the alert it had, so only a batch confirmed as an agent's
+ * stays quiet.
+ */
+export function personAwaitsSettleWakeReply(
+  states: readonly (RequesterSettleWakeState | undefined)[],
+): boolean {
+  return states.some(
+    (state) =>
+      state?.personAwaitsReply === true ||
+      (state?.requesterYieldBatch === true && state.personAwaitsReply === undefined),
+  );
+}
+
+function readPersonAwaitsReply(
+  states: readonly RequesterSettleWakeState[],
+): Pick<RequesterSettleWakeState, "personAwaitsReply"> {
+  if (personAwaitsSettleWakeReply(states)) {
+    return { personAwaitsReply: true };
+  }
+  return states.some((state) => state.personAwaitsReply === false)
+    ? { personAwaitsReply: false }
+    : {};
+}
+
 export function readSharedBatchState(
   batch: readonly SubagentRunRecord[],
 ): RequesterSettleWakeState {
@@ -300,9 +327,7 @@ export function readSharedBatchState(
     ...(states.some((state) => state.afterRequesterYield === true)
       ? { afterRequesterYield: true }
       : {}),
-    ...(states.some((state) => state.personAwaitsReply === true)
-      ? { personAwaitsReply: true }
-      : {}),
+    ...readPersonAwaitsReply(states),
     ...(source?.yieldedFinalDeliverable === true ? { yieldedFinalDeliverable: true } : {}),
     ...(source?.rearmGeneration !== undefined ? { rearmGeneration: source.rearmGeneration } : {}),
   };
