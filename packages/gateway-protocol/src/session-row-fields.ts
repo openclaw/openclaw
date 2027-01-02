@@ -82,6 +82,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "expandedParticipants",
   "participantCount",
   "archivedBy",
+  "archivedWithParent",
   "snoozedUntil",
   "unread",
   "lastReadAt",

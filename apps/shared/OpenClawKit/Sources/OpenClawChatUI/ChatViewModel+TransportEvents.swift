@@ -408,11 +408,7 @@ extension OpenClawChatViewModel {
 
     func refreshAfterSessionCut(branchSwitch: Bool) -> Task<Void, Never> {
         self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
-        self.replyTarget = nil
-        self.narration = ChatNarration()
-        self.runMessageScopesByRunID.removeAll()
-        self.provisionalFinalMessagesByID.removeAll()
-        self.sideQuestionIDsByReplyID.removeAll()
+        self.clearPreviousTranscriptState()
         let context = self.beginHistoryRequest()
         if branchSwitch {
             let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)

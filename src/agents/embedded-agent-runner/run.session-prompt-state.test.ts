@@ -598,6 +598,23 @@ describe("embedded run session prompt state", () => {
     },
   );
 
+  it("repeats a silent request in place, whatever instruction the transcript already holds", async () => {
+    const message = { ...makeUserMessage(), idempotencyKey: "run-1:user" };
+    const recorder = createRecorder({ message, hasPersisted: vi.fn(() => true) });
+    await using state = await createState({ userTurnTranscriptRecorder: recorder });
+    state.activePrompt.persisted = true;
+    const note = { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, internal: true };
+
+    state.continueFromCurrentTranscript({ unsettledTail: true });
+    expect(state.activePrompt).toMatchObject(note);
+    state.continueFromCurrentTranscript({ unsettledTail: false });
+    expect(state.activePrompt).toMatchObject({ internal: false, replayCurrentTranscript: true });
+
+    state.activateInternalPrompt("Revise the draft");
+    state.continueFromCurrentTranscript({ unsettledTail: false });
+    expect(state.activePrompt).toMatchObject({ internal: false, replayCurrentTranscript: true });
+  });
+
   it.each([
     ["replays a persisted keyed turn in place", "handoff:user", false, true],
     ["continues an unkeyed turn by internal prompt", undefined, false, false],

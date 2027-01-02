@@ -21,6 +21,7 @@ import ai.openclaw.app.gateway.hasGatewayDeviceTokens
 import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
+import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -330,6 +331,7 @@ class SecurePrefs(
 
   init {
     migrateAppearancePreferenceSyncState()
+    syncApplicationNightMode(_appearanceThemeMode.value)
   }
 
   private val mutableAppearanceSyncRecord = MutableStateFlow(appearanceSyncRecord(fromGateway = false))
@@ -1125,6 +1127,7 @@ class SecurePrefs(
       putString(appearanceThemeModeKey, mode.rawValue)
     }
     _appearanceThemeMode.value = mode
+    syncApplicationNightMode(mode)
   }
 
   @Synchronized
@@ -1304,6 +1307,7 @@ class SecurePrefs(
           AppearanceThemeMode.entries.firstOrNull { it.rawValue == expectedValue }
             ?: return false
         complete(mode, _appearanceThemeMode) { putString(appearanceThemeModeKey, mode.rawValue) }
+        if (applyLocally) syncApplicationNightMode(mode)
       }
 
       "ui.accent" -> {
@@ -1365,6 +1369,10 @@ class SecurePrefs(
       .getStringSet(appearanceLocalOnlyKeysKey, emptySet())
       .orEmpty()
       .filterTo(mutableSetOf(), appearanceSyncKeys::contains)
+
+  private fun syncApplicationNightMode(mode: AppearanceThemeMode) {
+    appContext.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(applicationNightModeFor(mode))
+  }
 
   private fun migrateAppearancePreferenceSyncState() {
     val storedVersion = plainPrefs.getInt(appearanceSyncMigrationVersionKey, 0)
@@ -1551,3 +1559,10 @@ class SecurePrefs(
     }
   }
 }
+
+internal fun applicationNightModeFor(themeMode: AppearanceThemeMode): Int =
+  when (themeMode) {
+    AppearanceThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+    AppearanceThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+    AppearanceThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
+  }

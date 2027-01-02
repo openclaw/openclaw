@@ -335,8 +335,10 @@ export type SessionTranscriptTurnPersistOptions = {
   messages: readonly SessionTranscriptTurnMessageAppend[];
   /** Saves all messages or none. Requires expectedSessionId. */
   atomicGroup?: boolean;
+  /** Lets this save share a transaction with other waiting chats. */
+  groupCommit?: true;
   /** Live assistant stream items that the saved assistant text replaces on screen. */
-  assistantItemIds?: readonly string[];
+  assistantItemIds?: readonly string[] | ((message: unknown) => readonly string[] | undefined);
   runId?: string;
   onMessageCommitted?: (
     result: TranscriptMessageAppendResult<unknown>,

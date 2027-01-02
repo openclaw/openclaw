@@ -570,6 +570,23 @@ describe("channels controller DM pairing", () => {
     expect(channels.state.pairingLoading).toBe(false);
   });
 
+  it("keeps a confirmed approval when the connection drops during the follow-up list", async () => {
+    const list = createDeferred<ChannelsPairingListResult>();
+    const request = vi.fn(async (method: string) =>
+      method === "channels.pairing.list" ? list.promise : approved,
+    );
+    const { channels, update } = createHarness(request, ["operator.pairing"]);
+    channels.state.pairingSnapshot = pendingPairing;
+
+    const approval = channels.approvePairing(approvalParams);
+    await vi.waitFor(() => expect(channels.state.pairingLoading).toBe(true));
+    update({ phase: "reconnecting" });
+    list.reject(new Error("socket closed"));
+
+    await expect(approval).resolves.toEqual(approved);
+    expect(channels.state.pairingSnapshot?.requests).toEqual([]);
+  });
+
   it("does not let a pre-approval list restore the resolved request", async () => {
     const staleList = createDeferred<ChannelsPairingListResult>();
     const freshList = createDeferred<ChannelsPairingListResult>();
@@ -583,8 +600,7 @@ describe("channels controller DM pairing", () => {
     });
     const channels = createStaticChannelCapability(request);
 
-    const staleRefresh = channels.refreshPairing();
-    await channels.refreshPairing();
+    const staleRefreshes = [channels.refreshPairing(), channels.refreshPairing()];
     expect(listCount).toBe(1);
     const approval = channels.approvePairing(approvalParams);
     await vi.waitFor(() => expect(listCount).toBe(2));
@@ -592,7 +608,7 @@ describe("channels controller DM pairing", () => {
     await approval;
 
     staleList.resolve(pendingPairing);
-    await staleRefresh;
+    await Promise.all(staleRefreshes);
 
     expect(channels.state.pairingSnapshot?.requests).toEqual([]);
   });

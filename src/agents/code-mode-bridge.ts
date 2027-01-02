@@ -530,6 +530,12 @@ export async function runBridgeRequest(params: {
           };
           break;
         }
+        if (params.request.method === "skillsRead" && refusal?.kind === "blocked") {
+          const reason = truncateUtf16Safe(redactToolPayloadText(refusal.reason), 1_024).trim();
+          throw new Error(
+            `Installed skill request blocked: ${reason || "The skill read was denied by tool policy."}`,
+          );
+        }
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
           const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
           const detail = details?.error ?? details?.message;
