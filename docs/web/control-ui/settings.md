@@ -176,9 +176,9 @@ Per-disk details need `operator.admin`. Ping is not model latency.
 
 The Control UI picks a language from your browser locale. Override it in **Settings → Appearance → Language**.
 
-- Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
+- Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `hu`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
 - New agents use the selected language for their greeting; existing messages are not translated.
-- Missing translations fall back to English.
+- Missing translations fall back to English. Hungarian (`hu`) uses English until its first locale refresh completes.
 
 ## Appearance themes
 
