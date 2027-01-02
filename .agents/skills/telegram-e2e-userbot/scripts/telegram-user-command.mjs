@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { runBindingForum } from "./telegram-binding-forum.mjs";
 import { duringWindow, openTelegramClient, proofAuthority } from "./telegram-client.mjs";
 import { sendAndObserve } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
@@ -31,6 +32,7 @@ function argumentsFor(command, args) {
   const delivery = { ...common, chat: string, text: string, output: string };
   const options = {
     send: delivery,
+    "binding-forum": { ...common, mode: string, fixture: string },
     "prepare-group": { ...common, chat: string },
     "cleanup-group": common,
     "prepare-forum": common,
@@ -137,6 +139,15 @@ export async function runTelegramUserCommand(
       initial = { text: values.send ?? values["send-caption"] ?? "", files: photos.map(photoFile) };
     }
   }
+  const binding = command === "binding-forum";
+  if (
+    binding &&
+    (!env.TELEGRAM_USER_DRIVER_STATE_DIR ||
+      !values.fixture ||
+      !["prepare", "verify", "cleanup"].includes(values.mode))
+  ) {
+    throw new Error("Binding proof requires runner-owned state, a fixture and a valid operation");
+  }
   const fixtureCommand = command.startsWith("prepare-") || command.startsWith("cleanup-");
   const fixture = fixtureCommand ? ownedFixture(command, env) : undefined;
   if (fixture === null) {
@@ -177,7 +188,7 @@ export async function runTelegramUserCommand(
     const request = telegramRequest(
       client,
       stop,
-      command === "record" || fixture ? Infinity : expires,
+      command === "record" || fixture || binding ? Infinity : expires,
     );
     if (command === "status") {
       return await telegramStatus(request, user, version, {
@@ -189,12 +200,19 @@ export async function runTelegramUserCommand(
       throw new Error("The leased QA user is not authorized");
     }
     const me = await leasedTester(request, user);
-    if (fixture) {
+    if (fixture || binding) {
       const identity = {
         testerUserId: String(me.id),
         sutBotId: String(positive(user.sutUserId, "SUT user id")),
         sutUsername: user.sutUsername,
       };
+      if (binding) {
+        return await runBindingForum(
+          { request, identity, client, signal: stop },
+          values.mode,
+          values.fixture,
+        );
+      }
       return await runFixture(
         { fixture, request, identity, env, signal: stop, setThreadedMode, fetchImpl },
         values.chat,

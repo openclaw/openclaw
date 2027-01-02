@@ -1,7 +1,16 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  mkdirSync,
+  rmSync,
+  lstatSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -12,9 +21,9 @@ import { telegramTestApiPath } from "./telegram-test-api-proxy.mjs";
 
 // TDLib retries rate-limited creation internally for up to a minute. Never
 // reissue an uncertain request, even if the caller's deadline expires.
-const creationTimeout = 75_000;
+export const creationTimeout = 75_000;
 
-function refused(error) {
+export function refused(error) {
   if (error.name !== "TDLibError") {
     return false;
   }
@@ -60,8 +69,22 @@ export function ownedFixture(command, env) {
   }
   const kind = command.slice(command.indexOf("-") + 1);
   const path = join(dir, "owned-test-" + kind + ".json");
+  return fixtureFile(path, command.startsWith("cleanup-"), kind, join(dir, "..", "runtime"));
+}
+
+export function fixtureFile(path, cleanup, kind, staging = dirname(path)) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  const cleanup = command.startsWith("cleanup-");
+  function syncDirectory() {
+    if (staging !== dirname(path) || process.platform === "win32") {
+      return;
+    }
+    const fd = openSync(staging, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
   if (!stat && cleanup) {
     return null;
   }
@@ -77,22 +100,23 @@ export function ownedFixture(command, env) {
     Object.assign(record, identity, data);
     committed = JSON.stringify(record) + "\n";
     writeFileSync(path, committed, { flag: "wx", mode: 0o600, flush: true });
+    syncDirectory();
   }
   function save(changes) {
     // Recovery rejects unknown siblings of the manifest. A stopped writer
     // can safely leave its uncommitted file in the private runtime tree.
-    const staging = join(dir, "..", "runtime");
     mkdirSync(staging, { recursive: true, mode: 0o700 });
     if (!lstatSync(staging).isDirectory() || readFileSync(path, "utf8") !== committed) {
       throw new Error("Fixture state changed during the operation");
     }
     Object.assign(record, changes);
     committed = publishState(path, record, staging);
+    syncDirectory();
   }
   return { record, start, save, cleanup, kind };
 }
 
-async function searchGroups(request, title, observed) {
+export async function searchGroups(request, title, observed) {
   const chats = await request({ _: "searchChatsOnServer", query: title, limit: 100 });
   const matches = [];
   for (const id of chats.chat_ids) {
@@ -356,8 +380,8 @@ function positiveId(value) {
   return value;
 }
 
-async function createTopic(request, chatId, name) {
-  const topic = await request(
+export async function requestForumTopic(request, chatId, name) {
+  return await request(
     {
       _: "createForumTopic",
       chat_id: chatId,
@@ -367,7 +391,10 @@ async function createTopic(request, chatId, name) {
     },
     creationTimeout,
   );
-  return positiveId(topic.forum_topic_id);
+}
+
+async function createTopic(request, chatId, name) {
+  return positiveId((await requestForumTopic(request, chatId, name)).forum_topic_id);
 }
 
 function fields(record, keys) {
@@ -650,7 +677,7 @@ async function changeMode(ctx, enabled) {
   return { before: state.before, after: state.after };
 }
 
-async function selectedBot({ request, identity }) {
+export async function selectedBot({ request, identity }) {
   const target = await request({ _: "searchPublicChat", username: identity.sutUsername });
   if (
     target.type?._ !== "chatTypePrivate" ||

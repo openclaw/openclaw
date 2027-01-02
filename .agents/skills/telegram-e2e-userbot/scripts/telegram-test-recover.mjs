@@ -103,6 +103,11 @@ runTelegramCli(async (signal) => {
   const recovery = JSON.parse(fs.readFileSync(receipt, "utf8"));
   if (recovery.identity.kind !== "telegram-test-userbot")
     throw new Error("Recovery receipt is not a Telegram lease.");
+  if (recovery.publishedUpgrade === true && command === "cleanup") {
+    throw new Error(
+      "Reconcile the published upgrade forum and message receipts before broker-only release.",
+    );
+  }
   const lease = await resumeQaLease({ recovery, signal });
   return await withTelegramRun(
     async (scope) => {

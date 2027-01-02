@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { inspectCandidateArchive } from "./published-upgrade-artifact.mjs";
 import { parseUpgradeArguments } from "./run-published-upgrade-user-e2e.mjs";
 import {
+  bindingCleanupConfirmed,
   publicUpgradeFailure,
   publicUpgradeReport,
   requireNormalGatewayStop,
@@ -64,20 +65,34 @@ test("reads the actual packaged Telegram owners without executing or extracting 
     "dist/thread-bindings-fixture.mjs": "export const fixture = 'binding';",
     "dist/fetch-fixture.mjs": "export const fixture = 'transport';",
   };
-  const writeArchive = () =>
-    execFileSync(
-      "python3",
-      [
-        "-c",
-        `import io,json,sys,tarfile
-with tarfile.open(sys.argv[1], 'w:gz') as archive:
- for name, text in json.load(sys.stdin).items():
-  data=text.encode(); member=tarfile.TarInfo('package/'+name); member.size=len(data)
-  archive.addfile(member, io.BytesIO(data))`,
-        tarball,
-      ],
-      { input: JSON.stringify(files) },
-    );
+  const writeArchive = (mode) => {
+    const directory = fs.mkdtempSync(path.join(root, "fixture-"));
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        const entry = path.join(directory, "package", file);
+        fs.mkdirSync(path.dirname(entry), { recursive: true });
+        if (mode === "link" && file === "dist/fetch-fixture.mjs") {
+          fs.linkSync(path.join(directory, "package/dist/entry.js"), entry);
+        } else {
+          fs.writeFileSync(entry, text);
+        }
+      }
+      execFileSync(
+        "tar",
+        [
+          "-czf",
+          tarball,
+          "-C",
+          directory,
+          "package",
+          ...(mode === "duplicate" ? ["package/dist/entry.js"] : []),
+        ],
+        { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
   writeArchive();
   const result = await inspectCandidateArchive(tarball);
   assert.deepEqual(result.buildInfo, buildInfo);
@@ -86,6 +101,10 @@ with tarfile.open(sys.argv[1], 'w:gz') as archive:
     assert.equal(digest, createHash("sha256").update(files[name]).digest("hex"));
   }
   assert.equal(result.sha256, createHash("sha256").update(fs.readFileSync(tarball)).digest("hex"));
+  writeArchive("duplicate");
+  await assert.rejects(inspectCandidateArchive(tarball), /CANDIDATE_ARCHIVE_INSPECTION_FAILED/u);
+  writeArchive("link");
+  await assert.rejects(inspectCandidateArchive(tarball), /CANDIDATE_ARCHIVE_INSPECTION_FAILED/u);
   files["dist/channel-fixture.mjs"] = files["dist/channel-fixture.mjs"].replace(
     "./fetch-fixture.mjs",
     "../../outside.mjs",
@@ -93,6 +112,37 @@ with tarfile.open(sys.argv[1], 'w:gz') as archive:
   writeArchive();
   await assert.rejects(inspectCandidateArchive(tarball), /CANDIDATE_ARCHIVE_INSPECTION_FAILED/u);
   assert.deepEqual(fs.readdirSync(root), ["candidate.tgz"]);
+});
+
+test("upgrade release requires the right fixture receipt and a separate broker confirmation", () => {
+  const shared = { owned: false };
+  const owned = { owned: true, chatId: "-23" };
+  const deleted = { ok: true, groupDeleted: true, deleted: 0 };
+  const revoked = { ok: true, deleted: 7, permanentDeletionObserved: true, readback404: true };
+  for (const evidence of [
+    { ok: true },
+    deleted,
+    { ...revoked, readback404: false },
+    { ...revoked, permanentDeletionObserved: false },
+    { ...revoked, deleted: 0 },
+    { ...revoked, retainedLease: true },
+  ]) {
+    assert.equal(bindingCleanupConfirmed(shared, evidence), false);
+  }
+  assert.equal(bindingCleanupConfirmed(owned, revoked), false);
+  assert.equal(bindingCleanupConfirmed(owned, deleted), true);
+  assert.equal(bindingCleanupConfirmed(shared, revoked), true);
+  const refused = { ok: true, deleted: 0, reason: "creation-refused" };
+  assert.equal(bindingCleanupConfirmed(owned, refused, { allowNoop: true }), false);
+  assert.equal(
+    bindingCleanupConfirmed({ ...owned, chatId: null }, refused, { allowNoop: true }),
+    true,
+  );
+  assert.equal(bindingCleanupConfirmed({ ...owned, chatId: null }, refused), false);
+  const root = temporary.make("telegram-upgrade-contract-");
+  writeReceipt(root, "fixture.json", shared);
+  writeReceipt(root, "cleanup.json", { ...deleted, leaseReleased: true });
+  assert.equal(publicUpgradeFailure(root, "live-scenario").cleanup.confirmed, false);
 });
 
 test("confirmed process-group cleanup cannot qualify a killed or failed Gateway shutdown", () => {
@@ -206,6 +256,7 @@ test("public failure evidence keeps typed outcomes while dropping credentials, i
     ownedGroupDeleted: false,
   });
   assert.equal(JSON.stringify(report).includes(secret), false);
+  write("fixture.json", { owned: true });
   write("cleanup.json", { ok: true, groupDeleted: true });
   const releaseUnconfirmed = publicUpgradeFailure(root, "live-scenario").cleanup;
   assert.equal(releaseUnconfirmed.fixtureConfirmed, true);
@@ -216,7 +267,15 @@ test("public failure evidence keeps typed outcomes while dropping credentials, i
 test("public success retains actual shutdown and updater receipts without private proof references", () => {
   const root = temporary.make("telegram-upgrade-success-");
   const secret = "PRIVATE_CREDENTIAL_AND_CHAT_CANARY";
-  writeReceipt(root, "cleanup.json", { ok: true, leaseReleased: true, groupId: secret });
+  writeReceipt(root, "fixture.json", { owned: false });
+  writeReceipt(root, "cleanup.json", {
+    ok: true,
+    leaseReleased: true,
+    groupId: secret,
+    deleted: 7,
+    permanentDeletionObserved: true,
+    readback404: true,
+  });
   writeReceipt(root, "updater-readback.json", {
     exitCode: 0,
     joined: true,

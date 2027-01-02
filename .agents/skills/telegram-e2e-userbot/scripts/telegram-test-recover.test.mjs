@@ -137,6 +137,19 @@ test("release removes its receipt but preserves unknown sibling files", async (c
   assertHeldLeaseCalls(f.methods, "release");
 });
 
+test("general cleanup cannot release a retained published upgrade lease", async (context) => {
+  const f = await fixture(context);
+  const restored = restoreCredential(f.root, f.directory);
+  const recovery = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
+  fs.writeFileSync(f.receipt, JSON.stringify({ ...recovery, publishedUpgrade: true }));
+  const result = await f.run(f.directory, "cleanup");
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /Reconcile the published upgrade/u);
+  assert.deepEqual(f.methods, []);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal(fs.existsSync(restored.userDriverDir), true);
+});
+
 test("cleanup recovers a restored archive after TDLib and Node wrote ordinary modes", async (context) => {
   const f = await fixture(context);
   const restored = restoreCredential(f.root, f.directory);

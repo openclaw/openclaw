@@ -262,10 +262,12 @@ test("removes restored Convex state before releasing the lease", async (context)
     prepareRuntime: async () => {},
     hostEnv,
     env: brokerEnv,
+    publishedUpgrade: true,
   });
   stateRoot = credential.stateRoot;
   const receipt = path.join(path.dirname(stateRoot), "lease.json");
   const recovery = readJson(receipt);
+  assert.equal(recovery.publishedUpgrade, true);
   assert.equal(recovery.identity.credentialId, "credential-1");
   assert.equal(recovery.identity.leaseToken, "lease-token-1");
   assert.equal(fs.statSync(receipt).mode & 0o777, 0o600);

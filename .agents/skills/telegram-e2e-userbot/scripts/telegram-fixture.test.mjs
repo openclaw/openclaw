@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -60,11 +61,14 @@ function lease(t, kind = "group") {
     getMe: () => ({ _: "user", id: 100, type: { _: "userTypeRegular" } }),
     searchPublicChat: () => privateSut,
   };
+  const updates = new EventEmitter();
   const account = { opens: 0, closed: 0 };
   function open() {
     account.opens++;
     return {
       signal: new AbortController().signal,
+      on: updates.on.bind(updates),
+      off: updates.off.bind(updates),
       async *iterUpdates() {
         for (const name of ["authorizationStateWaitTdlibParameters", "authorizationStateReady"]) {
           yield { _: "updateAuthorizationState", authorization_state: { _: name } };
@@ -97,6 +101,8 @@ function lease(t, kind = "group") {
     calls,
     actions,
     account,
+    updates,
+    open,
     config,
     manifest,
     save,
@@ -758,4 +764,287 @@ test("a mismatched selected SUT cannot change any threaded settings", async (t) 
   await assert.rejects(f.run("prepare"), /leased SUT/u);
   assert.equal(existsSync(f.manifest), false);
   assert.deepEqual(f.modes, []);
+});
+
+function bindingFixture(t, owned = true) {
+  const f = lease(t);
+  const path = join(f.root, "fixture.json");
+  const runId = "upgrade-123456abcdef";
+  const spec = {
+    runId,
+    owned,
+    chatId: owned ? null : "-200",
+    topicId: owned ? null : 55,
+    userTexts: ["@target TELEGRAM_BINDING_SPAWN_" + runId + "."],
+    notBeforeUnixSeconds: 100,
+    eventsPath: join(f.root, "events.ndjson"),
+    summaryPath: join(f.root, "summary.json"),
+  };
+  const receipt = join(f.root, "owned-forum.json");
+  const read = () => JSON.parse(readFileSync(receipt, "utf8"));
+  const run = (mode, signal) => {
+    writeFileSync(path, JSON.stringify(spec));
+    return runTelegramUserCommand(["binding-forum", "--mode", mode, "--fixture", path], {
+      env: f.env,
+      open: f.open,
+      signal,
+    });
+  };
+  const chat = {
+    _: "chat",
+    id: -200,
+    type: { _: "chatTypeSupergroup", supergroup_id: 45, is_channel: false },
+    title: "shared",
+    permissions: { can_send_basic_messages: true },
+    can_be_deleted_for_all_users: true,
+  };
+  const topic = { _: "forumTopicInfo", forum_topic_id: 55, name: "topic", is_closed: false };
+  Object.assign(f.actions, {
+    createNewSupergroupChat(q) {
+      assert.equal(read().pending, q._);
+      assert.equal(q.is_channel, false);
+      chat.title = q.title;
+      return chat;
+    },
+    getChat: () => chat,
+    getSupergroup: () => ({ id: 45, is_forum: true, is_channel: false }),
+    getChatMember: (q) => ({
+      status:
+        q.member_id.user_id === 100
+          ? { _: "chatMemberStatusCreator", is_member: true }
+          : { _: "chatMemberStatusMember" },
+    }),
+    addChatMember(q) {
+      assert.equal(read().creationReceipt.type["@type"], "chatTypeSupergroup");
+      assert.equal(q.user_id, 42);
+      return { _: "failedToAddMembers", failed_to_add_members: [] };
+    },
+    toggleSupergroupIsForum(q) {
+      assert.equal(q.supergroup_id, 45);
+      assert.equal(q.has_forum_sidebar, false);
+      return ok;
+    },
+    createForumTopic(q) {
+      assert.equal(read().pending, q._);
+      assert.equal(q.chat_id, chat.id);
+      assert.equal(q.icon.custom_emoji_id, "0");
+      topic.name = q.name;
+      return topic;
+    },
+    getForumTopic: () => ({ _: "forumTopic", info: topic }),
+    deleteChat(q) {
+      assert.equal(q.chat_id, chat.id);
+      assert.equal(read().pending, "deleteChat");
+      return ok;
+    },
+  });
+  return { ...f, run, spec, receipt, read, chat, topic };
+}
+
+test("published upgrade creates a separate forum, verifies ownership and records deletion exactly once", async (t) => {
+  const f = bindingFixture(t);
+  const ready = await f.run("prepare");
+  assert.deepEqual(ready, { ok: true, owned: true, chatId: "-200", topicId: 55 });
+  Object.assign(f.spec, ready);
+  assert.equal(f.read().status, "ready");
+  assert.equal(f.read().topicReceipt["@type"], "forumTopicInfo");
+  assert.equal((await f.run("verify")).cleanupPermissionVerified, true);
+  assert.equal((await f.run("prepare")).ok, false);
+  assert.equal(f.count("createNewSupergroupChat"), 1);
+  f.topic.is_closed = true;
+  assert.equal((await f.run("verify")).code, "LEASED_TOPIC_CLOSED");
+  f.topic.is_closed = false;
+  const title = f.chat.title;
+  f.chat.title = "reused";
+  assert.equal((await f.run("cleanup")).ok, false);
+  f.chat.title = title;
+  f.chat.can_be_deleted_for_all_users = false;
+  assert.equal((await f.run("cleanup")).ok, false);
+  f.chat.can_be_deleted_for_all_users = true;
+  assert.equal(f.count("deleteChat"), 0);
+  assert.equal((await f.run("cleanup")).topicRemovedWithGroup, true);
+  assert.equal(f.read().deletionReceipt["@type"], "ok");
+  assert.equal((await f.run("cleanup")).alreadyConfirmed, true);
+  assert.equal(f.count("deleteChat"), 1);
+});
+
+test("interrupted binding operations cannot be replayed or treated as successful cleanup", async (t) => {
+  for (const op of ["createNewSupergroupChat", "createForumTopic", "deleteChat"]) {
+    const f = bindingFixture(t);
+    f.actions[op] = () => {
+      throw new Error("sensitive driver message");
+    };
+    const created = await f.run("prepare");
+    if (op === "deleteChat") {
+      Object.assign(f.spec, created);
+      assert.equal((await f.run("cleanup")).ok, false);
+    } else {
+      assert.equal(created.ok, false);
+    }
+    assert.equal(f.read().pending, op);
+    assert.equal(
+      (await f.run("cleanup")).code,
+      "OWNED_FORUM_UNCERTAIN_OPERATION_REQUIRES_RECONCILIATION",
+    );
+    assert.equal(f.count(op), 1);
+    assert.equal(JSON.stringify(f.read()).includes("sensitive"), false);
+  }
+});
+
+test("a refused binding forum must also be absent on the server", async (t) => {
+  const f = bindingFixture(t);
+  f.actions.createNewSupergroupChat = () => {
+    throw refused(400, "refused");
+  };
+  f.actions.searchChatsOnServer = () => ({ chat_ids: [] });
+  assert.equal((await f.run("prepare")).ok, false);
+  assert.equal((await f.run("cleanup")).reason, "creation-refused");
+  assert.equal(f.count("searchChatsOnServer"), 1);
+  assert.equal(f.count("deleteChat"), 0);
+  const partial = bindingFixture(t);
+  writeFileSync(partial.receipt + ".next", "{}");
+  assert.equal((await partial.run("cleanup")).code, "OWNED_FORUM_INTENT_WRITE_UNCONFIRMED");
+  assert.equal((await partial.run("prepare")).ok, false);
+  assert.equal(partial.count("createNewSupergroupChat"), 0);
+});
+
+function sharedBinding(t) {
+  const f = bindingFixture(t, false);
+  const [first, last] = [2 ** 42, 2 ** 42 + 2 ** 20];
+  const ack = "TELEGRAM_BINDING_ACK_AFTER_" + f.spec.runId;
+  const events = [
+    {
+      kind: "action",
+      actionType: "send",
+      messageId: first,
+      text: f.spec.userTexts[0],
+      status: "completed",
+    },
+    {
+      kind: "message",
+      messageId: last,
+      isSut: true,
+      topicType: "messageTopicForum",
+      topicId: 55,
+      text: "draft",
+    },
+    {
+      kind: "edit",
+      messageId: last,
+      isSut: true,
+      topicType: "messageTopicForum",
+      topicId: 55,
+      text: ack,
+    },
+    {
+      kind: "message",
+      messageId: 22,
+      isSut: true,
+      topicType: "messageTopicForum",
+      topicId: 56,
+      text: "other topic",
+    },
+  ];
+  const save = () =>
+    writeFileSync(f.spec.eventsPath, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  save();
+  writeFileSync(f.spec.summaryPath, JSON.stringify({ recordingComplete: true }));
+  const update = {
+    _: "updateDeleteMessages",
+    chat_id: -200,
+    message_ids: [first, last],
+    is_permanent: true,
+    from_cache: false,
+  };
+  const message = (id) => ({
+    id,
+    chat_id: -200,
+    date: 101,
+    sender_id: { _: "messageSenderUser", user_id: id === first ? 100 : 42 },
+    topic_id: { _: "messageTopicForum", forum_topic_id: 55 },
+    content: { _: "messageText", text: { text: id === first ? f.spec.userTexts[0] : ack } },
+  });
+  f.actions.getMessage = (q) => {
+    if (f.count("deleteMessages")) {
+      throw refused(404, "gone");
+    }
+    return message(q.message_id);
+  };
+  f.actions.getMessageProperties = () => ({ can_be_deleted_for_all_users: true });
+  f.actions.deleteMessages = (q) => {
+    assert.equal(q.revoke, true);
+    assert.deepEqual(q.message_ids, [first, last]);
+    assert.equal(f.count("getMessageProperties"), 2);
+    f.updates.emit("update", update);
+    return ok;
+  };
+  return { ...f, update, message, events, save, first, last };
+}
+
+test("shared cleanup validates every receipt, collects early updates and requires individual 404s", async (t) => {
+  const f = sharedBinding(t);
+  assert.equal((await f.run("verify")).ok, true);
+  assert.equal((await f.run("prepare")).ok, false);
+  assert.deepEqual(await f.run("cleanup"), {
+    ok: true,
+    deleted: 2,
+    permanentDeletionObserved: true,
+    readback404: true,
+  });
+  assert.equal(f.count("getMessage"), 4);
+  assert.equal(f.count("deleteMessages"), 1);
+  assert.equal(f.count("deleteChat"), 0);
+  assert.equal(f.updates.listenerCount("update"), 0);
+});
+
+test("one unconfirmed shared receipt stops the entire revoke batch", async (t) => {
+  const f = sharedBinding(t);
+  const actual = f.actions.getMessage;
+  for (const changes of [
+    { id: 22 },
+    { chat_id: 0 },
+    { sender_id: { user_id: 55 } },
+    { date: 1 },
+    { topic_id: { _: "messageTopicForum", forum_topic_id: 56 } },
+    { content: {} },
+  ]) {
+    f.actions.getMessage = (q) =>
+      q.message_id === f.last ? { ...actual(q), ...changes } : actual(q);
+    assert.equal((await f.run("cleanup")).code, "RUN_RECEIPT_OWNERSHIP_MISMATCH");
+  }
+  f.actions.getMessage = actual;
+  f.actions.getMessageProperties = (q) => ({
+    can_be_deleted_for_all_users: q.message_id !== f.last,
+  });
+  assert.equal((await f.run("cleanup")).code, "RUN_RECEIPT_NOT_DELETABLE");
+  f.events[0].status = "uncertain";
+  f.save();
+  assert.equal((await f.run("cleanup")).code, "UNCERTAIN_SEND_REQUIRES_RECONCILIATION");
+  writeFileSync(f.spec.summaryPath, "{}");
+  assert.equal((await f.run("cleanup")).code, "INCOMPLETE_RECORDING_REQUIRES_RECONCILIATION");
+  assert.equal(f.count("deleteMessages"), 0);
+  assert.equal(f.count("deleteChat"), 0);
+});
+
+test("shared cleanup fails on cached, partial, foreign or reversible updates and on readable IDs", async (t) => {
+  const f = sharedBinding(t);
+  const stop = new AbortController();
+  f.actions.deleteMessages = () => {
+    for (const change of [
+      { from_cache: true },
+      { message_ids: [f.first] },
+      { chat_id: -201 },
+      { is_permanent: false },
+    ]) {
+      f.updates.emit("update", { ...f.update, ...change });
+    }
+    setImmediate(() => stop.abort());
+    return ok;
+  };
+  assert.equal((await f.run("cleanup", stop.signal)).ok, false);
+  assert.equal(f.count("getMessage"), 2);
+  assert.equal(f.updates.listenerCount("update"), 0);
+  const readable = sharedBinding(t);
+  readable.actions.getMessage = (q) => readable.message(q.message_id);
+  assert.equal((await readable.run("cleanup")).code, "DELETED_MESSAGE_STILL_READABLE");
 });

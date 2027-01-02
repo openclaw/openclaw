@@ -223,7 +223,7 @@ async function cleanupTemporaryCredential(leaseDir, upstreamRelease) {
   fs.rmSync(leaseDir, { recursive: true, force: true });
 }
 
-async function restoreTemporaryCredential(payload, lease, hostEnv) {
+async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade) {
   const upstreamRelease = lease.release;
   let leaseDir;
   try {
@@ -235,9 +235,15 @@ async function restoreTemporaryCredential(payload, lease, hostEnv) {
   const stateRoot = path.join(leaseDir, "state");
   try {
     // A failed fixture cleanup must leave a recoverable broker owner after exit.
-    fs.writeFileSync(path.join(leaseDir, "lease.json"), JSON.stringify(lease.recovery), {
-      mode: 0o600,
-    });
+    fs.writeFileSync(
+      path.join(leaseDir, "lease.json"),
+      JSON.stringify(
+        publishedUpgrade ? { ...lease.recovery, publishedUpgrade: true } : lease.recovery,
+      ),
+      {
+        mode: 0o600,
+      },
+    );
     const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv);
     let releasing;
     return {
@@ -266,11 +272,17 @@ export async function acquireTelegramTestCredential({
   hostEnv = process.env,
   signal,
   prepareRuntime = prepareTelegramRuntime,
+  publishedUpgrade = false,
 } = {}) {
   await prepareRuntime(signal);
   signal?.throwIfAborted();
   const lease = await acquireQaLease({ kind: TELEGRAM_TEST_CREDENTIAL_KIND, env, signal });
-  const credential = await restoreTemporaryCredential(lease.payload, lease, hostEnv);
+  const credential = await restoreTemporaryCredential(
+    lease.payload,
+    lease,
+    hostEnv,
+    publishedUpgrade,
+  );
   return {
     ...credential,
     credentialSource: "convex",
