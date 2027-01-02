@@ -36,9 +36,10 @@ Request rules:
   managed profiles without changing config. Attach-only, remote CDP, and
   existing-session profiles reject it.
 - **Tab IDs:** `targetId` accepts `suggestedTargetId` from `GET /tabs` or
-  `POST /tabs/open` (preferred), labels, and `tabId` handles such as `t1`. Raw CDP
+  `POST /tabs/open` (preferred), labels, and `tabId` handles such as `t0604c5a1`. Raw CDP
   target ids and unique prefixes work but can change. Handles belong to one browser
-  host or node and profile.
+  host or node and profile. A Gateway restart does not give a handle to another tab,
+  except in existing-session profiles, which number their tabs (`t1`) and start again.
 - **Extension tabs:** profiles with `driver: "extension"` can also return
   `webExtensionTabId`, the numeric Chrome WebExtensions tab ID. Use it only for
   WebExtensions APIs; it can change after a reconnect.

@@ -7,6 +7,7 @@ import type { BrowserTab, ProfileRuntimeState } from "./server-context.types.js"
 
 const TAB_CRASH_OBSERVATION_TTL_MS = 5 * 60_000;
 const TAB_LABEL_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const CHROMIUM_TARGET_ID_PATTERN = /^[0-9a-f]{32}$/i;
 
 export function normalizeTabLabel(label: string): string {
   const trimmed = label.trim();
@@ -23,6 +24,23 @@ function getTabAliasState(
   return profileState.tabAliases;
 }
 
+/**
+ * Chromium target ids are random and outlive this service, so a handle made from one cannot name
+ * another tab after a Gateway restart. Chrome MCP counts its page ids; those tabs keep a number.
+ */
+function tabIdFromTargetId(
+  targetId: string,
+  aliases: NonNullable<ProfileRuntimeState["tabAliases"]>,
+): string | undefined {
+  if (!CHROMIUM_TARGET_ID_PATTERN.test(targetId)) {
+    return undefined;
+  }
+  const taken = new Set(Object.values(aliases.byTargetId).map((entry) => entry.tabId));
+  return [8, 32]
+    .map((length) => `t${targetId.slice(0, length).toLowerCase()}`)
+    .find((tabId) => !taken.has(tabId));
+}
+
 export function assignTabAlias(params: {
   profileState: ProfileRuntimeState;
   tab: BrowserTab;
@@ -32,8 +50,9 @@ export function assignTabAlias(params: {
   const aliases = getTabAliasState(params.profileState);
   let entry = aliases.byTargetId[params.tab.targetId];
   if (!entry) {
-    entry = { tabId: `t${aliases.nextTabNumber}` };
-    aliases.nextTabNumber += 1;
+    entry = {
+      tabId: tabIdFromTargetId(params.tab.targetId, aliases) ?? `t${aliases.nextTabNumber++}`,
+    };
     aliases.byTargetId[params.tab.targetId] = entry;
   }
   if (label) {
