@@ -217,6 +217,11 @@ export async function executePreparedReplyRun(
     provider: ingressProvider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
+  const jobPayload = opts?.scheduledAutomation?.job.payload;
+  const reasoningForJobOnly =
+    resolvedReasoningLevel !== "on" &&
+    jobPayload?.kind === "agentTurn" &&
+    jobPayload.includeReasoning === true;
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
     : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
@@ -732,7 +737,8 @@ export async function executePreparedReplyRun(
         };
       })(),
       verboseLevel: resolvedVerboseLevel,
-      reasoningLevel: resolvedReasoningLevel,
+      reasoningLevel: reasoningForJobOnly ? "on" : resolvedReasoningLevel,
+      reasoningForJobOnly,
       elevatedLevel: resolvedElevatedLevel,
       execOverrides,
       bashElevated: {
