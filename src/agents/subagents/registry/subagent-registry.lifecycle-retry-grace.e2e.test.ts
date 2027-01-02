@@ -896,6 +896,50 @@ it.each(["after", "before"] as const)(
   },
 );
 
+it.each(["before", "after"] as const)(
+  "delivers a hidden child's result once when it finished %s its yielded requester failed",
+  async (finished) => {
+    await activateRegistry();
+    const requesterTurnRunId = "requester-failed";
+    const hidden = visibleChild("hidden");
+    const turnEnd = createDeferred();
+    const liveTurn = vi
+      .spyOn(requesterTurnLiveness, "requesterTurnEnd")
+      .mockImplementation(() => turnEnd.promise);
+    onTestFinished(() => liveTurn.mockRestore());
+    await mod.registerSubagentRun(
+      createSubagentRunParams({
+        ...hidden,
+        sessionEntry: await prepareChildSession(hidden.childSessionKey, "sess-run-hidden"),
+        requesterSessionKey: REQUESTER,
+        requesterAgentId: "main",
+        requesterTurnRunId,
+        completionTarget: "parent",
+      }),
+    );
+    expect(await markYielded(requesterTurnRunId)).toBe(1);
+    if (finished === "after") {
+      turnEnd.resolve();
+    }
+    endRun(hidden.runId, "hidden findings");
+    await waitForRun(hidden.runId, (run) => run.execution.status === "terminal");
+    await flushAsync();
+    if (finished === "before") {
+      expect(parentWakes).toEqual([]);
+      turnEnd.resolve();
+    }
+    await waitForDeliveredCleanup(hidden.runId);
+    await sweep();
+    await sweep();
+    expect(resultsFor(REQUESTER)).toEqual([
+      expect.objectContaining({
+        id: resultId(hidden.runId),
+        text: expect.stringContaining("hidden findings"),
+      }),
+    ]);
+  },
+);
+
 it("gives the outer parent one final answer from a nested parent that yields twice", async () => {
   await activateRegistry();
   const nested = visibleChild("nested-b");
