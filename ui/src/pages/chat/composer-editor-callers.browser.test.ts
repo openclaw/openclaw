@@ -929,6 +929,38 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.value()).toEqual({ draft: "@Alex", mentions: [] });
     });
 
+    it("undoes a URL and a copied mention as separate pastes", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes ";
+      f.edit(url, { inputType: "insertFromPaste", data: url });
+      await vi.dynamicImportSettled();
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", "@Alex");
+      clipboard.setData(
+        "application/x-openclaw-mentions",
+        JSON.stringify([mention("alex-one", 0, 5)]),
+      );
+      input.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
+      );
+      const pasted = {
+        draft: url + "@Alex",
+        mentions: [mention("alex-one", url.length, url.length + 5)],
+      };
+      await expect.poll(() => f.value()).toEqual(pasted);
+      for (const draft of [url, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(draft);
+      }
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue(url);
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      expect(f.value()).toEqual(pasted);
+    });
+
     it("pastes recipients atomically before and after the editor loads", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();

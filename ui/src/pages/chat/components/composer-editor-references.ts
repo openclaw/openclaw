@@ -152,10 +152,8 @@ export function mountReferenceComposerEditor(
   ) {
     return undefined;
   }
-  let history = nativeHistory;
-  if (reason === "transfer") {
-    history = undefined;
-  } else if (nativeHistory?.value === input.value && (!people.length || journal?.length)) {
+  let history = reason === "transfer" ? undefined : nativeHistory;
+  if (nativeHistory?.value === input.value && (!people.length || journal?.length)) {
     const recorded = journal?.length
       ? nativeDraftHistory(replayJournal(journal, editOrigin), nativeHistory, editOrigin)
       : undefined;
