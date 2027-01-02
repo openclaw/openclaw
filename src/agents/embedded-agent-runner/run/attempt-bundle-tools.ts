@@ -7,6 +7,7 @@ import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import {
   listSessionMcpNamespaces,
   loadSessionMcpConfig,
@@ -29,6 +30,7 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
+import { toolPolicyNames } from "../../tool-operation-identity.js";
 import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
 import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
@@ -79,6 +81,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     inheritedToolAllowlist,
     childToolPolicyCapture,
     additionalInheritedToolNamesRef,
+    sessionEventToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
     toolsEnabled,
@@ -247,6 +250,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     accountId: attempt.agentAccountId,
     requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
   };
+  const reservedToolNames = [
+    ...tools.map((tool) => tool.name),
+    ...(clientTools?.map((tool) => tool.function.name) ?? []),
+  ];
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -277,10 +284,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           const { followMcpTask } = await import("../../mcp-task-background.js");
           return await followMcpTask(taskDefaults, ...task);
         },
-        reservedToolNames: [
-          ...tools.map((tool) => tool.name),
-          ...(clientTools?.map((tool) => tool.function.name) ?? []),
-        ],
+        reservedToolNames,
       })
     : undefined;
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
@@ -297,8 +301,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           abortSignal: params.attempt.abortSignal,
           manifestRegistry: bundleManifestRegistry,
           reservedToolNames: [
-            ...tools.map((tool) => tool.name),
-            ...(clientTools?.map((tool) => tool.function.name) ?? []),
+            ...reservedToolNames,
             ...(bundleMcpRuntime?.tools.map((tool) => tool.name) ?? []),
           ],
         })
@@ -346,6 +349,28 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
+    const mcpToolNames = new Set(bundleMcpRuntime?.tools.map((tool) => tool.name));
+    const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
+    const signInTools = signIn
+      ? applyBundlePolicy(
+          applyRuntimeAllowlist(
+            signIn.authorizedServerNames.flatMap((server) =>
+              buildBundleMcpToolsFromCatalog({
+                catalog: {
+                  ...signIn.catalog,
+                  tools: signIn.catalog.tools.filter(({ serverName }) => serverName === server),
+                },
+                reservedToolNames: [
+                  ...reservedToolNames,
+                  ...(bundleMcpRuntime?.tools ?? [])
+                    .filter((tool) => getPluginToolMeta(tool)?.mcp?.serverName !== server)
+                    .map((tool) => tool.name),
+                ],
+              }),
+            ),
+          ),
+        )
+      : [];
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -429,6 +454,17 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               !absentPluginNodeOffers.has(tool.name),
           );
     };
+    let settledNames: string[] = [];
+    const settleSessionEventTools = (callable: typeof toolsRaw, toolsAllow?: string[]) => {
+      const coreNames = sessionEventToolNamesRef.filter((name) => !settledNames.includes(name));
+      settledNames = [
+        ...callable.filter(
+          (tool) => mcpToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
+        ),
+        ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
+      ].flatMap(toolPolicyNames);
+      sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...settledNames);
+    };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
       projectTools(tools, record),
@@ -442,6 +478,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       clientTools,
       tools,
       uncompactedEffectiveTools,
+      settleSessionEventTools,
       refreshTools: (recordQuarantine: RuntimeToolSchemaQuarantineRecorder) => {
         const nextTools = normalizeTools(toolsEnabled ? toolsRaw : [], recordQuarantine);
         tools.splice(0, tools.length, ...nextTools);

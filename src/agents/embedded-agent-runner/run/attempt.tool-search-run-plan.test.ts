@@ -143,6 +143,7 @@ async function plan(
       inheritedToolAllowlist: [],
       childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
+      sessionEventToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
       replaySafetyOptions: { declaredReplaySafe: () => undefined },
