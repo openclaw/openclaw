@@ -18,7 +18,11 @@ import {
   collectNestedErrorCandidates,
   settleWithCleanup,
 } from "../../infra/error-graph-internal.js";
-import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import {
+  capturePathRemovalGuard,
+  removalErrnoCode,
+  removePathWithinRoot,
+} from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { retryAsync } from "../../infra/retry.js";
@@ -83,7 +87,7 @@ export type SkillsSyncFilesystemOperation =
       target: SkillsSyncTarget;
       qualified: SyncedSkillGeneration[];
       registeredConsumers?: string[];
-      settledGuestCopies?: SyncedGuestCopy[];
+      settledGuestCopies?: { copy: SyncedGuestCopy; host: string }[];
     }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
@@ -226,9 +230,11 @@ export async function runSkillsSyncFilesystem(
       );
       assertMutationCurrent();
       const copies = runtime.guestCopies ?? [];
-      const remaining = copies.filter(
-        (copy) => !request.settledGuestCopies?.some((done) => isDeepStrictEqual(done, copy)),
-      );
+      const recorded = copies.map((copy) => {
+        const done = request.settledGuestCopies?.find((row) => isDeepStrictEqual(row.copy, copy));
+        return done ? { ...copy, retiredHost: done.host } : copy;
+      });
+      const remaining = recorded.filter((copy) => !copy.retiredHost);
       if (!planned && remaining.length === copies.length) {
         break;
       }
@@ -241,15 +247,36 @@ export async function runSkillsSyncFilesystem(
       const obsolete = obsoleteSkillDestinations(runtime, retirement, manifest.destinations);
       const next = { ...manifest, runtime: retirement };
       let checkpoint = manifest;
-      if (remaining.length !== copies.length) {
-        const recorded = { ...runtime, guestCopies: remaining };
-        checkpoint = { ...manifest, runtime: recorded };
+      if (recorded.some((copy, index) => copy !== copies[index])) {
+        checkpoint = { ...manifest, runtime: { ...runtime, guestCopies: recorded } };
         await target.writeJson(MANIFEST, checkpoint, { trailingNewline: true, durable: true });
         assertMutationCurrent();
       }
       try {
         for (const destination of obsolete) {
-          await removeSyncedSkillPath(target, destination, assertMutationCurrent);
+          const settled = recorded.find((copy) => copy.destination === destination);
+          if (!settled) {
+            await removeSyncedSkillPath(target, destination, assertMutationCurrent);
+            continue;
+          }
+          // Guest retirement crosses an asynchronous boundary. Recheck the original directory
+          // and its files before deletion, including on a retry after a durable checkpoint.
+          const folder = path.join(request.target.directory, destination);
+          const guard = capturePathRemovalGuard(folder);
+          if (!guard) {
+            continue;
+          }
+          if (
+            (await readSyncedSkillHost(folder)) !== settled.retiredHost ||
+            prepareSkillBundle(await readSkillBundleTree(folder)).revision !== settled.revision
+          ) {
+            (retirement.guestCopies ??= []).push(settled);
+            continue;
+          }
+          await removeSyncedSkillPath(target, destination, () => {
+            assertMutationCurrent();
+            guard();
+          });
         }
         assertMutationCurrent();
         await target.writeJson(MANIFEST, next, { trailingNewline: true, durable: true });
@@ -439,6 +466,11 @@ async function ensureSyncedSkillsDirectory(
 function isBusyRemovalError(error: unknown): boolean {
   const code = removalErrnoCode(error);
   return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
+export async function readSyncedSkillHost(folder: string) {
+  const stat = await fsp.lstat(folder, { bigint: true }).catch(ignoreMissingPath);
+  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : undefined;
 }
 
 async function removeSyncedSkillPath(

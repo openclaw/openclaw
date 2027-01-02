@@ -77,7 +77,7 @@ import {
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
 import { resolveCustodianSkillAgentId } from "./workspace-skill-sources.js";
-import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
+import { readSyncedSkillHost, SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
 const skillsSyncTails = new Map<string, Promise<void>>();
@@ -177,7 +177,7 @@ export async function retireWorkspaceSkillGenerations(params: {
         const registeredConsumers = params.registeredConsumers?.map((name) => sha256Hex(name));
         const manifest = parseSyncedSkillsManifest(prepared.manifest);
         const runtime = manifest?.runtime;
-        const settledGuestCopies: SyncedGuestCopy[] = [];
+        const settledGuestCopies: { copy: SyncedGuestCopy; host: string }[] = [];
         const remote = params.managedRemote;
         const retireGuest = remote?.skillRuntimeTransport?.retire;
         const owner = guestCopyOwner(remote);
@@ -221,13 +221,17 @@ export async function retireWorkspaceSkillGenerations(params: {
           let deferred = false;
           for (const copy of runtime.guestCopies) {
             const { destination, revision, receipt } = copy;
-            if (copy.owner !== owner || !obsolete.has(destination)) {
+            if (copy.owner !== owner || !obsolete.has(destination) || copy.retiredHost) {
               continue;
             }
             try {
-              const bundle = prepareSkillBundle(
-                await readSkillBundleTree(path.join(directory, destination)),
-              );
+              const folder = path.join(directory, destination);
+              const host = await readSyncedSkillHost(folder);
+              if (!host) {
+                deferred = true;
+                continue;
+              }
+              const bundle = prepareSkillBundle(await readSkillBundleTree(folder));
               assertCurrent();
               if (bundle.revision !== revision) {
                 deferred = true;
@@ -242,13 +246,17 @@ export async function retireWorkspaceSkillGenerations(params: {
               });
               assertCurrent();
               signal.throwIfAborted();
-              settledGuestCopies.push(copy);
+              settledGuestCopies.push({ copy, host });
             } catch (error) {
               defer(error);
               deferred = true;
             }
           }
-          if (deferred && !settledGuestCopies.length) {
+          if (
+            deferred &&
+            !settledGuestCopies.length &&
+            !runtime.guestCopies.some((copy) => copy.retiredHost)
+          ) {
             return;
           }
         }
@@ -1160,7 +1168,10 @@ export async function syncWorkspaceSkills(params: {
                 : "failed"
               : await publishSelection({
                   ...request,
-                  knownReceipt: known?.revision === bundle.revision ? known.receipt : undefined,
+                  knownReceipt:
+                    known?.revision === bundle.revision && !known.retiredHost
+                      ? known.receipt
+                      : undefined,
                   checkpoint: owner ? recordCopy : undefined,
                 });
           assertCurrent?.();

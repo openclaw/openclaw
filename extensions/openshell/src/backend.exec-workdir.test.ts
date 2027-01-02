@@ -1062,6 +1062,46 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
   return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
 }
 
+it.runIf(process.platform === "linux")(
+  "resumes a staging interruption between scripts before publishing the entrypoint",
+  async () => {
+    const { first, second, files, root } = await remoteRetirementFixture("ro");
+    const request = {
+      destination: "interrupted-scripts",
+      files: [...files, remoteSkillFile("scripts/second", "second", true)],
+      signal: new AbortController().signal,
+    };
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    let knownReceipt = "";
+    const checkpoint = async (receipt: string) => {
+      knownReceipt = receipt;
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin: 'chmod() { command chmod "$@" || exit 1; exit 42; }\n' + String(params.stdin),
+        }),
+      );
+    };
+    await expect(first.transport.publish!({ ...request, checkpoint })).rejects.toThrow(/stage/);
+    const staged = path.join(root, ".publishing-" + knownReceipt.split("-")[0]);
+    expect(await fs.readdir(path.join(staged, "scripts"))).toHaveLength(1);
+    await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const retry = await second.transport.publish!({
+      ...request,
+      knownReceipt,
+      checkpoint: async () => {},
+    });
+    expect(retry).toHaveProperty("created");
+    await expect(fs.access(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    if (typeof retry === "object") {
+      await second.transport.retire!({ ...request, receipt: retry.created });
+    }
+    expect(await fs.readdir(root)).toEqual(["ordinary"]);
+  },
+);
+
 it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
   "recovers an unacknowledged %s publication without claiming a replacement",
   async (access) => {

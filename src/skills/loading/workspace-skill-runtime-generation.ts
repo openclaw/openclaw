@@ -37,6 +37,8 @@ export type SyncedGuestCopy = {
   destination: string;
   revision: string;
   receipt: string;
+  // Acknowledged guests no longer need the receipt, but host cleanup can still be interrupted.
+  retiredHost?: string;
 };
 
 export type SyncedSkillRuntime = {
@@ -86,6 +88,9 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
             !isRecord(copy) ||
             !isSkillRuntimeDestination(copy.destination) ||
             !isSkillRuntimeReceipt(copy.receipt) ||
+            (copy.retiredHost !== undefined &&
+              (typeof copy.retiredHost !== "string" ||
+                !/^\d+:\d+:-?\d+$/u.test(copy.retiredHost))) ||
             typeof copy.owner !== "string" ||
             !/^[a-f0-9]{64}$/u.test(copy.owner) ||
             typeof copy.revision !== "string" ||

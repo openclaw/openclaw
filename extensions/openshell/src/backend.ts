@@ -929,6 +929,9 @@ class OpenShellSandboxBackendImpl {
     ) {
       throw new Error("OpenShell received an invalid skill bundle");
     }
+    // The staging and retirement inventories must be exact inverses. An interrupted write
+    // then leaves a suffix that retirement can verify, with the entrypoint written last.
+    files = files.toSorted((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"));
     const directories = new Set<string>();
     for (const { path: file } of files) {
       const parts = file.split("/");
@@ -1005,9 +1008,6 @@ class OpenShellSandboxBackendImpl {
         write: `emit${index}() { printf '${binary ? "%b" : "%s"}' ${shellEscape(content)}; }`,
       };
     });
-    const entrypointLast = payload.toSorted(
-      (a, b) => Number(a.path === "SKILL.md") - Number(b.path === "SKILL.md"),
-    );
     const compare = (removed = 0) => [
       ...verify(removed),
       ...payload.map((file) => file.write),
@@ -1047,7 +1047,7 @@ class OpenShellSandboxBackendImpl {
     return publication.publish(
       [
         ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
-        ...entrypointLast.flatMap((file) => {
+        ...payload.toReversed().flatMap((file) => {
           const name = shellEscape("./" + file.path);
           const write = `${file.emit} > ${name}`;
           return file.executable ? [write, `chmod 700 ${name}`] : [write];

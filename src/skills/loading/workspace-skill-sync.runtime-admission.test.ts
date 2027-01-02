@@ -1540,7 +1540,7 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
-  it.each(["edited", "missing", "disconnected"] as const)(
+  it.each(["edited", "missing", "disconnected", "swapped", "changed"] as const)(
     "retires independent guest copies around a deferred %s copy",
     async (fault) => {
       const f = await createFixture();
@@ -1566,6 +1566,15 @@ describe("registered guests upgrading a released workspace", () => {
               throw new Error("disconnected");
             }
             expect(receipt).toBe(receipts.get(destination));
+            if (destination === middle) {
+              if (fault === "swapped") {
+                await fs.rename(path.dirname(file), saved);
+                await fs.cp(saved, path.dirname(file), { recursive: true });
+              } else if (fault === "changed") {
+                await fs.rm(file);
+                await fs.writeFile(file, "operator edit", { flag: "wx", mode });
+              }
+            }
             retired.push(destination);
           },
         },
@@ -1586,13 +1595,15 @@ describe("registered guests upgrading a released workspace", () => {
       const [first, middle, last] = [...receipts.keys()];
       const root = path.join(f.target, "skills");
       const file = path.join(root, middle!, "SKILL.md");
+      const saved = path.join(f.target, "original");
+      const inFlight = fault === "swapped" || fault === "changed";
       const bytes = await fs.readFile(file);
       const mode = (await fs.stat(file)).mode & 0o777;
       f.config.skills!.entries = { demo: { enabled: false } };
       expect(await f.sync()).toEqual([]);
       if (fault === "disconnected") {
         blocked = middle;
-      } else {
+      } else if (!inFlight) {
         await fs.rm(file);
         if (fault === "edited") {
           await fs.writeFile(file, "operator edit", { flag: "wx", mode });
@@ -1612,7 +1623,8 @@ describe("registered guests upgrading a released workspace", () => {
       await cleanup("");
       expect(retired).toEqual([]);
       await cleanup("gateway");
-      expect(retired).toEqual([first, last]);
+      const order = inFlight ? [first, middle, last] : [first, last, middle];
+      expect(retired).toEqual(inFlight ? order : [first, last]);
       const manifest = JSON.parse(
         await fs.readFile(path.join(root, ".openclaw-sync.json"), "utf8"),
       );
@@ -1625,17 +1637,26 @@ describe("registered guests upgrading a released workspace", () => {
           code: "ENOENT",
         });
       }
-      if (fault === "edited") {
+      if (inFlight) {
+        await cleanup("gateway");
+        expect(retired).toEqual(order);
+      }
+      if (fault === "swapped") {
+        expect(await fs.readFile(file)).toEqual(bytes);
+        await fs.rm(path.dirname(file), { recursive: true });
+        await fs.rename(saved, path.dirname(file));
+      }
+      if (fault === "edited" || fault === "changed") {
         expect(await fs.readFile(file, "utf8")).toBe("operator edit");
         await fs.rm(file);
       }
-      if (fault !== "disconnected") {
+      if (fault !== "disconnected" && fault !== "swapped") {
         await fs.writeFile(file, bytes, { flag: "wx", mode });
       }
       blocked = undefined;
       await cleanup("gateway");
       await cleanup("gateway");
-      expect(retired).toEqual([first, last, middle]);
+      expect(retired).toEqual(order);
       await expect(fs.access(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
