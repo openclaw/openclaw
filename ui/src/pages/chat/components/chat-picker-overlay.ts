@@ -7,7 +7,6 @@ import { consumeTooltipEscape } from "../../../components/tooltip.ts";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { acquireNativeOverlaySurface } from "../../../lib/native-overlay-occlusion.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { clearChatModelSearchOnEscape } from "./chat-model-picker-search.ts";
 
 const MOBILE_COMPOSER_OVERLAY_QUERY =
   "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
@@ -27,12 +26,13 @@ function bindChatPickerOverlay(
   surface: HTMLElement,
   onOpenChange: ((details: HTMLDetailsElement) => void) | undefined,
   placement: OverlayPlacement,
+  onEscape?: (event: KeyboardEvent) => boolean,
 ) {
   const overlay = createOverlay(`chat-picker-${++nextPickerId}`, findOverlayParent(trigger), {
     exclusiveGroup: "menu",
     interactionElements: () => [details],
     acquireOcclusion: acquireNativeOverlaySurface,
-    onEscape: clearChatModelSearchOnEscape,
+    onEscape,
   });
   trigger.id = `${overlay.id}-trigger`;
   const desktopPlacement = details.closest("[data-picker-below]")
@@ -103,13 +103,21 @@ function bindChatPickerOverlay(
 export function createChatPickerOverlay(
   onOpenChange?: (details: HTMLDetailsElement) => void,
   placement: OverlayPlacement = "top-end",
+  onEscape?: (event: KeyboardEvent) => boolean,
 ) {
   let details!: HTMLDetailsElement;
   let trigger!: HTMLElement;
   let surface!: HTMLElement;
   let binding: ReturnType<typeof bindChatPickerOverlay> | undefined;
   onSettled(() => {
-    const current = bindChatPickerOverlay(details, trigger, surface, onOpenChange, placement);
+    const current = bindChatPickerOverlay(
+      details,
+      trigger,
+      surface,
+      onOpenChange,
+      placement,
+      onEscape,
+    );
     binding = current;
     return () => {
       binding = undefined;

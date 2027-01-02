@@ -28,12 +28,7 @@ import {
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
 } from "./chat-model-picker-options.ts";
-import {
-  ChatModelSearchContext,
-  createChatModelSearch,
-  handleModelPickerKeydown,
-  resetModelSearch,
-} from "./chat-model-picker-search.ts";
+import { ChatModelSearchContext, createChatModelSearch } from "./chat-model-picker-search.ts";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
@@ -118,31 +113,35 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     (hasModelPickerOptions(params) ||
       Boolean(params.accountSection) ||
       isModelCatalogLoading(params.modelCatalogState));
-  const pickerOverlay = createChatPickerOverlay((target) => {
-    search.setOpen(target.open);
-    if (target.open && mounted() !== "panel") {
-      if (
-        pointerActivation &&
-        showsSearchInput() &&
-        !globalThis.matchMedia?.("(640px < width <= 932px) and (max-height: 500px)").matches
-      ) {
-        void ChatModelPickerPanel.preload();
-        mount("search");
-        frame = requestAnimationFrame(() => mount("panel"));
-      } else {
-        mount("panel");
+  const pickerOverlay = createChatPickerOverlay(
+    (target) => {
+      search.setOpen(target.open);
+      if (target.open && mounted() !== "panel") {
+        if (
+          pointerActivation &&
+          showsSearchInput() &&
+          !globalThis.matchMedia?.("(640px < width <= 932px) and (max-height: 500px)").matches
+        ) {
+          void ChatModelPickerPanel.preload();
+          mount("search");
+          frame = requestAnimationFrame(() => mount("panel"));
+        } else {
+          mount("panel");
+        }
       }
-    }
-    params.onOpenChange?.(target.open);
-    if (!target.open) {
-      cancelPanelMount();
-      params.accountSection?.onClose();
-      resetModelSearch(target);
-      return;
-    }
-    void params.onOpen?.();
-    search.focusOnOpen();
-  }, "top");
+      params.onOpenChange?.(target.open);
+      if (!target.open) {
+        cancelPanelMount();
+        params.accountSection?.onClose();
+        search.reset();
+        return;
+      }
+      void params.onOpen?.();
+      search.focusOnOpen();
+    },
+    "top",
+    search.onEscape,
+  );
   const controls = createMemo(() => (search.open() && search.inputView()?.controls()) || undefined);
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
@@ -202,10 +201,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   return (
     <ChatModelSearchContext value={search}>
       <details
-        ref={(element) => {
-          search.detailsRef(element);
-          pickerOverlay.details(element);
-        }}
+        ref={[search.detailsRef, pickerOverlay.details]}
         onClick={(event) => {
           pointerActivation = event.detail > 0;
           pickerOverlay.onClick(event);
@@ -215,7 +211,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         class="chat-controls__inline-select chat-controls__model-picker"
         data-chat-autotype-shortcuts
         prop:open={params.open === true}
-        onKeyDown={handleModelPickerKeydown}
+        onKeyDown={(event) => search.view?.onPickerKeydown(event)}
       >
         <summary
           ref={[search.summaryRef, pickerOverlay.trigger]}

@@ -8,12 +8,11 @@ import {
 } from "solid-js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
-import {
-  chatModelSearchState,
-  type createChatModelSearch,
-  type ChatModelSearchCatalog,
-  type ChatModelSearchRow,
-  type ChatModelSearchView,
+import type {
+  createChatModelSearch,
+  ChatModelSearchCatalog,
+  ChatModelSearchRow,
+  ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
 
 const acpProviderTabs = new Map([
@@ -186,6 +185,9 @@ export function createChatModelSearchView(
     return states;
   });
   const filtering = createMemo(() => Boolean(query().trim()));
+  const elements = new Map<string, HTMLElement>();
+  let focusRow: string | undefined;
+  let selectRow: string | undefined;
   const view = {
     listId,
     optionId,
@@ -194,6 +196,7 @@ export function createChatModelSearchView(
       return key ? optionId(key) : undefined;
     },
     resetHighlight() {
+      selectRow = undefined;
       highlight(undefined);
       onSettled(() => {
         const key = highlighted();
@@ -208,11 +211,11 @@ export function createChatModelSearchView(
       for (const key of keys) {
         if (key === "Enter") {
           if (active) {
-            const option = state.rows.get(active);
+            const option = elements.get(active);
             if (option) {
               option.click();
             } else {
-              state.selectRow = active;
+              selectRow = active;
             }
           }
           return;
@@ -242,28 +245,28 @@ export function createChatModelSearchView(
     },
     onPickerKeydown: handleModelPickerKeydown,
     focusOnRowMount(key: string) {
-      state.focusRow = key;
+      focusRow = key;
     },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {
         const initialKey = readKey();
-        state.rows.set(initialKey, element);
-        if (state.selectRow === initialKey) {
-          state.selectRow = undefined;
+        elements.set(initialKey, element);
+        if (selectRow === initialKey) {
+          selectRow = undefined;
           if (state.input === element.ownerDocument.activeElement && state.details?.open) {
             element.click();
           }
         }
-        if (state.focusRow === initialKey) {
-          state.focusRow = undefined;
+        if (focusRow === initialKey) {
+          focusRow = undefined;
           if (state.details?.open) {
             element.focus({ preventScroll: true });
           }
         }
         return () => {
-          if (state.rows.get(initialKey) === element) {
-            state.rows.delete(initialKey);
+          if (elements.get(initialKey) === element) {
+            elements.delete(initialKey);
           }
         };
       });
@@ -288,7 +291,13 @@ export function createChatModelSearchView(
         draft.selected = provider;
       });
     },
-    resetProvider() {
+    reset(closed: boolean) {
+      focusRow = undefined;
+      selectRow = undefined;
+      highlight(undefined);
+      if (!closed) {
+        return;
+      }
       const current = scope();
       updateDisclosure((draft) => {
         draft.selected = current.active ?? current.providers[0];
@@ -296,20 +305,19 @@ export function createChatModelSearchView(
     },
     expandMore(provider: string, event: MouseEvent) {
       event.stopPropagation();
-      const state = chatModelSearchState(event.currentTarget);
-      const hadFocus = event.currentTarget === state?.details?.ownerDocument.activeElement;
+      const hadFocus = event.currentTarget === state.details?.ownerDocument.activeElement;
       updateDisclosure((draft) => {
         draft.groups[provider]!.more = true;
       });
-      if (hadFocus && state) {
+      if (hadFocus) {
         onSettled(() => {
           const next = selectable().find(({ row }) => row.provider === provider && row.more);
           if (next) {
-            state.focusRow = next.row.key;
+            focusRow = next.row.key;
             reveal(next.row.key);
-            const element = state.rows.get(next.row.key);
+            const element = elements.get(next.row.key);
             if (element) {
-              state.focusRow = undefined;
+              focusRow = undefined;
               element.focus({ preventScroll: true });
             }
           } else {
@@ -333,7 +341,7 @@ export function createChatModelSearchView(
           const items = selectable()
             .slice(0, 9)
             .flatMap(({ row }, index) => {
-              const element = state.rows.get(row.key);
+              const element = elements.get(row.key);
               return row.hasShortcut && element ? [{ element, key: String(index + 1) }] : [];
             });
           if (state.input) {
@@ -347,12 +355,11 @@ export function createChatModelSearchView(
 }
 
 function handleModelPickerKeydown(event: KeyboardEvent): void {
-  const state = chatModelSearchState(event.currentTarget);
-  const details = state?.details;
+  const details = event.currentTarget;
   if (
-    !state ||
+    !(details instanceof HTMLDetailsElement) ||
     event.defaultPrevented ||
-    !details?.open ||
+    !details.open ||
     event.isComposing ||
     event.keyCode === 229 ||
     event.metaKey ||

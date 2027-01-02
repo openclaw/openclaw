@@ -50,7 +50,7 @@ export type ChatModelSearchView = {
   isHighlighted(key: string): boolean;
   highlight(value: string | undefined): void;
   providerOpen(provider: string): boolean;
-  resetProvider(): void;
+  reset(closed: boolean): void;
   moreOpen(provider: string): boolean;
   filtering(): boolean;
   empty(): boolean;
@@ -70,19 +70,14 @@ type ModelSearchState = {
   summary?: HTMLElement;
   input?: HTMLInputElement;
   pendingSearchFocus?: Element | null;
-  focusRow?: string;
   pendingKeys?: string[];
-  selectRow?: string;
-  rows: Map<string, HTMLElement>;
-  setQuery(value: string): void;
   view?: ChatModelSearchView;
 };
-const pickers = new WeakMap<HTMLDetailsElement, ModelSearchState>();
 
 export function createChatModelSearch() {
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const state: ModelSearchState = { rows: new Map(), setQuery };
+  const state: ModelSearchState = {};
   const [inputView, setInputView] = createSignal<ChatModelSearchView>();
   function focusSearch() {
     const details = state.details;
@@ -100,8 +95,28 @@ export function createChatModelSearch() {
       state.input.focus({ preventScroll: true });
     }
   }
+  function reset() {
+    const closed = !state.details?.open;
+    if (closed) {
+      state.pendingSearchFocus = undefined;
+    }
+    state.pendingKeys = undefined;
+    state.view?.reset(closed);
+    setQuery("");
+  }
   return {
     inputView,
+    reset,
+    onEscape(this: void, event: KeyboardEvent) {
+      if (!state.input?.value || !event.composedPath().includes(state.input)) {
+        return false;
+      }
+      reset();
+      return true;
+    },
+    focusInput() {
+      state.input?.focus({ preventScroll: true });
+    },
     get view() {
       return state.view;
     },
@@ -126,7 +141,6 @@ export function createChatModelSearch() {
     },
     updateQuery(this: void, value: string) {
       state.pendingKeys = undefined;
-      state.selectRow = undefined;
       setQuery(value);
       state.view?.resetHighlight();
     },
@@ -144,11 +158,9 @@ export function createChatModelSearch() {
     query,
     open,
     setOpen,
-    detailsRef: elementRef<HTMLDetailsElement>((element) => {
+    detailsRef(this: void, element: HTMLDetailsElement) {
       state.details = element;
-      pickers.set(element, state);
-      return () => pickers.delete(element);
-    }),
+    },
     summaryRef(this: void, element: HTMLElement) {
       state.summary = element;
     },
@@ -178,54 +190,3 @@ export function createChatModelSearch() {
 export const ChatModelSearchContext = createContext<ReturnType<
   typeof createChatModelSearch
 > | null>(null);
-
-export function chatModelSearchState(target: EventTarget | null): ModelSearchState | undefined {
-  const details =
-    target instanceof Element
-      ? target.closest<HTMLDetailsElement>(".chat-controls__model-picker")
-      : null;
-  return details ? pickers.get(details) : undefined;
-}
-
-export function resetModelSearch(details: HTMLDetailsElement): void {
-  const state = pickers.get(details);
-  if (state) {
-    state.focusRow = undefined;
-    state.selectRow = undefined;
-    state.pendingKeys = undefined;
-  }
-  state?.view?.highlight(undefined);
-  if (!details.open) {
-    if (state) {
-      state.pendingSearchFocus = undefined;
-    }
-    state?.view?.resetProvider();
-  }
-  state?.setQuery("");
-}
-
-export function clearChatModelSearchOnEscape(event: KeyboardEvent): boolean {
-  if (event.key !== "Escape") {
-    return false;
-  }
-  const input = event
-    .composedPath()
-    .find(
-      (target): target is HTMLInputElement =>
-        target instanceof HTMLInputElement && target.matches("[data-chat-model-search]"),
-    );
-  if (!input?.value) {
-    return false;
-  }
-  const details = chatModelSearchState(input)?.details;
-  if (details) {
-    resetModelSearch(details);
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  return true;
-}
-
-export function handleModelPickerKeydown(event: KeyboardEvent): void {
-  chatModelSearchState(event.currentTarget)?.view?.onPickerKeydown(event);
-}
