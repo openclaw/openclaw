@@ -514,6 +514,11 @@ type HeldTail = { messages: unknown[]; pagination: ChatHistoryPagination; retain
 
 const tailQueues = new WeakMap<() => boolean, object[]>();
 
+function needsFullText(part: unknown): boolean {
+  const meta = asNullableRecord(asNullableRecord(part)?.["__openclaw"]);
+  return meta?.truncated === true && !meta.truncatedField;
+}
+
 export async function recoverTailEntries(
   state: ChatState,
   current: () => boolean,
@@ -559,7 +564,7 @@ export async function recoverTailEntries(
     }
     try {
       page = await requestOlderChatHistoryPage(client, key, agentId, query, ownsChat, signal);
-      if (page.messages?.some((part) => boundedHistoryRow(part) !== part)) {
+      if (page.messages?.some(needsFullText)) {
         const nextLeaf = page.sessionInfo?.activeLeafEntryId;
         if (
           !current() ||

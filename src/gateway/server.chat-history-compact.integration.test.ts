@@ -342,7 +342,22 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     const message = { role: row.role, content: [650, 650, 650].map(block) };
     await save([{ ...row, ...message }]);
     const { page: ordinary } = await subscribe(request, legacy);
-    const restored = () => expect(ui.chatMessages.at(-1)).toEqual(ordinary.messages.at(-1));
+    let completeTail = ordinary.messages.slice(-3);
+    if (row === segment) {
+      expect(ordinary.messages.at(-1)).toMatchObject({
+        __openclaw: { truncated: true, reason: "display-cap" },
+        openclawStreamFallback,
+      });
+      const { payload: expanded } = await rpcReq<Page>(legacy, "chat.history", {
+        sessionKey: key,
+        ...request,
+        maxChars: 16_384,
+      });
+      assert(expanded);
+      completeTail = expanded.messages.slice(-3);
+      expect(completeTail.at(-1)).toMatchObject({ ...message, openclawStreamFallback });
+    }
+    const restored = () => expect(ui.chatMessages.at(-1)).toEqual(completeTail.at(-1));
     for (const maxBytes of [request.maxBytes, 2048]) {
       const { page, bytes } = await subscribe({ maxBytes });
       expect(bytes).toBeLessThan(12000);
@@ -388,9 +403,7 @@ test("bounds only the opted-in browser subscription and pages back complete rows
       } finally {
         stalled.resolve();
       }
-      await vi.waitFor(() =>
-        expect(ui.chatMessages.slice(-3)).toEqual(ordinary.messages.slice(-3)),
-      );
+      await vi.waitFor(() => expect(ui.chatMessages.slice(-3)).toEqual(completeTail));
       expect(ui.chatMessages).toEqual(expect.arrayContaining(parts));
       expect(ui.request.mock.calls.at(-1)?.[1]).toMatchObject({ messageId: order.at(-1) });
     }
@@ -647,6 +660,42 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     sessionKey: key,
   });
   expect(snapshot?.messages).toEqual(restoredGroup);
+  const savedPrompt = { role: "user", content: [text("p".repeat(10_040) + "done")] };
+  await save([savedPrompt]);
+  const { page: promptPage } = await subscribe({ limit: 1, maxBytes: 4500 });
+  const promptId = readChatHistoryMessageId(promptPage.messages[0]);
+  assert(promptId && typeof promptPage.deltaCursor === "string");
+  const promptHost = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  const promptSnapshot = () =>
+    readChatSessionSnapshot(promptHost.chatMessagesBySession!, promptHost, { sessionKey: key });
+  let targetedPreview: unknown;
+  let beforeFullPrompt: unknown;
+  promptHost.request.mockImplementation(async (method, params) => {
+    const result = await read(method, params);
+    if (method === "chat.history") {
+      targetedPreview = result.messages;
+    } else if (method === "chat.message.get") {
+      beforeFullPrompt = [
+        params,
+        pendingTailEntry(promptHost.chatMessages[0]),
+        promptSnapshot()?.deltaCursor,
+      ];
+    }
+    return result;
+  });
+  await hydrate(promptPage, promptHost);
+  await vi.waitFor(() => expect(chatHistoryRequests(promptHost).historyRead).toBeUndefined());
+  expect(targetedPreview).toMatchObject([
+    { __openclaw: { id: promptId, truncated: true, reason: "display-cap" } },
+  ]);
+  expect
+    .soft(beforeFullPrompt)
+    .toMatchObject([{ messageId: promptId, sessionId, asHistory: true }, true, undefined]);
+  expect.soft(promptHost.chatMessages).toMatchObject([savedPrompt]);
+  expect(promptSnapshot()).toMatchObject({
+    messages: [savedPrompt],
+    deltaCursor: promptPage.deltaCursor,
+  });
   const preamble = { role: "assistant", stopReason: "toolUse", content: [text("t".repeat(1024))] };
   await save([
     { role: "assistant", content: [text("a".repeat(7680))] },
