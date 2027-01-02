@@ -760,7 +760,7 @@ private func waitForMainActorWork(
 
 @MainActor
 @Observable
-private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
     var chatChanges: [OpenClawWatchChatDeliveryContext] = []
     var currentStatus = WatchMessagingStatus(
         supported: true,

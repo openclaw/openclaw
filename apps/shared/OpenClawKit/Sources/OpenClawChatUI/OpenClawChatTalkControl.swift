@@ -33,6 +33,7 @@ public enum OpenClawChatTalkIssue: Equatable, Sendable {
     case notAllowed
     case approvalRequested
     case startFailed
+    case audioInterrupted
     case replyFailed
     case speechFailed
 }
