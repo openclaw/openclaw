@@ -279,6 +279,31 @@ describe("agent exec command composition", () => {
   });
 
   it.each([
+    [
+      { cwd: "", stateDir: "", config: "" },
+      [
+        "--cwd",
+        "current directory",
+        "--state-dir",
+        "temporary state",
+        "removed",
+        "--config",
+        "usual OpenClaw config",
+      ],
+    ],
+    [{ config: "", isolated: true }, ["--config", "exec defaults"]],
+  ] as const)("warns once without changing JSON success for %j", async (options, fragments) => {
+    const runtime = createTestRuntime();
+    const result = await runExec({ ...options, json: true }, undefined, runtime);
+    expect(result.exitCode).toBe(0);
+    expect(runtime.error).toHaveBeenCalledTimes(1);
+    for (const fragment of fragments) {
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(fragment));
+    }
+    expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({ ok: true });
+  });
+
+  it.each([
     [{ timeout: "nope", json: true }, undefined],
     [{ codeMode: "invalid" as never }, "--code-mode must be one of direct, auto, code."],
   ] as const)("rejects invalid programmatic options %j", async (options, message) => {
