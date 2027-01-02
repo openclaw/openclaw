@@ -25,6 +25,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  syncReasoningExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -246,6 +247,7 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
+  syncReasoningExpansionState(props.sessionKey, chatItems, searchFiltering);
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(

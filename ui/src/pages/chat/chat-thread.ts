@@ -8,6 +8,7 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import {
   isStandaloneToolMessageForDisplay,
   normalizeMessage,
@@ -97,6 +98,10 @@ const chatItemsMetadata = new WeakMap<
 >();
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
+const reasoningDisclosuresBySession = new Map<
+  string,
+  Map<string, { runId: string; thinking: string }>
+>();
 const expansionMapVersions = new WeakMap<ReadonlyMap<string, unknown>, number>();
 const expansionListeners = new WeakMap<ReadonlyMap<string, unknown>, Set<() => void>>();
 const explicitToolExpansions = new WeakMap<ReadonlyMap<string, unknown>, Set<string>>();
@@ -110,6 +115,7 @@ export function resetChatThreadState(paneId?: string): void {
   resetWorkingProgress();
   toolCardStateBySession.clear();
   expandedUserMessagesBySession.clear();
+  reasoningDisclosuresBySession.clear();
 }
 
 type ReplySource = MessageGroup["replyToMessage"];
@@ -602,6 +608,86 @@ export function getExpandedUserMessages(sessionKey: string): Map<string, boolean
     }
   }
   return getOrCreateSessionCacheValue(expandedUserMessagesBySession, sessionKey, () => new Map());
+}
+
+function getReasoningDisclosures(sessionKey: string) {
+  for (const [cachedKey, state] of reasoningDisclosuresBySession) {
+    if (areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
+      if (cachedKey !== sessionKey) {
+        reasoningDisclosuresBySession.delete(cachedKey);
+        setSessionCacheValue(reasoningDisclosuresBySession, sessionKey, state);
+      }
+      return state;
+    }
+  }
+  return getOrCreateSessionCacheValue(reasoningDisclosuresBySession, sessionKey, () => new Map());
+}
+
+export function syncReasoningExpansionState(
+  sessionKey: string,
+  items: readonly (ChatItem | MessageGroup)[],
+  isFilteredProjection = false,
+): void {
+  if (isFilteredProjection) {
+    return;
+  }
+  const previous = getReasoningDisclosures(sessionKey);
+  const current = new Map<string, { runId: string; thinking: string }>();
+  for (const item of items) {
+    if (item.kind === "stream") {
+      const thinking = item.thinking?.trim();
+      if (thinking) {
+        current.set(`reasoning:${item.key}`, { runId: item.runId ?? "", thinking });
+      }
+    } else if (item.kind === "group" && item.role === "assistant") {
+      for (const entry of item.messages) {
+        const thinking = extractThinkingCached(entry.message)?.trim();
+        if (thinking) {
+          const runId = readChatThreadMessageIdentity(entry.message)?.runId ?? item.runId ?? "";
+          current.set(`reasoning:${entry.key}`, { runId, thinking });
+        }
+      }
+    }
+  }
+  if (previous.size > 0 && current.size > 0) {
+    const expanded = getExpandedUserMessages(sessionKey);
+    const added = [...current.entries()].filter(([id]) => !previous.has(id) && !expanded.has(id));
+    if (added.length > 0) {
+      const matchUnique = (
+        predicate: (candidate: { runId: string; thinking: string }) => boolean,
+      ) => {
+        const matches = added.filter(([, candidate]) => predicate(candidate));
+        return matches.length === 1 ? matches[0]![0] : undefined;
+      };
+      for (const [id, source] of previous) {
+        if (current.has(id) || expanded.get(id) !== true) {
+          continue;
+        }
+        const target =
+          (source.runId
+            ? matchUnique(
+                (candidate) =>
+                  candidate.runId === source.runId && candidate.thinking === source.thinking,
+              )
+            : undefined) ??
+          matchUnique((candidate) => candidate.thinking === source.thinking) ??
+          (source.runId
+            ? matchUnique(
+                (candidate) =>
+                  candidate.runId === source.runId &&
+                  candidate.thinking.startsWith(source.thinking),
+              )
+            : undefined);
+        if (target) {
+          writeExpansionState(expanded, target, true);
+        }
+      }
+    }
+  }
+  previous.clear();
+  for (const [id, value] of current) {
+    previous.set(id, value);
+  }
 }
 
 type GroupDisclosure = readonly [id: string, callId: string | undefined, kind: string];

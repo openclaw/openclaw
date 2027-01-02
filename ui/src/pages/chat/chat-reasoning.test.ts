@@ -208,9 +208,20 @@ it.each([
   { order: "after", appended: 2, displayed: 2 },
   { order: "before", appended: 18, displayed: 7 },
 ])("hands reasoning to history once $order final", async ({ order, appended, displayed }) => {
-  const text = "Checking the evidence carefully.";
-  thinking(text);
+  const prefix = "Checking the evidence";
+  const text = `${prefix} carefully.`;
+  thinking(prefix, 0);
   showReasoning(1);
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!;
+  toggle().click();
+  show();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  const paragraph = container.querySelector(".chat-thinking p");
+  thinking(text, 1);
+  show();
+  expect(container.querySelector(".chat-thinking p")).toBe(paragraph);
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   if (order === "before") {
     persistReasoning(text, true, { appended, displayed });
     showReasoning(1);
@@ -219,6 +230,7 @@ it.each([
   final();
   show();
   expectAnswer();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(state.chatReasoning).toBeNull();
   if (order === "after") {
     await loadChatHistory(state);
@@ -226,6 +238,7 @@ it.each([
     persistReasoning(text, false, { appended, displayed });
     show();
     expectAnswer();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   }
   expect(state.chatMessages).toHaveLength(2);
 });
