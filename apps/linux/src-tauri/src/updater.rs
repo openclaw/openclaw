@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_updater::Update;
+use tauri_plugin_updater::{Error as PluginError, Update};
 
 mod builder;
 #[cfg(target_os = "linux")]
@@ -355,7 +355,12 @@ fn activate(app: &AppHandle, relaunch: bool) {
                     app.state::<UpdaterState>()
                         .lifecycle()
                         .restore_failed_install(deferred);
-                    deliver_error(&app, None, TerminalResultKind::RelaunchFailed, error);
+                    deliver_error(
+                        &app,
+                        None,
+                        TerminalResultKind::RelaunchFailed,
+                        error.to_string(),
+                    );
                 }
             });
         }
@@ -369,7 +374,7 @@ async fn run_check(app: AppHandle, manual: bool) {
                 &app,
                 None,
                 TerminalResultKind::CheckFailed,
-                "Updates are disabled for this isolated AOT test app.",
+                "Updates are disabled for this isolated AOT test app.".into(),
             );
         }
         return;
@@ -393,7 +398,8 @@ async fn run_check(app: AppHandle, manual: bool) {
             return;
         }
         Err(error) => {
-            deliver_error(&app, Some(check), TerminalResultKind::CheckFailed, error);
+            let message = check_error_message(&error);
+            deliver_error(&app, Some(check), TerminalResultKind::CheckFailed, message);
             return;
         }
     };
@@ -456,7 +462,12 @@ async fn run_check(app: AppHandle, manual: bool) {
                 &notification_body,
             );
         }
-        Err(error) => deliver_error(&app, Some(check), TerminalResultKind::UpdateFailed, error),
+        Err(error) => deliver_error(
+            &app,
+            Some(check),
+            TerminalResultKind::UpdateFailed,
+            error.to_string(),
+        ),
     }
 }
 
@@ -587,13 +598,21 @@ fn deliver_result<S: Serialize + Clone>(
     }
 }
 
+fn check_error_message(error: &PluginError) -> String {
+    match error {
+        PluginError::TargetNotFound(_) | PluginError::TargetsNotFound(_) => {
+            "OpenClaw couldn’t find a download for your system. Check for updates where you got the app.".into()
+        }
+        _ => error.to_string(),
+    }
+}
+
 fn deliver_error(
     app: &AppHandle,
     check: Option<CheckGuard<'_>>,
     result: TerminalResultKind,
-    error: impl std::fmt::Display,
+    message: String,
 ) {
-    let message = error.to_string();
     let notification_body = error_notification_body(result, &message);
     deliver_result(
         app,
@@ -722,6 +741,26 @@ mod tests {
         assert_eq!(PROGRESS_EVENT, "updater://progress");
         assert_eq!(READY_EVENT, "updater://ready");
         assert_eq!(ERROR_EVENT, "updater://error");
+    }
+
+    #[test]
+    fn missing_update_downloads_point_back_to_the_install_source() {
+        for error in [
+            PluginError::TargetsNotFound(vec!["linux-aarch64".into()]),
+            PluginError::TargetNotFound("custom".into()),
+        ] {
+            assert_eq!(
+                check_error_message(&error),
+                "OpenClaw couldn’t find a download for your system. Check for updates where you got the app."
+            );
+        }
+
+        for error in [
+            PluginError::Network("offline".into()),
+            PluginError::ReleaseNotFound,
+        ] {
+            assert_eq!(check_error_message(&error), error.to_string());
+        }
     }
 
     #[test]
