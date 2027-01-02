@@ -190,6 +190,75 @@ describe("signalRpcRequest", () => {
     await expect(result).rejects.toBeInstanceOf(Error);
     await expect(result).rejects.toMatchObject(error);
   });
+  it.each([
+    [
+      "retry and captcha",
+      [
+        { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 61 },
+        { type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 120, token: "challenge-secret" },
+        { type: "SUCCESS", retryAfterSeconds: 999, token: "ignored" },
+      ],
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 120s; captcha proof required; run `signal-cli submitRateLimitChallenge` before sending again)",
+    ],
+    [
+      "retry only",
+      [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 45 }],
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: retry after 45s)",
+    ],
+    [
+      "captcha only",
+      [{ type: "RATE_LIMIT_FAILURE", token: "challenge-secret" }],
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited: captcha proof required; run `signal-cli submitRateLimitChallenge` before sending again)",
+    ],
+    [
+      "no usable facts",
+      [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: "soon", token: "" }, null, "junk"],
+      "Signal RPC -5: Failed to send message due to rate limiting (rate limited)",
+    ],
+  ] as const)("surfaces rate-limit facts over HTTP: %s", async (_name, results, message) => {
+    const baseUrl = await reply(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "test-id",
+        error: {
+          code: -5,
+          message: "Failed to send message due to rate limiting",
+          data: { response: { timestamp: 1, results } },
+        },
+      }),
+    );
+    const error = await rpc(baseUrl).catch((err: unknown) => err);
+    expect(error).toMatchObject({ message });
+    expect((error as Error).message).not.toContain("challenge-secret");
+  });
+
+  it.each([
+    [{ code: -32000, message: "boom" }, "Signal RPC -32000: boom"],
+    [
+      {
+        code: -32000,
+        message: "boom",
+        data: { response: { results: [{ type: "RATE_LIMIT_FAILURE", retryAfterSeconds: 30 }] } },
+      },
+      "Signal RPC -32000: boom",
+    ],
+    [
+      { code: -5, message: "Failed to send message due to rate limiting", data: "junk" },
+      "Signal RPC -5: Failed to send message due to rate limiting",
+    ],
+    [
+      {
+        code: -5,
+        message: "Failed to send message due to rate limiting",
+        data: { response: { results: [{ type: "SUCCESS", retryAfterSeconds: 30 }] } },
+      },
+      "Signal RPC -5: Failed to send message due to rate limiting",
+    ],
+  ] as const)("keeps non-rate-limit HTTP errors unchanged %#", async (rpcError, message) => {
+    const baseUrl = await reply(JSON.stringify({ jsonrpc: "2.0", id: "test-id", error: rpcError }));
+    await expect(rpc(baseUrl)).rejects.toMatchObject({ message });
+  });
+
   it("rejects credentialed base URLs", async () => {
     await expect(rpc("http://user:pass@127.0.0.1:8080")).rejects.toThrow(
       "Signal base URL must not include credentials",

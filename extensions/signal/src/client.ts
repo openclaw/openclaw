@@ -105,6 +105,46 @@ function parseSignalRpcResponse<T>(text: string, status: number): SignalRpcRespo
   return rpc;
 }
 
+function signalRateLimitSuffix(code: unknown, data: unknown): string {
+  if (code !== -5 || !isRecord(data) || !isRecord(data.response)) {
+    return "";
+  }
+  const results = data.response.results;
+  if (!Array.isArray(results)) {
+    return "";
+  }
+  let retryAfterSeconds: number | undefined;
+  let captchaRequired = false;
+  let rateLimited = false;
+  for (const entry of results) {
+    if (!isRecord(entry) || entry.type !== "RATE_LIMIT_FAILURE") {
+      continue;
+    }
+    rateLimited = true;
+    const retry = entry.retryAfterSeconds;
+    if (typeof retry === "number" && Number.isFinite(retry) && retry >= 0) {
+      retryAfterSeconds = Math.max(retryAfterSeconds ?? 0, Math.ceil(retry));
+    }
+    if (typeof entry.token === "string" && entry.token.trim()) {
+      captchaRequired = true;
+    }
+  }
+  if (!rateLimited) {
+    return "";
+  }
+  const facts: string[] = [];
+  if (retryAfterSeconds !== undefined) {
+    facts.push(`retry after ${retryAfterSeconds}s`);
+  }
+  if (captchaRequired) {
+    facts.push(
+      "captcha proof required",
+      "run `signal-cli submitRateLimitChallenge` before sending again",
+    );
+  }
+  return facts.length ? ` (rate limited: ${facts.join("; ")})` : " (rate limited)";
+}
+
 function normalizeSignalSseTimeoutMs(timeoutMs: number): number | null {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return null;
@@ -289,7 +329,7 @@ function result(message: RpcMessage): unknown {
     ) {
       throw new Error(`Signal RPC ${code}: quote metadata rejected (redacted)`);
     }
-    throw new Error(`Signal RPC ${code}: remote error`);
+    throw new Error(`Signal RPC ${code}: remote error${signalRateLimitSuffix(code, error.data)}`);
   }
   return message.result;
 }
@@ -358,7 +398,7 @@ export async function signalRpcRequest<T = unknown>(
   if (parsed.error) {
     const code = parsed.error.code ?? "unknown";
     const msg = parsed.error.message ?? "Signal RPC error";
-    throw new Error(`Signal RPC ${code}: ${msg}`);
+    throw new Error(`Signal RPC ${code}: ${msg}${signalRateLimitSuffix(code, parsed.error.data)}`);
   }
   return parsed.result as T;
 }
