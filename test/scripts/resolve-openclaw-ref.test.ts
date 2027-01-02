@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -9,12 +9,16 @@ const SCRIPT_PATH = "scripts/github/resolve-openclaw-ref.sh";
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 let remoteRepo: string;
 let remoteSha: string;
+let ancestorSha: string;
 
 beforeAll(() => {
   const repo = tempDirs.make("openclaw-ref-remote-");
   const git = (...args: string[]) => repoGit(repo, ...args);
   initGit(repo, { name: "Test User", email: "test-user" });
   git("commit", "--allow-empty", "-qm", "seed");
+  ancestorSha = git("rev-parse", "HEAD");
+  git("-c", "tag.gpgSign=false", "tag", "v2026.6.20");
+  git("commit", "--allow-empty", "-qm", "tip");
   for (const ref of ["release/test", "ambiguous"]) {
     git("branch", ref);
   }
@@ -25,12 +29,13 @@ beforeAll(() => {
   remoteSha = git("rev-parse", "HEAD");
 });
 
-function runResolver(remote: string, args: string[]) {
+function runResolver(remote: string, args: string[], path = process.env.PATH) {
   return spawnSync("bash", [SCRIPT_PATH, ...args], {
     cwd: process.cwd(),
     encoding: "utf8",
     env: {
       ...process.env,
+      PATH: path,
       GITHUB_OUTPUT: "",
       OPENCLAW_REF_REMOTE: remote,
     },
@@ -61,6 +66,83 @@ it.each([
   const result = runResolver(remoteRepo, ["--ref", ref ?? remoteSha.toUpperCase()]);
   expect(result).toMatchObject({ status: 0, stderr: "" });
   expectOutput(result.stdout, kind, ref === null);
+});
+
+it("only fast-resolves an exact advertised branch tip when requested", () => {
+  const bin = tempDirs.make("openclaw-ref-probe-");
+  writeFileSync(
+    join(bin, "timeout"),
+    `#!/bin/sh
+[ "$1" = --signal=KILL ] && [ "$2" = 7s ] || exit 2
+shift 2
+exec "$@"
+`,
+    { mode: 0o755 },
+  );
+  const resolve = (remote: string, sha: string) =>
+    runResolver(
+      remote,
+      ["--ref", sha, "--expected-sha", sha, "--branch-tip-timeout-seconds", "7"],
+      `${bin}:${process.env.PATH}`,
+    );
+  const tip = resolve(remoteRepo, remoteSha.toUpperCase());
+  expect(tip.status).toBe(0);
+  expectOutput(tip.stdout, "sha");
+  const ancestor = resolve(remoteRepo, ancestorSha);
+  expect(ancestor.status).toBe(0);
+  expect(ancestor.stdout).toContain("fallback=true");
+  const unavailable = resolve(join(remoteRepo, "missing.git"), remoteSha);
+  expect(unavailable.status).toBe(0);
+  expectOutput(unavailable.stdout, "sha", true);
+});
+
+it("compares numeric branch tips as literal object IDs", () => {
+  const bin = tempDirs.make("openclaw-ref-numeric-");
+  const tip = "1".repeat(40);
+  writeFileSync(join(bin, "timeout"), `#!/bin/sh\necho "${tip} refs/heads/main"\n`, {
+    mode: 0o755,
+  });
+  for (const sha of [tip, `${tip.slice(0, -1)}2`]) {
+    const result = runResolver(
+      remoteRepo,
+      ["--ref", sha, "--branch-tip-timeout-seconds", "7"],
+      `${bin}:${process.env.PATH}`,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`fallback=${sha !== tip}`);
+  }
+});
+
+it.each(["0", "-1", "1s", "1000"])("rejects an invalid branch-tip budget %s", (budget) => {
+  const result = runResolver(remoteRepo, [
+    "--ref",
+    remoteSha,
+    "--branch-tip-timeout-seconds",
+    budget,
+  ]);
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("1 to 999");
+});
+
+it("falls back when the lookup times out after advertising a matching tip", () => {
+  const bin = tempDirs.make("openclaw-ref-timeout-");
+  writeFileSync(
+    join(bin, "timeout"),
+    `#!/bin/sh
+echo "${remoteSha} refs/heads/main"
+exit 124
+`,
+    {
+      mode: 0o755,
+    },
+  );
+  const result = runResolver(
+    remoteRepo,
+    ["--ref", remoteSha, "--branch-tip-timeout-seconds", "10"],
+    `${bin}:${process.env.PATH}`,
+  );
+  expect(result.status).toBe(0);
+  expectOutput(result.stdout, "sha", true);
 });
 
 it("writes fallback outputs for unresolved refs when a caller supplies an expected SHA", () => {
