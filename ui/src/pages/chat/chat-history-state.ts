@@ -79,6 +79,7 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deferredReply?: { runId: string; version: number };
       deltaCursor?: string;
       sessionId?: string | null;
     }
@@ -291,6 +292,14 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
+    const accepted = requests.acceptedHistory;
+    if (
+      accepted?.deferredReply?.version === requests.historyVersion &&
+      accepted.sessionId === load.sessionId &&
+      matchesChatSendTarget(state, accepted)
+    ) {
+      load.deferredReply = accepted.deferredReply;
+    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -345,7 +354,7 @@ export function matchesChatHistoryTarget(
   );
 }
 
-function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+export function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
   const accepted = chatHistoryRequests(state).acceptedHistory;
   return accepted &&
     matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&
