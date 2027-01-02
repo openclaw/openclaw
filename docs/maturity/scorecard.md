@@ -20,12 +20,12 @@ Coverage is evidence-led: an area does not become "ready" only because the imple
 
 ## At a glance
 
-| Measure                                 | Score       |
-| --------------------------------------- | ----------- |
-| Maturity score (quality + completeness) | Beta - 73%  |
-| Coverage                                | Unscored    |
-| Quality                                 | Alpha - 69% |
-| Completeness                            | Beta - 76%  |
+| Measure                                 | Score              |
+| --------------------------------------- | ------------------ |
+| Maturity score (quality + completeness) | Beta - 73%         |
+| Coverage                                | Experimental - 18% |
+| Quality                                 | Alpha - 69%        |
+| Completeness                            | Beta - 76%         |
 
 Ranked surfaces by level: M4 Stable: 7, M3 Beta: 24, M2 Alpha: 13, M1 Experimental: 1.
 
@@ -45,68 +45,68 @@ Ranked LTS support: 2 full, 14 partial, 29 none.
 
 Ordered by maturity level, completeness, and quality.
 
-| Surface                                                                                                                         | Level           | Coverage | Quality            | Completeness       | LTS                |
-| ------------------------------------------------------------------------------------------------------------------------------- | --------------- | -------- | ------------------ | ------------------ | ------------------ |
-| [CLI](/maturity/taxonomy#cli)                                                                                                   | M4 Stable       | Unscored | Stable - 83%       | Stable - 90%       | Partial - 6 of 8   |
-| [Linux Gateway host](/maturity/taxonomy#linux-gateway-host)                                                                     | M4 Stable       | Unscored | Beta - 76%         | Stable - 89%       | Partial - 4 of 5   |
-| [Gateway runtime](/maturity/taxonomy#gateway-runtime)                                                                           | M4 Stable       | Unscored | Stable - 80%       | Stable - 88%       | Partial - 11 of 13 |
-| [macOS Gateway host](/maturity/taxonomy#macos-gateway-host)                                                                     | M4 Stable       | Unscored | Beta - 74%         | Stable - 88%       | None               |
-| [Discord](/maturity/taxonomy#discord)                                                                                           | M4 Stable       | Unscored | Beta - 73%         | Stable - 85%       | Partial - 5 of 7   |
-| [Android app](/maturity/taxonomy#android-app)                                                                                   | M4 Stable       | Unscored | Beta - 79%         | Stable - 81%       | None               |
-| [iOS app](/maturity/taxonomy#ios-app)                                                                                           | M4 Stable       | Unscored | Beta - 78%         | Stable - 80%       | None               |
-| [Agent Runtime](/maturity/taxonomy#agent-runtime)                                                                               | M3 Beta         | Unscored | Beta - 78%         | Stable - 81%       | Partial - 8 of 14  |
-| [Control UI](/maturity/taxonomy#control-ui)                                                                                     | M3 Beta         | Unscored | Beta - 75%         | Stable - 81%       | None               |
-| [Containers and cloud execution](/maturity/taxonomy#containers-and-cloud-execution)                                             | M3 Beta         | Unscored | Beta - 74%         | Stable - 80%       | None               |
-| [Channel framework](/maturity/taxonomy#channel-framework)                                                                       | M3 Beta         | Unscored | Beta - 76%         | Beta - 79%         | Partial - 5 of 8   |
-| [Browser automation, exec, and sandbox tools](/maturity/taxonomy#browser-automation-exec-and-sandbox-tools)                     | M3 Beta         | Unscored | Beta - 75%         | Beta - 79%         | Partial - 2 of 3   |
-| [Observability](/maturity/taxonomy#observability)                                                                               | M3 Beta         | Unscored | Beta - 75%         | Beta - 79%         | Partial - 3 of 5   |
-| [OpenAI and Codex provider path](/maturity/taxonomy#openai-and-codex-provider-path)                                             | M3 Beta         | Unscored | Beta - 74%         | Beta - 79%         | Partial - 3 of 5   |
-| [Web search tools](/maturity/taxonomy#web-search-tools)                                                                         | M3 Beta         | Unscored | Beta - 74%         | Beta - 79%         | None               |
-| [Automation and durable work](/maturity/taxonomy#automation-and-durable-work)                                                   | M3 Beta         | Unscored | Beta - 73%         | Beta - 79%         | None               |
-| [Plugins](/maturity/taxonomy#plugins)                                                                                           | M3 Beta         | Unscored | Beta - 72%         | Beta - 79%         | Partial - 7 of 11  |
-| [Security, auth, pairing, and secrets](/maturity/taxonomy#security-auth-pairing-and-secrets)                                    | M3 Beta         | Unscored | Beta - 72%         | Beta - 79%         | Partial - 5 of 6   |
-| [Windows via WSL2](/maturity/taxonomy#windows-via-wsl2)                                                                         | M3 Beta         | Unscored | Alpha - 69%        | Beta - 79%         | Partial - 5 of 6   |
-| [ChromeOS, Raspberry Pi, and small Linux devices](/maturity/taxonomy#chromeos-raspberry-pi-and-small-linux-devices)             | M3 Beta         | Unscored | Alpha - 68%        | Beta - 79%         | None               |
-| [Session, memory, and state lifecycle](/maturity/taxonomy#session-memory-and-state-lifecycle)                                   | M3 Beta         | Unscored | Beta - 75%         | Beta - 78%         | Partial - 5 of 12  |
-| [Anthropic provider path](/maturity/taxonomy#anthropic-provider-path)                                                           | M3 Beta         | Unscored | Beta - 71%         | Beta - 78%         | None               |
-| [Slack](/maturity/taxonomy#slack)                                                                                               | M3 Beta         | Unscored | Alpha - 68%        | Beta - 78%         | Full - 5 of 5      |
-| [Telegram](/maturity/taxonomy#telegram)                                                                                         | M3 Beta         | Unscored | Alpha - 68%        | Beta - 78%         | Full - 5 of 5      |
-| [Google provider path](/maturity/taxonomy#google-provider-path)                                                                 | M3 Beta         | Unscored | Alpha - 66%        | Beta - 78%         | None               |
-| [macOS companion app](/maturity/taxonomy#macos-companion-app)                                                                   | M3 Beta         | Unscored | Alpha - 66%        | Beta - 78%         | None               |
-| [OpenRouter provider path](/maturity/taxonomy#openrouter-provider-path)                                                         | M3 Beta         | Unscored | Alpha - 66%        | Beta - 78%         | None               |
-| [WhatsApp](/maturity/taxonomy#whatsapp)                                                                                         | M3 Beta         | Unscored | Alpha - 66%        | Beta - 78%         | None               |
-| [iMessage](/maturity/taxonomy#imessage)                                                                                         | M3 Beta         | Unscored | Alpha - 67%        | Beta - 77%         | None               |
-| [Linux companion app](/maturity/taxonomy#linux-companion-app)                                                                   | M3 Beta         | Unscored | Beta - 71%         | Beta - 76%         | None               |
-| [Windows Hub](/maturity/taxonomy#windows-hub)                                                                                   | M3 Beta         | Unscored | Alpha - 67%        | Beta - 75%         | None               |
-| [TUI](/maturity/taxonomy#tui)                                                                                                   | M2 Alpha        | Unscored | Beta - 73%         | Beta - 77%         | None               |
-| [Matrix](/maturity/taxonomy#matrix)                                                                                             | M2 Alpha        | Unscored | Beta - 72%         | Beta - 77%         | None               |
-| [Local model providers: Ollama, vLLM, SGLang, LM Studio](/maturity/taxonomy#local-model-providers-ollama-vllm-sglang-lm-studio) | M2 Alpha        | Unscored | Alpha - 69%        | Beta - 75%         | None               |
-| [Media intake, understanding and delivery](/maturity/taxonomy#media-intake-understanding-and-delivery)                          | M2 Alpha        | Unscored | Alpha - 67%        | Beta - 72%         | None               |
-| [Native Windows](/maturity/taxonomy#native-windows)                                                                             | M2 Alpha        | Unscored | Alpha - 62%        | Beta - 70%         | Partial - 1 of 4   |
-| [External apps and interoperability](/maturity/taxonomy#external-apps-and-interoperability)                                     | M2 Alpha        | Unscored | Alpha - 67%        | Alpha - 69%        | None               |
-| [Image, video and music providers](/maturity/taxonomy#image-video-and-music-providers)                                          | M2 Alpha        | Unscored | Alpha - 61%        | Alpha - 68%        | None               |
-| [Voice and realtime talk](/maturity/taxonomy#voice-and-realtime-talk)                                                           | M2 Alpha        | Unscored | Alpha - 61%        | Alpha - 68%        | None               |
-| [Google Chat](/maturity/taxonomy#google-chat)                                                                                   | M2 Alpha        | Unscored | Alpha - 59%        | Alpha - 66%        | None               |
-| [Microsoft Teams](/maturity/taxonomy#microsoft-teams)                                                                           | M2 Alpha        | Unscored | Alpha - 59%        | Alpha - 66%        | None               |
-| [Signal](/maturity/taxonomy#signal)                                                                                             | M2 Alpha        | Unscored | Alpha - 59%        | Alpha - 66%        | None               |
-| [ClawHub](/maturity/taxonomy#clawhub)                                                                                           | M2 Alpha        | Unscored | Alpha - 58%        | Alpha - 62%        | None               |
-| [Kubernetes hosting](/maturity/taxonomy#kubernetes-hosting)                                                                     | M2 Alpha        | Unscored | Alpha - 55%        | Alpha - 61%        | None               |
-| [Voice Call channel](/maturity/taxonomy#voice-call-channel)                                                                     | M1 Experimental | Unscored | Experimental - 41% | Experimental - 44% | None               |
+| Surface                                                                                                                         | Level           | Coverage           | Quality            | Completeness       | LTS                |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------ | ------------------ | ------------------ | ------------------ |
+| [CLI](/maturity/taxonomy#cli)                                                                                                   | M4 Stable       | Alpha - 55%        | Stable - 83%       | Stable - 90%       | Partial - 6 of 8   |
+| [Linux Gateway host](/maturity/taxonomy#linux-gateway-host)                                                                     | M4 Stable       | Experimental - 12% | Beta - 76%         | Stable - 89%       | Partial - 4 of 5   |
+| [Gateway runtime](/maturity/taxonomy#gateway-runtime)                                                                           | M4 Stable       | Alpha - 57%        | Stable - 80%       | Stable - 88%       | Partial - 11 of 13 |
+| [macOS Gateway host](/maturity/taxonomy#macos-gateway-host)                                                                     | M4 Stable       | Experimental - 0%  | Beta - 74%         | Stable - 88%       | None               |
+| [Discord](/maturity/taxonomy#discord)                                                                                           | M4 Stable       | Experimental - 3%  | Beta - 73%         | Stable - 85%       | Partial - 5 of 7   |
+| [Android app](/maturity/taxonomy#android-app)                                                                                   | M4 Stable       | Experimental - 0%  | Beta - 79%         | Stable - 81%       | None               |
+| [iOS app](/maturity/taxonomy#ios-app)                                                                                           | M4 Stable       | Experimental - 0%  | Beta - 78%         | Stable - 80%       | None               |
+| [Agent Runtime](/maturity/taxonomy#agent-runtime)                                                                               | M3 Beta         | Experimental - 28% | Beta - 78%         | Stable - 81%       | Partial - 8 of 14  |
+| [Control UI](/maturity/taxonomy#control-ui)                                                                                     | M3 Beta         | Experimental - 35% | Beta - 75%         | Stable - 81%       | None               |
+| [Containers and cloud execution](/maturity/taxonomy#containers-and-cloud-execution)                                             | M3 Beta         | Experimental - 22% | Beta - 74%         | Stable - 80%       | None               |
+| [Channel framework](/maturity/taxonomy#channel-framework)                                                                       | M3 Beta         | Experimental - 29% | Beta - 76%         | Beta - 79%         | Partial - 5 of 8   |
+| [Browser automation, exec, and sandbox tools](/maturity/taxonomy#browser-automation-exec-and-sandbox-tools)                     | M3 Beta         | Experimental - 40% | Beta - 75%         | Beta - 79%         | Partial - 2 of 3   |
+| [Observability](/maturity/taxonomy#observability)                                                                               | M3 Beta         | Alpha - 55%        | Beta - 75%         | Beta - 79%         | Partial - 3 of 5   |
+| [OpenAI and Codex provider path](/maturity/taxonomy#openai-and-codex-provider-path)                                             | M3 Beta         | Experimental - 13% | Beta - 74%         | Beta - 79%         | Partial - 3 of 5   |
+| [Web search tools](/maturity/taxonomy#web-search-tools)                                                                         | M3 Beta         | Experimental - 6%  | Beta - 74%         | Beta - 79%         | None               |
+| [Automation and durable work](/maturity/taxonomy#automation-and-durable-work)                                                   | M3 Beta         | Experimental - 41% | Beta - 73%         | Beta - 79%         | None               |
+| [Plugins](/maturity/taxonomy#plugins)                                                                                           | M3 Beta         | Experimental - 26% | Beta - 72%         | Beta - 79%         | Partial - 7 of 11  |
+| [Security, auth, pairing, and secrets](/maturity/taxonomy#security-auth-pairing-and-secrets)                                    | M3 Beta         | Experimental - 12% | Beta - 72%         | Beta - 79%         | Partial - 5 of 6   |
+| [Windows via WSL2](/maturity/taxonomy#windows-via-wsl2)                                                                         | M3 Beta         | Experimental - 0%  | Alpha - 69%        | Beta - 79%         | Partial - 5 of 6   |
+| [ChromeOS, Raspberry Pi, and small Linux devices](/maturity/taxonomy#chromeos-raspberry-pi-and-small-linux-devices)             | M3 Beta         | Experimental - 0%  | Alpha - 68%        | Beta - 79%         | None               |
+| [Session, memory, and state lifecycle](/maturity/taxonomy#session-memory-and-state-lifecycle)                                   | M3 Beta         | Experimental - 22% | Beta - 75%         | Beta - 78%         | Partial - 5 of 12  |
+| [Anthropic provider path](/maturity/taxonomy#anthropic-provider-path)                                                           | M3 Beta         | Experimental - 0%  | Beta - 71%         | Beta - 78%         | None               |
+| [Slack](/maturity/taxonomy#slack)                                                                                               | M3 Beta         | Experimental - 38% | Alpha - 68%        | Beta - 78%         | Full - 5 of 5      |
+| [Telegram](/maturity/taxonomy#telegram)                                                                                         | M3 Beta         | Experimental - 29% | Alpha - 68%        | Beta - 78%         | Full - 5 of 5      |
+| [Google provider path](/maturity/taxonomy#google-provider-path)                                                                 | M3 Beta         | Experimental - 0%  | Alpha - 66%        | Beta - 78%         | None               |
+| [macOS companion app](/maturity/taxonomy#macos-companion-app)                                                                   | M3 Beta         | Experimental - 0%  | Alpha - 66%        | Beta - 78%         | None               |
+| [OpenRouter provider path](/maturity/taxonomy#openrouter-provider-path)                                                         | M3 Beta         | Experimental - 0%  | Alpha - 66%        | Beta - 78%         | None               |
+| [WhatsApp](/maturity/taxonomy#whatsapp)                                                                                         | M3 Beta         | Experimental - 0%  | Alpha - 66%        | Beta - 78%         | None               |
+| [iMessage](/maturity/taxonomy#imessage)                                                                                         | M3 Beta         | Experimental - 0%  | Alpha - 67%        | Beta - 77%         | None               |
+| [Linux companion app](/maturity/taxonomy#linux-companion-app)                                                                   | M3 Beta         | Experimental - 0%  | Beta - 71%         | Beta - 76%         | None               |
+| [Windows Hub](/maturity/taxonomy#windows-hub)                                                                                   | M3 Beta         | Experimental - 0%  | Alpha - 67%        | Beta - 75%         | None               |
+| [TUI](/maturity/taxonomy#tui)                                                                                                   | M2 Alpha        | Clawesome - 100%   | Beta - 73%         | Beta - 77%         | None               |
+| [Matrix](/maturity/taxonomy#matrix)                                                                                             | M2 Alpha        | Alpha - 67%        | Beta - 72%         | Beta - 77%         | None               |
+| [Local model providers: Ollama, vLLM, SGLang, LM Studio](/maturity/taxonomy#local-model-providers-ollama-vllm-sglang-lm-studio) | M2 Alpha        | Experimental - 0%  | Alpha - 69%        | Beta - 75%         | None               |
+| [Media intake, understanding and delivery](/maturity/taxonomy#media-intake-understanding-and-delivery)                          | M2 Alpha        | Experimental - 41% | Alpha - 67%        | Beta - 72%         | None               |
+| [Native Windows](/maturity/taxonomy#native-windows)                                                                             | M2 Alpha        | Experimental - 0%  | Alpha - 62%        | Beta - 70%         | Partial - 1 of 4   |
+| [External apps and interoperability](/maturity/taxonomy#external-apps-and-interoperability)                                     | M2 Alpha        | Experimental - 36% | Alpha - 67%        | Alpha - 69%        | None               |
+| [Image, video and music providers](/maturity/taxonomy#image-video-and-music-providers)                                          | M2 Alpha        | Experimental - 0%  | Alpha - 61%        | Alpha - 68%        | None               |
+| [Voice and realtime talk](/maturity/taxonomy#voice-and-realtime-talk)                                                           | M2 Alpha        | Experimental - 12% | Alpha - 61%        | Alpha - 68%        | None               |
+| [Google Chat](/maturity/taxonomy#google-chat)                                                                                   | M2 Alpha        | Experimental - 0%  | Alpha - 59%        | Alpha - 66%        | None               |
+| [Microsoft Teams](/maturity/taxonomy#microsoft-teams)                                                                           | M2 Alpha        | Experimental - 0%  | Alpha - 59%        | Alpha - 66%        | None               |
+| [Signal](/maturity/taxonomy#signal)                                                                                             | M2 Alpha        | Experimental - 0%  | Alpha - 59%        | Alpha - 66%        | None               |
+| [ClawHub](/maturity/taxonomy#clawhub)                                                                                           | M2 Alpha        | Experimental - 35% | Alpha - 58%        | Alpha - 62%        | None               |
+| [Kubernetes hosting](/maturity/taxonomy#kubernetes-hosting)                                                                     | M2 Alpha        | Experimental - 0%  | Alpha - 55%        | Alpha - 61%        | None               |
+| [Voice Call channel](/maturity/taxonomy#voice-call-channel)                                                                     | M1 Experimental | Experimental - 10% | Experimental - 41% | Experimental - 44% | None               |
 
 ## Outside the ranking
 
 These entries retain their QA evidence and support status but do not affect ranked averages.
 
-| Surface                                                                               | Scope     | Coverage | LTS  |
-| ------------------------------------------------------------------------------------- | --------- | -------- | ---- |
-| [Long-tail hosted providers](/maturity/taxonomy#long-tail-hosted-providers)           | directory | Unscored | None |
-| [Regional channel cohort](/maturity/taxonomy#regional-channel-cohort)                 | directory | Unscored | None |
-| [Community channel cohort](/maturity/taxonomy#community-channel-cohort)               | directory | Unscored | None |
-| [watchOS companion surfaces](/maturity/taxonomy#watchos-companion-surfaces)           | preview   | Unscored | None |
-| [Nix install path](/maturity/taxonomy#nix-install-path)                               | external  | Unscored | None |
-| [Knowledge](/maturity/taxonomy#knowledge)                                             | unscored  | Unscored | None |
-| [Shared agents and collaboration](/maturity/taxonomy#shared-agents-and-collaboration) | unscored  | Unscored | None |
-| [State storage and portability](/maturity/taxonomy#state-storage-and-portability)     | unscored  | Unscored | None |
+| Surface                                                                               | Scope     | Coverage          | LTS  |
+| ------------------------------------------------------------------------------------- | --------- | ----------------- | ---- |
+| [Long-tail hosted providers](/maturity/taxonomy#long-tail-hosted-providers)           | directory | Experimental - 4% | None |
+| [Regional channel cohort](/maturity/taxonomy#regional-channel-cohort)                 | directory | Experimental - 0% | None |
+| [Community channel cohort](/maturity/taxonomy#community-channel-cohort)               | directory | Experimental - 4% | None |
+| [watchOS companion surfaces](/maturity/taxonomy#watchos-companion-surfaces)           | preview   | Experimental - 0% | None |
+| [Nix install path](/maturity/taxonomy#nix-install-path)                               | external  | Experimental - 0% | None |
+| [Knowledge](/maturity/taxonomy#knowledge)                                             | unscored  | Experimental - 0% | None |
+| [Shared agents and collaboration](/maturity/taxonomy#shared-agents-and-collaboration) | unscored  | Experimental - 0% | None |
+| [State storage and portability](/maturity/taxonomy#state-storage-and-portability)     | unscored  | Experimental - 0% | None |
 
 ## Review history
 
@@ -132,11 +132,83 @@ The like-for-like comparison includes only ranked surfaces with no unscored cate
 
 ## QA evidence summary
 
-No check set matches this taxonomy yet. Historical results are shown for reference only.
+Current coverage uses the 2027-01-02T12:47:37.516Z check set. Historical evidence does not count toward current coverage.
 
-| Check set                | Generated                | Taxonomy                       | Checks                                                   | Areas            | Features            | Coverage IDs        |
-| ------------------------ | ------------------------ | ------------------------------ | -------------------------------------------------------- | ---------------- | ------------------- | ------------------- |
-| Full taxonomy validation | 2026-12-31T02:07:48.190Z | Historical (identity mismatch) | 440 checks: 372 passed, 10 failed, 51 blocked, 7 skipped | 21 of 280 (7.5%) | 441 of 2072 (21.3%) | 441 of 2072 (21.3%) |
+| Check set                | Generated                | Taxonomy | Checks                                                   | Areas            | Features            | Coverage IDs        |
+| ------------------------ | ------------------------ | -------- | -------------------------------------------------------- | ---------------- | ------------------- | ------------------- |
+| Full taxonomy validation | 2027-01-02T12:47:37.516Z | Current  | 439 checks: 371 passed, 13 failed, 48 blocked, 7 skipped | 23 of 321 (7.2%) | 449 of 2129 (21.1%) | 449 of 2129 (21.1%) |
+
+### Readiness by area
+
+The selected current check set determines confidence. Gaps count IDs without passing evidence. Failed and blocked checks use primary coverage IDs. Checks without IDs are shown by channel when recorded, even if setup never completed. Dashes mean this profile supplied no category counts for the surface. A failed check does not establish a product regression.
+
+| Surface                                                | Areas | Ready | Partially reviewed | Needs review | Capability gaps | Confidence                                                      |
+| ------------------------------------------------------ | ----- | ----- | ------------------ | ------------ | --------------- | --------------------------------------------------------------- |
+| Agent Runtime                                          | 14    | 1     | 9                  | 4            | 98              | Failed checks; Partially verified                               |
+| Android app                                            | 7     | 0     | 0                  | 7            | 10              | Not evaluated                                                   |
+| Anthropic provider path                                | 5     | 0     | 0                  | 5            | 40              | Not evaluated                                                   |
+| External apps and interoperability                     | 10    | 1     | 5                  | 4            | 21              | Partially verified                                              |
+| Automation and durable work                            | 6     | 1     | 3                  | 2            | 37              | Partially verified                                              |
+| Channel framework                                      | 8     | 0     | 7                  | 1            | 80              | Failed checks; Partially verified                               |
+| ClawHub                                                | 4     | 0     | 4                  | 0            | 38              | Partially verified                                              |
+| CLI                                                    | 8     | 2     | 4                  | 2            | 20              | Failed checks; Partially verified                               |
+| Community channel cohort                               | 4     | 0     | 1                  | 3            | 12              | Partially verified                                              |
+| Containers and cloud execution                         | 8     | 0     | 5                  | 3            | 25              | Partially verified                                              |
+| Control UI                                             | 9     | 1     | 4                  | 4            | 40              | Partially verified                                              |
+| Discord                                                | 7     | 0     | 1                  | 6            | 38              | Failed checks (channel only); Failed checks; Partially verified |
+| Gateway runtime                                        | 13    | 4     | 8                  | 1            | 51              | Partially verified                                              |
+| Google provider path                                   | 5     | 0     | 0                  | 5            | 44              | Not evaluated                                                   |
+| Google Chat                                            | 5     | 0     | 0                  | 5            | 45              | Not evaluated                                                   |
+| Long-tail hosted providers                             | 3     | 0     | 1                  | 2            | 31              | Blocked; Partially verified                                     |
+| iMessage                                               | 6     | 0     | 0                  | 6            | 31              | Not evaluated                                                   |
+| iOS app                                                | 7     | 0     | 0                  | 7            | 14              | Not evaluated                                                   |
+| Knowledge                                              | 4     | 0     | 0                  | 4            | 12              | Not evaluated                                                   |
+| Kubernetes hosting                                     | 4     | 0     | 0                  | 4            | 20              | Not evaluated                                                   |
+| Linux companion app                                    | 5     | 0     | 0                  | 5            | 26              | Not evaluated                                                   |
+| Linux Gateway host                                     | 5     | 0     | 2                  | 3            | 21              | Partially verified                                              |
+| Local model providers: Ollama, vLLM, SGLang, LM Studio | 8     | 0     | 0                  | 8            | 36              | Not evaluated                                                   |
+| macOS companion app                                    | 8     | 0     | 0                  | 8            | 34              | Not evaluated                                                   |
+| macOS Gateway host                                     | 7     | 0     | 0                  | 7            | 41              | Not evaluated                                                   |
+| Matrix                                                 | 6     | 3     | 2                  | 1            | 11              | Partially verified                                              |
+| Image, video and music providers                       | 5     | 0     | 0                  | 5            | 41              | Not evaluated                                                   |
+| Media intake, understanding and delivery               | 8     | 1     | 5                  | 2            | 29              | Blocked; Partially verified                                     |
+| Microsoft Teams                                        | 5     | 0     | 0                  | 5            | 33              | Not evaluated                                                   |
+| Nix install path                                       | 5     | 0     | 0                  | 5            | 30              | Not evaluated                                                   |
+| Observability                                          | 5     | 0     | 5                  | 0            | 29              | Partially verified                                              |
+| OpenAI and Codex provider path                         | 5     | 0     | 3                  | 2            | 25              | Partially verified                                              |
+| OpenRouter provider path                               | 4     | 0     | 0                  | 4            | 41              | Not evaluated                                                   |
+| Plugins                                                | 11    | 1     | 5                  | 5            | 68              | Partially verified                                              |
+| Regional channel cohort                                | 4     | 0     | 0                  | 4            | 34              | Not evaluated                                                   |
+| Security, auth, pairing, and secrets                   | 6     | 0     | 3                  | 3            | 34              | Partially verified                                              |
+| Session, memory, and state lifecycle                   | 12    | 1     | 5                  | 6            | 72              | Partially verified                                              |
+| Shared agents and collaboration                        | 3     | 0     | 0                  | 3            | 7               | Not evaluated                                                   |
+| Signal                                                 | 5     | 0     | 0                  | 5            | 24              | Not evaluated                                                   |
+| Slack                                                  | 5     | 1     | 3                  | 1            | 19              | Partially verified                                              |
+| ChromeOS, Raspberry Pi, and small Linux devices        | 5     | 0     | 0                  | 5            | 37              | Not evaluated                                                   |
+| State storage and portability                          | 3     | 0     | 0                  | 3            | 10              | Not evaluated                                                   |
+| Telegram                                               | 5     | 1     | 2                  | 2            | 27              | Partially verified                                              |
+| Browser automation, exec, and sandbox tools            | 3     | 0     | 3                  | 0            | 14              | Partially verified                                              |
+| TUI                                                    | 5     | 5     | 0                  | 0            | 0               | Verified                                                        |
+| Voice Call channel                                     | 5     | 0     | 1                  | 4            | 7               | Partially verified                                              |
+| Voice and realtime talk                                | 6     | 0     | 3                  | 3            | 30              | Partially verified                                              |
+| watchOS companion surfaces                             | 5     | 0     | 0                  | 5            | 26              | Not evaluated                                                   |
+| Web search tools                                       | 4     | 0     | 1                  | 3            | 41              | Partially verified                                              |
+| WhatsApp                                               | 5     | 0     | 0                  | 5            | 23              | Blocked checks (channel only)                                   |
+| Windows Hub                                            | 6     | 0     | 0                  | 6            | 26              | Not evaluated                                                   |
+| Native Windows                                         | 4     | 0     | 0                  | 4            | 28              | Not evaluated                                                   |
+| Windows via WSL2                                       | 6     | 0     | 0                  | 6            | 49              | Not evaluated                                                   |
+
+## QA scorecard gaps
+
+Profile: all. Taxonomy: current.
+
+Report only. UNKNOWN means no required declaration or insufficient attribution; it is not a product failure. Qualification requires complete passing assertions in the same terminal passing attempt. Scores and gates are unchanged.
+
+| Required proof | Coverage IDs |
+| -------------- | ------------ |
+| UNKNOWN        | 2129         |
+
+Unmatched observations: 55.
 
 ## Source data
 
