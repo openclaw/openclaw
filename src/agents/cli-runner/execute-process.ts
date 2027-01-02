@@ -1005,8 +1005,8 @@ export async function executeCliProcess(params: {
     }
     webSearch(searchResults);
   }
-  if (restart && terminalInterruption) {
-    parsed.pendingNativeText ||= streamingParser?.getAcceptedResult();
+  if (restart && streamingParser?.getAcceptedResult() !== undefined) {
+    terminalInterruption = undefined;
   }
   const rawText = parsed.text;
   cliBackendLog.info(

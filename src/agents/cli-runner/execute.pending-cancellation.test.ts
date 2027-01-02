@@ -470,12 +470,38 @@ describe("CLI execution cancellation", () => {
     async (transport) => {
       const rows = await interrupt([note, finalResult], transport);
       expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
-      expect(rows[1]).toMatchObject({ stopReason: "aborted" });
+      expect(rows[1]).toMatchObject({ stopReason: "stop" });
       expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
     },
   );
+  it.each(["Done. <think>example</think>", "Done.\n<invoke example>"])(
+    "keeps accepted result text unchanged on restart: %s",
+    async (result) => {
+      const rows = await interrupt([{ ...finalResult, result }], "process");
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual([result]);
+    },
+  );
+  it.each(["aborted_streaming", "hook_stopped"])(
+    "keeps the unfinished tail when %s precedes restart",
+    async (terminal_reason) => {
+      const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
+      const rows = await interrupt([note, tool, ...tail, stopped], "process");
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+    },
+  );
+  it("stores a result extending the last native record once on restart", async () => {
+    const rows = await interrupt(
+      [note, { ...finalResult, result: "Checking the file." }],
+      "process",
+    );
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking the file."]);
+  });
   it("retains both records when restart follows a clean plugin result", async () => {
     const rows = await interrupt([note, finalResult], "settled");
+    expect(rows[1]).toMatchObject({ stopReason: "stop" });
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done."]);
     expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
   });

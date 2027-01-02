@@ -451,9 +451,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
-      pendingRawStart = undefined;
-      pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
+      if (!stoppedTurn) {
+        pendingRawStart = undefined;
+        pendingNativeText &&= "";
+      }
       if (result.errorText && !stoppedTurn) {
         output = result;
         return;

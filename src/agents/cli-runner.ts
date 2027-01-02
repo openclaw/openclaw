@@ -557,9 +557,16 @@ async function runPreparedCliAgentOwned(
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
       const final = reply.nativeFinalText;
-      const split = !output.terminalInterruption || output.pendingNativeText === final;
-      if (restart && split && !reply.sourceReplyMirror.delivered && nativeReplies.replies.size) {
-        const record = nativeReplies.replies.get(output.resumeCheckpointId ?? "");
+      const unfinished = output.terminalInterruption !== undefined;
+      const record = nativeReplies.replies.get(output.resumeCheckpointId ?? "");
+      const extended = record && final !== record.text && final?.startsWith(record.text);
+      if (
+        restart &&
+        !unfinished &&
+        !extended &&
+        !reply.sourceReplyMirror.delivered &&
+        nativeReplies.replies.size
+      ) {
         rows.text = output.coveredNativeReplies || record?.text === final ? "" : (final ?? "");
         delete rows.nativeIdentity;
       }
@@ -569,7 +576,7 @@ async function runPreparedCliAgentOwned(
         runParams: params,
         turn: nativeReplies.turn,
         ...rows,
-        text: restart && !rows.nativeIdentity && !safe(rows.text) ? "" : rows.text,
+        text: restart && unfinished && !rows.nativeIdentity && !safe(rows.text) ? "" : rows.text,
         modelId: context.modelId,
         usage,
         stopReason: resolveCliAssistantStopReason(output),
