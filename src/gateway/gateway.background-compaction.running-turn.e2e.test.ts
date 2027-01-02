@@ -693,6 +693,7 @@ describe("shared memory gateway", () => {
     await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
     await maintenanceSettled(key);
     expect(notesBodies.map((body) => JSON.parse(body).model)).toEqual([OTHER_MODEL]);
+    expect(requests.slice(requests.indexOf("answer"))).toEqual(["answer", "refused", "notes"]);
     expect(stored(key)?.memoryFlush).toBeUndefined();
   }, 180_000);
 
