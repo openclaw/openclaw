@@ -3,14 +3,19 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   captureRetainedNativeWorkerSource,
   closeDefaultRetainedNativeWorkerSource,
 } from "../infra/worker-native-lifecycle.js";
+import * as spawnBroker from "../process/spawn-broker/host.js";
 import { SpawnBrokerError } from "../process/spawn-broker/protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CatalogWorkerTaskPool } from "./prepared-model-catalog-worker.pool.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -116,3 +121,48 @@ it("retires a failed catalog broker before another request without retrying tran
     }
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "replaces a failed catalog broker after reporting a shutdown error",
+  async () => {
+    await withOpenClawTestState({ label: "catalog-broker-shutdown" }, async (state) => {
+      const missing = path.join(tempDirs.make("oc-br-", "/tmp"), "missing");
+      const shutdown = new Error("broker shutdown diagnostic");
+      const create = spawnBroker.createAttachmentBrokerHost;
+      const factory = vi
+        .spyOn(spawnBroker, "createAttachmentBrokerHost")
+        .mockImplementationOnce((url) => {
+          const host = create(url);
+          const close = host.close.bind(host);
+          vi.spyOn(host, "close").mockImplementationOnce(async () => {
+            await close();
+            throw shutdown;
+          });
+          return host;
+        });
+      const pool = new CatalogWorkerTaskPool(state.env, () => {});
+      const run = () =>
+        withEnvAsync({ TMPDIR: missing }, () =>
+          pool.run(
+            () => {
+              throw new Error("Unexpected catalog input");
+            },
+            { timeoutMs: 30_000 },
+          ),
+        );
+      const refusal = {
+        code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+        cause: { syscall: "mkdir", code: "ENOENT" },
+      };
+      try {
+        await expect(run()).rejects.toMatchObject({ errors: [refusal, shutdown] });
+        await expect(run()).rejects.toMatchObject(refusal);
+        expect(factory).toHaveBeenCalledTimes(2);
+        expect(factory.mock.results[1]?.value).not.toBe(factory.mock.results[0]?.value);
+        expect(pool.isClosed).toBe(false);
+      } finally {
+        await pool.close();
+      }
+    });
+  },
+);

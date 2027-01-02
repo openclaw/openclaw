@@ -145,8 +145,9 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
                 "Catalog broker startup and retirement failed",
                 { cause: cleanupError },
               );
+            } finally {
+              this.preparingRoot = undefined;
             }
-            this.preparingRoot = undefined;
             throw error;
           }
           if (isPluginSourceAcquisitionError(error)) {
