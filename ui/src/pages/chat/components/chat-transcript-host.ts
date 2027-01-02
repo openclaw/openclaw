@@ -152,6 +152,9 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
           host.#window.current.start ? host.#window.heightAbove() + host.#headerHeight : 0,
         );
       },
+      get firstRowKey() {
+        return read((host) => host.#window.rows[0]?.key);
+      },
       indicators,
       arriving: this.entryAnimations.arriving,
       get messages() {
@@ -672,7 +675,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
 
   #mountSkipped(viewport: HTMLElement): void {
     const content = this.#inner;
-    if (!content || this.position.gliding) {
+    if (!content || this.position.gliding || !this.position.noticeMove()) {
       this.#skipped = null;
       return;
     }
@@ -715,19 +718,16 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   }
 
   #stopAtStart(view: number): boolean {
-    const hit = this.position.takeStartHit() && this.startDistance <= 1;
-    if (this.position.following) {
+    const hit = this.position.takeStartHit();
+    const first = this.#rowAtOffset(0);
+    if (this.position.following || !first || (!hit && this.#window.current.start)) {
       return false;
     }
-    const first = this.#rowAtOffset(0);
-    if (this.#window.current.start) {
-      if (hit) {
-        this.#mountPlace(first);
-      }
-      return hit;
-    }
-    const row = first && this.#rowElement(first.rowKey);
-    if (row && (hit || row.getBoundingClientRect().top - view > first.top + 1)) {
+    const rowKey = hit && this.#rowIndexes.has(hit) ? hit : first.rowKey;
+    const row = this.#rowElement(rowKey);
+    if (!row) {
+      this.#mountPlace({ rowKey, top: first.top });
+    } else if (hit || row.getBoundingClientRect().top - view > first.top + 1) {
       this.position.holdRow(row, first.top);
     }
     return true;

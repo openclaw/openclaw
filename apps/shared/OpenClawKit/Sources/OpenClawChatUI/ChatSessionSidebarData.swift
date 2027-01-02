@@ -39,8 +39,7 @@ public final class OpenClawChatSessionSidebarData {
     enum Projection: Hashable { case conversation(String), members([String]), swarm, sidebar, sidebarTree }
     private(set) var projectionRevision = 0
     private(set) var displayNamesRevision = 0
-    @ObservationIgnored private var observedAddressedNames: [AddressedNameQuery: String?] = [:]
-    @ObservationIgnored private var observedAddressedNamesOverflowed = false
+    @ObservationIgnored private var observedAddressedNames = ObservedChatNames<AddressedNameQuery>()
     @ObservationIgnored private var rosterKeyIndex: [String: [String: [String]]] = [:]
     @ObservationIgnored private var projections: [Projection: [OpenClawChatSessionEntry]] = [:]
     @ObservationIgnored var onProjectionComputed: ((Projection) -> Void)?
@@ -108,11 +107,7 @@ public final class OpenClawChatSessionSidebarData {
         let scope = agentID ?? ""
         let query = AddressedNameQuery(key: key, agentID: scope)
         let name = self.resolveAddressedChatName(for: key, agentID: scope)
-        if self.observedAddressedNames[query] != nil || self.observedAddressedNames.count < 64 {
-            self.observedAddressedNames[query] = name
-        } else {
-            self.observedAddressedNamesOverflowed = true
-        }
+        self.observedAddressedNames.record(name, for: query)
         return name
     }
 
@@ -145,17 +140,10 @@ public final class OpenClawChatSessionSidebarData {
     private func didChange() {
         self.projections.removeAll(keepingCapacity: true)
         self.projectionRevision += 1
-        if self.observedAddressedNamesOverflowed || !self.observedAddressedNames.isEmpty {
-            let changed = self.observedAddressedNamesOverflowed || self.observedAddressedNames
-                .contains { query, cached in
-                    self.resolveAddressedChatName(for: query.key, agentID: query.agentID) != cached
-                }
-            if changed {
-                self.observedAddressedNames.removeAll(keepingCapacity: true)
-                self.observedAddressedNamesOverflowed = false
-                self.displayNamesRevision &+= 1
-            }
+        let namesChanged = self.observedAddressedNames.invalidateIfChanged { query in
+            self.resolveAddressedChatName(for: query.key, agentID: query.agentID)
         }
+        if namesChanged { self.displayNamesRevision &+= 1 }
         self.onChange?()
     }
 

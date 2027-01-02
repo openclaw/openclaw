@@ -4,11 +4,7 @@ import { onSettled, Show } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatItem, NormalizedMessage } from "../../../lib/chat/chat-types.ts";
-import {
-  prepareChatMessageRender,
-  type ChatMessageRenderPreparation,
-} from "../../../lib/chat/message-display.ts";
+import type { ChatMessageRenderPreparation } from "../../../lib/chat/message-display.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -26,7 +22,6 @@ import {
   type MessageActionElements,
 } from "./chat-message-action-elements.ts";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
-import { extractMessageMediaText } from "./chat-message-media-projection.ts";
 import { MessagePluginActions } from "./chat-message-plugin-actions.tsx";
 import {
   hasActionRowReactionPicker,
@@ -35,39 +30,11 @@ import {
 } from "./chat-message-reaction-model.ts";
 import { MessageReactionPicker } from "./chat-message-reactions-view.tsx";
 import { ReadAloud } from "./chat-read-aloud.tsx";
+import { resolveMessageReplyText } from "./chat-reply-preview.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export const FULL_MESSAGE_RETRY_REVISION_LIMIT = 6;
-
-const streamPreparations = new WeakMap<
-  Extract<ChatItem, { kind: "stream" }>,
-  ChatMessageRenderPreparation
->();
-
-export function prepareChatStreamRender(part: Extract<ChatItem, { kind: "stream" }>) {
-  let prepared = streamPreparations.get(part);
-  if (!prepared) {
-    prepared = prepareChatMessageRender({
-      role: "assistant",
-      content: [
-        ...(part.thinking ? [{ type: "thinking", thinking: part.thinking }] : []),
-        { type: "text", text: part.text },
-      ],
-      timestamp: part.startedAt,
-    });
-    streamPreparations.set(part, prepared);
-  }
-  return prepared;
-}
-
-export function resolveMessageReplyText(
-  message: unknown,
-  normalizedMessage: NormalizedMessage,
-  markdown: string,
-): string {
-  return markdown || extractMessageMediaText(message, normalizedMessage.content);
-}
 
 export function resolveMessageActionDetails(
   { message, normalizedMessage, displayMarkdown: previewMarkdown }: ChatMessageRenderPreparation,

@@ -9,6 +9,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -1105,6 +1108,139 @@ class ChatControllerCommandControlsTest {
       assertEquals(0, controller.pendingRunCount.value)
       assertTrue(requests.none { it.first == "chat.abort" || it.first == "chat.stop" })
       assertNull(controller.errorText.value)
+    }
+
+  @Test
+  fun newChatNeverPublishesThePreviousChatsToolActivity() =
+    runTest {
+      val (controller, _) =
+        chatControllerTestSetup {
+          respond("chat.send", """{"runId":"run-1"}""")
+          respond("sessions.create", """{"ok":true,"key":"agent:main:dashboard:fresh"}""")
+          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
+          respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
+        }
+
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+
+      controller.handleGatewayEvent(
+        "agent",
+        """
+        {
+          "sessionKey": "main",
+          "runId": "run-1",
+          "stream": "tool",
+          "data": {
+            "phase": "start",
+            "name": "exec",
+            "toolCallId": "old-exec"
+          }
+        }
+        """.trimIndent(),
+      )
+
+      assertEquals(
+        listOf("old-exec"),
+        controller.toolActivities.value.calls
+          .map { it.toolCallId },
+      )
+
+      var capturedTools: List<String>? = null
+
+      backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        controller.sessionKey.collect { key ->
+          if (key == "agent:main:dashboard:fresh") {
+            capturedTools =
+              controller.toolActivities.value.calls
+                .map { it.toolCallId }
+          }
+        }
+      }
+
+      assertTrue(controller.startNewChatAwait())
+      assertEquals(emptyList<String>(), capturedTools)
+    }
+
+  @Test
+  fun originalRunTerminalRetiresItsFirstToolAcrossDefaultChange() =
+    runTest {
+      var agent = "main"
+      var switching = false
+      val controller =
+        createChatController(
+          currentDefaultAgentId = {
+            agent.also { if (switching) agent = "ops" }
+          },
+        ) { method, _ ->
+          if (method == "chat.send") """{"runId":"run-1"}""" else emptyChatGatewayResponse(method)
+        }
+
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+
+      switching = true
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"run-1","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"old-exec"}}""",
+      )
+
+      assertEquals("ops", agent)
+      assertEquals(
+        "old-exec",
+        controller.pendingToolCalls.value
+          .single()
+          .toolCallId,
+      )
+
+      controller.handleGatewayEvent(
+        "chat",
+        """{"sessionKey":"main","runId":"run-1","state":"aborted"}""",
+      )
+
+      assertEquals(0, controller.pendingRunCount.value)
+      assertEquals(emptyList<String>(), controller.pendingToolCalls.value.map { it.toolCallId })
+    }
+
+  @Test
+  fun assistantFrameRetainsOriginalOwnerAcrossDefaultChange() =
+    runTest {
+      var agent = "main"
+      var switching = false
+      val controller =
+        createChatController(
+          currentDefaultAgentId = {
+            agent.also { if (switching) agent = "ops" }
+          },
+        ) { method, _ ->
+          if (method == "chat.send") """{"runId":"run-1"}""" else emptyChatGatewayResponse(method)
+        }
+
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+
+      switching = true
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"run-1","stream":"assistant","data":{"text":"hello"}}""",
+      )
+
+      assertEquals("ops", agent)
+      assertEquals("hello", controller.streamingAssistant.value?.text)
+      assertEquals(
+        "main",
+        controller.streamingAssistant.value
+          ?.owner
+          ?.owner
+          ?.agentId,
+      )
     }
 
   @Test
