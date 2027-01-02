@@ -11,7 +11,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
+import type {
+  ReplyMediaFailureCode,
+  ReplyMediaFailureReason,
+} from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
@@ -24,8 +27,9 @@ import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-st
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
+import { isAllowedHostReadEpub } from "../media/host-read-epub.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
-import { readLocalMediaFile } from "../media/local-media-access.js";
+import { HostReadMediaTypeError, readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
 import { confirmPatchMime, isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
@@ -192,6 +196,7 @@ export function buildManagedMediaFailureBlock(params: {
   kind: ManagedMediaKind | "media";
   label: string;
   mimeType?: string;
+  reason?: ReplyMediaFailureReason;
 }): Record<string, unknown> {
   return {
     type: "attachment_error",
@@ -200,6 +205,7 @@ export function buildManagedMediaFailureBlock(params: {
       kind: params.kind === "media" ? "document" : params.kind,
       label: params.label,
       ...(params.mimeType ? { mimeType: params.mimeType } : {}),
+      ...(params.reason ? { reason: params.reason } : {}),
     },
   };
 }
@@ -635,7 +641,7 @@ function buildManagedMediaBlock(
   record: ManagedImageRecord,
   playback?: "native" | "transcode",
 ): ManagedMediaBlock {
-  const kind = resolveManagedMediaKind(record.original.contentType);
+  const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
   if (!kind) {
     throw new Error("Managed media record has an unsupported content type");
   }
@@ -838,7 +844,7 @@ async function resolveManagedOutgoingMediaArtifactDownloadForRecord(
     reader,
     stateDir ?? resolveStateDir(),
     async (assertCurrent) => {
-      const kind = resolveManagedMediaKind(record.original.contentType);
+      const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
       if (!kind) {
         return null;
       }
@@ -994,7 +1000,7 @@ async function readManagedOutgoingMediaArtifactRecord(
   if (sessionKey === record.sessionKey && requestedAgentId && recordAgentId !== requestedAgentId) {
     return null;
   }
-  const kind = resolveManagedMediaKind(record.original.contentType);
+  const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
   if (!kind || (parsed.family === "image") !== (kind === "image")) {
     return null;
   }
@@ -1124,11 +1130,13 @@ export async function createManagedOutgoingMediaBlocks(params: {
       const fallbackLabel = `Generated ${dataUrlKind ?? "media"} ${index + 1}`;
       const isDataUrl = trimmedMediaUrl.startsWith("data:");
       const localMediaPath = isDataUrl ? undefined : resolveLocalMediaPath(mediaUrl);
+      const allowLocalEpub = Boolean(localMediaPath) && item.trustedLocal;
       const label = isDataUrl
         ? fallbackLabel
         : item.filename?.trim() || deriveAltText(localMediaPath ?? mediaUrl, index);
       const inferredKind = resolveManagedMediaKind(
         item.mimeType ?? mimeTypeFromFilePath(localMediaPath ?? mediaUrl),
+        { allowEpub: allowLocalEpub },
       );
       const hintedKind =
         dataUrlKind === "image" || dataUrlKind === "audio" || dataUrlKind === "video"
@@ -1139,6 +1147,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
       let insertedRecord: ManagedImageRecord | undefined;
       let explicitDigest: string | undefined;
       let failureCode: ReplyMediaFailureCode = "delivery-failed";
+      let failureReason: ReplyMediaFailureReason | undefined;
       try {
         params.assertCurrent?.();
         const parsedDataUrl = parseMediaDataUrl(mediaUrl, fallbackLabel, limits);
@@ -1207,7 +1216,24 @@ export async function createManagedOutgoingMediaBlocks(params: {
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }
-        const mediaKind = resolveManagedMediaKind(savedOriginalContentType);
+        if (normalizedContentType === "application/epub+zip" && allowLocalEpub) {
+          const epubBytes = await readLocalMediaFile(
+            savedOriginal.path,
+            [path.dirname(savedOriginal.path)],
+            { maxBytes: savedOriginal.size },
+          );
+          if (!(await isAllowedHostReadEpub(epubBytes))) {
+            failureCode = "unsupported-format";
+            failureReason = "epub-invalid";
+            throw new HostReadMediaTypeError(
+              "EPUB attachment rejected. Re-export the book or attach another copy.",
+              "epub-invalid",
+            );
+          }
+        }
+        const mediaKind = resolveManagedMediaKind(savedOriginalContentType, {
+          allowEpub: allowLocalEpub,
+        });
         if (!mediaKind) {
           failureCode = "unsupported-format";
           throw new Error("Managed media attachment has an unsupported content type");
@@ -1382,6 +1408,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
               kind: hintedKind,
               label,
               mimeType: item.mimeType ?? mimeTypeFromFilePath(localMediaPath ?? mediaUrl),
+              ...(failureReason ? { reason: failureReason } : {}),
             }),
           );
           params.onPrepareError?.(sanitizedError);
@@ -1539,7 +1566,7 @@ export async function handleManagedOutgoingMediaHttpRequest(
       { sessionKey },
       stateDir,
       async (assertCurrent) => {
-        const mediaKind = resolveManagedMediaKind(record.original.contentType);
+        const mediaKind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
         if (!mediaKind) {
           return respondNotFound();
         }

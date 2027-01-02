@@ -507,6 +507,28 @@ describe("loadWebMedia", () => {
     await expectAccessError(loadWithHostRead(await writeFile(name, body)));
   });
 
+  it("allows a buffer-verified host-read EPUB with a valid archive directory", async () => {
+    const zip = new JSZip();
+    zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
+    zip.file("META-INF/container.xml", "<container/>");
+    const epub = await zip.generateAsync({ type: "nodebuffer" });
+    const result = await loadWithHostRead(await writeFile("book.bin", epub));
+    expect(result).toMatchObject({ kind: "document", contentType: "application/epub+zip" });
+    expect(result.buffer).toEqual(epub);
+  });
+
+  it("rejects a host-read EPUB that lacks META-INF/container.xml", async () => {
+    const zip = new JSZip();
+    zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
+    const epub = await zip.generateAsync({ type: "nodebuffer" });
+    const file = await writeFile("missing-container.epub", epub);
+    await expectAccessError(loadWithHostRead(file));
+    await expect(loadWithHostRead(file)).rejects.toMatchObject({ reason: "epub-invalid" });
+    await expect(loadWithHostRead(file)).rejects.toThrow(
+      /Re-export the book or attach another copy/,
+    );
+  });
+
   it("admits explicitly published HTML without inventing generated provenance", async () => {
     const root = tempDirs.make("html-publication-");
     const body = Buffer.from("<!doctype html><h1>Final report</h1>");

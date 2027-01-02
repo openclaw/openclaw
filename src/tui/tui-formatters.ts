@@ -236,6 +236,7 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
       entry?.type === "attachment_error" ? asMessageRecord(entry.attachment) : undefined;
     const code = attachment?.code;
     const kind = attachment?.kind;
+    const reason = attachment?.reason === "epub-invalid" ? "epub-invalid" : undefined;
     if (
       (code === "file-not-found" ||
         code === "unsupported-format" ||
@@ -243,7 +244,12 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
         code === "invalid-reference") &&
       (kind === "image" || kind === "audio" || kind === "video" || kind === "document")
     ) {
-      failures.push({ code, kind, label: `${kind === "document" ? "file" : kind} attachment` });
+      failures.push({
+        code,
+        kind,
+        label: `${kind === "document" ? "file" : kind} attachment`,
+        ...(reason ? { reason } : {}),
+      });
     }
   }
   let text = contentText || contentAttachments?.join("\n") || "";

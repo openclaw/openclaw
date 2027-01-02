@@ -48,7 +48,7 @@ function assistantMessageAttachmentFailureText(message: unknown): string | null 
   const failureText = failures
     .map(
       ({ attachment }) =>
-        `${attachment.label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(attachment.code)}`,
+        `${attachment.label}: ${t("chat.attachments.notSent")}. ${attachmentFailureReason(attachment.code, attachment.reason)}`,
     )
     .join(" ");
   return failureText || null;

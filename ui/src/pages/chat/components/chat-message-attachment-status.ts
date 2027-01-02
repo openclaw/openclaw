@@ -9,7 +9,13 @@ type AttachmentFailureCode = Extract<
   { type: "attachment_error" }
 >["attachment"]["code"];
 
-export function attachmentFailureReason(code: AttachmentFailureCode): string {
+export function attachmentFailureReason(
+  code: AttachmentFailureCode,
+  reason?: "epub-invalid",
+): string {
+  if (reason === "epub-invalid") {
+    return t("chat.attachments.failureInvalidEpub");
+  }
   return code === "file-not-found"
     ? t("chat.attachments.failureFileNotFound")
     : code === "file-too-large"

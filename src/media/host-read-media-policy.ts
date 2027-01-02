@@ -6,6 +6,11 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import {
+  HOST_READ_EPUB_MAX_ENTRIES,
+  HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES,
+  isAllowedHostReadEpub,
+} from "./host-read-epub.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
@@ -198,7 +203,7 @@ function isAllowedHostReadTextAlias(mime: string | undefined, filePath?: string)
   return mime !== "text/plain" || getFileExtension(filePath) === ".txt";
 }
 
-export function assertHostReadMediaAllowed(params: {
+export async function assertHostReadMediaAllowed(params: {
   sniffedContentType?: string;
   contentType?: string;
   filePath?: string;
@@ -206,7 +211,7 @@ export function assertHostReadMediaAllowed(params: {
   buffer?: Buffer;
   trustedGeneratedHtmlPath?: HostReadHtmlTrust;
   explicitHtmlPublication?: boolean;
-}): void {
+}): Promise<void> {
   const declaredMime = normalizeMimeType(mimeTypeFromFilePath(params.filePath));
   const normalizedMime = normalizeMimeType(params.contentType);
   if (declaredMime && HOST_READ_DECLARED_TEXT_MIMES.has(declaredMime)) {
@@ -250,6 +255,18 @@ export function assertHostReadMediaAllowed(params: {
     HOST_READ_ALLOWED_DOCUMENT_MIMES.has(sniffedMime)
   ) {
     return;
+  }
+  if (sniffedKind === "document" && sniffedMime === "application/epub+zip") {
+    if (await isAllowedHostReadEpub(params.buffer)) {
+      return;
+    }
+    throw new HostReadMediaTypeError(
+      `Host-local EPUB attachments must be a valid EPUB ZIP with safe entry paths, a ` +
+        `META-INF/container.xml entry, at most ${HOST_READ_EPUB_MAX_ENTRIES} entries, and at most ` +
+        `${HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES / (1024 * 1024 * 1024)} GiB of declared uncompressed size. ` +
+        "Re-export the book or attach another copy.",
+      "epub-invalid",
+    );
   }
   if (
     sniffedMime === "application/x-cfb" &&

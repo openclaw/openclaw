@@ -338,6 +338,23 @@ it("drops media for host-read media type rejection", async () => {
   expect(JSON.stringify(logSpy.mock.calls)).not.toContain("private_media_");
 });
 
+it("preserves EPUB recovery guidance with the existing failure code", async () => {
+  const logSpy = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(
+    new HostReadMediaTypeError("private_media_error", "epub-invalid"),
+  );
+  const result = await normalizeMedia(["./book.epub"]);
+  expectNoMedia(result);
+  expect(result.text).toBe(
+    "⚠️ book.epub: EPUB attachment rejected. Re-export the book or attach another copy.",
+  );
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "unsupported-format", label: "book.epub", reason: "epub-invalid" },
+  ]);
+  expect(logSpy).toHaveBeenCalledWith("dropping blocked reply media: reason=unsupported-format");
+  expect(JSON.stringify(logSpy.mock.calls)).not.toContain("private_media_");
+});
+
 it("keeps surviving media and appends a named receipt for each dropped item", async () => {
   const localSource = "./out/clip.mp4";
   const stagedSource = "/tmp/outbound-media/clip.mp4";

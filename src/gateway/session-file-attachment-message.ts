@@ -89,6 +89,7 @@ export function sessionFileAttachmentMessage(
           kind: attachment.kind,
           label: attachment.label,
           mimeType: attachment.mimeType,
+          ...(attachment.reason === "epub-invalid" ? { reason: attachment.reason } : {}),
         },
       });
       continue;

@@ -298,6 +298,7 @@ const catalog = {
       failureFileNotFound: "File not found. Check the path and try again.",
       failureUnsupportedFormat:
         "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
+      failureInvalidEpub: "EPUB attachment rejected. Re-export the book or attach another copy.",
       history: "History",
       image: "Image",
       notSent: "Not sent",

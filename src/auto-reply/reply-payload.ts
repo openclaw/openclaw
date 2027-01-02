@@ -53,11 +53,14 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
   return payload.isReasoning === true;
 }
 
+export type ReplyMediaFailureReason = "epub-invalid";
+
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
   kind: "image" | "audio" | "video" | "document";
   label: string;
   mimeType?: string;
+  reason?: ReplyMediaFailureReason;
 };
 
 export function readAskUserQuestionId(
@@ -110,9 +113,16 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
     "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
 };
 
+function replyMediaFailureMessage(failure: ReplyMediaFailure): string {
+  if (failure.reason === "epub-invalid") {
+    return "EPUB attachment rejected. Re-export the book or attach another copy.";
+  }
+  return REPLY_MEDIA_FAILURE_MESSAGES[failure.code];
+}
+
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
   return failures
-    .map((failure) => `⚠️ ${failure.label}: ${REPLY_MEDIA_FAILURE_MESSAGES[failure.code]}`)
+    .map((failure) => `⚠️ ${failure.label}: ${replyMediaFailureMessage(failure)}`)
     .join("\n");
 }
 

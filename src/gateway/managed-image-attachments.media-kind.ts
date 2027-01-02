@@ -35,7 +35,10 @@ const MANAGED_DOCUMENT_MIME_TYPES = new Set([
   "text/x-diff",
 ]);
 
-export function resolveManagedMediaKind(contentType: string | undefined): ManagedMediaKind | null {
+export function resolveManagedMediaKind(
+  contentType: string | undefined,
+  options: { allowEpub?: boolean } = {},
+): ManagedMediaKind | null {
   const normalized = normalizeMimeType(contentType);
   if (normalized === "image/svg+xml") {
     return null;
@@ -43,6 +46,9 @@ export function resolveManagedMediaKind(contentType: string | undefined): Manage
   const kind = mediaKindFromMime(normalized);
   if (kind === "image" || kind === "audio" || kind === "video") {
     return kind;
+  }
+  if (normalized === "application/epub+zip") {
+    return options.allowEpub ? "document" : null;
   }
   return normalized && MANAGED_DOCUMENT_MIME_TYPES.has(normalized) ? "document" : null;
 }
