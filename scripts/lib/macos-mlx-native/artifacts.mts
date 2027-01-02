@@ -5,7 +5,6 @@ import path from "node:path";
 
 export type Facts = Record<string, unknown>;
 export function object(value: unknown, message = "Expected a JSON object"): Facts {
-  // Native CI boots without workspace packages installed.
   assert(value && typeof value === "object" && !Array.isArray(value), message);
   return value as Facts;
 }
@@ -37,7 +36,9 @@ export function digest(file: string) {
     const block = Buffer.allocUnsafe(1024 * 1024);
     for (;;) {
       const n = fs.readSync(fd, block, 0, block.length, null);
-      if (!n) return hash.digest("hex");
+      if (!n) {
+        return hash.digest("hex");
+      }
       hash.update(block.subarray(0, n));
     }
   } finally {
@@ -74,10 +75,12 @@ function inside(root: string, file: string) {
 function* entries(root: string): Generator<string> {
   for (const entry of fs
     .readdirSync(root, { withFileTypes: true })
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const file = path.join(root, entry.name);
     yield file;
-    if (entry.isDirectory()) yield* entries(file);
+    if (entry.isDirectory()) {
+      yield* entries(file);
+    }
   }
 }
 
@@ -91,8 +94,6 @@ type Entry = {
 };
 export type Inventory = { population: string; entries: Entry[]; sha256: string };
 
-// Existing native-proof.json receipts use sorted keys, ASCII escapes and a
-// space after each JSON separator. Keep identical inventory digests on upgrade.
 function inventoryDigest(rows: Entry[]) {
   const encode = (value: unknown) =>
     JSON.stringify(value).replace(
@@ -131,7 +132,9 @@ export class ModelCache {
     for (const file of entries(this.root)) {
       inside(this.root, file);
       const info = fs.statSync(file);
-      if (info.isFile()) total += info.size;
+      if (info.isFile()) {
+        total += info.size;
+      }
       assert(total <= 2 * 1024 ** 3, "model cache exceeded 2 GiB");
     }
     this.result.maxCacheBytes = Math.max(Number(this.result.maxCacheBytes ?? 0), total);
@@ -183,7 +186,9 @@ export class ModelCache {
         bytes: stat.isDirectory() ? 0 : info.size,
         sha256: stat.isFile() ? digest(file) : null,
       };
-      if (target !== undefined) entry.target = target;
+      if (target !== undefined) {
+        entry.target = target;
+      }
       rows.push(entry);
     }
     assert(rows.length, "empty cache inventory");

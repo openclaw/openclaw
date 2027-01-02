@@ -96,7 +96,9 @@ export class NativeRun {
       "LANG",
       "LC_ALL",
     ]) {
-      if (process.env[key] !== undefined) this.env[key] = process.env[key];
+      if (process.env[key] !== undefined) {
+        this.env[key] = process.env[key];
+      }
     }
   }
 
@@ -126,8 +128,6 @@ export class NativeRun {
     }
   }
 
-  // Diagnostic output stays private even on timeout or spawn failure.
-  // Capture failure can be reported, uncertain child ownership cannot.
   async capture(
     argv: string[],
     seconds: number,
@@ -148,24 +148,31 @@ export class NativeRun {
       try {
         code = await child.join(deadline);
       } catch (error) {
-        if (!(error instanceof PhaseDeadline)) throw error;
+        if (!(error instanceof PhaseDeadline)) {
+          throw error;
+        }
         failure = "capture-deadline";
       }
     } finally {
       const spawned = this.children[before];
       if (spawned) {
-        try {
-          await spawned.retire(this.budget.cleanupEnd);
-          assert(spawned.joined());
-        } catch {
-          this.result.captureCustodyFailed = true;
-          throw new CaptureCustodyError(
-            "quiet diagnostic child retirement unverified. Retaining scratch.",
-          );
-        }
+        await this.retireCapture(spawned);
       }
     }
     return { code, failure, child, started, ended: Date.now() / 1000 };
+  }
+
+  private async retireCapture(child: NativeChild) {
+    try {
+      await child.retire(this.budget.cleanupEnd);
+      assert(child.joined());
+    } catch (cause) {
+      this.result.captureCustodyFailed = true;
+      throw new CaptureCustodyError(
+        "quiet diagnostic child retirement unverified. Retaining scratch.",
+        { cause },
+      );
+    }
   }
 
   async close() {
@@ -201,7 +208,9 @@ export class NativeRun {
       [this.checkout, "<checkout>"],
       [this.env.HOME, "<runner-home>"],
     ] as const) {
-      if (dir) payload = payload.replaceAll(dir, label);
+      if (dir) {
+        payload = payload.replaceAll(dir, label);
+      }
     }
     assert(
       Buffer.byteLength(payload) + 1 <= 128 * 1024,

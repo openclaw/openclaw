@@ -65,7 +65,7 @@ export function verifyTests(source: string, output: string) {
     );
     const events = Array.from(output.slice(start, end).matchAll(pattern));
     for (const state of ["started", "passed"]) {
-      const actual = events.filter((match) => match[2] === state).map((match) => match[1]);
+      const actual = events.filter((match) => match[2] === state).map((match) => match[1]!);
       assert.deepEqual(
         actual.toSorted(),
         methods.toSorted(),
@@ -98,7 +98,8 @@ function entries(output: string) {
     assert(match, "unexpected snapshot entry");
     const [, mode, blob, relative] = match;
     assert(
-      blob &&
+      mode &&
+        blob &&
         relative &&
         path.normalize(relative) === relative &&
         !path.isAbsolute(relative) &&
@@ -132,8 +133,6 @@ export async function verifySource(run: NativeRun, revision: string): Promise<So
   return { sha: revision, tree, blobs };
 }
 
-// The historical replay uses a separately pinned native resolution. Keep
-// the original lock identity alongside the lock that actually built the binary.
 export function prepareBadResolution(run: NativeRun, source: string, revision: string) {
   assert(revision === bad, "unexpected bad reference revision");
   const manifest = path.join(source, pkg, "Package.swift");
@@ -231,7 +230,9 @@ export async function snapshot(run: NativeRun, name: Baseline) {
     tree: await run.command(["git", "rev-parse", revision + "^{tree}"], 30),
     blobs,
   };
-  if (name === "bad") prepareBadResolution(run, target, revision);
+  if (name === "bad") {
+    prepareBadResolution(run, target, revision);
+  }
   return target;
 }
 

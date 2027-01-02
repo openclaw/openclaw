@@ -94,10 +94,12 @@ it.skipIf(process.platform === "win32")(
       "https://github.com/openclaw/openclaw.git",
       historical.stable,
     ]);
-    for (const name of publishedInputs)
+    for (const name of publishedInputs) {
       expect(fs.readFileSync(path.join(directory, name))).toEqual(data);
-    for (const name of selectedInputs.filter((file) => !publishedInputs.includes(file)))
+    }
+    for (const name of selectedInputs.filter((file) => !publishedInputs.includes(file))) {
       expect(fs.existsSync(path.join(directory, name))).toBe(false);
+    }
     expect(capture).toHaveBeenCalledTimes(1 + publishedInputs.length);
     expect(run.result.variants.stable).toMatchObject({ sha: historical.stable, tree });
     command.mockResolvedValueOnce(entry(manifest, Buffer.from("other")));
@@ -116,9 +118,12 @@ function badReference() {
   const manifestHash = "2164677fc1096873f7130346d5b595945261cf688104deaa608c02a1d2c762cf";
   const lockHash = "0be43dc0d1edf2f7ab547c5c5ed7f99ce4f9976e5b2e87a83494c6f6383af0a0";
   vi.spyOn(artifacts, "digest").mockImplementation((file) => {
-    if (file === input && fs.readFileSync(input, "utf8") === "fixture manifest")
+    if (file === input && fs.readFileSync(input, "utf8") === "fixture manifest") {
       return manifestHash;
-    if (file === original && fs.readFileSync(original, "utf8") === "fixture lock") return lockHash;
+    }
+    if (file === original && fs.readFileSync(original, "utf8") === "fixture lock") {
+      return lockHash;
+    }
     return digest(file);
   });
   const blobs: Record<string, string> = {
@@ -149,9 +154,15 @@ describe("historical resolution", () => {
     "leaves the original lock alone on a %s mismatch",
     (fault) => {
       const { run, source, input, original, fixture, blobs } = badReference();
-      if (fault === "manifest") fs.writeFileSync(input, "changed");
-      if (fault === "lock") fs.writeFileSync(original, "changed");
-      if (fault === "uncommitted") delete blobs[resolution];
+      if (fault === "manifest") {
+        fs.writeFileSync(input, "changed");
+      }
+      if (fault === "lock") {
+        fs.writeFileSync(original, "changed");
+      }
+      if (fault === "uncommitted") {
+        delete blobs[resolution];
+      }
       if (fault === "canonical") {
         const bytes = Buffer.from(
           fs.readFileSync(fixture, "utf8").replace("eventsource", "eventSource"),
@@ -159,8 +170,12 @@ describe("historical resolution", () => {
         fs.writeFileSync(fixture, bytes);
         blobs[resolution] = artifacts.gitBlob(bytes);
       }
-      if (fault === "missing" || fault === "symlink") fs.unlinkSync(fixture);
-      if (fault === "symlink") fs.symlinkSync(input, fixture);
+      if (fault === "missing" || fault === "symlink") {
+        fs.unlinkSync(fixture);
+      }
+      if (fault === "symlink") {
+        fs.symlinkSync(input, fixture);
+      }
       const before = fs.readFileSync(original);
       expect(() =>
         prepareBadResolution(
@@ -254,8 +269,9 @@ describe("Swift build and XCTest evidence", () => {
       ([args]) => args[0] === "swift" && args[1] === "test",
     )![0];
     const filter = new RegExp(tests[tests.indexOf("--filter") + 1]!, "u");
-    for (const name of Object.keys(suites))
+    for (const name of Object.keys(suites)) {
       expect("OpenClawMLXTTSRuntimeTests." + name + "/testFixture").toMatch(filter);
+    }
     expect(run.result.variants.fixed).toMatchObject({
       committedResolutionMatches: true,
       tests: {
@@ -273,8 +289,9 @@ describe("Swift build and XCTest evidence", () => {
       output.replace("Test Suite 'Selected tests' passed", "missing"),
       output + "\nTest Case 'fixture' skipped.",
       output + "\n" + output,
-    ])
+    ]) {
       expect(() => verifyTests(run.checkout, invalid)).toThrow();
+    }
   });
 
   it("retains the actual resolution receipt but fails when the selected lock was stale", async () => {

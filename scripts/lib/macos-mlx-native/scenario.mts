@@ -143,7 +143,11 @@ export class Scenario {
       await connect(args);
       await connect(foundation.sandbox(args, true));
     } finally {
-      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (server.listening) {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+      }
     }
     const metal = await run.command(
       foundation.sandbox([variant.probe, variant.library, "required"]),

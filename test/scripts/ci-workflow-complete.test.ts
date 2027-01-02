@@ -14,6 +14,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 import {
   evaluateWorkflow as evaluateWorkflowExpression,
+  evaluateWorkflowCondition,
   readCiWorkflow,
   readWorkflow,
   requiredWorkflowStep,
@@ -778,23 +779,25 @@ ${ciStep("macos-swift-packages", "Install native asset dependencies").run}
   it.each(["", "present"])(
     "sets up only the Node runtime for current MLX jobs (Mermaid %s)",
     (hash) => {
-      const context = {
-        matrix: { phase: "mlx" },
-        fileHashes: { "scripts/prepare-apple-mermaid.mjs": hash },
-        env: { HISTORICAL_TARGET: "false" },
-      };
-      const tooling = ciStep("macos-swift-packages", "Setup Node.js for native test tooling");
-      expect(evaluateWorkflowExpression(tooling.if, context)).toBe(true);
-      expect(
-        evaluateWorkflowExpression(tooling.if, { ...context, env: { HISTORICAL_TARGET: "true" } }),
-      ).toBe(false);
+      const enabled = (name: string, phase = "mlx", historical = false) =>
+        evaluateWorkflowCondition(expectDefined(ciStep("macos-swift-packages", name).if, name), {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix: { phase },
+          fileHashes: { "scripts/prepare-apple-mermaid.mjs": hash },
+          env: { HISTORICAL_TARGET: String(historical) },
+        });
+      const tooling = "Setup Node.js for native test tooling";
+      expect(enabled(tooling)).toBe(true);
+      expect(enabled(tooling, "mlx", true)).toBe(false);
+      expect(enabled(tooling, "packages")).toBe(!hash);
       for (const name of [
         "Setup Node environment for Apple assets",
         "Install native asset dependencies",
       ]) {
-        expect(evaluateWorkflowExpression(ciStep("macos-swift-packages", name).if, context)).toBe(
-          false,
-        );
+        expect(enabled(name)).toBe(false);
+        expect(enabled(name, "packages")).toBe(Boolean(hash));
       }
     },
   );

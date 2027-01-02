@@ -13,7 +13,9 @@ it("assembles fragmented and coalesced frames without counting Unicode as single
   const bytes = Buffer.concat(events.map(frame));
   for (const size of [1, 3, bytes.length]) {
     const reader = new Frames();
-    for (let i = 0; i < bytes.length; i += size) reader.feed(bytes.subarray(i, i + size));
+    for (let i = 0; i < bytes.length; i += size) {
+      reader.feed(bytes.subarray(i, i + size));
+    }
     expect(reader.events.splice(0)).toEqual(events);
     expect(reader.pending).toBe(false);
   }
@@ -28,7 +30,9 @@ it("rejects invalid frame lengths, non-object messages and unbounded queues", ()
   expect(() => new Frames().feed(Buffer.from([0, 0, 0, 2, 91, 93]))).toThrow("not an object");
   const reader = new Frames();
   const ready = frame({ type: "ready" });
-  for (let i = 0; i < 256; i++) reader.feed(ready);
+  for (let i = 0; i < 256; i++) {
+    reader.feed(ready);
+  }
   expect(() => reader.feed(ready)).toThrow("queue");
 });
 
@@ -63,8 +67,6 @@ function framed(run: NativeRun, source: string) {
   });
 }
 
-// Each reply follows the matching real command on stdin. A missing or reordered request
-// fails the child, including when the parent correctly refuses the next response.
 function exchange(
   run: NativeRun,
   script: { request: string; replies: Facts[] }[],

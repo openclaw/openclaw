@@ -14,7 +14,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const run of runs.splice(0)) {
     for (const child of run.children) {
-      if (!child.joined()) await child.retire(performance.now() + 4000);
+      if (!child.joined()) {
+        await child.retire(performance.now() + 4000);
+      }
     }
   }
 });

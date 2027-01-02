@@ -52,7 +52,9 @@ describe.skipIf(process.platform === "win32")("Foundation staging admission", ()
       { GITHUB_EVENT_NAME: "pull_request" },
       { GITHUB_ACTIONS: "false" },
     ]) {
-      for (const [key, value] of Object.entries({ ...env, ...patch })) vi.stubEnv(key, value);
+      for (const [key, value] of Object.entries({ ...env, ...patch })) {
+        vi.stubEnv(key, value);
+      }
       await expect(probe.admit()).rejects.toThrow("github-hosted");
       expect(() => probe.sandbox(["helper"], true)).toThrow("github-hosted");
     }
@@ -224,7 +226,11 @@ describe.skipIf(process.platform === "win32")("exact platform destination cleanu
     const sandbox = vi
       .spyOn(probe, "sandbox")
       .mockReturnValue(
-        nodeCommand("require('node:fs').writeFileSync(" + JSON.stringify(target) + ",'unknown')"),
+        nodeCommand(
+          "import { writeFileSync } from 'node:fs'; writeFileSync(" +
+            JSON.stringify(target) +
+            ",'unknown')",
+        ),
       );
     await expect(probe.admit()).rejects.toThrow(CaptureCustodyError);
     expect(sandbox).toHaveBeenCalledTimes(1);
@@ -337,7 +343,9 @@ describe.skipIf(process.platform === "win32")("Foundation diagnostics", () => {
     const exec = vi.spyOn(probe, "sandbox").mockReturnValue(failure);
     const invoke = run.capture.bind(run);
     vi.spyOn(run, "capture").mockImplementation((argv, seconds, env) => {
-      if (argv[0] !== "/usr/bin/log") return invoke(argv, seconds, env);
+      if (argv[0] !== "/usr/bin/log") {
+        return invoke(argv, seconds, env);
+      }
       vi.spyOn(NativeChild.prototype, "retire").mockRejectedValueOnce(
         new Error("unconfirmed log reader"),
       );

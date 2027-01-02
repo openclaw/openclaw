@@ -29,8 +29,6 @@ export class Frames {
     return this.body !== undefined || this.offset > 0 || this.events.length > 0;
   }
 
-  // Header and body can both straddle reads. Allocate the body once, only
-  // after checking its length, even when a large PCM response is fragmented.
   feed(bytes: Buffer) {
     let index = 0;
     while (index < bytes.length) {
@@ -38,7 +36,9 @@ export class Frames {
       const n = bytes.copy(dest, this.offset, index);
       this.offset += n;
       index += n;
-      if (this.offset !== dest.length) break;
+      if (this.offset !== dest.length) {
+        break;
+      }
       this.offset = 0;
       if (!this.body) {
         const size = this.header.readUInt32BE();
@@ -97,7 +97,6 @@ export class NativeChild {
     );
     this.options = options;
     const child = (this.process = spawn(bin, args, { cwd, env, stdio: "pipe", detached: true }));
-    // Join even when installing the pipe handlers fails partway through.
     owner.push(this);
     const fail = (error: unknown) => {
       this.failure ??= error instanceof Error ? error : new Error("child pipe failed");
@@ -112,7 +111,9 @@ export class NativeChild {
     for (const pipe of ["stdout", "stderr"] as const) {
       child[pipe].on("error", fail);
       child[pipe].on("data", (bytes: Buffer) => {
-        if (this.discarded || this.failure) return;
+        if (this.discarded || this.failure) {
+          return;
+        }
         try {
           this.consume(pipe, bytes);
         } catch (error) {
@@ -140,7 +141,9 @@ export class NativeChild {
       const max = this.options.mode === "blob" ? 1024 ** 2 : (this.options.limit ?? captureLimit);
       const remaining = max - this.stdout.length - this.stderr.length;
       this.overflow ||= bytes.length > remaining;
-      if (remaining) this[pipe] = Buffer.concat([this[pipe], bytes.subarray(0, remaining)]);
+      if (remaining) {
+        this[pipe] = Buffer.concat([this[pipe], bytes.subarray(0, remaining)]);
+      }
     } else if (pipe === "stdout" && this.options.mode === "framed") {
       this.frames.feed(bytes);
     } else {
@@ -150,7 +153,6 @@ export class NativeChild {
         bytes.subarray(Math.max(0, bytes.length - captureLimit)),
       ]);
       if (this.options.mode !== "framed" && !process[pipe].write(bytes)) {
-        // Let the parent drain before resuming verbose Swift build output.
         this.process[pipe].pause();
         process[pipe].once("drain", () => this.process[pipe].resume());
       }
@@ -159,8 +161,12 @@ export class NativeChild {
 
   private check(deadline: number) {
     this.options.signal?.throwIfAborted();
-    if (this.failure) throw this.failure;
-    if (performance.now() >= deadline) throw new PhaseDeadline("child phase deadline exhausted");
+    if (this.failure) {
+      throw this.failure;
+    }
+    if (performance.now() >= deadline) {
+      throw new PhaseDeadline("child phase deadline exhausted");
+    }
   }
 
   private async wait(deadline: number) {
@@ -179,16 +185,24 @@ export class NativeChild {
     });
   }
 
+  private async waitFor(ready: () => boolean, deadline: number) {
+    while (!ready()) {
+      await this.wait(deadline);
+    }
+    this.check(deadline);
+  }
+
   async send(value: Facts, deadline: number) {
     this.check(deadline);
     let sent = false;
     this.process.stdin.write(frame(value), (error) => {
-      if (error) this.failure ??= error;
+      if (error) {
+        this.failure ??= error;
+      }
       sent = true;
       this.wake?.();
     });
-    while (!sent) await this.wait(deadline);
-    this.check(deadline);
+    await this.waitFor(() => sent, deadline);
   }
 
   async event(deadline: number) {
@@ -202,8 +216,6 @@ export class NativeChild {
   }
 
   joined() {
-    // Node's close includes pipe EOF. A descendant can drop both pipes and
-    // continue consuming a cache, so check the detached group separately.
     if (!this.retired && this.closed) {
       this.retired =
         !this.process.pid || inspectManagedProcessGroup(this.process, groupPolicy) === "dead";
@@ -212,17 +224,20 @@ export class NativeChild {
   }
 
   async join(deadline: number) {
-    while (!this.joined()) await this.wait(deadline);
-    this.check(deadline);
+    await this.waitFor(() => this.joined(), deadline);
     assert(!this.frames.pending, "unconsumed helper output at process retirement");
     const { exitCode, signalCode } = this.process;
-    if (signalCode) return -constants.signals[signalCode];
+    if (signalCode) {
+      return -constants.signals[signalCode];
+    }
     assert(exitCode !== null, "missing child exit");
     return exitCode;
   }
 
   async retire(cleanupEnd: number) {
-    if (this.joined()) return;
+    if (this.joined()) {
+      return;
+    }
     this.discarded = true;
     this.process.stdin.destroy();
     this.process.stdout.resume();
@@ -232,12 +247,17 @@ export class NativeChild {
       ["SIGTERM", 10000],
       ["SIGKILL", 5000],
     ] as const) {
-      if (this.joined()) return;
-      if (signal && this.process.pid)
+      if (this.joined()) {
+        return;
+      }
+      if (signal && this.process.pid) {
         terminateManagedChild(this.process, signal, { processGroupFallback: "never" });
+      }
       const reserve = signal === "SIGKILL" ? 0 : signal ? 5000 : 15000;
       const end = Math.min(cleanupEnd - reserve, performance.now() + window);
-      while (performance.now() < end && !this.joined()) await this.wait(end);
+      while (performance.now() < end && !this.joined()) {
+        await this.wait(end);
+      }
     }
     assert(this.joined(), "owned process group or pipes could not be retired. Retaining scratch.");
   }

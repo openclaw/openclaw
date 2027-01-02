@@ -29,16 +29,20 @@ const operations = new Set([
 function pathRelation(value: string, roots: Record<string, string>) {
   const file = path.posix.normalize(value);
   for (const [label, root] of Object.entries(roots)) {
-    if (file === root || file.startsWith(root + "/")) return label;
+    if (file === root || file.startsWith(root + "/")) {
+      return label;
+    }
   }
   const darwin = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/(T|C)(?:\/|$)/u.exec(file);
-  if (darwin) return darwin[1] === "T" ? "darwin-user-temp" : "darwin-user-cache";
-  if (/^\/Library\/Keychains(?:\/|$)/u.test(file)) return "system-keychain";
+  if (darwin) {
+    return darwin[1] === "T" ? "darwin-user-temp" : "darwin-user-cache";
+  }
+  if (/^\/Library\/Keychains(?:\/|$)/u.test(file)) {
+    return "system-keychain";
+  }
   return undefined;
 }
 
-// Unified log output can contain other processes and private filenames.
-// A complete capture is mandatory even if a matching record arrived early.
 export function sandboxDenials(
   raw: Buffer,
   pid: number,
@@ -50,7 +54,9 @@ export function sandboxDenials(
   const records: Facts[] = [];
   let finished = false;
   for (const line of new TextDecoder("utf-8", { fatal: true }).decode(raw).split("\n")) {
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      continue;
+    }
     const event = parseObject(line, "invalid denial event");
     assert(!finished, "event after denial completion record");
     if (Object.hasOwn(event, "finished")) {
@@ -64,13 +70,18 @@ export function sandboxDenials(
     );
     const stamp = Date.parse(timestamp) / 1000;
     assert(Number.isFinite(stamp), "invalid denial timestamp");
-    if (stamp < started || stamp > ended || typeof eventMessage !== "string") continue;
+    if (stamp < started || stamp > ended || typeof eventMessage !== "string") {
+      continue;
+    }
     const match =
       /^Sandbox: [^\s()]{1,128}\((\d+)\) deny\(\d+\) ([a-z][a-z0-9*-]{0,63})(?: (.*))?$/u.exec(
         eventMessage,
       );
-    if (!match || Number(match[1]) !== pid) continue;
-    const [, , operation = "", argument = ""] = match;
+    if (!match || Number(match[1]) !== pid) {
+      continue;
+    }
+    const operation = match[2]!;
+    const argument = match[3] ?? "";
     const known = operations.has(operation);
     const record: Facts = {
       pid,
@@ -82,7 +93,9 @@ export function sandboxDenials(
     } else if (argument.startsWith("/")) {
       const label = pathRelation(argument, roots);
       record.pathRelation = label ?? "outside-known-roots";
-      if (!label) record.resourceState = "unavailable";
+      if (!label) {
+        record.resourceState = "unavailable";
+      }
     } else {
       record.resource = "redacted-or-unclassified";
       record.resourceState = "unavailable";
@@ -143,10 +156,10 @@ const flags = [
   "destinationParentHasDirectoryPath",
 ];
 const preflightFields = [...nativeFields, ...flags, "nativeLookup", "firstFailed"];
-const urls = [
+const urls = new Set([
   configUrl,
   "https://huggingface.co/api/resolve-cache/models/" + model + "/" + revision + "/config.json",
-];
+]);
 function preflight(value: Facts) {
   const failed = value.failure === "platform-temp-preflight";
   if (value.preflight == null) {
@@ -236,7 +249,7 @@ export function foundationRecord(raw: Buffer, pid: number, mode: ProbeMode) {
     "invalid Foundation blob",
   );
   assert(
-    !("url" in value) || (typeof value.url === "string" && urls.includes(value.url)),
+    !("url" in value) || (typeof value.url === "string" && urls.has(value.url)),
     "invalid Foundation public URL",
   );
   const errors = value.errors === undefined ? [] : value.errors;

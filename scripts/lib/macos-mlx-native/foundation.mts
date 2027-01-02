@@ -60,8 +60,9 @@ export class Foundation {
         ],
         10,
       );
-      if (result.code !== 0 || result.child.overflow || result.failure || !run.env.HOME)
+      if (result.code !== 0 || result.child.overflow || result.failure || !run.env.HOME) {
         return unreported();
+      }
       const records = sandboxDenials(result.child.stdout, pid, started, ended, {
         ...roots,
         "owned-scratch": run.scratch,
@@ -72,7 +73,9 @@ export class Foundation {
         records.length > 0 && records.every((record) => record.resourceState === "available");
       return { state: observed ? "observed" : "unavailable", records };
     } catch (error) {
-      if (error instanceof CaptureCustodyError) throw error;
+      if (error instanceof CaptureCustodyError) {
+        throw error;
+      }
       run.signal.throwIfAborted();
       return unreported();
     }
@@ -120,8 +123,6 @@ export class Foundation {
     };
   }
 
-  // Only the exact file named before launch can be retired. A failed receipt
-  // does not establish that the child never moved its verified download.
   retireDestination(file: string, child: NativeChild, created: boolean) {
     const { run } = this;
     try {
@@ -268,13 +269,17 @@ export class Foundation {
     const binary = await this.preparePlatformStaging();
     const primary = await this.attempt(binary, "download");
     receipt.primary = primary;
-    if (primary.ok) return;
+    if (primary.ok) {
+      return;
+    }
     receipt.secondaryCredit = "post-failure diagnostic only; cannot change primary failure";
     if (performance.now() < run.budget.workEnd) {
       try {
         receipt.secondary = await this.attempt(binary, "data");
       } catch (error) {
-        if (error instanceof CaptureCustodyError) throw error;
+        if (error instanceof CaptureCustodyError) {
+          throw error;
+        }
         run.signal.throwIfAborted();
         receipt.secondary ??= { ok: false, failure: "unavailable" };
       }

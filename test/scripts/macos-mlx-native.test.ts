@@ -39,7 +39,9 @@ function selected() {
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_JOB: "fixture",
   };
-  for (const [k, value] of Object.entries(env)) vi.stubEnv(k, value);
+  for (const [k, value] of Object.entries(env)) {
+    vi.stubEnv(k, value);
+  }
   const verify = vi
     .spyOn(source, "verifySource")
     .mockResolvedValue({ sha, tree: "d".repeat(40), blobs: {} });
@@ -211,18 +213,25 @@ async function cacheFlow(fault?: "config" | "weights" | "terminal") {
       live = true;
       cache.track(hub, { joined: () => !live });
       events.push([name, variant.binary, path.basename(target), online ? "online" : "offline"]);
-      if (name === "stable-cold") expect(fs.readdirSync(hub)).toEqual([]);
-      if (name === "bad")
+      if (name === "stable-cold") {
+        expect(fs.readdirSync(hub)).toEqual([]);
+      }
+      if (name === "bad") {
         expect(fs.readdirSync(dir()).toSorted()).toEqual(Object.keys(pins).toSorted());
-      if (name === "fixed-stable-complete") expect(fs.readFileSync(refs(), "utf8")).toBe(revision);
-      if (name === "malformed-online")
+      }
+      if (name === "fixed-stable-complete") {
+        expect(fs.readFileSync(refs(), "utf8")).toBe(revision);
+      }
+      if (name === "malformed-online") {
         expect(fs.readFileSync(path.join(dir(), "config.json"))).toEqual(malformedConfig);
+      }
       return child;
     },
   );
   vi.spyOn(helpers, "pcm").mockImplementation(async (_child, id) => {
-    if (fault === "terminal" && id === "stable-complete-offline")
+    if (fault === "terminal" && id === "stable-complete-offline") {
       throw new Error("fixture terminal failure");
+    }
     if (online) {
       seed(dir());
       fs.writeFileSync(path.join(dir(), ".mlx-audio-snapshot.json"), JSON.stringify({ revision }));
@@ -230,14 +239,17 @@ async function cacheFlow(fault?: "config" | "weights" | "terminal") {
       fs.writeFileSync(refs(), revision);
     }
     expect(fs.readFileSync(path.join(dir(), "config.json"))).toEqual(config);
-    if (id === "stable-complete-offline")
+    if (id === "stable-complete-offline") {
       fs.writeFileSync(path.join(hub, "consumer-metadata"), "stable-owned");
+    }
   });
   vi.spyOn(helpers, "stop").mockImplementation(async () => {
     live = false;
   });
   vi.spyOn(helpers, "activeCancel").mockImplementation(async (_child, _id, shutdown) => {
-    if (shutdown) live = false;
+    if (shutdown) {
+      live = false;
+    }
   });
   vi.spyOn(helpers, "request").mockImplementation(async (_child, id) => {
     request = id;
@@ -247,8 +259,12 @@ async function cacheFlow(fault?: "config" | "weights" | "terminal") {
       expect(fs.readFileSync(path.join(dir(), "config.json"))).toEqual(malformedConfig);
       fs.rmSync(dir(), { recursive: true });
       const pending = modelDirectory(path.join(cache.root, "malformed-online-recovery"));
-      if (fault === "config") fs.unlinkSync(path.join(pending, "config.json"));
-      if (fault === "weights") fs.writeFileSync(path.join(pending, "model.safetensors"), "other");
+      if (fault === "config") {
+        fs.unlinkSync(path.join(pending, "config.json"));
+      }
+      if (fault === "weights") {
+        fs.writeFileSync(path.join(pending, "model.safetensors"), "other");
+      }
     }
     return {
       type: "error",

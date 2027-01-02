@@ -225,8 +225,9 @@ describe("native Foundation download probe", () => {
       'result["platformTemporaryAgreement"] = true',
       "URLSession(configuration: .default)",
     );
-    for (const name of ["nativeTemporary", "foundationResolved", "destinationParent"])
+    for (const name of ["nativeTemporary", "foundationResolved", "destinationParent"]) {
       expect(body).toContain(name + " == platformTemporary");
+    }
   });
   it("keeps the default session and caps both native transfer paths before accepting bytes", () => {
     expect(source).toContain("URLSession(configuration: original.configuration, delegate: self");

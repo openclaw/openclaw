@@ -44,7 +44,9 @@ export async function main(args: string[]) {
       env.GITHUB_REPOSITORY === "openclaw/openclaw",
     "native MLX proof requires disposable canonical macOS CI",
   );
-  if (extended) requireHostedCI();
+  if (extended) {
+    requireHostedCI();
+  }
   assert(env.RUNNER_TEMP, "missing runner scratch");
   const temp = fs.realpathSync(env.RUNNER_TEMP);
   const proof = proofDirectory(directory, temp);

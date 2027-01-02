@@ -133,7 +133,9 @@ export class Helpers {
         total += data.length;
         nonzero ||= data.some((sample) => sample !== 0);
         checksum.update(data);
-        if (!stream) break;
+        if (!stream) {
+          break;
+        }
       } else if (kind === "completed") {
         assert(stream && started, "unexpected completion");
         break;
@@ -168,7 +170,9 @@ export class Helpers {
       "active request was not canceled before producing audio",
     );
     run.result.requests.push({ id, events: ["busy", "canceled"], kernelInterruptionProven: false });
-    if (shutdown) await this.join(child, deadline, id);
+    if (shutdown) {
+      await this.join(child, deadline, id);
+    }
   }
 
   async join(child: NativeChild, deadline: number, id: string) {
@@ -176,8 +180,10 @@ export class Helpers {
     const code = await child.join(deadline);
     const truncated = child.stderrBytes > child.stderr.length;
     let tail = child.stderr.toString("utf8");
-    // A partial first line may have lost a sensitive field name at the cut.
-    if (truncated) tail = tail.slice(tail.indexOf("\n") < 0 ? tail.length : tail.indexOf("\n") + 1);
+    if (truncated) {
+      const firstBreak = tail.indexOf("\n");
+      tail = firstBreak === -1 ? "" : tail.slice(firstBreak + 1);
+    }
     const diagnostics = redact(tail);
     (this.run.result.helperExits ??= []).push({
       id,
