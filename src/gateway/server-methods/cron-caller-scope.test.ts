@@ -107,15 +107,17 @@ it.each(["before dispatch", "after commit"] as const)(
 );
 
 it.each([
-  ["an external channel", { kind: "external", channel: "whatsapp" }, "whatsapp"],
-  ["an unknown", { kind: "unknown" }, undefined],
+  ["keeps a verified channel", { kind: "external", channel: "whatsapp" }, "whatsapp", true],
+  ["refuses to lose the channel while enabled", { kind: "unknown" }, undefined, true],
+  ["clears an unverified channel while paused", { kind: "unknown" }, undefined, false],
 ] as const)(
-  "keeps %s origin when the owner edits an account-scoped job through management",
-  async (_label, turnOrigin, turnSourceChannel) => {
+  "%s when the owner edits an account-scoped job through management",
+  async (_label, turnOrigin, turnSourceChannel, enabled) => {
     await withOpenClawTestState({ label: "cron-management-origin" }, async (fixture) => {
       const storePath = fixture.statePath("cron", "jobs.json");
       const ownerSessionKey = "agent:main:whatsapp:work:direct:owner";
       const job = createCronJob({
+        enabled,
         owner: { agentId: "main", sessionKey: ownerSessionKey, accountId: "work" },
         sessionKey: ownerSessionKey,
         payload: { kind: "agentTurn", message: "creator", toolsAllow: ["message"] },
@@ -154,7 +156,8 @@ it.each([
           method: "cron.update",
           authority,
         });
-        await withCronManagementGrant(grant, identity, "cron.update", async () => {
+        const before = await loadCronStore(storePath);
+        const update = withCronManagementGrant(grant, identity, "cron.update", async () => {
           const callerScope = readCronCallerScope(client);
           await cron.update(
             job.id,
@@ -162,7 +165,14 @@ it.each([
             { toolsAllowProvenance: resolveCronRequesterProvenanceForJob(job, callerScope) },
           );
         });
+        if (enabled && !turnSourceChannel) {
+          await expect(update).rejects.toThrow("This automation needs its creator channel");
+          expect(await loadCronStore(storePath)).toEqual(before);
+          return;
+        }
+        await update;
         const persisted = (await loadCronStore(storePath)).jobs.find((j) => j.id === job.id);
+        expect(persisted?.enabled).toBe(enabled);
         expect(persisted?.payload).toMatchObject({ message: "edited" });
         expect(persisted?.toolsAllowProvenance?.callerOrigin).toEqual(
           turnSourceChannel ? turnOrigin : undefined,

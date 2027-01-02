@@ -1,5 +1,5 @@
 import { isLearningPrompt } from "./scribes-catalog.js";
-import { supportsLearning, type ScribeJob, type ScribeRun } from "./scribes-state.js";
+import { runFailed, supportsLearning, type ScribeJob, type ScribeRun } from "./scribes-state.js";
 export function adaptiveLearning(job: ScribeJob) {
   return supportsLearning(job) && isLearningPrompt(job.payload?.message ?? "");
 }
@@ -37,6 +37,9 @@ export function conversationProgress(
     tokens = 0,
     measured = 0;
   for (const r of runs) {
+    if (r.status !== "ok" || r.completionStatus === "unknown" || runFailed(r)) {
+      continue;
+    }
     const summary = r.report?.summary ?? r.summary ?? "";
     const stats = summary.match(/(\d+) learned,/);
     if (!stats || !r.durationMs) {
@@ -53,9 +56,9 @@ export function conversationProgress(
   const pace =
     learned && ms
       ? ` · ${Math.round((learned * 3600000) / ms)} chats per active hour · about ${Math.max(1, Math.ceil((waiting * ms) / learned / 60000))} min of work at this rate`
-      : " · Estimating speed";
+      : " · Time unknown";
   const estimate = measured
     ? ` · ~${Math.ceil((tokens / measured) * waiting).toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 })} tokens to catch up`
-    : "";
+    : " · Tokens unknown";
   return `${waiting} waiting${pace}${estimate}`;
 }

@@ -288,6 +288,32 @@ it("keeps concurrent filter windows separate through out-of-order replies", asyn
   expectWindow(f, 2, "Current filter");
 });
 
+it("shows the last roster while reopening the sidebar and replaces it on refresh", async () => {
+  const f = await subscribedFixture();
+  await f.respond(0, "Previous work");
+  expect(f.keys).toEqual(["agent:main:main"]);
+  f.detach();
+  f.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.keys).toEqual(["agent:main:main"]);
+  expect(f.store.snapshot.membershipReady).toBe(false);
+  await f.respond(1, "Fresh work", false, ["agent:main:next"]);
+  expect(f.keys).toEqual(["agent:main:next"]);
+});
+
+it("does not restore the previous user's roster when the sidebar reopens", async () => {
+  const f = fixture();
+  f.source.publish({ ...f.source.gateway.snapshot, selfUser: { id: "alice", name: "Alice" } });
+  const detach = f.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  await f.respond(0, "Alice's work");
+  expect(f.keys).toEqual(["agent:main:main"]);
+  detach();
+  f.source.publish({ ...f.source.gateway.snapshot, selfUser: { id: "bob", name: "Bob" } });
+  f.subscribe();
+  expect(f.store.snapshot.result).toBeNull();
+});
+
 it.each([false, true])("retains transport across detach (reattach: %s)", async (reattach) => {
   const f = await subscribedFixture();
   f.detach();
@@ -341,6 +367,18 @@ it.each(["same-client", "detached", "replacement-client"])(
     expect(f.notify).not.toHaveBeenCalled();
   },
 );
+
+it("reads the first list behind another app only for the window that owns the badge", async () => {
+  mockVisibility("hidden");
+  const f = await subscribedFixture();
+  expect(f.requests).toHaveLength(0);
+  f.sessions.setBackgroundLists([f.store.binding!.query]);
+  f.store.background = true;
+  f.store.synchronize();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.requests).toHaveLength(1);
+  f.detach();
+});
 
 it.each(["initially hidden", "reply hidden", "reply visible"])(
   "defers hidden work: %s",

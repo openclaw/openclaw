@@ -7,6 +7,7 @@ import { CHAT_SEND_SESSION_KEY_MAX_LENGTH } from "../../../packages/gateway-prot
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
+import { classifySessionKeyShape } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   deliveryContextFromSession,
@@ -176,7 +177,8 @@ export function resolveChatSendOriginatingRoute(params: {
     routeChannelCandidate &&
     routeChannelCandidate !== INTERNAL_MESSAGE_CHANNEL &&
     typeof routeToCandidate === "string" &&
-    routeToCandidate.trim().length > 0;
+    routeToCandidate.trim().length > 0 &&
+    classifySessionKeyShape(routeToCandidate) !== "agent";
 
   if (!hasDeliverableRoute) {
     return internalRoute;

@@ -25,18 +25,18 @@ export function runWorkspaceFilesystemOperation(
   guard?: WorkspaceStateGuard,
   nativeMode?: FsSafeNativeMode,
 ): Promise<LegacyWorkspaceResetResult>;
-export function runWorkspaceFilesystemOperation(
-  operation: WorkspaceFilesystemMutation,
+export function runWorkspaceFilesystemOperation<T extends WorkspaceFilesystemMutation>(
+  operation: T,
   guard?: WorkspaceStateGuard,
   nativeMode?: FsSafeNativeMode,
   signal?: AbortSignal,
-): Promise<boolean>;
+): Promise<T extends { kind: "stage-input" } ? string : boolean>;
 export async function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemOperation,
   guard?: WorkspaceStateGuard,
   nativeMode = getFsSafeNativeConfig().mode,
   signal?: AbortSignal,
-): Promise<boolean | LegacyWorkspaceResetResult> {
+): Promise<boolean | string | LegacyWorkspaceResetResult> {
   const legacyReset = operation.kind === "legacy-reset";
   const toolFile = operation.kind === "tool-file";
   const filesystem = legacyReset
@@ -116,5 +116,5 @@ export async function runWorkspaceFilesystemOperation(
       : error;
   }
   installWorkspaceFilesystemEvidence(filesystem, reply.filesystem);
-  return reply.created;
+  return reply.stagedPath ?? reply.created;
 }

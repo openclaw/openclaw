@@ -8,7 +8,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
-  bindQueuedPersonalCronEditor,
+  bindLinkedSenderReadmission,
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
   resolveReplyCronChannelRequester,
@@ -92,17 +92,28 @@ it.each(
     }),
 );
 
-it("restores only the original verified human’s personal edits on a queued run", () => {
+it.each([
+  ["their own chat", "alice", { callerScopedCreation: true }],
+  ["another person's chat", "bob", { personalEditsOnly: true }],
+])("readmits a linked sender who waited in %s", (_label, creator, access) => {
   const source = (id: string, scopes: string[]) =>
     createTestOperatorAuthority({ profileId: id, canonicalIdentity: { profileId: id }, scopes });
-  const resume = bindQueuedPersonalCronEditor("alice");
-  expect(resume?.("queued", source("alice", ["operator.write"]))).toMatchObject({
+  const readmit = bindLinkedSenderReadmission({
+    channel: "telegram",
+    senderId: "123",
     personalProfileId: "alice",
-    personalEditsOnly: true,
   });
-  expect(resume?.("queued", source("bob", ["operator.admin"]))).toBeUndefined();
-  expect(resume?.("queued", source("alice", ["operator.read"]))).toBeUndefined();
-  expect(resume?.("queued")).toBeUndefined();
+  const session = {
+    sessionId: "waited",
+    updatedAt: 1,
+    createdActor: { type: "human", source: "profile", id: creator },
+  } as const;
+  const scope = readmit("queued", source("alice", ["operator.write"]), session);
+  expect(scope).toMatchObject({ personalProfileId: "alice", ...access });
+  expect(scope?.managementEntitlement).toBeUndefined();
+  expect(readmit("queued", source("bob", ["operator.admin"]), session)).toBeUndefined();
+  expect(readmit("queued", source("alice", ["operator.read"]), session)).toBeUndefined();
+  expect(readmit("queued", undefined, session)).toBeUndefined();
 });
 
 it.each([undefined, "", "   ", "123"])("rejects an unbound Telegram sender %s", (senderId) => {

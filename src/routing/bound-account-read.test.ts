@@ -89,3 +89,14 @@ it("requires caller roles before selecting role-scoped bindings", () => {
   expect(resolve(matches, { ...scope, memberRoleIds: ["member"] })).toBe("default");
   expect(resolve(matches, { ...scope, memberRoleIds: ["admin"] })).toBe("admin");
 });
+
+it("skips blank peer bindings and falls back to channel-wide bindings", () => {
+  const blankMatches = [
+    peer("blank", "channel", "   "),
+    peer("empty", "direct", ""),
+    binding("default"),
+  ];
+  expect(resolve(blankMatches, { peerId: "room-1", peerKind: "channel" })).toBe("default");
+  expect(resolve(blankMatches, { peerId: "user-1", peerKind: "direct" })).toBe("default");
+  expect(resolve(blankMatches)).toBe("default");
+});

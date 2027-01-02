@@ -309,7 +309,7 @@ it.skipIf(process.platform === "win32")("rejects replacement before retained wri
   expect(readValues(options.path)).toEqual([]);
 });
 const metadataMutationCases: [string, RegExp, boolean?, boolean?][] = [
-  [`PRAGMA user_version = ${SCHEMA_VERSION + 1}`, /newer schema version/iu, true],
+  [`PRAGMA user_version = ${SCHEMA_VERSION + 2}`, /newer schema version/iu, true],
   [
     "DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
     /requires schema migration by its owning installation/iu,
@@ -323,7 +323,7 @@ const metadataMutationCases: [string, RegExp, boolean?, boolean?][] = [
   ],
   ["DELETE FROM schema_meta WHERE meta_key = 'primary'", /schema role missing/iu],
   [
-    `INSERT INTO config_machine_state VALUES ('state.schema.contentVersion', '${SCHEMA_VERSION + 1}', 1)`,
+    `INSERT INTO config_machine_state VALUES ('state.schema.contentVersion', '${SCHEMA_VERSION + 2}', 1)`,
     /newer schema version/iu,
   ],
   [

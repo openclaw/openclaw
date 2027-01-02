@@ -449,7 +449,6 @@ struct QuickChatView: View {
                 showsSessionSwitcher: false,
                 userAccent: self.accent,
                 displayOptions: [],
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsComposer: false,
                 isComposerEnabled: false,

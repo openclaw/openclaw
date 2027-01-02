@@ -44,12 +44,17 @@ import {
   observeAcknowledgedUpdate,
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
+  proveBackgroundReuseCheck,
+  proveMissingSkillFolderWaitsForReuseCheck,
+  proveSetupInputsAreCheckedFirst,
   proveHostAdmittedBuildInputs,
   proveIncrementalWorkspaceEdits,
+  proveReuseCheckSurvivesEndedTurn,
   proveSandboxMutationCheckpoints,
   proveSharedSandboxCheckpoints,
   proveStagedInputCheckpointOwnership,
   proveWorkerOwnedIncrementalWorkspace,
+  proveLosslessRemovalKeepsPendingIntegration,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
@@ -81,6 +86,7 @@ import {
   proveWorkspaceWaitAttribution,
   proveWorkspaceIncarnationRecovery,
   proveWarmWorkspaceConflictRecovery,
+  proveWarmWorkspaceProbeConflict,
   proveWarmWorkspaceReuse,
   proveWarmWorkspaceReuseFailure,
 } from "./local-workspace-reuse.test-support.js";
@@ -129,6 +135,9 @@ const archiveFixture = (provisionedPaths: string[] = []) =>
 const treePaths = (tree: string) => git(repo, "ls-tree", "-r", "--name-only", tree);
 
 it("keeps archive preparation worker-owned and lossless", () => proveWorkerOwnedArchive(owner));
+
+it("retains a worktree with a pending integration during lossless removal", () =>
+  proveLosslessRemovalKeepsPendingIntegration(owner));
 
 it("keeps projection-free settlement independent of runtime config", async () => {
   await archiveFixture();
@@ -179,7 +188,22 @@ it.each(["canonical", "projection"] as const)(
   (target) => proveRejectedWorkspaceCheckpoint(owner, target),
 );
 
+it("opens a reused workspace before its check and shows host edits to the first command", () =>
+  proveBackgroundReuseCheck(owner));
+
+it("checks a reused workspace first when a file that setup or the prompt reads differs", () =>
+  proveSetupInputsAreCheckedFirst(owner));
+
+it("waits for the check when a reused workspace has no skill folder yet", () =>
+  proveMissingSkillFolderWaitsForReuseCheck(owner));
+
+it("runs a new turn's own workspace check when the turn it joined has ended", () =>
+  proveReuseCheckSurvivesEndedTurn(owner));
+
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("preserves conflicts introduced after a warm reuse probe", () =>
+  proveWarmWorkspaceProbeConflict(owner));
 
 it("cleans checkout files with the enclosing projection staging directory", async () => {
   const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");

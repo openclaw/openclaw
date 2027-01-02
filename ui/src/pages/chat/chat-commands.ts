@@ -16,11 +16,9 @@ import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
-import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import type { ChatExportResult } from "./export.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
-import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 
 export type ChatCommandDispatchResult =
   | "completed"
@@ -40,7 +38,10 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
   Parameters<typeof clearChatHistory>[0] & {
     sessions: SessionCapability;
     chatModelCatalog: ModelCatalogEntry[];
-    createChatSession?: (newCommandText?: string) => Promise<boolean>;
+    createChatSession?: (
+      newCommandText?: string,
+      newCommandAttachments?: readonly ChatAttachment[],
+    ) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
@@ -120,6 +121,20 @@ export function readChatCommandTargetAccess(
   return access.allowed ? { allowed: true } : access;
 }
 
+export function localSlashCommandKeepsDraftInput(name: string): boolean {
+  return [
+    "help",
+    "usage",
+    "think",
+    "fast",
+    "verbose",
+    "agents",
+    "export-session",
+    "fork",
+    "clear",
+  ].includes(name);
+}
+
 export function shouldQueueLocalSlashCommand(name: string): boolean {
   return !["stop", "export-session", "steer", "redirect", "new", "fork"].includes(name);
 }
@@ -154,13 +169,6 @@ export type ChatCommandAdmission = ReturnType<
   ReturnType<typeof chatOutboxOwner>["admissions"]["beginRequest"]
 >;
 
-export function reserveSteerOrder(host: ChatCommandHost) {
-  return host.chatSubmissions?.reserveOrder(
-    transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
-    host.chatRunId ?? undefined,
-  );
-}
-
 export async function dispatchChatSlashCommand(
   host: ChatCommandHost,
   name: string,
@@ -192,7 +200,6 @@ export async function dispatchChatSlashCommand(
     target && runId
       ? chatOutboxOwner(host).admissions.beginRequest(host, target, runId)
       : undefined;
-  const requestOrder = name === "steer" ? reserveSteerOrder(host) : undefined;
   let runtimeOwnsRequest = false;
   try {
     const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
@@ -211,7 +218,6 @@ export async function dispatchChatSlashCommand(
       isCurrent,
       runId,
       request,
-      requestOrder,
     );
   } catch (error) {
     if (isCurrent()) {

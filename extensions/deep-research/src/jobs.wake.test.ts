@@ -19,15 +19,33 @@ afterEach(async () => {
 const fixture = (options: Parameters<typeof createResearchJobsFixture>[0] = {}) =>
   createResearchJobsFixture(options, (close) => cleanup.push(close));
 
-function recoverableSessionWork(
-  scheduler: ReturnType<typeof createTestPluginServiceScheduler>,
-  currentCheck: "noop" | "check-abort",
-): Omit<PluginServiceSessionWorkV1, "withCurrent"> {
-  const target = {
+function wakeScheduler(now = Date.now()) {
+  const clock = createGatewaySchedulerClock(now);
+  const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+  return { clock, scheduler };
+}
+
+function researchTarget() {
+  return {
     agentId: "main",
     sessionKey: "agent:main:research-fixture",
     sessionId: "generation-1",
   };
+}
+
+function openWakes(runtime: Awaited<ReturnType<typeof fixture>>["runtime"]) {
+  return runtime.state.openKeyedStoreV2({
+    namespace: "research-wakes-v1",
+    maxEntries: 4096,
+    overflowPolicy: "reject-new",
+  });
+}
+
+function recoverableSessionWork(
+  scheduler: ReturnType<typeof createTestPluginServiceScheduler>,
+  currentCheck: "noop" | "check-abort",
+): Omit<PluginServiceSessionWorkV1, "withCurrent"> {
+  const target = researchTarget();
   return {
     version: 1,
     admit: async () => ({ recoverable: true, target }),
@@ -48,8 +66,7 @@ function recoverableSessionWork(
 
 describe("durable research wakes", () => {
   it.each([true, false])("re-arms an explicit resume (retained handle: %s)", async (hasHandle) => {
-    const clock = createGatewaySchedulerClock(100);
-    const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+    const { clock, scheduler } = wakeScheduler(100);
     const sessionWork = recoverableSessionWork(scheduler, "noop");
     const { jobs, runtime, context, readStore, tool } = await fixture({ scheduler, sessionWork });
     let phase = "accept";
@@ -97,11 +114,7 @@ describe("durable research wakes", () => {
       cancelRequested: false,
       handle,
     });
-    const wakes = runtime.state.openKeyedStoreV2({
-      namespace: "research-wakes-v1",
-      maxEntries: 4096,
-      overflowPolicy: "reject-new",
-    });
+    const wakes = openWakes(runtime);
     expect(await wakes.lookup(accepted.id)).toMatchObject({ nextWakeAt: 5100 });
     phase = "automatic";
     await clock.advanceBy(5000);
@@ -123,31 +136,18 @@ describe("durable research wakes", () => {
       jobs.start({ question: "Policy denied" }, "policy-key", context, undefined, undefined, true),
     ).rejects.toBeInstanceOf(ResearchStartRejectedError);
     expect(await readStore().count()).toBe(0);
-    expect(
-      await runtime.state
-        .openKeyedStoreV2({
-          namespace: "research-wakes-v1",
-          maxEntries: 4096,
-          overflowPolicy: "reject-new",
-        })
-        .count(),
-    ).toBe(0);
+    expect(await openWakes(runtime).count()).toBe(0);
     expect(sessionWork.run).not.toHaveBeenCalled();
   });
   it.each(["unavailable", "missing", "terminal", "deferred"] as const)(
     "retires an obsolete wake without provider effects: %s",
     async (condition) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+      const { clock, scheduler } = wakeScheduler();
       const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
         version: 1,
         admit: async () => ({
           recoverable: true,
-          target: {
-            agentId: "main",
-            sessionKey: "agent:main:research-fixture",
-            sessionId: "generation-1",
-          },
+          target: researchTarget(),
         }),
         run: async () => ({ status: "unavailable", reason: "Source revoked" }),
       };
@@ -166,11 +166,7 @@ describe("durable research wakes", () => {
         "obsolete-wake",
         context,
       );
-      const wakes = runtime.state.openKeyedStoreV2({
-        namespace: "research-wakes-v1",
-        maxEntries: 4096,
-        overflowPolicy: "reject-new",
-      });
+      const wakes = openWakes(runtime);
       expect(await wakes.count()).toBe(1);
       if (condition === "missing") {
         await readStore().delete(job.id);
@@ -201,8 +197,7 @@ describe("durable research wakes", () => {
   )(
     "retries a never-sent router refusal with persisted backoff: $action/$failures",
     async ({ action, failures }) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+      const { clock, scheduler } = wakeScheduler();
       const sessionWork = recoverableSessionWork(scheduler, "check-abort");
       const { jobs, runtime, context, readStore } = await fixture({ scheduler, sessionWork });
       let attempts = 0;
@@ -309,8 +304,7 @@ describe("durable research wakes", () => {
   it.each([false, true, "router"] as const)(
     "bounds automatic poll failures across wakes (retryable=%s)",
     async (retryable) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+      const { clock, scheduler } = wakeScheduler();
       const sessionWork = recoverableSessionWork(scheduler, "check-abort");
       const { jobs, runtime, context, readStore } = await fixture({ scheduler, sessionWork });
       let submissions = 0;
@@ -384,13 +378,8 @@ describe("durable research wakes", () => {
   ])(
     "reacquires temporarily unavailable authority with a persisted limit: $failures (thrown=$thrown)",
     async ({ failures, thrown }) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:research-fixture",
-        sessionId: "generation-1",
-      };
+      const { clock, scheduler } = wakeScheduler();
+      const target = researchTarget();
       let attempts = 0;
       const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
         version: 1,
@@ -466,8 +455,7 @@ describe("durable research wakes", () => {
   it.each(["foreground", "recovered"] as const)(
     "does not poll the recovery index while a %s job owns its slot",
     async (mode) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+      const { clock, scheduler } = wakeScheduler();
       const occupied = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const scheduling = vi.spyOn(scheduler, "schedule");
@@ -542,14 +530,9 @@ describe("durable research wakes", () => {
   it.each(["jobs", "steps"] as const)(
     "releases the slot when native %s store opening observes an aborted invocation",
     async (kind) => {
-      const clock = createGatewaySchedulerClock(Date.now());
-      const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+      const { clock, scheduler } = wakeScheduler();
       const parent = new AbortController();
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:research-fixture",
-        sessionId: "generation-1",
-      };
+      const target = researchTarget();
       let armed = false;
       let abortedAt: string | undefined;
       const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
@@ -606,17 +589,12 @@ describe("durable research wakes", () => {
   );
 
   it("reschedules a wake when capacity fills during admission", async () => {
-    const clock = createGatewaySchedulerClock(Date.now());
-    const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+    const { clock, scheduler } = wakeScheduler();
     const admitted = Promise.withResolvers<void>();
     const releaseAdmission = Promise.withResolvers<void>();
     const occupied = Promise.withResolvers<void>();
     const releaseBusy = Promise.withResolvers<void>();
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:research-fixture",
-      sessionId: "generation-1",
-    };
+    const target = researchTarget();
     let primaryId = "";
     let holdAdmission = true;
     const sessionWork: Omit<PluginServiceSessionWorkV1, "withCurrent"> = {
@@ -733,8 +711,7 @@ describe("durable research wakes", () => {
 });
 
 it("accepts duplicate UI starts without invoking a model in the request, survives restart, and keeps reads pure", async () => {
-  const clock = createGatewaySchedulerClock(Date.now());
-  const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+  const { clock, scheduler } = wakeScheduler();
   const sessionWork = recoverableSessionWork(scheduler, "noop");
   const { jobs, context, runtime, readStore } = await fixture({ scheduler, sessionWork });
   const network = vi
@@ -767,8 +744,7 @@ it("accepts duplicate UI starts without invoking a model in the request, survive
 });
 
 it("retains concurrent UI cancellation requests until the service observes termination", async () => {
-  const clock = createGatewaySchedulerClock(Date.now());
-  const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
+  const { clock, scheduler } = wakeScheduler();
   const sessionWork = recoverableSessionWork(scheduler, "noop");
   const { jobs, context, runtime } = await fixture({ scheduler, sessionWork });
   const job = await jobs.start(

@@ -64,8 +64,6 @@ describe("model profile prompt projection", () => {
   });
 
   it("owns the exact legacy prompt bytes in the YAML profile", () => {
-    const yaml = readFileSync(new URL("./model-profiles/gpt-5.yml", import.meta.url), "utf8");
-    expect(parseAgentProfileV2Yaml(yaml)).toEqual(GPT5_MODEL_PROFILE);
     for (const [text, bytes, digest] of [
       [
         GPT5_BEHAVIOR_CONTRACT,

@@ -6,7 +6,7 @@ import Darwin.membership
 #endif
 
 struct OpenClawNativeStateSQLiteTests {
-    private static let currentSharedSchemaVersion: Int64 = 43
+    private static let currentSharedSchemaVersion: Int64 = 42
 
     @Test(arguments: [OpenClawNativeStateCanonicalTable.deviceIdentities, .deviceAuthTokens])
     func `shared adapter refuses credential creation`(_ table: OpenClawNativeStateCanonicalTable) throws {
@@ -75,7 +75,7 @@ struct OpenClawNativeStateSQLiteTests {
 
     @Test(arguments: [false, true])
     func `future shared schema refuses retained table admission`(readOnly: Bool) throws {
-        let futureSchemaVersion = Self.currentSharedSchemaVersion + 1
+        let futureSchemaVersion = Self.currentSharedSchemaVersion + 2
         try self.withDatabaseURL { writer, url in
             try writer.ensureCanonicalTable(.macosPortGuardianRecords)
             try self.createConfigMachineState(writer)

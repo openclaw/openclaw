@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { findMarkdownLinkDestinations } from "./markdown-link-regions.js";
 
 type PositionedMarkdownNode = {
   type: string;
@@ -9,6 +10,9 @@ type PositionedMarkdownNode = {
 };
 
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
+  if (!markdown.includes("<") && (!markdown.includes("[") || !/\][(:]/u.test(markdown))) {
+    return [];
+  }
   const spans: Array<[number, number]> = [];
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
   const pending = [tree];
@@ -32,6 +36,13 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   }
 
   return spans.toSorted((left, right) => left[0] - right[0]);
+}
+
+export function findMarkdownLinkRegions(markdown: string) {
+  return {
+    spans: findMarkdownLinkSourceSpans(markdown),
+    destinations: findMarkdownLinkDestinations(markdown),
+  };
 }
 
 const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;

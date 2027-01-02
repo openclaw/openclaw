@@ -135,12 +135,13 @@ export type ProjectedLifecycleCommitInput = {
   maintenance: SessionEntryMaintenanceInput | null;
 };
 
-type SessionLifecycleCreation = {
+export type SessionLifecycleCreation = {
   receipt?: { operation: SessionCreationOperation; sessionKey: string; entry: SessionEntry };
   preparedTranscript?: {
     sessionKey: string;
     sessionId: string;
     events: readonly TranscriptEvent[];
+    sharedFork?: import("./session-shared-fork-plan.js").SessionSharedForkIntent;
   };
   ownerAssignment?: { sessionKey: string; owner: SessionOwnerAssignment };
 };

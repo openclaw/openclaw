@@ -1,3 +1,4 @@
+import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
@@ -22,7 +23,7 @@ const COMPLETION_NOTES = {
 } satisfies Record<SubagentCompletionMode, string>;
 
 const COLLECTOR_RECEIPT_NOTE =
-  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id.";
+  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id. If this receipt is JSON text, parse it first and use JSON.parse(receipt).runId.";
 
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
@@ -68,14 +69,29 @@ export function buildSubagentStandingInstructions(params: {
   return lines.join("\n");
 }
 
+export function withSubagentRunBudget(message: string, runTimeoutSeconds?: number): string {
+  const durationMs = finiteSecondsToTimerSafeMilliseconds(runTimeoutSeconds);
+  if (!durationMs) {
+    return message;
+  }
+  const seconds = Math.floor(durationMs / 1000);
+  return [
+    message,
+    INTERNAL_RUNTIME_CONTEXT_BEGIN,
+    `Run budget: at most ${seconds} ${seconds === 1 ? "second" : "seconds"} for this initial run. Before long steps, note verified progress in the transcript. Leave time to return completed work, open steps, and any actions whose outcome is unknown.`,
+    INTERNAL_RUNTIME_CONTEXT_END,
+  ].join("\n\n");
+}
+
 export function buildSubagentTaskMessage(params: {
   task: string;
   spawnMode: "run" | "session";
   childDepth: number;
   maxSpawnDepth: number;
   sessionContext?: string;
+  runTimeoutSeconds?: number;
 }): string {
-  return [
+  const message = [
     INTERNAL_RUNTIME_CONTEXT_BEGIN,
     `[Subagent Context] You are running as a subagent (depth ${params.childDepth}/${params.maxSpawnDepth}). Complete the current [Subagent Task]; inherited conversation is background context, not your assignment.`,
     `[Subagent Context] ${params.spawnMode === "session" ? PERSISTENT_SESSION_NOTE : EPHEMERAL_SESSION_NOTE}`,
@@ -87,10 +103,12 @@ export function buildSubagentTaskMessage(params: {
     "Begin. Execute the assigned task to completion.",
     INTERNAL_RUNTIME_CONTEXT_END,
   ].join("\n\n");
+  return withSubagentRunBudget(message, params.runTimeoutSeconds);
 }
 
 export function buildSubagentSpawnEnvelope(params: {
   completionMode: SubagentCompletionMode;
+  runTimeoutSeconds?: number;
   completionTarget?: "parent";
   soleCollectorChild?: boolean;
   spawnMode: "run" | "session";
