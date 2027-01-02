@@ -708,10 +708,11 @@ export function renderAssistantFormatFailureCopy(
     return ITEM_CONFLICT_USER_TEXT;
   }
   if (failure.kind === "upstream") {
-    const { status } = failure;
     return renderAssistantRequestFailureCopy({
-      status,
-      reason: failoverReasonFromClassification(classifyFailoverSignalCore({ status })),
+      status: failure.status,
+      reason: failoverReasonFromClassification(
+        classifyFailoverSignalCore({ status: failure.status }),
+      ),
     });
   }
   if (failure.kind === "incomplete") {
