@@ -181,6 +181,27 @@ it("reports a redacted, collapsed, bounded prefix of the last of two rejected re
   expect(completeModel).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  { name: "cut-off JSON", text: '{"headline":"Reading the log","assessment":"The run' },
+  { name: "no visible text", text: "" },
+])("reports an exhausted output budget instead of invalid JSON: $name", async ({ text }) => {
+  const completeModel = vi
+    .fn<typeof defaultCompleteModel>()
+    .mockResolvedValue({ ...modelMessage({}), text, truncated: true });
+  const request = createSessionObserverCompletion({
+    getConfig: () => ({}),
+    prepareModel: vi.fn(async () => ({ ...preparedModel(), config: {} })),
+    completeModel,
+    isCurrent: () => true,
+    readEntry: async () => undefined,
+  });
+  const error = await request(observerState(), []).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain("ran out of output tokens");
+  expect((error as Error).message).not.toContain("invalid JSON");
+  expect(completeModel).toHaveBeenCalledTimes(2);
+});
+
 it("publishes a slow Auto digest with preferred sampling and a configured Codex command", async () => {
   const completeModel = completionAfter(15_000);
   const config = {
