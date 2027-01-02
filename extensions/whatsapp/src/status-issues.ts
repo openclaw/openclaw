@@ -5,6 +5,7 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { collectIssuesForEnabledAccounts, isRecord } from "openclaw/plugin-sdk/status-helpers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { isWhatsApp5xx } from "./session-errors.js";
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
@@ -54,7 +55,13 @@ export function collectWhatsAppStatusIssues(
       const addIssue = (kind: ChannelStatusIssue["kind"], message: string, fix: string) => {
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
-      const relink = `Run: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${accountId}`)} (scan QR on the gateway host).`;
+      // cmd.exe does not treat single quotes as quoting, so names with spaces get double quotes.
+      const accountArg = /^[\w.-]+$/.test(accountId)
+        ? accountId
+        : /^[\w .-]+$/.test(accountId)
+          ? `"${accountId}"`
+          : shellEscape(accountId);
+      const relink = `Run: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${accountArg}`)} (scan QR on the gateway host).`;
       const repair =
         linked &&
         isWhatsApp5xx(lastDisconnect?.status) &&
