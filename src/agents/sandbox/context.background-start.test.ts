@@ -3,6 +3,12 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as packageRoots from "../../infra/openclaw-root.js";
+import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
+import {
+  collectBundledSandboxSkills,
+  SANDBOX_SKILL_MANIFEST,
+} from "../../skills/loading/bundled-sandbox-runtime.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
@@ -14,6 +20,7 @@ import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
+import * as runtimeAdmission from "./skill-runtime.js";
 import { createStartingSandboxContext, getSandboxStart } from "./starting-context.js";
 import type { SandboxContext } from "./types.js";
 
@@ -25,6 +32,7 @@ const createBackend = vi.hoisted(() =>
 // mock-isolation: The test decides when the container has started.
 vi.mock("./docker-backend.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-backend.js")>()),
+  createDockerSandboxBackend: (params: CreateSandboxBackendParams) => createBackend(params),
   createPodmanSandboxBackend: createBackend,
 }));
 
@@ -138,6 +146,99 @@ it("returns before the container runs, and commands wait for it", async () => {
   expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
 });
+
+it.each(["docker", "podman"] as const)(
+  "starts a text turn before %s can qualify a packaged helper",
+  async (engine) => {
+    const root = await fs.realpath(tempDirs.make("background-runtime-"));
+    await fs.mkdir(path.join(root, "workspace"));
+    const skill = path.join(root, "skills", "report");
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(
+      path.join(skill, "SKILL.md"),
+      '---\nname: report\ndescription: Usage report\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node report.mjs.\n',
+    );
+    await fs.writeFile(path.join(skill, "report.mjs"), 'console.log("report");\n');
+    await fs.mkdir(path.join(root, SANDBOX_NODE_ASSETS), { recursive: true });
+    await fs.writeFile(
+      path.join(root, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+      JSON.stringify(await collectBundledSandboxSkills(root)),
+    );
+    vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(root, "skills"));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    using packageRoot = vi
+      .spyOn(packageRoots, "resolveOpenClawPackageRoot")
+      .mockResolvedValue(root);
+    const checking = Promise.withResolvers<void>();
+    const qualified = Promise.withResolvers<void>();
+    using admission = vi
+      .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
+      .mockImplementation(async ({ backend }) => {
+        if (!backend) {
+          return { kind: "pending", reason: "Reporter needs the engine." };
+        }
+        checking.resolve();
+        await qualified.promise;
+        return {
+          kind: "installed",
+          family: "node",
+          executable: "/usr/bin/node",
+          container: backend.runtimeId,
+        };
+      });
+    const opened = resolveSandboxContextBeforeStart({
+      config: createConfig(
+        {
+          backend: engine,
+          scope: "session",
+          workspaceAccess: "ro",
+          workspaceRoot: path.join(root, "sandboxes"),
+        },
+        {
+          plugins: { enabled: false },
+          skills: { allowBundled: ["report"], load: { watch: false } },
+        },
+      ),
+      sessionKey: "agent:main:packaged-" + engine,
+      workspaceDir: path.join(root, "workspace"),
+    });
+    await requested.promise;
+    try {
+      expect(await pending(opened)).toBe(false);
+      const sandbox = await opened;
+      if (!sandbox?.backend) {
+        throw new Error("Missing starting sandbox");
+      }
+      openSandboxes.push(sandbox);
+      const planned = sandbox.skillUsagePaths;
+      expect(planned).toEqual([]);
+      expect(sandbox.skillsSelectionBound).toBe(true);
+      expect(sandbox.skillsPending).toContain("Reporter needs the engine");
+      const command = sandbox.backend.runShellCommand({ script: "true" });
+      expect(await pending(command)).toBe(true);
+      start.resolve(startedBackend({ id: engine }));
+      await checking.promise;
+      expect(await pending(command)).toBe(true);
+      expect(sandbox.skillUsagePaths).toBe(planned);
+      qualified.resolve();
+      expect((await command).stdout.toString()).toBe("ran");
+      expect(sandbox.skillsPending).toBeUndefined();
+      expect(sandbox.skillsSelectionBound).toBe(true);
+      expect(sandbox.skillUsagePaths).toMatchObject([{ skillName: "report" }]);
+      expect(planned).toEqual([]);
+      expect(await fs.readFile(sandbox.skillUsagePaths![0]!.readPath, "utf8")).toContain(
+        "'/usr/bin/node'",
+      );
+      expect(packageRoot).toHaveBeenCalled();
+      expect(admission).toHaveBeenCalledTimes(2);
+    } finally {
+      qualified.resolve();
+      start.resolve(startedBackend({ id: engine }));
+    }
+  },
+);
 
 it("keeps an empty prompt bound while a previously used sandbox starts in the background", async () => {
   const root = await fs.realpath(tempDirs.make("sandbox-empty-selection-"));

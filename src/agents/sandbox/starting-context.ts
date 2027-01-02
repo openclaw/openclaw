@@ -102,6 +102,18 @@ export function createStartingSandboxContext(
   );
   return {
     ...planned,
+    get skillsEligibility() {
+      return (started ?? planned).skillsEligibility;
+    },
+    get skillUsagePaths() {
+      return (started ?? planned).skillUsagePaths;
+    },
+    get skillsSelectionBound() {
+      return (started ?? planned).skillsSelectionBound;
+    },
+    get skillsPending() {
+      return (started ?? planned).skillsPending;
+    },
     backend,
     fsBridge,
     workspaceSync: {

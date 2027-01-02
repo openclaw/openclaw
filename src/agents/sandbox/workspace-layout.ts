@@ -64,6 +64,7 @@ export async function ensureSandboxWorkspaceLayout(
   completeSkillRuntime?: (
     backend: SandboxBackendHandle,
     setupUse?: () => void,
+    advertised?: readonly SkillUsagePath[],
   ) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 }> {
@@ -273,7 +274,11 @@ export async function ensureSandboxWorkspaceLayout(
     ...syncedSkills,
     ...(params.deferRuntimeAdmission && runtimeRequired
       ? {
-          completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
+          completeSkillRuntime: async (
+            backend: SandboxBackendHandle,
+            setupUse?: () => void,
+            advertised?: readonly SkillUsagePath[],
+          ) => {
             if (!containerSkills && !backend.skillRuntimeTransport) {
               if (!syncedSkills.skillsPending) {
                 return syncedSkills;
@@ -297,6 +302,10 @@ export async function ensureSandboxWorkspaceLayout(
             });
             assertCurrent?.();
             if (lifetime && setupUse && qualified.length) {
+              const current = new Set(result.skillUsagePaths?.map((row) => row.readPath));
+              if (advertised?.some((row) => !current.has(row.readPath))) {
+                return result;
+              }
               const { retireUnusedSandboxSkillGenerations } =
                 await import("./skill-runtime-retirement.js");
               await retireUnusedSandboxSkillGenerations({
