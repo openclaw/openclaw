@@ -33,6 +33,7 @@ export function scheduleOwedNotes(
   const lifecycleGeneration = getAgentRunLifecycleGeneration();
   const settled = getCurrentSessionControllerOwner()?.ownerSettlement;
   const schedule = async () => {
+    const operatorAuthority = readRunOperatorAuthority(attempt);
     await settled;
     const sessionEntry = await readSessionEntryReadOnlyInWorker({
       agentId,
@@ -46,7 +47,16 @@ export function scheduleOwedNotes(
     const request = await prepareSessionMaintenanceRequest({
       prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
       followupRun: createSessionMaintenanceFollowup({
-        run: { ...attempt, agentId, agentDir, fastMode, fastModeOverride: fastMode !== undefined },
+        run: {
+          ...attempt,
+          agentId,
+          agentDir,
+          fastMode,
+          fastModeOverride: fastMode !== undefined,
+          groupId: attempt.groupId ?? undefined,
+          groupChannel: attempt.groupChannel ?? undefined,
+          groupSpace: attempt.groupSpace ?? undefined,
+        },
         sessionEntry,
         cfg,
         sessionKey,
@@ -54,7 +64,7 @@ export function scheduleOwedNotes(
         provider: attempt.provider,
         model: attempt.modelId,
         auth: attempt,
-        operatorAuthority: readRunOperatorAuthority(attempt),
+        operatorAuthority,
       }),
       sessionId: sessionEntry.sessionId,
       lifecycleRevision: sessionEntry.lifecycleRevision,

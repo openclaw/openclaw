@@ -164,6 +164,7 @@ it.each([
     withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
       const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
       request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
+      request.owedNotes = true;
       const source = {
         ...scope,
         generation: "1",

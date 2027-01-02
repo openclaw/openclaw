@@ -513,6 +513,7 @@ describe("shared memory gateway", () => {
       };
       const runId = await startLongTurn(key, [
         { size: ABOVE_TRIGGER },
+        { size: ABOVE_TRIGGER + 1_000 },
         { size: 5_000, ...(end === "stopped" ? { before: stop } : { refuse: true }) },
       ]);
       await chat.client.request("agent.wait", { runId, timeoutMs: 90_000 }, { timeoutMs: 95_000 });
