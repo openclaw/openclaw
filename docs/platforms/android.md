@@ -154,7 +154,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-**Home** opens the selected agent's main chat; **Overview → Chat** resumes your current chat. The sidebar lists **Home**, **Sessions**, **Automations**, and **Usage**. **More** opens other pages; **Edit pages** pins, unpins, or reorders them.
+**Home** opens the selected agent’s main chat; **Overview → Chat** resumes your chat. Sidebar: **Home**, **Sessions**, **Automations**, **Usage**. **More** opens other pages; **Edit pages** pins, unpins, and reorders them.
 
 - During replies, **Send** (`chat.send`) follows [queue mode](/concepts/queue). Empty drafts show **Stop**. Hold **Send** for **Send now**, **Wait for reply**, or **Stop response**. Tap waiting messages above the field to edit or discard.
 - **Offline queue** saves locally, delivering in order on reconnect. Per Gateway: 50 messages, 48 MB of attachments. Unsent messages expire after 48 hours. **Not sent**? Hold to retry, edit, or discard. Missing messages resend automatically. **Delivery unconfirmed** (slash commands, older Gateways)? Hold and check before resending. **Discard** cannot undo delivery.
@@ -163,7 +163,7 @@ openclaw gateway call node.list --params "{}"
 - **Chat actions** (⋮): **New chat**, **Find in chat**, [**Side Chat**](/tools/btw), [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
 - **Find in chat** searches loaded messages. Tap a result or **Load earlier messages** to search further back.
 - **New chat** doesn't interrupt replies. Tap the agent’s name to switch, keeping drafts and attachments. Offline chats appear on reconnect.
-- [Text drafts](/reference/database-schemas/personal-data#native-chat-composer-drafts) stay with their Gateway and chat across restarts and updates; attachments do not. If saving fails, copy your text before closing the chat.
+- [Text drafts](/reference/database-schemas/personal-data#native-chat-composer-drafts) survive restarts and updates; attachments do not. If saving fails, copy your text before closing. If storage is full, free space, then edit the draft to retry.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.

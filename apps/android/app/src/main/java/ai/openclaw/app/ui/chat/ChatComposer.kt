@@ -52,8 +52,6 @@ internal class ChatComposerTextDraftStore(
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
   private val mentions = mutableStateMapOf<ChatComposerOwner, List<ChatHumanMention>>()
 
-  // Drafts that came back with the app and that nobody has touched since.
-  private val restoredOwners = mutableStateListOf<ChatComposerOwner>()
   private var initialShareOwner: ChatComposerOwner? = null
   private var initialShareCommandId: String? = null
   private var saveInitialShare: (ArrayList<String>?) -> Unit = {}
@@ -65,7 +63,6 @@ internal class ChatComposerTextDraftStore(
   init {
     initial.drafts.forEach { (owner, text) ->
       drafts.add(owner to text)
-      restoredOwners.add(owner)
     }
     mentions.putAll(initial.mentions)
     initial.pendingSends.forEach { pending -> pendingSends[pending.commandId] = pending }
@@ -85,8 +82,6 @@ internal class ChatComposerTextDraftStore(
     val start = text.length - (chatMentionQuery(text, chosen) ?: return).length - 1
     replace(owner, "${text.take(start)}@${person.name} ", chosen + ChatHumanMention(person.profileId, start, start + 1 + person.name.length))
   }
-
-  fun isRestored(owner: ChatComposerOwner): Boolean = owner in restoredOwners && !draftText(owner).isNullOrBlank()
 
   fun captureForRestore(owner: ChatComposerOwner): ChatDraftTextGuard =
     synchronized(restoreGuards) {
@@ -132,7 +127,6 @@ internal class ChatComposerTextDraftStore(
     named: List<ChatHumanMention>,
   ) {
     if (named.isEmpty()) mentions.remove(owner) else mentions[owner] = named
-    restoredOwners.remove(owner)
     val existed = drafts.removeAll { it.first == owner }
     if (value.isEmpty()) {
       publishSnapshot()
@@ -156,7 +150,6 @@ internal class ChatComposerTextDraftStore(
     synchronized(restoreGuards) { restoreGuards.replaceAll { _, owner -> if (owner == from) to else owner } }
     val draft = draftText(from)
     val named = mentions(from)
-    val restored = restoredOwners.remove(from)
     drafts.removeAll { it.first == from }
     val existing = draftText(to)
     var changed = false
@@ -172,7 +165,6 @@ internal class ChatComposerTextDraftStore(
     }
     val merged = requireNotNull(mergeChatComposerDraftText(existing, draft))
     replace(to, merged, mergeChatHumanMentions(merged, existing, mentions(to), named))
-    if (restored) restoredOwners.add(to)
   }
 
   /** Resolves every parked alias, including drafts not visited since gateway hello. */
@@ -208,7 +200,6 @@ internal class ChatComposerTextDraftStore(
         saveInitialShare(arrayListOf(commandId))
       }
       drafts.removeAll { it.first == owner }
-      restoredOwners.remove(owner)
     }
     publishSnapshot()
     return true
@@ -218,7 +209,6 @@ internal class ChatComposerTextDraftStore(
   fun resolveAdmission(
     commandId: String,
     admitted: Boolean,
-    recovered: Boolean = false,
   ): PendingChatComposerSend? {
     val pending = pendingSends.remove(commandId) ?: return null
     if (initialShareCommandId == commandId) {
@@ -233,7 +223,6 @@ internal class ChatComposerTextDraftStore(
         drafts.removeAll { it.first == pending.owner }
         drafts.add(pending.owner to restored)
         if (named.isEmpty()) mentions.remove(pending.owner) else mentions[pending.owner] = named
-        if (recovered) restoredOwners.add(pending.owner)
       }
     }
     publishSnapshot()

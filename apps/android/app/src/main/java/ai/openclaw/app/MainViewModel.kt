@@ -853,7 +853,7 @@ class MainViewModel internal constructor(
   internal val chatDraftSaveFailed: StateFlow<Boolean> = durableDrafts?.failed ?: MutableStateFlow(false)
   val chatError: StateFlow<String?> =
     combine(runtimeState(initial = null) { it.chat.errorText }, chatDraftSaveFailed) { error, draftNotSaved ->
-      if (draftNotSaved) nativeString("Your draft could not be saved. Keep this chat open and try again.") else error
+      if (draftNotSaved) nativeString("Your draft isn’t saved. Copy your text before closing this chat.") else error
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
   internal val chatModelFailure: StateFlow<ChatModelFailure?> = runtimeState(initial = null) { it.chat.modelFailure }
   val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }

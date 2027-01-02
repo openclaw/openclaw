@@ -57,7 +57,6 @@ import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
@@ -1206,13 +1205,6 @@ internal fun ChatScreen(
         onDiscard = viewModel::discardQueuedChatMessage,
       )
       if (disconnectedReply != null && replyInterrupted) ChatInterruptedReplyStatus(disconnectedReply, viewModel::refreshGatewayConnection)
-      if (inputDrafts.isRestored(composerOwner)) {
-        ClawStatusStrip(
-          text = nativeString("Draft restored"),
-          modifier = Modifier.padding(vertical = 4.dp),
-          icon = ImageVector.vectorResource(R.drawable.ic_symbol_history),
-        )
-      }
       if (!tabletop) conversationStatus()
       if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
       val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }
