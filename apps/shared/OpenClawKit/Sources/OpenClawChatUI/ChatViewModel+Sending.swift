@@ -956,13 +956,19 @@ extension OpenClawChatViewModel {
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
         content.append(contentsOf: attachments.enumerated().map { index, attachment in
-            .sentAttachment(
+            let item = OpenClawChatMessageContent.sentAttachment(
                 type: attachment.type,
                 mimeType: attachment.mimeType,
                 fileName: attachment.fileName,
                 data: attachment.data,
                 durationSeconds: attachment.durationSeconds,
                 encoded: encodedAttachments?[index].content)
+            #if os(iOS)
+            if let preview = attachment.preview, let id = ChatUserImageSource.pageID(item) {
+                ChatMediaImageMemory.storeImage(preview, for: id, isPreview: true)
+            }
+            #endif
+            return item
         })
         return content
     }

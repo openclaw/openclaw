@@ -658,6 +658,37 @@ final class TranscriptImageShareTests: XCTestCase {
         reopened.view.layoutIfNeeded()
         let height = reopened.sizeThatFits(in: proposal).height
         XCTAssertEqual(height, 320, accuracy: 0.5, "Remounted portrait before bytes arrive")
+        XCTAssertNotNil(ChatImageViewerSources.view(for: id)?.image)
+    }
+
+    func testAliasedConfirmationAndRemovalUpdateMemoryCache() async throws {
+        let alias = "sent:photo-\(UUID().uuidString).jpg:128"
+        let confirmed = "media://inbound/confirmed-\(UUID().uuidString).jpg"
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image { _ in }
+        ChatMediaImageMemory.storeImage(image, for: alias)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let host = UIHostingController(rootView: ChatMediaImageAttachment(
+            artifactId: confirmed,
+            label: "Photo",
+            width: 80,
+            height: 80,
+            memoryAlias: alias,
+            resolverReady: false,
+            load: { _ in nil }))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        XCTAssertNotNil(ChatImageViewerSources.view(for: confirmed)?.image)
+        ChatMediaImageMemory.removeImage(for: confirmed)
+        ChatMediaImageMemory.removeImage(for: alias)
+        XCTAssertNil(ChatMediaImageMemory.image(for: confirmed))
     }
 
     func testUndecodableManagedOriginalShowsTheViewerFailure() async throws {
