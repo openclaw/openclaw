@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import type { SessionPatchResult } from "../lib/sessions/patch.ts";
 import type { SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
 import type {
@@ -51,6 +52,12 @@ export interface SessionOrganizerDependencies {
   knownSessionCatalogIds(): string[];
   knownSectionOrder(): string[];
   pruneSidebarSessionEntry(key: string): void;
+  beginSidebarSessionUnpin(
+    key: string,
+    expectedSessionId?: string,
+  ): (result?: SessionPatchResult) => void;
+  rememberSidebarPinIntent(key: string): void;
+  pinnedMovePreview(row: SidebarRecentSession): boolean;
   reconciledSidebarZone(): {
     sidebarEntries: readonly string[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;

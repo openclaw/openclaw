@@ -107,6 +107,9 @@ export function createHarness(
     groupsDelete: vi.fn(async () => "completed" as const),
     publishSessionMutationError: vi.fn(),
     pruneSidebarSessionEntry: vi.fn(),
+    beginSidebarSessionUnpin: vi.fn(() => vi.fn()),
+    rememberSidebarPinIntent: vi.fn(),
+    pinnedMovePreview: vi.fn(() => false),
     replaceCurrentSession: vi.fn(),
     request,
   };
@@ -126,6 +129,9 @@ export function createHarness(
       captureConnectionScope: () => connection,
       isConnectionScopeCurrent: () => current,
       patch: mocks.patch,
+      sidebarPinnedMovePreview: mocks.pinnedMovePreview,
+      hasPendingCategoryPatch: vi.fn(() => false),
+      retirePinnedMovePreview: vi.fn(),
       acknowledgeHiddenRuns: mocks.acknowledgeHiddenRuns,
       patchMany: (
         targets: SessionsPatchManyParams["targets"],
@@ -149,6 +155,9 @@ export function createHarness(
     sidebarSessionStatusFilter: () => "active",
     selectSession: mocks.selectSession,
     pruneSidebarSessionEntry: mocks.pruneSidebarSessionEntry,
+    beginSidebarSessionUnpin: mocks.beginSidebarSessionUnpin,
+    rememberSidebarPinIntent: mocks.rememberSidebarPinIntent,
+    pinnedMovePreview: mocks.pinnedMovePreview,
     replaceCurrentSession: mocks.replaceCurrentSession,
   } as unknown as SessionOrganizerDependencies;
   return {

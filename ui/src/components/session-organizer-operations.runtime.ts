@@ -14,6 +14,7 @@ import {
 } from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
@@ -423,7 +424,11 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
+  options: {
+    resolveSession?: () => SessionActionRow | null;
+    unpinOnMove?: boolean;
+    onRefused?: () => void;
+  } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -448,17 +453,30 @@ export async function assignSessionCategory(
     return "failed";
   }
   const unpin = options.unpinOnMove
-    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    ? (deps.beginSidebarSessionUnpin?.(currentSession.key, currentSession.sessionId) ??
+      (() => deps.pruneSidebarSessionEntry(currentSession.key)))
     : undefined;
   if (
     (currentSession.category ?? null) === category &&
     !leavesThreadOnGroupChange(currentSession)
   ) {
-    unpin?.();
-    return "completed";
+    if (scope.sessions.sidebarPinnedMovePreview?.(currentSession)) {
+      return "completed";
+    }
+    if (!scope.sessions.hasPendingCategoryPatch?.(currentSession)) {
+      unpin?.();
+      return "completed";
+    }
   }
   return patchSession(deps, currentSession, groupAssignment(session, category), scope, {
     onConfirmed: unpin,
+    previewPinnedMove: Boolean(unpin) && Boolean(currentSession.sessionId),
+    handleError(error) {
+      if (unpin && isRejectedSessionMutation(error)) {
+        options.onRefused?.();
+      }
+      return false;
+    },
   });
 }
 

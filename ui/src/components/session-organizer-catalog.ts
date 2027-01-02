@@ -1,5 +1,6 @@
 import { t } from "../i18n/index.ts";
 import { moveSessionSection, normalizeSessionSectionOrder } from "../lib/sessions/grouping.ts";
+import type { SessionPatchResult } from "../lib/sessions/patch.ts";
 import type { SessionGroupMutationResult } from "../lib/sessions/session-capability.ts";
 import { showToast } from "../lib/toast.ts";
 import type {
@@ -15,6 +16,10 @@ import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 
 export type SessionGroupActionHost = SessionActionHost & {
   knownSessionGroups(): string[];
+  beginSidebarSessionUnpin?: (
+    key: string,
+    expectedSessionId?: string,
+  ) => (result?: SessionPatchResult) => void;
 };
 
 export async function rememberSessionGroup(

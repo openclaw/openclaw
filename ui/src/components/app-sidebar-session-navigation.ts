@@ -17,6 +17,7 @@ import {
   sessionMatchesVisibleSessionScope,
   type resolveSessionNavigationRoute,
 } from "../lib/sessions/navigation.ts";
+import type { SessionPatchResult } from "../lib/sessions/patch.ts";
 import {
   SESSION_NAVIGATION_KEY_PARAM,
   resolveSessionPreferredFace,
@@ -132,6 +133,7 @@ const EMPTY_CATALOG_ROWS: ReadonlyMap<string, SidebarRecentSession> = new Map();
 export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase {
   readonly personCardTriggers = new WeakMap<HTMLElement, HTMLElement>();
   readonly presencePeople = new Map<string, HTMLElement>();
+  private readonly sidebarPinIntents = new Map<string, number>();
 
   mountedPresence() {
     return {
@@ -601,7 +603,43 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (!this.sidebarEntries.includes(serialized)) {
       return;
     }
-    this.onUpdateSidebarEntries?.(this.sidebarEntries.filter((entry) => entry !== serialized));
+    const next = this.sidebarEntries.filter((entry) => entry !== serialized);
+    if (this.onUpdateSidebarEntries) {
+      this.sidebarEntries = next;
+      this.onUpdateSidebarEntries(next);
+    }
+  }
+
+  beginSidebarSessionUnpin(
+    key: string,
+    expectedSessionId?: string,
+  ): (result?: SessionPatchResult) => void {
+    const pinsIntended = this.sidebarPinIntents.get(key) ?? 0;
+    return (result) => {
+      if ((this.sidebarPinIntents.get(key) ?? 0) !== pinsIntended) {
+        return;
+      }
+      if (expectedSessionId) {
+        const confirmedSessionId = result?.entry?.sessionId;
+        if (confirmedSessionId && confirmedSessionId !== expectedSessionId) {
+          return;
+        }
+        const currentRow = this.reconciledSidebarZone().sessionRows.get(key);
+        if (currentRow?.sessionId && currentRow.sessionId !== expectedSessionId) {
+          return;
+        }
+      }
+      this.pruneSidebarSessionEntry(key);
+    };
+  }
+
+  rememberSidebarPinIntent(key: string) {
+    this.sidebarPinIntents.set(key, (this.sidebarPinIntents.get(key) ?? 0) + 1);
+    this.sessionDataContext?.sessions.retirePinnedMovePreview?.(key);
+  }
+
+  pinnedMovePreview(row: SidebarRecentSession): boolean {
+    return this.sidebarPinnedMovePreview?.(row) ?? false;
   }
 
   // Selection refreshes owner options and snooze wakeups even outside the sessions view.
@@ -891,6 +929,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return this.sidebarAgentsMode === "roster"
       ? (this.rosterSessionSource?.result ?? null)
       : this.selectedAgentSessionResult();
+  }
+
+  get sidebarPinnedMovePreview():
+    | ((row: Pick<SidebarRecentSession, "key" | "agentId" | "sessionId">) => boolean)
+    | undefined {
+    return this.sidebarSnapshot
+      ? undefined
+      : this.sessionDataContext?.sessions.sidebarPinnedMovePreview;
   }
 
   get gatewayPinTime(): number | undefined {

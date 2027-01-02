@@ -593,6 +593,9 @@ export function sidebarVisibleRowsInOrder(
   host: {
     readonly collapsedSessionSections: ReadonlySet<string>;
     readonly gatewayPinTime?: number;
+    readonly sidebarPinnedMovePreview?: (
+      row: Pick<SidebarRecentSession, "key" | "agentId" | "sessionId">,
+    ) => boolean;
     readonly sessionDataContext?: {
       sessions: Pick<ApplicationContext["sessions"], "archiveVisibility">;
     };
@@ -604,6 +607,7 @@ export function sidebarVisibleRowsInOrder(
         zone,
         (key) => host.sessionDataContext?.sessions.archiveVisibility(key),
         host.gatewayPinTime,
+        host.sidebarPinnedMovePreview,
       );
   return [...pins, ...visibleRows];
 }

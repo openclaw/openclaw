@@ -494,6 +494,29 @@ export function createSessionMutations(host: SessionMutationsHost) {
     sidebarRootPreview(this: void, row: GatewaySessionRow) {
       return placement.roots?.preview(row) ?? false;
     },
+    sidebarPinnedMovePreview(
+      this: void,
+      row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">,
+    ) {
+      return placement.pinnedMoves?.preview(row) ?? false;
+    },
+    hasPendingCategoryPatch(
+      this: void,
+      row: Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">,
+    ) {
+      if (!optimisticCategories.hasPending()) {
+        return false;
+      }
+      const conversation = resolvePendingConversation(
+        host.snapshot(),
+        row.key,
+        row.agentId ?? undefined,
+      );
+      return Boolean(conversation && optimisticCategories.hasPending(conversation.identity));
+    },
+    retirePinnedMovePreview(this: void, key: string, agentId?: string | null) {
+      placement.pinnedMoves?.retire(key, agentId);
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;
@@ -587,6 +610,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
       ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
       ...(placement.roots?.facts() ?? []),
+      ...(placement.pinnedMoves?.facts() ?? []),
     ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {

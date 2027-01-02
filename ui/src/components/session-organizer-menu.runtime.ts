@@ -158,6 +158,141 @@ async function promoteFromMenu(
   }
 }
 
+async function moveToGroupFromMenu(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+  category: string | null,
+  scope: SidebarSessionMutationScope,
+  assignCategory: typeof import("./session-organizer-operations.runtime.ts").assignSessionCategory,
+  trigger?: HTMLElement | null,
+) {
+  const unpin = category !== null && organizer.isPersonalSessionPin(session.key);
+  const doc = trigger?.ownerDocument;
+  if (!unpin || !trigger || !doc || !session.sessionId) {
+    return assignCategory(organizer.deps, session, category, scope, { unpinOnMove: unpin });
+  }
+  const lifetime = new AbortController();
+  let restoring = false;
+  const cancel = (event?: Event) => {
+    if (restoring) {
+      return;
+    }
+    if (
+      event?.type === "focusin" &&
+      (event.target === trigger ||
+        (event.target instanceof Element && event.target.closest('[role="menu"]') !== null))
+    ) {
+      return;
+    }
+    lifetime.abort();
+  };
+  for (const event of ["pointerdown", "keydown", "focusin"]) {
+    listen(doc, event, cancel, { capture: true, signal: lifetime.signal });
+  }
+  const control = trigger.matches("[data-sidebar-session-menu]") ? "menu" : "link";
+  let previewTarget: HTMLElement | undefined;
+  let replacement: HTMLElement | undefined;
+  let refused = false;
+  let focusedDestination = false;
+  let restoredAfterRefusal = false;
+  const focusControl = (target: HTMLElement | undefined) => {
+    if (
+      !target?.isConnected ||
+      lifetime.signal.aborted ||
+      trigger.isConnected ||
+      doc.activeElement !== doc.body ||
+      !organizer.deps.sessionData.isSessionMutationScopeCurrent(scope)
+    ) {
+      return false;
+    }
+    restoring = true;
+    try {
+      target.focus({ preventScroll: true });
+    } finally {
+      restoring = false;
+    }
+    return doc.activeElement === target;
+  };
+  const focusPreview = () => {
+    if (!refused && !focusedDestination && focusControl(previewTarget)) {
+      focusedDestination = true;
+    }
+  };
+  const restore = () => {
+    if (refused && !restoredAfterRefusal && focusControl(replacement)) {
+      restoredAfterRefusal = true;
+    }
+  };
+  const mounted: NonNullable<SessionOrganizer["restorePromotionFocus"]> = (row, controls) => {
+    if (row.key !== session.key || row.sessionId !== session.sessionId) {
+      return;
+    }
+    const candidate = controls[control];
+    if (candidate === trigger) {
+      return;
+    }
+    if (refused) {
+      replacement = candidate;
+      restore();
+      return;
+    }
+    if (organizer.deps.pinnedMovePreview(row) || !organizer.isPersonalSessionPin(session.key)) {
+      previewTarget = candidate;
+      focusPreview();
+      if (!focusedDestination) {
+        queueMicrotask(() => {
+          focusPreview();
+          if (!focusedDestination && !refused && !lifetime.signal.aborted) {
+            doc.defaultView?.requestAnimationFrame(() => focusPreview());
+          }
+        });
+      }
+      return;
+    }
+    replacement = candidate;
+    restore();
+  };
+  organizer.restorePromotionFocus = mounted;
+  try {
+    const result = await assignCategory(organizer.deps, session, category, scope, {
+      unpinOnMove: unpin,
+      onRefused: () => {
+        refused = true;
+        restore();
+      },
+    });
+    const retryFocus = () => {
+      if (refused) {
+        restore();
+      } else {
+        focusPreview();
+      }
+    };
+    const needsFocusFrame = refused ? !restoredAfterRefusal : !focusedDestination;
+    if (needsFocusFrame && !lifetime.signal.aborted && doc.defaultView) {
+      await new Promise<void>((resolve) => {
+        doc.defaultView?.requestAnimationFrame(() => {
+          retryFocus();
+          if ((refused ? restoredAfterRefusal : focusedDestination) || lifetime.signal.aborted) {
+            resolve();
+            return;
+          }
+          doc.defaultView?.requestAnimationFrame(() => {
+            retryFocus();
+            resolve();
+          });
+        });
+      });
+    }
+    return result;
+  } finally {
+    lifetime.abort();
+    if (organizer.restorePromotionFocus === mounted) {
+      delete organizer.restorePromotionFocus;
+    }
+  }
+}
+
 export async function runSessionAction(
   organizer: SessionOrganizer,
   session: SidebarRecentSession,
@@ -201,10 +336,17 @@ export async function runSessionAction(
         { sessionScope: true },
       );
     case "move-to-group":
-      return organizer.assignSessionCategory(
-        session,
-        action.category,
-        action.category !== null && organizer.isPersonalSessionPin(session.key),
+      return organizer.runOperation(
+        (operations, scope) =>
+          moveToGroupFromMenu(
+            organizer,
+            session,
+            action.category,
+            scope,
+            operations.assignSessionCategory,
+            trigger,
+          ),
+        true,
       );
     case "new-group":
       return createSessionGroup(organizer, [session]);

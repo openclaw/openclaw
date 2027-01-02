@@ -278,6 +278,26 @@ describe("sidebar facts revision", () => {
     expect(moved()).toBe(true);
   });
 
+  it("moves when a pending pinned move preview starts, retires, or settles", async () => {
+    const row = sessionRow("pinned", { updatedAt: 1, category: "Research" });
+    const reply = createDeferred<unknown>();
+    const { sessions, moved } = setup([row], { "sessions.patch": () => reply.promise });
+    await sessions.refresh({ force: true });
+    moved();
+    const patch = sessions.patch(
+      row.key,
+      { category: "Planning" },
+      { previewPinnedMove: true, expectedSessionId: row.sessionId },
+    );
+    expect(sessions.sidebarPinnedMovePreview(row)).toBe(true);
+    expect(moved()).toBe(true);
+    sessions.retirePinnedMovePreview(row.key, "main");
+    expect(sessions.sidebarPinnedMovePreview(row)).toBe(false);
+    expect(moved()).toBe(true);
+    reply.resolve(patchReply(row, { category: "Planning", updatedAt: 2 }));
+    await patch;
+  });
+
   it("stays put for row events that change no fact", async () => {
     const row = sessionRow("busy", { updatedAt: 1 });
     const { sessions, moved, emitEvent } = setup([row]);

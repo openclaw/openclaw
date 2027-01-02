@@ -14,6 +14,7 @@ const initial = sessionRow("category-test", {
   updatedAt: 1,
   category: "Alpha",
 });
+const preview = { key: initial.key, agentId: "main", sessionId: initial.sessionId };
 const result = (overrides: Partial<GatewaySessionRow>, ts = 2) =>
   sessionsResult([{ ...initial, ...overrides }], ts);
 const receipt = (overrides: Partial<GatewaySessionRow>, updatedAt = 2) =>
@@ -55,8 +56,16 @@ function setup(readList?: (params: unknown) => Promise<ReturnType<typeof session
     confirm,
     row: () => sessions.state.result?.sessions[0],
     category: () => sessions.state.result?.sessions[0]?.category,
-    move: (category: string | null) =>
-      sessions.patch(initial.key, { category }, { ...options, deferListRefresh: true }),
+    move: (category: string | null, previewPinnedMove = false) =>
+      sessions.patch(
+        initial.key,
+        { category },
+        {
+          ...options,
+          deferListRefresh: true,
+          ...(previewPinnedMove ? { previewPinnedMove: true as const } : {}),
+        },
+      ),
     categoryEvent: (category: string, updatedAt: number) => {
       const session = { ...initial, category, updatedAt, archived: false };
       harness.changed({ ...session, sessionKey: initial.key, reason: "patch", session });
@@ -77,10 +86,14 @@ describe("session category mutations", () => {
     "settles a cleared category before its list refresh (pin=%s)",
     async (pin) => {
       const changes = { category: null, ...(pin ? { pinned: true } : {}) };
-      const pending = h.sessions.patch(initial.key, changes, options);
+      const pending = h.sessions.patch(initial.key, changes, {
+        ...options,
+        ...(pin ? { previewPinnedMove: true as const } : {}),
+      });
       if (pin) {
         expect(h.row()).toMatchObject({ pinned: true });
       }
+      expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(pin);
       expect(h.category()).toBeUndefined();
       h.replies[0]!.resolve(
         receipt({ category: undefined, ...(pin ? { pinnedAt: 7 } : {}) }, pin ? 7 : 2),
@@ -88,6 +101,7 @@ describe("session category mutations", () => {
       await h.listStarted.promise;
       expect(h.category()).toBeUndefined();
       await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
       if (pin) {
         expect(h.row()).toMatchObject({ pinned: true, pinnedAt: 7 });
         h.list.resolve(result({ category: undefined, pinned: true, pinnedAt: 7, updatedAt: 7 }, 7));
@@ -123,20 +137,24 @@ describe("session category mutations", () => {
   ] as const)(
     "rolls back only rejected intent %i",
     async (rejected, newest, code, message, kept) => {
-      const moves = [h.move("Beta"), h.move(newest)];
+      const moves = [h.move("Beta", true), h.move(newest, true)];
+      expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
       if (rejected === 1) {
         h.confirm(0, "Beta");
         await moves[0];
         expect(h.category()).toBeUndefined();
+        expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
       }
       h.replies[rejected]!.reject(new GatewayRequestError({ code, message }));
       await expect(moves[rejected]).rejects.toThrow(message);
       expect(h.category()).toBe(kept);
       if (rejected === 0) {
+        expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
         h.confirm(1, "Gamma");
         await moves[1];
         expect(h.category()).toBe("Gamma");
       }
+      expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
     },
   );
   it.each(["Alpha", "Beta"])(
@@ -158,10 +176,27 @@ describe("session category mutations", () => {
 
   it("does not overwrite a move someone else made while the answer was lost", async () => {
     h.describe.mockResolvedValue({ session: { ...initial, category: "Gamma" } });
-    const pending = h.move("Beta");
+    const pending = h.move("Beta", true);
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
+    expect(
+      h.sessions.sidebarPinnedMovePreview({ ...preview, sessionId: "replacement-incarnation" }),
+    ).toBe(false);
     h.replies[0]!.reject(new Error("answer lost"));
     await expect(pending).rejects.toThrow("Couldn’t move the session. Try again. answer lost");
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
+    h.categoryEvent("Gamma", 9);
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
     expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+  });
+
+  it("retires a pending pinned move preview immediately on demand", async () => {
+    const pending = h.move("Beta", true);
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(true);
+    h.sessions.retirePinnedMovePreview(initial.key, "main");
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
+    h.confirm(0, "Beta");
+    await pending;
+    expect(h.sessions.sidebarPinnedMovePreview(preview)).toBe(false);
   });
 
   it("does not repeat a lost move after the person chose another group", async () => {
