@@ -139,8 +139,11 @@ it.skipIf(process.platform === "win32").each([
           key,
         );
         expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
         if (recoverable) {
+          expect(interrupted?.resumeAfterRestart).toMatchObject({
+            sourceRunId: runId,
+            admittedSource: { kind: "gateway" },
+          });
           expect(interrupted?.lifecycleRunId).toBe(runId);
           expect(interrupted?.pendingShellCalls).toMatchObject({
             runId,
@@ -156,6 +159,7 @@ it.skipIf(process.platform === "win32").each([
             },
           });
         } else {
+          expect(interrupted?.resumeAfterRestart).toBeUndefined();
           expect(interrupted?.pendingShellCalls).toBeUndefined();
         }
       },
