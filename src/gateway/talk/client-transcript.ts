@@ -1,8 +1,17 @@
 import { publishTranscriptUpdate } from "../../config/sessions/session-accessor.sqlite-events.js";
-import { appendExpectedSessionTranscriptTurn } from "../../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { isSessionDeliveryGenerationRevokedError } from "../../config/sessions/session-delivery-generation.js";
+import {
+  composeSessionSourceAssertion,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { ClientVoiceSessionWriter } from "../../talk/client-voice-session-source.js";
 import { appendClientVoiceTranscript } from "../../talk/client-voice-session.js";
 import { sleep } from "../../utils/sleep.js";
@@ -91,33 +100,31 @@ export async function appendUnspokenTalkAnswer(
     env: writer.options.env,
   };
   const eventId = `talk-detached:${params.voiceSessionId}:${answer.runId}`;
-  const result = await appendExpectedSessionTranscriptTurn(target, {
-    keyFormat: "agent-qualified",
-    expectedSessionId: answer.sessionId,
-    selectedSessionId: answer.sessionId,
-    selectedLifecycleRevision: answer.lifecycleRevision,
-    sessionFile: sessionTarget.canonicalKey,
-    assertCurrent: params.assertCurrent,
-    messages: [
-      {
-        eventId,
-        message: {
-          ...answer.message,
-          usage: undefined,
-          idempotencyKey: eventId,
-          excludeFromContext: true,
-        },
+  let lease: TranscriptLease | undefined;
+  try {
+    lease = await acquireTranscriptLease(chatRef(target), answer, { env: writer.options.env });
+    const appended = await appendTranscriptMessage(target, {
+      eventId,
+      message: {
+        ...answer.message,
+        usage: undefined,
+        idempotencyKey: eventId,
+        excludeFromContext: true,
       },
-    ],
-  });
-  if (result.rejectedReason) {
-    throw new Error("Realtime Talk answer session changed before append");
-  }
-  for (const appended of result.appendedMessages) {
+      preparation: {
+        source: composeSessionSourceAssertion([params.assertCurrent, lease.assertCurrent]),
+      },
+    });
     await publishTranscriptUpdate(target, {
       message: appended.message,
       messageId: appended.messageId,
       ...(appended.anchor ? { anchor: appended.anchor } : {}),
     });
+  } catch (error) {
+    if (!isSessionDeliveryGenerationRevokedError(error)) {
+      throw error;
+    }
+  } finally {
+    lease?.release();
   }
 }

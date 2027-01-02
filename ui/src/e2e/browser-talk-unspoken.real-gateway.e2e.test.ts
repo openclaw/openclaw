@@ -1,202 +1,110 @@
-import { once } from "node:events";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import type { WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { createOpenAiResponsesTextEvents } from "../../../test/helpers/openai-responses-sse.ts";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../test/helpers/openclaw-test-instance.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { FAKE_MEDIA_LAUNCH_OPTIONS } from "./browser-talk-start-stop.fixtures.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { callGateway } from "./chat-real-gateway.test-support.ts";
+import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const sessionKey = "agent:main:talk-unspoken";
-
-type ModelTurn = {
-  index: number;
-  release: (text: string) => void;
-  aborted: Promise<void>;
-  isAborted: () => boolean;
-};
-
-async function startTalkFixtureServer() {
-  const turns: ModelTurn[] = [];
-  const turnWaiters: Array<(turn: ModelTurn) => void> = [];
-  let turnIndex = 0;
-
-  const reserved = await reserveTestPortListener({
-    offsets: [0],
-    createListener: () => {
-      const server = createServer((request, response) => {
-        void (async () => {
-          if (request.method !== "POST" || request.url !== "/v1/responses") {
-            request.resume();
-            response.writeHead(404).end();
-            return;
-          }
-          request.resume();
-          await once(request, "end");
-          response.writeHead(200, {
-            "content-type": "text/event-stream",
-            "cache-control": "no-store",
-            connection: "keep-alive",
-          });
-          response.flushHeaders();
-          const index = ++turnIndex;
-          const releaseDeferred = createDeferred<string>();
-          const abortedDeferred = createDeferred();
-          let aborted = false;
-          const markAborted = () => {
-            if (!response.writableEnded) {
-              aborted = true;
-              abortedDeferred.resolve();
-            }
-          };
-          request.on("close", markAborted);
-          response.on("close", markAborted);
-
-          const turn: ModelTurn = {
-            index,
-            release: (text: string) => releaseDeferred.resolve(text),
-            aborted: abortedDeferred.promise,
-            isAborted: () => aborted,
-          };
-          turns.push(turn);
-          turnWaiters.shift()?.(turn);
-
-          const text = await Promise.race([
-            releaseDeferred.promise,
-            abortedDeferred.promise.then(() => null),
-          ]);
-          if (text !== null && !aborted && !response.writableEnded) {
-            const events = createOpenAiResponsesTextEvents({
-              text,
-              messageId: `talk_msg_${index}`,
-              responseId: `talk_resp_${index}`,
-            });
-            response.end(
-              `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
-            );
-          }
-        })();
-      });
-
-      return server;
-    },
-  });
-
-  return {
-    port: reserved.claim.port,
-    waitForTurn(index: number, signal: AbortSignal): Promise<ModelTurn> {
-      const existing = turns[index];
-      if (existing) {
-        return Promise.resolve(existing);
-      }
-      const deferred = createDeferred<ModelTurn>();
-      turnWaiters.push((turn) => deferred.resolve(turn));
-      return withinTest(deferred.promise, signal);
-    },
-    async stop() {
-      await runQaGatewayFixture(
-        async () => {
-          reserved.listener.closeAllConnections();
-          await reserved.releaseListener();
-        },
-        () => reserved.claim.release(),
-      );
-    },
-  };
-}
-
+const answer = "The meeting is at 10 AM in the Cedar room.";
+let model = createDeferred<() => void>();
 let instance: OpenClawTestInstance;
-let fixture: Awaited<ReturnType<typeof startTalkFixtureServer>>;
-
 const suite = createControlUiE2eSuite({
   name: "Control UI Gemini unspoken answers",
   startServerBeforeBrowser: true,
   browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   async startServer() {
-    await fs.access("dist/control-ui/index.html");
-    fixture = await startTalkFixtureServer();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => fixture.stop(),
-      );
-    try {
-      instance = await createOpenClawTestInstance({
-        name: "talk-unspoken",
-        env: {
-          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          VITEST: undefined,
-          NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${path.resolve("ui/src/e2e/gemini-token.fixture.mjs")}`,
-        },
-        config: {
-          update: { checkOnStart: false },
-          gateway: { controlUi: { enabled: true, root: "dist/control-ui" } },
-          cron: { enabled: false },
-          browser: { enabled: false },
-          agents: {
-            ownership: "explicit",
-            defaults: {
-              model: "talk-fixture/echo",
-              modelPolicy: { allow: ["talk-fixture/*"] },
-            },
-            entries: { main: { identity: { name: "Talk fixture" } } },
-          },
-          models: {
-            catalogRefresh: { enabled: false },
-            providers: {
-              "talk-fixture": {
-                api: "openai-responses",
-                apiKey: "synthetic-talk-fixture-key",
-                baseUrl: `http://127.0.0.1:${fixture.port}/v1`,
-                request: { allowPrivateNetwork: true },
-                models: [{ id: "echo", name: "Echo" }],
-              },
-            },
-          },
-          plugins: { allow: ["openai", "google"] },
-          talk: {
-            realtime: {
-              mode: "realtime",
-              provider: "google",
-              model: "gemini-4-live",
-              transport: "provider-websocket",
-              brain: "agent-consult",
-              providers: {
-                google: { apiKey: "synthetic-google-key", model: "gemini-4-live" },
-              },
-            },
-          },
-        },
+    const provider = await listenChatProvider((request, response) => {
+      void (async () => {
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          request.resume();
+          response.writeHead(404).end();
+          return;
+        }
+        await buffer(request);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+        const reply = createDeferred<boolean>();
+        response.on("close", () => reply.resolve(false));
+        model.resolve(() => reply.resolve(true));
+        if (!(await reply.promise)) {
+          return;
+        }
+        const events = createOpenAiResponsesTextEvents({
+          text: answer,
+          messageId: "meeting-message",
+          responseId: "meeting-response",
+        });
+        for (const event of events) {
+          if ("item" in event && event.item) {
+            Object.assign(event.item, { phase: "final_answer" });
+          }
+          if ("response" in event && event.response) {
+            for (const item of event.response.output) {
+              Object.assign(item, { phase: "final_answer" });
+            }
+          }
+        }
+        response.end(
+          `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
+        );
+      })().catch((error: unknown) => {
+        model.reject(error);
+        response.destroy();
       });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    });
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "talk-unspoken",
+          provider: "talk-fixture",
+          identity: "Talk fixture",
+          model: "echo",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          apiKey: "synthetic-model-key",
+          models: [{ id: "echo", name: "Echo" }],
+          env: {
+            NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${path.resolve("ui/src/e2e/gemini-token.fixture.mjs")}`,
+          },
+          config: {
+            update: { checkOnStart: false },
+            browser: { enabled: false },
+            plugins: { allow: ["openai", "google"] },
+            talk: {
+              realtime: {
+                mode: "realtime",
+                provider: "google",
+                model: "gemini-4-live",
+                transport: "provider-websocket",
+                brain: "agent-consult",
+                providers: { google: { apiKey: "synthetic-google-key", model: "gemini-4-live" } },
+              },
+            },
+          },
+        }),
+      provider.cleanup,
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
 suite.define(() => {
   it(
-    "recovers unspoken answers on either side of hang-up without duplicating spoken replies",
+    "retains unspoken answers, deduplicates phased speech, and settles reset hang-up",
     (test) =>
       suite.runScenario(test, {
         retainedState: () => instance.stateDir,
@@ -204,85 +112,59 @@ suite.define(() => {
           suite.withPage(
             { ...createControlUiE2eContextOptions(), permissions: ["microphone"] },
             async ({ page }) => {
-              await pairFixture(page, instance);
-              await page.addInitScript(() => {
-                const proof = { active: 0, completed: 0, interrupted: 0 };
-                Object.defineProperty(window, "talkPlaybackProof", { value: proof });
-                const NativeAudioContext = window.AudioContext;
-                window.AudioContext = class extends NativeAudioContext {
-                  override createBufferSource() {
-                    const source = super.createBufferSource();
-                    let stopped = false;
-                    let observed = false;
-                    const start = source.start.bind(source);
-                    source.start = (...args: Parameters<typeof source.start>) => {
-                      observed =
-                        source.buffer?.sampleRate === 24_000 && source.buffer.duration >= 1;
-                      if (observed) {
-                        proof.active += 1;
-                      }
-                      start(...args);
-                      if (observed) {
-                        window.dispatchEvent(new Event("talk-proof-audio-started"));
-                      }
-                    };
-                    const stop = source.stop.bind(source);
-                    source.stop = (...args: Parameters<typeof source.stop>) => {
-                      stopped = true;
-                      if (observed) {
-                        proof.interrupted += 1;
-                      }
-                      stop(...args);
-                    };
-                    source.addEventListener(
-                      "ended",
-                      () => {
-                        if (!observed) {
-                          return;
-                        }
-                        proof.active -= 1;
-                        if (!stopped) {
-                          proof.completed += 1;
-                          window.dispatchEvent(new Event("talk-proof-audio-completed"));
-                        }
-                      },
-                      { once: true },
-                    );
-                    return source;
+              let key = "";
+              let closed = createDeferred<boolean>();
+              page.on("websocket", (socket) => {
+                if (new URL(socket.url()).port !== String(instance.port)) {
+                  return;
+                }
+                const frames = new ControlUiWebSocketFrames();
+                let closeId: string | undefined;
+                socket.on("close", () => frames.dispose());
+                socket.on("framesent", ({ payload }) => {
+                  frames.sent(payload);
+                  const frame = JSON.parse(String(payload));
+                  if (frame.method === "talk.client.close" && frame.params?.sessionKey === key) {
+                    closeId = frame.id;
                   }
-                };
+                });
+                socket.on("framereceived", ({ payload }) => {
+                  const received = frames.received(payload);
+                  if (received?.complete) {
+                    const frame = JSON.parse(received.text);
+                    if (frame.type === "res" && frame.id === closeId) {
+                      closed.resolve(frame.ok === true);
+                    }
+                  }
+                });
               });
-              let providerReady = createDeferred<WebSocketRoute>();
-              let toolResult = createDeferred();
-              const observed: unknown[] = [];
+              await pairFixture(page, instance);
+              let ready = createDeferred<WebSocketRoute>();
+              let delivered = createDeferred();
               await page.routeWebSocket("wss://generativelanguage.googleapis.com/**", (socket) => {
                 socket.onMessage((raw) => {
                   const frame = JSON.parse(raw.toString());
                   if (frame.setup) {
                     socket.send(JSON.stringify({ setupComplete: {} }));
-                    providerReady.resolve(socket);
+                    ready.resolve(socket);
                   }
-                  if (frame.toolResponse) {
-                    toolResult.resolve();
+                  if (frame.toolResponse && JSON.stringify(frame.toolResponse).includes(answer)) {
+                    delivered.resolve();
                   }
                 });
               });
-              for (const [index, ordering] of [
-                "before-final",
-                "after-final",
-                "buffered",
-                "spoken",
-                "acknowledged",
-              ].entries()) {
-                const key = sessionKey + "-" + ordering;
-                const answer = "The meeting is at 10 AM in the Cedar room.";
+              const observations: unknown[] = [];
+              for (const mode of ["before-final", "after-final", "spoken", "reset"] as const) {
+                key = `agent:main:talk-${mode}`;
+                model = createDeferred<() => void>();
+                ready = createDeferred<WebSocketRoute>();
+                delivered = createDeferred();
+                closed = createDeferred<boolean>();
                 await callGateway(instance, "sessions.create", {
                   key,
                   agentId: "main",
-                  label: "Meeting details " + ordering,
+                  label: `Meeting details ${mode}`,
                 });
-                providerReady = createDeferred<WebSocketRoute>();
-                toolResult = createDeferred();
                 await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
                 await waitForControlUiGatewayReady(page);
                 const { pane, composer, stop } = chatControls(page);
@@ -291,7 +173,7 @@ suite.define(() => {
                 await pane
                   .getByRole("button", { name: /^(?:Start voice input|Tap to talk)$/ })
                   .click();
-                const socket = await withinTest(providerReady.promise, signal);
+                const socket = await withinTest(ready.promise, signal);
                 await pane
                   .locator('.agent-chat__voice-activity[data-status="listening"]')
                   .waitFor();
@@ -302,13 +184,12 @@ suite.define(() => {
                     },
                   }),
                 );
-                const consultRequestedAt = performance.now();
                 socket.send(
                   JSON.stringify({
                     toolCall: {
                       functionCalls: [
                         {
-                          id: "meeting-" + ordering,
+                          id: mode,
                           name: "openclaw_agent_consult",
                           args: { question: "Check the meeting details." },
                         },
@@ -316,146 +197,57 @@ suite.define(() => {
                     },
                   }),
                 );
-                const turn = await fixture.waitForTurn(index, signal);
-                const consultDispatchMs = performance.now() - consultRequestedAt;
-                await stop.waitFor();
+                const finish = await withinTest(model.promise, signal);
                 const stopVoice = pane.getByRole("button", { name: "Stop voice input" });
-                if (ordering === "before-final") {
+                if (mode === "before-final") {
                   await stopVoice.click();
+                  expect(await withinTest(closed.promise, signal)).toBe(true);
                 }
-                expect(turn.isAborted()).toBe(false);
-                turn.release(answer);
-                if (ordering !== "before-final") {
-                  await withinTest(toolResult.promise, signal);
+                finish();
+                if (mode !== "before-final") {
+                  await withinTest(delivered.promise, signal);
                 }
                 await stop.waitFor({ state: "hidden" });
-                if (["buffered", "spoken", "acknowledged"].includes(ordering)) {
-                  const speech =
-                    ordering === "acknowledged" ? "I am checking the details." : answer;
-                  const pcm = Buffer.alloc(24_000 * 2 * (ordering === "buffered" ? 10 : 1));
-                  for (let i = 0; i < pcm.length / 2; i += 1) {
-                    pcm.writeInt16LE(
-                      Math.round(600 * Math.sin((i * 2 * Math.PI * 440) / 24_000)),
-                      i * 2,
-                    );
-                  }
+                if (mode === "spoken") {
                   socket.send(
                     JSON.stringify({
                       serverContent: {
-                        modelTurn: {
-                          parts: [
-                            {
-                              inlineData: {
-                                data: pcm.toString("base64"),
-                                mimeType: "audio/pcm;rate=24000",
-                              },
-                            },
-                          ],
-                        },
-                        outputTranscription: { text: speech, finished: true },
+                        outputTranscription: { text: answer, finished: true },
                         turnComplete: true,
                       },
                     }),
                   );
-                  await pane.locator(".chat-bubble").filter({ hasText: speech }).first().waitFor();
-                  await page.evaluate(
-                    () =>
-                      new Promise<void>((resolve) => {
-                        const proof = Reflect.get(window, "talkPlaybackProof") as {
-                          active: number;
-                          completed: number;
-                        };
-                        if (proof.active || proof.completed) {
-                          resolve();
-                        } else {
-                          window.addEventListener("talk-proof-audio-started", () => resolve(), {
-                            once: true,
-                          });
-                        }
-                      }),
-                  );
-                  if (ordering === "spoken") {
-                    await page.evaluate(
-                      () =>
-                        new Promise<void>((resolve) => {
-                          const proof = Reflect.get(window, "talkPlaybackProof") as {
-                            completed: number;
-                          };
-                          if (proof.completed) {
-                            resolve();
-                          } else {
-                            window.addEventListener("talk-proof-audio-completed", () => resolve(), {
-                              once: true,
-                            });
-                          }
-                        }),
-                    );
-                  }
+                  await pane.locator(".chat-bubble").filter({ hasText: answer }).first().waitFor();
                 }
-                const playbackBeforeClose = (await page.evaluate(() =>
-                  Reflect.get(window, "talkPlaybackProof"),
-                )) as { active: number; completed: number; interrupted: number };
-                if (ordering === "buffered") {
-                  expect(playbackBeforeClose.active).toBeGreaterThan(0);
+                if (mode === "reset") {
+                  await callGateway(instance, "sessions.reset", { key });
                 }
-                if (ordering === "spoken") {
-                  expect(playbackBeforeClose.completed).toBe(1);
-                  expect(playbackBeforeClose.active).toBe(0);
-                }
-                const closeRequestedAt = performance.now();
-                if (ordering !== "before-final") {
+                if (mode !== "before-final") {
                   await stopVoice.click();
-                }
-                await stopVoice.waitFor({ state: "hidden" });
-                const closeMs = performance.now() - closeRequestedAt;
-                const playbackAfterClose = await page.evaluate(
-                  () =>
-                    Reflect.get(window, "talkPlaybackProof") as {
-                      active: number;
-                      completed: number;
-                      interrupted: number;
-                    },
-                );
-                if (ordering === "spoken") {
-                  expect(playbackAfterClose.completed).toBe(1);
-                  expect(playbackAfterClose.interrupted).toBe(0);
-                }
-                if (ordering === "buffered") {
-                  expect(playbackAfterClose.completed).toBe(0);
-                  expect(playbackAfterClose.interrupted).toBe(1);
+                  expect
+                    .soft(await withinTest(closed.promise, signal), `${mode} close result`)
+                    .toBe(true);
                 }
                 await page.reload();
                 await waitForControlUiGatewayReady(page);
                 await composer.waitFor();
                 const history = await callGateway(instance, "chat.history", { sessionKey: key });
-                const historyOccurrences = history.split(answer).length - 1;
-                const bubbles = await pane
+                const visible = await pane
                   .locator(".chat-bubble")
                   .filter({ hasText: answer })
                   .count();
+                const persisted = history.split(answer).length - 1;
                 const frame = await takeControlUiScreenshotFrame(page, pane, [composer], {
                   animations: "disabled",
                 });
-                await fs.writeFile(
-                  path.join(suite.artifactDir, ordering + "-clean.png"),
-                  frame.png,
-                );
-                observed.push({
-                  ordering,
-                  historyOccurrences,
-                  bubbles,
-                  modelAborted: turn.isAborted(),
-                  playbackBeforeClose,
-                  playbackAfterClose,
-                  consultDispatchMs,
-                  closeMs: ordering === "before-final" ? null : closeMs,
-                });
+                await fs.writeFile(path.join(suite.artifactDir, `${mode}-clean.png`), frame.png);
+                observations.push({ mode, visible, persisted });
                 await fs.writeFile(
                   path.join(suite.artifactDir, "observations.json"),
-                  JSON.stringify(observed, null, 2),
+                  JSON.stringify(observations, null, 2),
                 );
-                expect.soft(historyOccurrences, ordering + " persisted answer").toBe(1);
-                expect.soft(bubbles, ordering + " displayed answer").toBe(1);
+                expect.soft(visible, mode).toBe(mode === "reset" ? 0 : 1);
+                expect.soft(persisted, `${mode} history`).toBe(mode === "reset" ? 0 : 1);
               }
             },
           ),

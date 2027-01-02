@@ -1,3 +1,5 @@
+import { publishTranscriptUpdate } from "../../../config/sessions/session-accessor.sqlite-events.js";
+import { appendExpectedSessionTranscriptTurn } from "../../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
@@ -17,7 +19,6 @@ import {
   prepareTalkAgentConsultTranscript,
 } from "../agent-consult-transcript.js";
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
-import { appendUnspokenTalkAnswer } from "../client-transcript.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
   hasRelayAgentRunRegistrations,
@@ -191,6 +192,7 @@ export function createRelayAgentRunRegistration(
           session.unspokenAnswers ??= new Map();
           const admitted = transcriptSession;
           session.unspokenAnswers.set(params.runId, async (writer) => {
+            const { agentId, canonicalKey: sessionKey, storePath } = session.sessionTarget;
             const assertCurrent = composeSessionSourceAssertion(
               [writer.assertCurrent],
               (assertSource) => {
@@ -199,15 +201,43 @@ export function createRelayAgentRunRegistration(
                 session.sessionTarget.assertCurrent(session.context.getRuntimeConfig());
               },
             );
-            await appendUnspokenTalkAnswer(
-              {
-                answer: { ...admitted, runId: params.runId, message: answer },
-                sessionTarget: session.sessionTarget,
-                voiceSessionId: session.id,
-                assertCurrent,
-              },
-              writer,
-            );
+            const target = {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId: admitted.sessionId,
+              env: writer.options.env,
+            };
+            const eventId = `talk-detached:${session.id}:${params.runId}`;
+            const result = await appendExpectedSessionTranscriptTurn(target, {
+              keyFormat: "agent-qualified",
+              expectedSessionId: admitted.sessionId,
+              selectedSessionId: admitted.sessionId,
+              selectedLifecycleRevision: admitted.lifecycleRevision,
+              sessionFile: sessionKey,
+              assertCurrent,
+              messages: [
+                {
+                  eventId,
+                  message: {
+                    ...answer,
+                    usage: undefined,
+                    idempotencyKey: eventId,
+                    excludeFromContext: true,
+                  },
+                },
+              ],
+            });
+            if (result.rejectedReason) {
+              throw new Error("Realtime relay answer session changed before append");
+            }
+            for (const appended of result.appendedMessages) {
+              await publishTranscriptUpdate(target, {
+                message: appended.message,
+                messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
+              });
+            }
           });
         }
         return prepareTalkAgentConsultTranscript(message, sourceText);

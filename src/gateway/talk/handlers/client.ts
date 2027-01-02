@@ -165,9 +165,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       const relaySessionId = normalizeOptionalString(params.relaySessionId);
       const connId = normalizeOptionalString(request.client?.connId);
       const explicitVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
-      const clientTranscriptOwner = explicitVoiceSessionId
-        ? assertTalkClientVoiceConsultSupported(explicitVoiceSessionId)
-        : undefined;
       if (relaySessionId && explicitVoiceSessionId && explicitVoiceSessionId !== relaySessionId) {
         respond(
           false,
@@ -315,7 +312,11 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         }
       };
       let preparedVoiceSession: Awaited<ReturnType<typeof prepareVoiceSession>>;
+      let clientTranscriptOwner: ReturnType<typeof assertTalkClientVoiceConsultSupported>;
       try {
+        clientTranscriptOwner = explicitVoiceSessionId
+          ? assertTalkClientVoiceConsultSupported(explicitVoiceSessionId)
+          : undefined;
         preparedVoiceSession = relaySessionId
           ? await prepareVoiceSession()
           : await runOpenClawAgentWriteAdmission(voiceOptions, (_identity, assertCurrent) =>

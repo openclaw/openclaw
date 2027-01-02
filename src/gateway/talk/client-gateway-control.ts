@@ -3,14 +3,16 @@ import { randomUUID } from "node:crypto";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
+import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   reserveSessionControllerSource,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
+import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
@@ -428,11 +430,13 @@ export function createTalkClientGatewayControlOwner(
     },
     runAgentConsult,
     prepareClientConsultTranscript: (binding) => (message, sourceText) => {
-      if (!isTalkAgentConsultFinalMessage(message)) {
+      if (signal.aborted) {
+        return message;
+      }
+      if (!isTalkAgentConsultFinalMessage(message) || Reflect.get(message, "endTurn") === false) {
         return prepareTalkAgentConsultTranscript(message, sourceText);
       }
       if (
-        signal.aborted ||
         !params.appendConsultAnswer ||
         (unspokenAnswers.size >= MAX_ACCEPTED_TALK_CONSULTS && !unspokenAnswers.has(binding.runId))
       ) {
@@ -452,10 +456,7 @@ export function createTalkClientGatewayControlOwner(
         ) {
           continue;
         }
-        const written = readAssistantTextBlocksForPhase(answer.message)
-          .map((block) => block.text)
-          .join("\n")
-          .trim();
+        const written = extractAssistantPhaseText(answer.message)?.trim();
         if (written && written === spoken) {
           unspokenAnswers.delete(runId);
         }
@@ -705,14 +706,28 @@ export async function prepareTalkClientConsultTranscript(params: {
       if (!read.ok) {
         throw read.error;
       }
-      if (read.value?.sessionId !== params.sessionId) {
-        throw new Error("Realtime browser transcript changed before agent dispatch");
+      if (!read.value) {
+        throw new Error("Realtime browser transcript is unavailable");
       }
-      return {
+      const pin = {
         runId: params.runId,
         sessionId: params.sessionId,
         lifecycleRevision: read.value.lifecycleRevision,
       };
+      const lease = await acquireTranscriptLease(
+        chatRef({
+          agentId: target.agentId,
+          sessionKey: target.canonicalKey,
+          storePath: target.storePath,
+        }),
+        pin,
+      );
+      try {
+        lease.assertCurrent();
+        return pin;
+      } finally {
+        lease.release();
+      }
     },
   );
   return owner.prepareClientConsultTranscript(binding);
