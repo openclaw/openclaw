@@ -3275,8 +3275,8 @@ importers:
         specifier: 3.9.0
         version: 3.9.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)
       '@grafana/faro-web-sdk':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@grafana/faro-web-tracing':
         specifier: 2.16.0
         version: 2.16.0(supports-color@10.2.2)
@@ -4468,11 +4468,11 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@grafana/faro-core@2.16.0':
-    resolution: {integrity: sha512-uXYi+R3sgO1pwy738Pi7rLBs8cDUw9NNvUKd5vF5E5KpqcBe3gXxdacbElYD7un6ufOJx8wE0Dn9pRC9Byp66g==}
+  '@grafana/faro-core@2.16.1':
+    resolution: {integrity: sha512-Zrgm7vIcV7D2Uz/O1kLtgN6yk3LwjxTG803QO2LIJLF4wqG2bhNkPIhEsoFTjeVBGW4tIfzzqcO+Ogi4AGtTtg==}
 
-  '@grafana/faro-web-sdk@2.16.0':
-    resolution: {integrity: sha512-j97AqmFqDIcs8su4Jxuh/+TfJ2/HNRw9YDxAGUzHbapcjPSwpfwCUW28oagdOtu5gJxpAMv6MKiWhKYFvSQDkw==}
+  '@grafana/faro-web-sdk@2.16.1':
+    resolution: {integrity: sha512-uRTWA16u2eQ/suNVe00jfEA8oZyX/ABb9EAzmpmrq8mSfd5Alik8cxn1rSIed3Au2In/yn4O3l0ONdK70NueKA==}
 
   '@grafana/faro-web-tracing@2.16.0':
     resolution: {integrity: sha512-9CVuyzc049Q9YA9uQ3m32JJc7QK7eYOgX8cP7wcAjpaUHkhS5u5WFrftV8ESSjEzXNzU7Q1D0L/pQbxhqrTanA==}
@@ -10530,8 +10530,8 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
-  ua-parser-js@1.0.41:
-    resolution: {integrity: sha512-LbBDqdIC5s8iROCUjMbW1f5dJQTEFB1+KO9ogbvlb3nm9n4YHa5p4KTvFPWvh2Hs8gZMBuiB1/8+pdfe/tDPug==}
+  ua-parser-js@1.0.42:
+    resolution: {integrity: sha512-aJEnHmvqbgJ9BB5LNNApWxdALWqKVLqCJI5hYeDTO63gGhcHbS9dPcn77WoaFE6vkXTX/5P21yuM/G39p3r4Pg==}
     hasBin: true
 
   uc.micro@3.0.0:
@@ -12390,20 +12390,20 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@grafana/faro-core@2.16.0':
+  '@grafana/faro-core@2.16.1':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/otlp-transformer': 0.223.2(@opentelemetry/api@1.9.1)
 
-  '@grafana/faro-web-sdk@2.16.0':
+  '@grafana/faro-web-sdk@2.16.1':
     dependencies:
-      '@grafana/faro-core': 2.16.0
-      ua-parser-js: 1.0.41
+      '@grafana/faro-core': 2.16.1
+      ua-parser-js: 1.0.42
       web-vitals: 6.2.3
 
   '@grafana/faro-web-tracing@2.16.0(supports-color@10.2.2)':
     dependencies:
-      '@grafana/faro-web-sdk': 2.16.0
+      '@grafana/faro-web-sdk': 2.16.1
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/core': 2.12.1(@opentelemetry/api@1.9.1)
       '@opentelemetry/exporter-trace-otlp-http': 0.223.2(@opentelemetry/api@1.9.1)
@@ -18589,7 +18589,7 @@ snapshots:
       '@typescript/typescript-win32-arm64': 7.1.0-dev.20261028.1
       '@typescript/typescript-win32-x64': 7.1.0-dev.20261028.1
 
-  ua-parser-js@1.0.41: {}
+  ua-parser-js@1.0.42: {}
 
   uc.micro@3.0.0: {}
 
