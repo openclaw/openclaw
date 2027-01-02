@@ -2,6 +2,7 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -17,6 +18,29 @@ import { sessionTarget, controlContext } from "./client-gateway-control.test-sup
 import { cleanupTalkConnection } from "./session-registry.js";
 
 describe("Talk client Gateway control teardown", () => {
+  it("retains the complete answer when the visible voice transcript is capped", async () => {
+    const text = "The complete report includes these details. ".repeat(220);
+    const appendConsultAnswer = vi.fn(async () => undefined);
+    const { owner } = createControlFixture({
+      voiceSessionId: "voice-long-transcript",
+      connId: "conn-long-transcript",
+      appendConsultAnswer,
+    });
+    await activate(owner);
+    const message = makeAgentAssistantMessage({ content: [{ type: "text", text }] });
+    const prepared = owner.prepareClientConsultTranscript({
+      runId: "long-consult",
+      sessionId: "long-chat",
+    })(message, text);
+    expect(prepared).toHaveProperty("display", false);
+    owner.recordClientTranscript(text);
+    await owner.close();
+    expect(appendConsultAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "long-consult",
+      sessionId: "long-chat",
+      message,
+    });
+  });
   it.each(["close", "disconnect", "provider-close"] as const)(
     "detaches accepted tool-call consults on %s without aborting them",
     async (ending) => {

@@ -19,6 +19,7 @@ import {
   prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
 } from "../../../config/sessions/session-source-authority.js";
+import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import { createPluginRuntime } from "../../../plugins/runtime/index.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
@@ -70,6 +71,8 @@ import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
 import {
   assertTalkClientVoiceConsultSupported,
   closeTalkClientGatewayControlSession,
+  recordTalkClientTranscript,
+  prepareTalkClientConsultTranscript,
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
@@ -162,6 +165,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       const relaySessionId = normalizeOptionalString(params.relaySessionId);
       const connId = normalizeOptionalString(request.client?.connId);
       const explicitVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
+      const clientTranscriptOwner = explicitVoiceSessionId
+        ? assertTalkClientVoiceConsultSupported(explicitVoiceSessionId)
+        : undefined;
       if (relaySessionId && explicitVoiceSessionId && explicitVoiceSessionId !== relaySessionId) {
         respond(
           false,
@@ -392,6 +398,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           error: errorShape(ErrorCodes.UNAVAILABLE, errorMessage),
         });
         let relayRegistration: RelayAgentRunRegistration | undefined;
+        let prepareClientTranscript: PrepareAssistantTranscriptMessage | undefined;
         return await new Promise<
           { ok: true; runId: string; idempotencyKey: string } | { ok: false; error: ErrorShape }
         >((resolve) => {
@@ -459,10 +466,11 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             toolsAllow: authority.toolsAllow,
             transcript: { display: false },
             prepareAssistantTranscriptMessage: (assistantMessage, sourceText) =>
-              (relayRegistration?.prepareTranscript ?? prepareTalkAgentConsultTranscript)(
-                assistantMessage,
-                sourceText,
-              ),
+              (
+                relayRegistration?.prepareTranscript ??
+                prepareClientTranscript ??
+                prepareTalkAgentConsultTranscript
+              )(assistantMessage, sourceText),
             beforeDispatch: async ({ runId, assertCurrent, assertWorkAdmissionCurrent }) => {
               let releaseClient: void | (() => void);
               const hasRelay = Boolean(relaySessionId && connId);
@@ -503,6 +511,17 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                   });
                 } else {
                   releaseClient = await onRunStarted(runId, { assertWorkAdmissionCurrent });
+                  if (chat) {
+                    prepareClientTranscript = await prepareTalkClientConsultTranscript({
+                      owner: clientTranscriptOwner,
+                      voiceSessionId,
+                      connId,
+                      sessionTarget: target,
+                      runId,
+                      sessionId: getRpcSourceIdentity(chat).sessionId,
+                      assertCurrent: assertWorkAdmissionCurrent,
+                    });
+                  }
                 }
                 assertCurrent();
                 if (relayRegistration && !relayRegistration.isCurrent()) {
@@ -561,7 +580,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
   "talk.client.transcript": defineValidatedGatewayHandler(
     "talk.client.transcript",
     validateTalkClientTranscriptParams,
-    async ({ params, respond, context, sessionMutationAuthorization }) => {
+    async ({ params, respond, context, client, sessionMutationAuthorization }) => {
       const config = context.getRuntimeConfig();
       const target =
         sessionMutationAuthorization?.talkSessionTarget ??
@@ -581,6 +600,14 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         },
         context,
       );
+      if (params.role === "assistant") {
+        recordTalkClientTranscript({
+          voiceSessionId: params.voiceSessionId,
+          connId: client?.connId,
+          sessionTarget: target,
+          text: params.text,
+        });
+      }
       respond(true, { ok: true }, undefined);
     },
     clientMutationError,

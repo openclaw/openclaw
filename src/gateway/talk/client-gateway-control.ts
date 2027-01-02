@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { retireUnadoptedReplySource } from "../../auto-reply/reply/reply-source-binding.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { formatErrorMessage as formatError, readErrorName } from "../../infra/errors.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -8,6 +10,7 @@ import {
   reserveSessionControllerSource,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
@@ -30,12 +33,18 @@ import {
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
 import type { TalkEvent } from "../../talk/talk-events.js";
+import { normalizeVoiceTranscriptText } from "../../talk/voice-transcript.js";
+import {
+  isTalkAgentConsultFinalMessage,
+  prepareTalkAgentConsultTranscript,
+} from "./agent-consult-transcript.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
   GatewayControlCommands,
   GatewayControlOwner,
   TalkAgentConsultRequest,
+  TalkClientConsultAnswer,
 } from "./client-agent-consult.types.js";
 import { createTalkRealtimeRunControlOwner, createTalkRunCancel } from "./realtime-run-control.js";
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
@@ -54,6 +63,7 @@ export function createTalkClientGatewayControlOwner(
   let retainedExactSpeechTexts: string[] = [];
   let closeProvider: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
+  const unspokenAnswers = new Map<string, TalkClientConsultAnswer>();
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let transcriptSequence = 0;
@@ -417,6 +427,40 @@ export function createTalkClientGatewayControlOwner(
       params.assertConnectionOpen?.();
     },
     runAgentConsult,
+    prepareClientConsultTranscript: (binding) => (message, sourceText) => {
+      if (!isTalkAgentConsultFinalMessage(message)) {
+        return prepareTalkAgentConsultTranscript(message, sourceText);
+      }
+      if (
+        signal.aborted ||
+        !params.appendConsultAnswer ||
+        (unspokenAnswers.size >= MAX_ACCEPTED_TALK_CONSULTS && !unspokenAnswers.has(binding.runId))
+      ) {
+        return message;
+      }
+      unspokenAnswers.set(binding.runId, { ...binding, message: structuredClone(message) });
+      return prepareTalkAgentConsultTranscript(message, sourceText);
+    },
+    recordClientTranscript: (text) => {
+      const spoken = normalizeVoiceTranscriptText(text);
+      for (const [runId, answer] of unspokenAnswers) {
+        if (
+          answer.message.content.some(
+            (block) => block.type !== "text" && block.type !== "thinking",
+          ) ||
+          answer.message.openclawDelivery?.mediaUrls?.length
+        ) {
+          continue;
+        }
+        const written = readAssistantTextBlocksForPhase(answer.message)
+          .map((block) => block.text)
+          .join("\n")
+          .trim();
+        if (written && written === spoken) {
+          unspokenAnswers.delete(runId);
+        }
+      }
+    },
     sendSpeech: (text) => {
       assertActive();
       if (!ready || !commands?.sendUserMessage) {
@@ -572,8 +616,20 @@ export function createTalkClientGatewayControlOwner(
             ]);
             const [providerResult] = await Promise.allSettled([providerClose, controlCleanup]);
             const [transcriptResult] = await Promise.allSettled([params.flushTranscript()]);
+            const answerErrors: unknown[] = [];
+            for (const answer of unspokenAnswers.values()) {
+              try {
+                await params.appendConsultAnswer?.(answer);
+                unspokenAnswers.delete(answer.runId);
+              } catch (error) {
+                answerErrors.push(error);
+              }
+            }
             if (!options?.preserveLogicalSession) {
               await params.closeLogicalSession();
+            }
+            if (answerErrors.length) {
+              throw new AggregateError(answerErrors, "Unspoken Talk answers could not be saved");
             }
             if (providerResult?.status === "rejected") {
               throw providerResult.reason;
@@ -610,9 +666,71 @@ export function createTalkClientGatewayControlOwner(
   return owner;
 }
 
-export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): void {
-  if (owners.get(voiceSessionId)?.brain === "none") {
+export function assertTalkClientVoiceConsultSupported(
+  voiceSessionId: string,
+): GatewayControlOwner | undefined {
+  const owner = owners.get(voiceSessionId);
+  if (owner?.brain === "none") {
     throw new Error("This operation requires an agent-backed Talk session");
+  }
+  return owner;
+}
+
+export async function prepareTalkClientConsultTranscript(params: {
+  owner?: GatewayControlOwner;
+  voiceSessionId: string;
+  connId?: string;
+  sessionTarget: PreparedTalkSessionTarget;
+  runId: string;
+  sessionId: string;
+  assertCurrent: () => void;
+}): Promise<PrepareAssistantTranscriptMessage> {
+  const owner = params.owner ?? owners.get(params.voiceSessionId);
+  if (!owner) {
+    return prepareTalkAgentConsultTranscript;
+  }
+  const target = params.sessionTarget;
+  if (
+    owner.connId !== params.connId ||
+    owner.sessionTarget.agentId !== target.agentId ||
+    owner.sessionTarget.canonicalKey !== target.canonicalKey ||
+    owner.sessionTarget.storePath !== target.storePath
+  ) {
+    throw new Error("Realtime voice session is not owned by this client");
+  }
+  const binding = await withSessionEntryReadOnlyInWorker(
+    { agentId: target.agentId, sessionKey: target.canonicalKey, storePath: target.storePath },
+    params.assertCurrent,
+    async (read) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      if (read.value?.sessionId !== params.sessionId) {
+        throw new Error("Realtime browser transcript changed before agent dispatch");
+      }
+      return {
+        runId: params.runId,
+        sessionId: params.sessionId,
+        lifecycleRevision: read.value.lifecycleRevision,
+      };
+    },
+  );
+  return owner.prepareClientConsultTranscript(binding);
+}
+
+export function recordTalkClientTranscript(params: {
+  voiceSessionId: string;
+  connId?: string;
+  sessionTarget: PreparedTalkSessionTarget;
+  text: string;
+}): void {
+  const owner = owners.get(params.voiceSessionId);
+  if (
+    owner?.connId === params.connId &&
+    owner?.sessionTarget.agentId === params.sessionTarget.agentId &&
+    owner?.sessionTarget.canonicalKey === params.sessionTarget.canonicalKey
+  ) {
+    owner.recordClientTranscript(params.text);
   }
 }
 
