@@ -4,7 +4,6 @@ export const LABS_DECAY_MIN_IDLE_DAYS = 7;
 export const LABS_DECAY_MAX_IDLE_DAYS = 30;
 export const LABS_DECAY_ACTIVE_TURNS_THRESHOLD = 150;
 export const LABS_DECAY_ZERO_USE_TURNS_THRESHOLD = 50;
-export const LABS_ARCHIVE_PRUNE_DAYS = 30;
 export const MAX_DAILY_TURN_BUCKETS = 90;
 
 export type DailyObservedTurns = Record<string, number>;
@@ -12,8 +11,6 @@ export type DailyObservedTurns = Record<string, number>;
 export type SkillArchiveDecision =
   | { archive: false }
   | { archive: true; reason: string; cutoffMs: number; accelerated: boolean };
-
-export type ArchivedSkillPruneDecision = { prune: false } | { prune: true; archivedDays: number };
 
 export function utcDayKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -107,28 +104,4 @@ export function evaluateSkillArchiveDecision(input: {
     };
   }
   return { archive: false };
-}
-
-export function evaluateArchivedSkillPruneDecision(input: {
-  nowMs: number;
-  live: boolean;
-  archivedAtMs?: number;
-  newestVersionCreatedAtMs?: number;
-  cronReferenced: boolean;
-  smartDecayEnabled: boolean;
-}): ArchivedSkillPruneDecision {
-  if (
-    !input.smartDecayEnabled ||
-    input.live ||
-    input.cronReferenced ||
-    input.archivedAtMs === undefined ||
-    input.newestVersionCreatedAtMs === undefined
-  ) {
-    return { prune: false };
-  }
-  const ageMs = input.nowMs - Math.max(input.archivedAtMs, input.newestVersionCreatedAtMs);
-  if (ageMs < LABS_ARCHIVE_PRUNE_DAYS * DAY_MS) {
-    return { prune: false };
-  }
-  return { prune: true, archivedDays: Math.floor(ageMs / DAY_MS) };
 }

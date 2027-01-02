@@ -12,22 +12,8 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { readCleanupObservation } from "./cleanup-baseline.js";
 import { resolveSkillWorkshopConfig } from "./config.js";
-import {
-  DAY_MS,
-  evaluateArchivedSkillPruneDecision,
-  evaluateSkillArchiveDecision,
-  LABS_ARCHIVE_PRUNE_DAYS,
-} from "./decay-policy.js";
-import {
-  archiveUnusedWorkshopSkill,
-  listWorkshopArchive,
-  listWorkshopSkills,
-  pruneArchivedWorkshopSkill,
-  readWorkshopArchivedAtMs,
-  resolveEffectiveArchivedAtMs,
-  settlePendingPruneTombstones,
-  WorkshopWriteError,
-} from "./library.js";
+import { evaluateSkillArchiveDecision } from "./decay-policy.js";
+import { archiveUnusedWorkshopSkill, listWorkshopSkills, WorkshopWriteError } from "./library.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
@@ -35,7 +21,6 @@ const CHANGE_FEED_LIMIT = 500;
 
 export type WorkshopDecayResult = {
   archived: WorkshopChange[];
-  pruned: string[];
 };
 
 function mentionsSkill(text: string, name: string): boolean {
@@ -58,7 +43,6 @@ export async function runWorkshopDecayPass(
     const mode = resolveSkillWorkshopConfig(live).autonomous.mode;
     return isSkillWorkshopDecayEnabled(live) ? mode !== "off" : mode === "auto";
   };
-  const stage2Allowed = () => liveDecayEnabled() && decayAllowed();
   const assertLive = () => {
     if (!decayAllowed()) {
       throw new WorkshopWriteError("Learning is off.");
@@ -70,13 +54,8 @@ export async function runWorkshopDecayPass(
       throw new WorkshopWriteError("Skill Workshop decay is off.");
     }
   };
-  const assertStage2Live = () => {
-    if (!stage2Allowed()) {
-      throw new WorkshopWriteError("Skill Workshop decay is off.");
-    }
-  };
   if (!decayAllowed()) {
-    return { archived: [], pruned: [] };
+    return { archived: [] };
   }
 
   const runtime = getWorkshopRuntime();
@@ -167,59 +146,7 @@ export async function runWorkshopDecayPass(
     }
   }
 
-  const pruned: string[] = [];
-  if (stage2Allowed()) {
-    await settlePendingPruneTombstones(config, agentId);
-    const archivedThisPass = new Set(archived.map((change) => change.skillName));
-    const pruneBeforeMs = nowMs - LABS_ARCHIVE_PRUNE_DAYS * DAY_MS;
-    const [archivedSkills, archiveChanges] = await Promise.all([
-      listWorkshopArchive(config, agentId),
-      listWorkshopChanges(agentId, { limit: CHANGE_FEED_LIMIT }),
-    ]);
-    const latestChangeBySkill = new Map<string, WorkshopChange>();
-    for (const change of archiveChanges) {
-      if (!latestChangeBySkill.has(change.skillName)) {
-        latestChangeBySkill.set(change.skillName, change);
-      }
-    }
-    for (const entry of archivedSkills) {
-      if (archivedThisPass.has(entry.name)) {
-        continue;
-      }
-      const durableArchivedAtMs = await readWorkshopArchivedAtMs(config, agentId, entry.name);
-      const latestChange = latestChangeBySkill.get(entry.name);
-      const decision = evaluateArchivedSkillPruneDecision({
-        nowMs,
-        live: entry.live,
-        archivedAtMs: resolveEffectiveArchivedAtMs(durableArchivedAtMs, latestChange),
-        newestVersionCreatedAtMs: entry.versions[0]?.createdAtMs,
-        cronReferenced: mentionsSkill(cronText, entry.name),
-        smartDecayEnabled: true,
-      });
-      if (!decision.prune) {
-        continue;
-      }
-      if (!stage2Allowed()) {
-        break;
-      }
-      try {
-        const removed = await pruneArchivedWorkshopSkill(
-          { config, agentId, assertLive: assertStage2Live },
-          { name: entry.name },
-          pruneBeforeMs,
-        );
-        if (removed) {
-          pruned.push(entry.name);
-        }
-      } catch (error) {
-        workshopLog().warn(
-          `archived skill prune failed: skill=${entry.name} ${formatErrorMessage(error)}`,
-        );
-      }
-    }
-  }
-
-  return { archived, pruned };
+  return { archived };
 }
 
 export async function archiveUnusedWorkshopSkills(

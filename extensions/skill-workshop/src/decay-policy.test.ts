@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   countObservedTurnsAfter,
   DAY_MS,
-  evaluateArchivedSkillPruneDecision,
   evaluateSkillArchiveDecision,
-  LABS_ARCHIVE_PRUNE_DAYS,
   LABS_DECAY_ACTIVE_TURNS_THRESHOLD,
   LABS_DECAY_MIN_IDLE_DAYS,
   LABS_DECAY_ZERO_USE_TURNS_THRESHOLD,
@@ -152,87 +150,5 @@ describe("decay-policy", () => {
         }
       }
     }
-  });
-
-  it("prunes only non-live, non-cron archives older than 30 days when Labs decay is on", () => {
-    const archivedAt = origin;
-    const readyNow = archivedAt + LABS_ARCHIVE_PRUNE_DAYS * DAY_MS;
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: false,
-        archivedAtMs: archivedAt,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: false,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: true,
-        archivedAtMs: archivedAt,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: false,
-        archivedAtMs: archivedAt,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: true,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: false,
-        archivedAtMs: undefined,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: false,
-        archivedAtMs: readyNow - DAY_MS,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: archivedAt + (LABS_ARCHIVE_PRUNE_DAYS - 1) * DAY_MS,
-        live: false,
-        archivedAtMs: archivedAt,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: false });
-
-    expect(
-      evaluateArchivedSkillPruneDecision({
-        nowMs: readyNow,
-        live: false,
-        archivedAtMs: archivedAt,
-        newestVersionCreatedAtMs: archivedAt,
-        cronReferenced: false,
-        smartDecayEnabled: true,
-      }),
-    ).toEqual({ prune: true, archivedDays: LABS_ARCHIVE_PRUNE_DAYS });
   });
 });

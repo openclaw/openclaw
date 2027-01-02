@@ -94,7 +94,7 @@ Each agent can have 50 waiting drafts. After that, reviews save nothing new.
 ## Unused-skill cleanup
 
 In `auto` mode, OpenClaw archives a learned skill that was not read, viewed, or changed for 30 days.
-With the default settings, you can restore it any time.
+You can restore it any time.
 
 A recorded read is a `read` or `skills_read` call, or a successful shell command
 that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
@@ -124,19 +124,17 @@ days before they can be archived.
 
 Enable **Settings → Labs → Skill Workshop usage decay**
 (`agents.defaults.experimental.skillWorkshopDecay: true`, default off) to opt
-into two-stage cleanup for learned skills under `workshop-skills/` only. While
-enabled, cleanup runs in both `auto` and `propose` modes (never `off`), and
-repository, workspace, `.agents/skills/`, and ClawHub skills are untouched.
+into faster reversible archiving for learned skills under `workshop-skills/`
+only. While enabled, cleanup runs in both `auto` and `propose` modes (never
+`off`), and repository, workspace, `.agents/skills/`, and ClawHub skills are
+untouched.
 
-- **Stage 1 (soft archive):** Archives a learned skill after at least 7 idle
-  days and 150 observed turns without use (50 if never used), capped at the
-  30-day ceiling. Cron-referenced skills stay live; cron, heartbeat, and
-  scheduled/HTTP hook turns do not count toward turn thresholds.
-- **Stage 2 (archive prune):** Permanently deletes non-live archived copies
-  under `workshop-skills/.archive/<name>` whose latest archive transition and
-  newest saved snapshot are both at least 30 days old and not referenced by
-  cron. Archives without a verified transition timestamp are preserved. Turning
-  the lab off keeps existing archived snapshots indefinitely.
+- Soft-archives a learned skill after at least 7 idle days and 150 observed
+  turns without use (50 if never used), capped at the 30-day ceiling.
+  Cron-referenced skills stay live; cron, heartbeat, scheduled/HTTP hook,
+  incognito, and failed attempts do not count toward turn thresholds.
+- Archived recovery copies are retained indefinitely and can be restored any
+  time.
 
 Daily turn counts are only recorded while this flag is enabled. See [Experimental features](/concepts/experimental-features).
 

@@ -863,7 +863,7 @@ describe("archiveUnusedWorkshopSkills", () => {
     }
   });
 
-  it("runs usage-calibrated Stage 1 archive and Stage 2 archive pruning strictly for workshop skills when experimental.skillWorkshopDecay is enabled", async () => {
+  it("runs usage-calibrated reversible archiving strictly for workshop skills when experimental.skillWorkshopDecay is enabled", async () => {
     const startMs = Date.now();
     await createNamed("never-used");
     await createNamed("once-used");
@@ -941,7 +941,6 @@ describe("archiveUnusedWorkshopSkills", () => {
     }
     expect(await runWorkshopDecayPass(labsConfig, "main", day10)).toEqual({
       archived: [],
-      pruned: [],
     });
 
     for (let i = 0; i < 55; i += 1) {
@@ -955,13 +954,11 @@ describe("archiveUnusedWorkshopSkills", () => {
     liveConfig = config;
     expect(await runWorkshopDecayPass(config, "main", day10)).toEqual({
       archived: [],
-      pruned: [],
     });
 
     liveConfig = labsConfig;
     const firstPass = await runWorkshopDecayPass(labsConfig, "main", day10);
     expect(firstPass.archived.map((change) => change.skillName)).toEqual(["never-used"]);
-    expect(firstPass.pruned).toEqual([]);
     expect(await liveNames()).toEqual(["active-used", "cron-kept", "once-used"]);
 
     for (let i = 0; i < 100; i += 1) {
@@ -974,24 +971,13 @@ describe("archiveUnusedWorkshopSkills", () => {
     const day12 = startMs + 12 * DAY_MS;
     const secondPass = await runWorkshopDecayPass(labsConfig, "main", day12);
     expect(secondPass.archived.map((change) => change.skillName)).toEqual(["once-used"]);
-    expect(secondPass.pruned).toEqual([]);
     expect(await liveNames()).toEqual(["active-used", "cron-kept"]);
 
     const archiveAt = (await versions()).find((entry) => entry.name === "never-used")!.versions[0]!
       .createdAtMs;
-    liveConfig = config;
-    expect(await runWorkshopDecayPass(labsConfig, "main", archiveAt + 31 * DAY_MS)).toEqual({
-      archived: [],
-      pruned: [],
-    });
+    await runWorkshopDecayPass(labsConfig, "main", archiveAt + 45 * DAY_MS);
     expect((await versions()).some((entry) => entry.name === "never-used")).toBe(true);
-
-    liveConfig = labsConfig;
-    const prunePass = await runWorkshopDecayPass(labsConfig, "main", archiveAt + 31 * DAY_MS);
-    expect(prunePass.pruned).toEqual(expect.arrayContaining(["never-used", "once-used"]));
-    expect(
-      (await versions()).some((entry) => entry.name === "never-used" || entry.name === "once-used"),
-    ).toBe(false);
+    expect((await versions()).some((entry) => entry.name === "once-used")).toBe(true);
     expect(await fs.readFile(siblingWorkspaceSkill, "utf8")).toContain("Keep me.");
     expect(await liveNames()).toContain("cron-kept");
   });
@@ -1043,7 +1029,6 @@ describe("archiveUnusedWorkshopSkills", () => {
       shouldResetOnCheck = true;
       expect(await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS)).toEqual({
         archived: [],
-        pruned: [],
       });
       expect(await liveNames()).toContain("eligible-keep");
 
@@ -1051,157 +1036,6 @@ describe("archiveUnusedWorkshopSkills", () => {
       activeConfig = labsConfig;
       const archivedPass = await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS);
       expect(archivedPass.archived.map((change) => change.skillName)).toEqual(["eligible-keep"]);
-    } finally {
-      run(() => setWorkshopRuntime(runtime));
-    }
-  });
-
-  it("preserves archived snapshots after restore undo and refuses symlinked archive parents", async () => {
-    const labsConfig: OpenClawConfig = {
-      ...config,
-      agents: {
-        defaults: {
-          ...config.agents?.defaults,
-          experimental: { skillWorkshopDecay: true },
-        },
-      },
-    };
-    const runtime = run(() => getWorkshopRuntime());
-    run(() =>
-      setWorkshopRuntime({
-        ...runtime,
-        config: { ...runtime.config, current: () => labsConfig },
-      }),
-    );
-    try {
-      await createNamed("undo-kept");
-      await lib.archiveWorkshopSkill(ctx, { name: "undo-kept" });
-      const oldMs = Date.now() - 45 * DAY_MS;
-      const initialEntry = (await versions()).find((item) => item.name === "undo-kept")!;
-      const oldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
-      const undoDir = path.join(resolveWorkshopSkillsDir({}, "main"), ".archive", "undo-kept");
-      await fs.rename(path.join(undoDir, initialEntry.versions[0]!.id), path.join(undoDir, oldId));
-      const restoreChange = await lib.restoreWorkshopSkill(ctx, {
-        name: "undo-kept",
-        versionId: oldId,
-      });
-      await lib.archiveWorkshopSkill(ctx, {
-        name: "undo-kept",
-        undoRestoreChangeId: restoreChange.id,
-      });
-      const versionDir = path.join(undoDir, oldId);
-      expect(
-        await lib.pruneArchivedWorkshopSkill(
-          { config: labsConfig, agentId: "main" },
-          { name: "undo-kept" },
-          Date.now() - 30 * DAY_MS,
-        ),
-      ).toBe(false);
-      expect(await fs.stat(versionDir)).toBeTruthy();
-
-      await createNamed("evicted-history");
-      const realDateNow = Date.now;
-      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(oldMs);
-      try {
-        await lib.archiveWorkshopSkill(ctx, { name: "evicted-history" });
-      } finally {
-        nowSpy.mockRestore();
-      }
-      const evictedDir = path.join(
-        resolveWorkshopSkillsDir({}, "main"),
-        ".archive",
-        "evicted-history",
-      );
-      const evictedEntry = (await versions()).find((item) => item.name === "evicted-history")!;
-      const evictedOldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
-      if (evictedEntry.versions[0]!.id !== evictedOldId) {
-        await fs.rename(
-          path.join(evictedDir, evictedEntry.versions[0]!.id),
-          path.join(evictedDir, evictedOldId),
-        );
-      }
-      for (let i = 0; i < 505; i += 1) {
-        await recordWorkshopChange({
-          id: `evict-${i}`,
-          agentId: "main",
-          skillName: "peer-noise",
-          action: "patch",
-          actor: "agent",
-          summary: "churn",
-          createdAtMs: Date.now() + i,
-        });
-      }
-      expect(
-        await lib.pruneArchivedWorkshopSkill(
-          { config: labsConfig, agentId: "main" },
-          { name: "evicted-history" },
-          realDateNow() - 30 * DAY_MS,
-        ),
-      ).toBe(true);
-      expect((await versions()).some((item) => item.name === "evicted-history")).toBe(false);
-
-      await createNamed("rollback-kept");
-      await lib.archiveWorkshopSkill(ctx, { name: "rollback-kept" });
-      const rollbackDir = path.join(
-        resolveWorkshopSkillsDir({}, "main"),
-        ".archive",
-        "rollback-kept",
-      );
-      const rollbackEntry = (await versions()).find((item) => item.name === "rollback-kept")!;
-      const rollbackOldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
-      await fs.rename(
-        path.join(rollbackDir, rollbackEntry.versions[0]!.id),
-        path.join(rollbackDir, rollbackOldId),
-      );
-      await fs.writeFile(path.join(rollbackDir, ".archived-at"), `${oldMs}\n`);
-      await recordWorkshopChange({
-        id: "stable-undo-archive",
-        agentId: "main",
-        skillName: "rollback-kept",
-        action: "archive",
-        actor: "user",
-        summary: "archived after rollback undo",
-        createdAtMs: realDateNow(),
-      });
-      expect(
-        await lib.pruneArchivedWorkshopSkill(
-          { config: labsConfig, agentId: "main" },
-          { name: "rollback-kept" },
-          realDateNow() - 30 * DAY_MS,
-        ),
-      ).toBe(false);
-      expect((await versions()).some((item) => item.name === "rollback-kept")).toBe(true);
-
-      const staleTombstone = path.join(
-        resolveWorkshopSkillsDir({}, "main"),
-        ".archive",
-        ".pruning-interrupted",
-      );
-      await fs.mkdir(staleTombstone, { recursive: true });
-      await fs.writeFile(path.join(staleTombstone, "SKILL.md"), "leftover");
-      await lib.settlePendingPruneTombstones(labsConfig, "main");
-      await expect(fs.stat(staleTombstone)).rejects.toThrow();
-
-      const outsideRoot = path.join(
-        path.dirname(resolveWorkshopSkillsDir({}, "main")),
-        "outside-archive",
-      );
-      const outsideSkillDir = path.join(outsideRoot, "escape-skill");
-      const outsideTarget = path.join(outsideSkillDir, "20200101T000000000Z-archive");
-      await fs.mkdir(outsideTarget, { recursive: true });
-      await fs.writeFile(path.join(outsideTarget, "SKILL.md"), skill("escape-skill", "keep"));
-      await fs.writeFile(path.join(outsideSkillDir, ".archived-at"), `${oldMs}\n`);
-      const archiveParent = path.join(resolveWorkshopSkillsDir({}, "main"), ".archive");
-      await fs.rm(archiveParent, { recursive: true, force: true });
-      await fs.symlink(outsideRoot, archiveParent);
-      expect(
-        await lib.pruneArchivedWorkshopSkill(
-          { config: labsConfig, agentId: "main" },
-          { name: "escape-skill" },
-          Date.now() - 30 * DAY_MS,
-        ),
-      ).toBe(false);
-      expect(await fs.readFile(path.join(outsideTarget, "SKILL.md"), "utf8")).toContain("keep");
     } finally {
       run(() => setWorkshopRuntime(runtime));
     }

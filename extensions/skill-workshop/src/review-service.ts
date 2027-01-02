@@ -120,20 +120,15 @@ async function runDailyWorkshopMaintenance(
       return;
     }
     const { runWorkshopDecayPass } = await import("./unused-archive.js");
-    const { archived, pruned } = await runWorkshopDecayPass(config, agentId, nowMs).catch(
+    const { archived } = await runWorkshopDecayPass(config, agentId, nowMs).catch(
       (error: unknown) => {
         workshopLog().warn(`unused skill archive failed: ${formatErrorMessage(error)}`);
-        return { archived: [], pruned: [] };
+        return { archived: [] };
       },
     );
     if (archived.length > 0) {
       workshopLog().info(
         `archived ${archived.length} unused learned skill(s) for ${agentId}: ${archived.map((change) => change.skillName).join(", ")}`,
-      );
-    }
-    if (pruned.length > 0) {
-      workshopLog().info(
-        `pruned ${pruned.length} expired archived learned skill(s) for ${agentId}: ${pruned.join(", ")}`,
       );
     }
     if (abortSignal.aborted) {

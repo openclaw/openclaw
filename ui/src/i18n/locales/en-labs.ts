@@ -24,7 +24,7 @@ const enLabs = {
     skillWorkshopDecay: {
       title: "Skill Workshop usage decay",
       description:
-        "Use usage-calibrated two-stage decay for learned Skill Workshop skills only (never touches repository, workspace, or ClawHub skills). Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns if never used, capped at 30 days), then permanently deletes non-live archived copies untouched for 30 days. Off by default.",
+        "Use usage-calibrated reversible archiving for learned Skill Workshop skills only (never touches repository, workspace, or ClawHub skills). Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns if never used, capped at 30 days) and keeps archived recovery copies restorable. Off by default.",
     },
     composerPredictions: {
       title: "Composer predictions",

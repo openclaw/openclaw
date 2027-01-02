@@ -71,10 +71,6 @@ async function withSkillLocks<T>(keys: readonly string[], run: () => Promise<T>)
     : await skillLocks.enqueue(first, () => withSkillLocks(rest, run));
 }
 
-export function withSkillLock<T>(key: string, run: () => Promise<T>): Promise<T> {
-  return withSkillLocks([key], run);
-}
-
 export function firstReviewChangeForCurrentSkill(
   feed: readonly WorkshopChange[],
   name: string,

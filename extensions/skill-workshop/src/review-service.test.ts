@@ -29,7 +29,7 @@ vi.mock("./skill-diet.js", () => ({ runWorkshopSkillDiet: mocks.diet }));
 type Hook = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
 it("runs daily maintenance once per agent as a service job that a stop waits for", async () => {
-  const archive = Promise.withResolvers<{ archived: WorkshopChange[]; pruned: string[] }>();
+  const archive = Promise.withResolvers<{ archived: WorkshopChange[] }>();
   mocks.archive.mockReturnValue(archive.promise);
   const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.config, "current").mockReturnValue({
@@ -68,7 +68,7 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
     setTimeout(resolve, 20);
   });
   expect(stopped).toBe(false);
-  archive.resolve({ archived: [], pruned: [] });
+  archive.resolve({ archived: [] });
   await stopping;
   expect(mocks.archive).toHaveBeenCalledTimes(1);
   expect(mocks.diet).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
 it("schedules decay without skill diet in propose mode when experimental.skillWorkshopDecay is enabled", async () => {
   mocks.archive.mockReset();
   mocks.diet.mockReset();
-  mocks.archive.mockResolvedValue({ archived: [], pruned: ["stale"] });
+  mocks.archive.mockResolvedValue({ archived: [] });
   const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.config, "current").mockReturnValue({
     agents: { defaults: { experimental: { skillWorkshopDecay: true } } },
