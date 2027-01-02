@@ -1,6 +1,13 @@
 import { execFileSync, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,6 +92,28 @@ it("preserves an occupied output and rejects invalid dimensions before creating 
     expect(invalid.stdout).toBe("");
     expect(existsSync(output)).toBe(false);
   }
+});
+
+it.skipIf(process.platform === "win32")("creates the fixture under the physical parent", () => {
+  const root = tempDirs.make("projection-parent-");
+  const nested = path.join(root, "store", "nested");
+  mkdirSync(nested, { recursive: true });
+  const alias = path.join(root, "alias");
+  symlinkSync(nested, alias);
+  const sentinel = path.join(root, "fixture");
+  writeFileSync(sentinel, "preserve this file");
+  const output = path.join(root, "store", "fixture");
+  const result = generate(`${alias}/../fixture`, [
+    "--files=3",
+    "--file-bytes=128",
+    "--revisions=3",
+    "--updates=1",
+  ]);
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(readFileSync(path.join(output, "fixture.json"), "utf8"));
+  expect(report.source).toBe(realpathSync.native(path.join(output, "source")));
+  expect(fileURLToPath(report.insteadOf)).toBe(report.source);
+  expect(readFileSync(sentinel, "utf8")).toBe("preserve this file");
 });
 
 it.skipIf(process.platform === "win32")(
