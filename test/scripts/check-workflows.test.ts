@@ -2088,7 +2088,7 @@ describe("check-workflows", () => {
     },
   );
 
-  it.each(["staged", "protected", "findings"])(
+  it.each(["preferred", "alternate", "protected", "private", "findings"])(
     "runs the first usable completed zizmor hook once (%s)",
     (mode) => {
       const lint = vi.fn((command: string) => {
@@ -2096,29 +2096,40 @@ describe("check-workflows", () => {
           throw new Error("lint failed in " + command);
         }
       });
+      const stage = (name: string) =>
+        vi.fn((apply: (file: string) => void) => {
+          if (mode !== name && mode !== "findings") {
+            return false;
+          }
+          apply(name);
+          return true;
+        });
+      const preferred = stage("preferred");
+      const alternate = stage("alternate");
+      const readPrivate = vi.fn(() => ({ hookPath: "last", command: "private" }));
       const run = () =>
         runCachedHook(
           {
             hookPath: "first",
-            command: "second",
-            runPinnedZizmor: (apply) => {
-              if (mode === "protected") {
-                return false;
-              }
-              apply("private");
-              return true;
-            },
+            command: mode === "protected" ? "protected" : undefined,
+            staged: new Map([
+              ["intel", preferred],
+              ["arm", alternate],
+            ]),
+            readPrivate,
           },
           lint,
         );
       if (mode === "findings") {
-        expect(run).toThrow("lint failed");
+        expect(run).toThrow("lint failed in preferred");
       } else {
         expect(run()).toBe(true);
       }
-      expect(lint.mock.calls).toEqual(
-        mode === "protected" ? [["second", undefined]] : [["private"]],
-      );
+      expect(preferred).toHaveBeenCalledOnce();
+      expect(alternate).toHaveBeenCalledTimes(mode === "preferred" || mode === "findings" ? 0 : 1);
+      expect(readPrivate).toHaveBeenCalledTimes(mode === "private" ? 1 : 0);
+      expect(lint).toHaveBeenCalledOnce();
+      expect(lint.mock.calls[0]?.[0]).toBe(mode === "findings" ? "preferred" : mode);
     },
   );
 

@@ -1158,7 +1158,8 @@ type HookSelection = {
   hookPath: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
-  runPinnedZizmor?: (lint: (command: string) => void) => boolean;
+  staged?: Map<string, ReturnType<typeof privateZizmor>>;
+  readPrivate?: () => HookSelection | undefined;
 };
 type CheckHook = (file: string, verifiedCheckout?: string) => boolean | "denied";
 
@@ -1166,26 +1167,20 @@ export function runCachedHook(
   selection: HookSelection | undefined,
   lint: (command: string, env?: NodeJS.ProcessEnv) => void,
 ) {
-  if (selection?.runPinnedZizmor?.(lint)) {
-    return true;
+  for (let choice = selection; choice; choice = choice.readPrivate?.()) {
+    if (choice.staged) {
+      for (const run of choice.staged.values()) {
+        if (run(lint)) {
+          return true;
+        }
+      }
+    }
+    if (choice.command) {
+      lint(choice.command, choice.env && { ...process.env, ...choice.env });
+      return true;
+    }
   }
-  if (!selection?.command) {
-    return false;
-  }
-  lint(selection.command, selection.env && { ...process.env, ...selection.env });
-  return true;
-}
-
-function privateZizmorFromPinnedBytes(file: string) {
-  const platform = zizmorWheel();
-  if (!platform) {
-    return undefined;
-  }
-  const bytes = readFileSync(file);
-  const digest = sha256(bytes);
-  return matchesCachedZizmor(platform, digest)
-    ? { native: digest === wheels[platform].binary, run: privateZizmor(file, bytes) }
-    : undefined;
+  return false;
 }
 
 function privateZizmor(file: string, bytes: Buffer) {
@@ -1880,14 +1875,10 @@ export function resolveCachedHook(
     const location = privateStockLocation(contents);
     return location && readIndexedHook({ ...hook, home: location.home }, usable);
   };
-  if (external?.runPinnedZizmor) {
-    const staged = external.runPinnedZizmor;
-    // We can only test a shared binary after staging. A failed launch must not
-    // hide a working private installation. Lint failures still propagate.
-    return {
-      ...external,
-      runPinnedZizmor: (lint) => staged(lint) || runCachedHook(readPrivate(), lint),
-    };
+  // A shared binary can only be probed after staging. Try the private store
+  // if none launch. A finding from a running scanner still stops the check.
+  if (external?.staged) {
+    return { ...external, readPrivate };
   }
   return readPrivate() ?? external;
 }
@@ -2004,8 +1995,7 @@ function readCachedHook(
   const { checkout, trusted } = row;
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
-  let runPinnedZizmor: HookSelection["runPinnedZizmor"];
-  let alternate: HookSelection["runPinnedZizmor"];
+  let staged: HookSelection["staged"];
   for (const name of names) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
@@ -2025,19 +2015,24 @@ function readCachedHook(
         const env = cachedEnvironment(dirname(exe), hook);
         const result = env && usable(exe, checkout);
         if (result === true) {
-          return { command: exe, hookPath, runPinnedZizmor, env };
+          return { command: exe, hookPath, staged, env };
         }
         if (result !== "denied") {
           continue;
         }
       }
-      if (mode === "pinned-input" && !runPinnedZizmor) {
-        // Translation may be absent. Prefer a native copy over an untested alternate.
-        const staged = privateZizmorFromPinnedBytes(exe);
-        if (staged?.native) {
-          runPinnedZizmor = staged.run;
-        } else {
-          alternate ??= staged?.run;
+      if (mode === "pinned-input") {
+        const platform = zizmorWheel();
+        if (!platform) {
+          continue;
+        }
+        const bytes = readFileSync(exe);
+        const digest = sha256(bytes);
+        // Keep environment order and at most one copy per pinned digest. A
+        // matching binary may still require a translator that isn't installed.
+        if (matchesCachedZizmor(platform, digest) && !staged?.has(digest)) {
+          staged ??= new Map();
+          staged.set(digest, privateZizmor(exe, bytes));
         }
       }
     } catch (error) {
@@ -2046,7 +2041,7 @@ function readCachedHook(
       }
     }
   }
-  return hookPath ? { hookPath, runPinnedZizmor: runPinnedZizmor ?? alternate } : undefined;
+  return hookPath ? { hookPath, staged } : undefined;
 }
 
 export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {
