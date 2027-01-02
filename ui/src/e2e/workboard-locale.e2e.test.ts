@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { makeBoard, makeCard } from "../pages/workboard/workboard.e2e.test-support.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import { configResponse } from "./appearance-prefs.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -41,6 +42,28 @@ suite.define(() => {
         await expect
           .poll(() => headings.allTextContents())
           .toEqual(["Do podjęcia", "W toku", "Ukończone"]);
+      },
+    );
+  });
+
+  it("shows the all-boards view in German", async () => {
+    await suite.withPage(
+      { locale: "de-DE", viewport: { width: 1280, height: 800 } },
+      async ({ page }) => {
+        const boards = [makeBoard("default"), makeBoard("ops", { name: "Betrieb" })];
+        const gateway = await installWorkboardPage(page, suite.server.baseUrl, "ops", {
+          "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "agent"),
+          "config.get": configResponse({ locale: "de" }, "workboard-de"),
+          "workboard.boards.list": { boards },
+          "workboard.cards.list": { boards, cards: [], statuses: ["todo", "done"] },
+        });
+        await page.goto(suite.server.baseUrl + "workboard");
+        await gateway.waitForRequest("agents.list");
+        await expect
+          .poll(() => page.locator(".workboard-page-title").textContent())
+          .toBe("Alle Boards");
+        await named(page, "button", "Nach Agent filtern: Main").first().waitFor();
+        await named(page, "link", "Standard-Board").waitFor();
       },
     );
   });
