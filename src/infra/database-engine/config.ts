@@ -50,35 +50,33 @@ async function resolveDatabasePostgresInput(
         "PostgreSQL bootstrap cannot use a store-backed SecretRef; use env, file or exec.",
       );
     }
-    const resolved = await resolveConfiguredSecretInputString({
+    const { value, unresolvedRefReason } = await resolveConfiguredSecretInputString({
       config,
       env: runtimeEnv,
       value: input,
       path,
     });
-    return { ...resolved, ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}) };
+    if (!value) {
+      throw new Error(
+        unresolvedRefReason
+          ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
+          : `The PostgreSQL connection is missing. Set ${path} to your database address.`,
+      );
+    }
+    return { connection: value, ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}) };
   }
-  const { value, unresolvedRefReason, connectionEnvKey } = await resolveConnection("connection");
-  if (!value) {
-    throw new Error(
-      unresolvedRefReason
-        ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
-        : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
-    );
-  }
+  const writer = await resolveConnection("connection");
   const reader =
     postgres?.readConnection === undefined ? undefined : await resolveConnection("readConnection");
   return Object.freeze({
-    connection: value,
+    ...writer,
     schemaPrefix: postgres?.schemaPrefix ?? "openclaw",
-    ...(connectionEnvKey ? { connectionEnvKey } : {}),
     ...(reader
       ? {
           reader: Object.freeze({
-            connection: reader.value ?? "",
+            ...reader,
             maxLagMs: postgres?.readMaxLagMs ?? 5000,
             timeoutMs: postgres?.readTimeoutMs ?? 1500,
-            ...(reader.connectionEnvKey ? { connectionEnvKey: reader.connectionEnvKey } : {}),
           }),
         }
       : {}),

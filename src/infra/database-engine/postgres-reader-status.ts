@@ -1,34 +1,44 @@
 import { channel } from "node:diagnostics_channel";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { postgresReaderFallback, type PostgresReaderStatus } from "./postgres-reader.js";
-import type { DatabaseEngineInput } from "./types.js";
+import { postgresPoolState } from "../postgres-sync/pool-state.js";
+import { postgresReaderBlocked, type PostgresReaderStatus } from "./postgres-reader.js";
 
-type Reader = NonNullable<NonNullable<DatabaseEngineInput>["reader"]>;
 const changes = channel("openclaw.postgres.reader");
-const states = resolveGlobalSingleton(
-  Symbol.for("openclaw.postgres.reader"),
-  () => new WeakMap<Reader, { status: PostgresReaderStatus; retryAt: number }>(),
-);
+const reasons = [
+  "unprobed",
+  "available",
+  "unreachable",
+  "wrong-role",
+  "wrong-store",
+  "unknown-lag",
+  "lagging",
+  "read-failed",
+  "replay-pending",
+] as const;
 
-export function postgresReaderStatus(reader: Reader) {
-  return states.get(reader)?.status ?? postgresReaderFallback("unprobed");
+export function postgresReaderStatus(): PostgresReaderStatus {
+  const buffer = postgresPoolState.endpoints?.readerObservation;
+  const sample = buffer ? Atomics.load(new BigInt64Array(buffer), 0) : 0n;
+  const reason = reasons[Number(sample & 255n)] ?? "unprobed";
+  const lag = Number(sample >> 8n) - 1;
+  const lagMs = lag >= 0 ? lag : null;
+  return reason === "available" || reason === "lagging" || reason === "unknown-lag"
+    ? { configured: true, reachable: true, routing: "reader", reason, lagMs }
+    : postgresReaderBlocked(reason, lagMs);
 }
 
-export function shouldProbePostgresReader(reader: Reader) {
-  return performance.now() >= (states.get(reader)?.retryAt ?? 0);
-}
-
-export function observePostgresReader(reader: Reader, status: PostgresReaderStatus) {
-  const previous = states.get(reader);
-  states.set(reader, {
-    status,
-    retryAt: status.routing === "writer" ? performance.now() + reader.timeoutMs : 0,
-  });
-  if (previous?.status.reason !== status.reason) {
+export function observePostgresReader(status: PostgresReaderStatus) {
+  const buffer = postgresPoolState.endpoints?.readerObservation;
+  if (!buffer) {
+    return;
+  }
+  const code = BigInt(reasons.indexOf(status.reason));
+  const sample = (BigInt((status.lagMs ?? -1) + 1) << 8n) | code;
+  const previous = Atomics.exchange(new BigInt64Array(buffer), 0, sample);
+  if ((previous & 255n) !== code) {
     changes.publish(status);
     createSubsystemLogger("postgres").info(
-      `PostgreSQL reports routed to ${status.routing} (${status.reason})`,
+      `PostgreSQL reader: ${status.reason} (${status.routing})`,
     );
   }
 }

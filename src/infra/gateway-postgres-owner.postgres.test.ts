@@ -3,14 +3,22 @@ import fs from "node:fs";
 import net from "node:net";
 import { hostname } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
-import { installDatabaseEngineSelection } from "./database-engine/context.js";
+import { databaseEngineAdapters } from "./database-engine/adapters.js";
+import { withEngineStoreAdmission } from "./database-engine/admission-scope.js";
+import {
+  getDatabaseEngineInput,
+  getDatabaseEngineSelection,
+  installDatabaseEngineSelection,
+} from "./database-engine/context.js";
 import { resetDatabaseEngineSelectionForTest } from "./database-engine/context.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
+import type { DatabaseEngineInput, PostgresOwnerLock } from "./database-engine/types.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
 import { acquireConfiguredGatewayPostgresOwner } from "./gateway-postgres-owner.js";
 import {
@@ -42,13 +50,28 @@ async function query<T extends pg.QueryResultRow>(sql: string, values: unknown[]
   }
 }
 
-function install(postgres: { connection: string; ownership?: "installation" }) {
+function install(
+  postgres: Pick<NonNullable<DatabaseEngineInput>, "connection" | "ownership" | "reader">,
+) {
   const schemaPrefix = `gpo_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   installDatabaseEngineSelection({
     effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
     postgres: { ...postgres, schemaPrefix },
   });
   return schemaPrefix;
+}
+
+function installSplitOwner() {
+  const reader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
+  return install({
+    connection: connection!,
+    ownership: "installation",
+    reader: {
+      connection: typeof reader === "string" ? reader : connection!,
+      maxLagMs: 1_000,
+      timeoutMs: 1_000,
+    },
+  });
 }
 
 async function acquireOnHost(role: "maintenance" | "gateway" = "maintenance") {
@@ -72,9 +95,14 @@ function ownerBackends(schemaPrefix: string) {
     .update(`openclaw.gateway-owner:${schemaPrefix}`)
     .digest()
     .readBigUInt64BE();
-  return query<{ pid: number }>(
-    `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
-       AND classid = $1 AND objid = $2 AND objsubid = 1`,
+  return query<PostgresOwnerLock>(
+    `SELECT a.pid, current_database() AS database,
+            ((l.classid::bigint << 32) | l.objid::bigint)::text AS key,
+            (extract(epoch FROM a.backend_start) * 1000000)::bigint::text AS "backendStartMicros"
+       FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+        AND l.classid = $1 AND l.objid = $2`,
     [String(key >> 32n), String(key & 0xffffffffn)],
   );
 }
@@ -136,8 +164,76 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
     await acquireOnHost();
   });
 
+  it("admits fresh and idle writers only for the captured installation owner", async () => {
+    const schemaPrefix = installSplitOwner();
+    const unbound = getDatabaseEngineInput("state");
+    const acquire = async () => {
+      const owner = await acquireConfiguredGatewayPostgresOwner({ onContention() {}, onLost() {} });
+      if (!owner) {
+        throw new Error("Expected installation owner");
+      }
+      cleanup.push(owner.release);
+      return owner;
+    };
+    const first = await acquire();
+    const admitted = getDatabaseEngineSelection()?.postgres;
+    const holder = (await ownerBackends(schemaPrefix))[0];
+    expect(holder).toBeDefined();
+    expect(admitted?.ownerLock).toEqual(holder);
+    if (!admitted?.ownerLock) {
+      throw new Error("Missing admitted lock");
+    }
+    const lock = admitted.ownerLock;
+    using anchor = new DatabaseSync(":memory:");
+    const work = vi.fn();
+    const checkout = (input: DatabaseEngineInput, reusePostgresConnection = false) =>
+      withEngineStoreAdmission(() => {
+        const db = databaseEngineAdapters.postgres.openConnection({
+          anchor,
+          input,
+          namespace: schemaPrefix,
+          storeId: schemaPrefix,
+          schema: { id: "fixture", version: 1, sqlite: "" },
+          openSqlite() {},
+          reusePostgresConnection,
+        });
+        try {
+          work();
+          return db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
+        } finally {
+          db.close();
+        }
+      });
+
+    const pid = checkout(admitted, true);
+    expect(pid).toEqual(expect.any(Number));
+    expect(pid).not.toBe(lock.pid);
+    expect(checkout(admitted, true)).toBe(pid);
+    expect(checkout(admitted)).not.toBe(pid);
+    work.mockClear();
+    expect(() => checkout(unbound)).toThrow(/owner lock/i);
+    for (const mismatch of [
+      { key: String(BigInt(lock.key) ^ 1n) },
+      { database: `${lock.database}_other` },
+      { pid: Number(pid) },
+      { backendStartMicros: String(BigInt(lock.backendStartMicros) + 1n) },
+    ]) {
+      expect(() => checkout({ ...admitted, ownerLock: { ...lock, ...mismatch } })).toThrow(
+        /owner lock/i,
+      );
+    }
+    const releasing = first.release();
+    expect(getDatabaseEngineInput("state")?.ownerLock).toBeUndefined();
+    await releasing;
+    expect(() => checkout(admitted)).toThrow(/owner lock/i);
+    await acquire();
+    expect(() => checkout(admitted, true)).toThrow(/owner lock/i);
+    expect(work).not.toHaveBeenCalled();
+    expect(checkout(getDatabaseEngineInput("state"))).toEqual(expect.any(Number));
+  });
+
   it("retires the former Gateway's state owner when its session is terminated", async () => {
-    const schemaPrefix = install({ connection: connection!, ownership: "installation" });
+    const schemaPrefix = installSplitOwner();
     const former = await acquireOnHost("gateway");
     const owner = captureGatewayStateOwner(former.databasePath);
     const queued = (await captureStateDatabaseAccess(former.databasePath)).processOwner;
@@ -146,9 +242,11 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
 
     const backends = await ownerBackends(schemaPrefix);
     expect(backends).toHaveLength(1);
+    expect(getDatabaseEngineInput("state")?.ownerLock).toEqual(backends[0]);
     await query("SELECT pg_terminate_backend($1)", [backends[0]?.pid]);
 
     await vi.waitFor(() => expect(owner?.signal.aborted).toBe(true));
+    expect(getDatabaseEngineSelection()?.postgres?.ownerLock).toBeUndefined();
     expect(String(owner?.signal.reason)).toMatch(/PostgreSQL Gateway ownership was lost/);
     expect(() => queued?.assertCurrent()).toThrow(/PostgreSQL Gateway ownership was lost/);
     expect(() => former.lock.assertCurrent()).toThrow(/PostgreSQL Gateway ownership was lost/);
@@ -165,10 +263,14 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
 
   it("reports loss when the network goes silent, from the next heartbeat", async () => {
     const target = new URL(connection!);
-    const upstream = { port: Number(target.port || 5432), host: target.hostname };
+    const host = target.searchParams.get("host") ?? target.hostname;
+    const port = Number(target.port || 5432);
+    const upstream = host.startsWith("/")
+      ? { path: path.join(host, `.s.PGSQL.${port}`) }
+      : { port, host };
     let silent = false;
     const proxy = net.createServer((inbound) => {
-      const outbound = net.connect(upstream.port, upstream.host);
+      const outbound = net.connect(upstream);
       inbound.on("data", (chunk) => {
         if (!silent) {
           outbound.write(chunk);
@@ -199,6 +301,7 @@ describe.skipIf(!connection)("Gateway ownership with ownership installation", ()
     if (!address || typeof address === "string") {
       throw new Error("Expected a TCP listener");
     }
+    target.searchParams.delete("host");
     target.host = `127.0.0.1:${address.port}`;
     install({ connection: target.toString(), ownership: "installation" });
     const onLost = vi.fn();

@@ -344,28 +344,37 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
     },
   );
 
-  it("refuses an unavailable selected PostgreSQL store without SQLite fallback", async () => {
-    const h = await fixture();
-    const unavailable = new URL(connection!);
-    unavailable.port = "1";
-    await h.run(async () => {
-      const before = await h.rows();
-      await expect(
-        withDatabaseEngineSelection(
-          {
-            ...h.selected,
-            postgres: { ...h.selected.postgres, connection: unavailable.href },
-          },
-          () => inspectGatewayLockRecovery(),
-        ),
-      ).rejects.toThrow();
-      expect(await h.rows()).toEqual(before);
-      using anchor = openNodeSqliteDatabase(h.file, { readOnly: true });
-      expect(anchor.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([
-        { name: "openclaw_engine_anchor" },
-      ]);
-    });
-  });
+  it.each(["writer", "reader"] as const)(
+    "refuses an unavailable PostgreSQL %s during lease inspection without fallback",
+    async (endpoint) => {
+      const h = await fixture();
+      const unavailable = new URL(connection!);
+      unavailable.port = "1";
+      await h.run(async () => {
+        const before = await h.rows();
+        await expect(
+          withDatabaseEngineSelection(
+            {
+              ...h.selected,
+              postgres:
+                endpoint === "writer"
+                  ? { ...h.selected.postgres, connection: unavailable.href }
+                  : {
+                      ...h.selected.postgres,
+                      reader: { connection: unavailable.href, maxLagMs: 1, timeoutMs: 500 },
+                    },
+            },
+            () => inspectGatewayLockRecovery(),
+          ),
+        ).rejects.toThrow();
+        expect(await h.rows()).toEqual(before);
+        using anchor = openNodeSqliteDatabase(h.file, { readOnly: true });
+        expect(anchor.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([
+          { name: "openclaw_engine_anchor" },
+        ]);
+      });
+    },
+  );
 
   it("refuses a verified live local lease and bounded store-lock contention", async () => {
     const h = await fixture();

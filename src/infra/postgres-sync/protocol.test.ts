@@ -10,6 +10,32 @@ import {
 
 describe("PostgreSQL SQL boundary", () => {
   it.each([
+    ["SELECT 'UPDATE' AS value", "read"],
+    ["/* INSERT */ WITH rows AS (SELECT 42 AS n) SELECT * FROM rows", "read"],
+    ["VALUES (1)", "read"],
+    ["TABLE events", "read"],
+    ["SHOW search_path", "read"],
+    ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "snapshot"],
+    ["BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(1)", "writer"],
+    ["WITH rows AS (DELETE FROM events RETURNING id) SELECT * FROM rows", "writer"],
+    ["INSERT INTO events DEFAULT VALUES RETURNING id", "writer"],
+    ["SELECT id INTO copied FROM events", "writer"],
+    ["SELECT * FROM events FOR NO KEY UPDATE", "writer"],
+    ["SELECT * FROM events FOR SHARE", "writer"],
+    ["SELECT pg_catalog.pg_try_advisory_xact_lock(1)", "writer"],
+    ["SELECT nextval('events_seq')", "writer"],
+    ["SELECT 1; SELECT 'UPDATE'; /* trailing */", "read"],
+    ["SHOW search_path; VALUES (1)", "read"],
+    ["/* snapshot */ BEGIN READ ONLY", "snapshot"],
+    ["START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY", "snapshot"],
+    ['SELECT pg_catalog."pg_advisory_xact_lock"(1)', "writer"],
+    ['SELECT "nextval" FROM events', "read"],
+    ["SELECT 1; CREATE TABLE t (id int)", "writer"],
+  ] as const)("routes %s as a %s operation", (input, role) => {
+    expect(preparePostgresQuery(input, true).route).toBe(role);
+  });
+
+  it.each([
     ["SELECT E'it\\'s ?', ?", "SELECT E'it\\'s ?', $1"],
     ["SELECT /* outer /* ? */ ? */ ?", "SELECT /* outer /* ? */ ? */ $1"],
     ["SELECT $$?$$, $tag$?$tag$, ?", "SELECT $$?$$, $tag$?$tag$, $1"],

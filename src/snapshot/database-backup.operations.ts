@@ -164,6 +164,7 @@ export async function capturePostgresBackupInWorker(params: {
       return manifest;
     },
     params.pluginOwners,
+    { readOnly: !params.carrier },
   );
 }
 
@@ -419,41 +420,46 @@ export async function inspectPostgresUpgrade(
   anchor: Extract<BackupEngine, { engine: "postgres" }>,
   config: OpenClawConfig,
 ) {
-  return withDatabasePortConnection(config, async (client) => {
-    const { store: family, version, minReader } = await readPostgresStoreMetadata(client, anchor);
-    const retainedAgentIds: string[] = [];
-    const registeredAgentDatabases: { agentId: string; path: string }[] = [];
-    let appVersion: string | undefined;
-    if (family === "state") {
-      const present = await client.query<{
-        present: boolean;
-        registered: boolean;
-        app_version: string | null;
-      }>(
-        `SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered, (SELECT app_version FROM ${quote(anchor.namespace)}.schema_meta WHERE meta_key = 'primary') AS app_version`,
-        [
-          `${quote(anchor.namespace)}.agent_deletion_journal`,
-          `${quote(anchor.namespace)}.agent_databases`,
-        ],
-      );
-      appVersion = present.rows[0]?.app_version ?? undefined;
-      if (present.rows[0]?.present) {
-        const retained = await client.query<{ agent_id: string }>(
-          `SELECT agent_id FROM ${quote(anchor.namespace)}.agent_deletion_journal WHERE cleanup_completed = 1 AND delete_files = 0`,
+  return withDatabasePortConnection(
+    config,
+    async (client) => {
+      const { store: family, version, minReader } = await readPostgresStoreMetadata(client, anchor);
+      const retainedAgentIds: string[] = [];
+      const registeredAgentDatabases: { agentId: string; path: string }[] = [];
+      let appVersion: string | undefined;
+      if (family === "state") {
+        const present = await client.query<{
+          present: boolean;
+          registered: boolean;
+          app_version: string | null;
+        }>(
+          `SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered, (SELECT app_version FROM ${quote(anchor.namespace)}.schema_meta WHERE meta_key = 'primary') AS app_version`,
+          [
+            `${quote(anchor.namespace)}.agent_deletion_journal`,
+            `${quote(anchor.namespace)}.agent_databases`,
+          ],
         );
-        retainedAgentIds.push(...retained.rows.map((row) => row.agent_id));
+        appVersion = present.rows[0]?.app_version ?? undefined;
+        if (present.rows[0]?.present) {
+          const retained = await client.query<{ agent_id: string }>(
+            `SELECT agent_id FROM ${quote(anchor.namespace)}.agent_deletion_journal WHERE cleanup_completed = 1 AND delete_files = 0`,
+          );
+          retainedAgentIds.push(...retained.rows.map((row) => row.agent_id));
+        }
+        if (present.rows[0]?.registered) {
+          const registered = await client.query<{ agent_id: string; path: string }>(
+            `SELECT agent_id, path FROM ${quote(anchor.namespace)}.agent_databases`,
+          );
+          registeredAgentDatabases.push(
+            ...registered.rows.map((row) => ({ agentId: row.agent_id, path: row.path })),
+          );
+        }
       }
-      if (present.rows[0]?.registered) {
-        const registered = await client.query<{ agent_id: string; path: string }>(
-          `SELECT agent_id, path FROM ${quote(anchor.namespace)}.agent_databases`,
-        );
-        registeredAgentDatabases.push(
-          ...registered.rows.map((row) => ({ agentId: row.agent_id, path: row.path })),
-        );
-      }
-    }
-    return { version, minReader, appVersion, retainedAgentIds, registeredAgentDatabases };
-  });
+      return { version, minReader, appVersion, retainedAgentIds, registeredAgentDatabases };
+    },
+    undefined,
+    { readOnly: true },
+  );
 }
 
 export async function preflightPostgresUpgradeInWorker(params: {

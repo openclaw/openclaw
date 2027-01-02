@@ -14,11 +14,12 @@ import { materializeErrorStack } from "../error-graph-internal.js";
 import { APPLICATION_NAME_BYTES, createNamedPostgresClient } from "../postgres-application-name.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
-import type {
-  BridgeReply,
-  BridgeRequest,
-  BridgeWorkerData,
-  PostgresErrorData,
+import {
+  isPostgresConnectionError,
+  type BridgeReply,
+  type BridgeRequest,
+  type BridgeWorkerData,
+  type PostgresErrorData,
 } from "./protocol.js";
 import { traceStatementTargets } from "./statement-targets.js";
 
@@ -200,6 +201,10 @@ function createStatementCache(client: pg.Client) {
   };
 }
 
+class PostgresOwnerLockError extends Error {
+  override name = "PostgresOwnerLockError";
+}
+
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
   const readerTimeoutMs = data.readOnly ? data.readerTimeoutMs : undefined;
@@ -234,6 +239,25 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
 
   async function configureSchema(namespace: string, initial = false) {
     const identity = storeIdentity(namespace, startupName, readerTimeoutMs !== undefined);
+    const values: (string | number | null)[] = [
+      `"${namespace.replaceAll('"', '""')}"`,
+      initial ? (readerTimeoutMs === undefined ? startupName : null) : generatedName,
+      identity.applicationName,
+      ...(initial ? [`${lockTimeoutMs}ms`, `${readerTimeoutMs ?? statementTimeoutMs}ms`] : []),
+    ];
+    const lock = data.ownerLock;
+    const custody = lock
+      ? ` WHERE pg_catalog.current_database() = $${values.push(lock.database)}
+          AND EXISTS (
+            SELECT 1 FROM pg_catalog.pg_locks l
+              JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid AND a.datid = l.database
+            WHERE a.datname = pg_catalog.current_database() AND l.locktype = 'advisory'
+              AND l.mode = 'ExclusiveLock' AND l.granted AND l.objsubid = 1
+              AND ((l.classid::bigint << 32) | l.objid::bigint) = $${values.push(lock.key)}::bigint
+              AND a.pid = $${values.push(lock.pid)}::integer
+              AND (EXTRACT(EPOCH FROM a.backend_start) * 1000000)::bigint = $${values.push(lock.backendStartMicros)}::bigint
+          )`
+      : "";
     const settings = {
       text:
         "SELECT set_config('search_path', $1, false), " +
@@ -247,22 +271,32 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         (initial
           ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false), " +
             SERVER_KEEPALIVES
-          : ""),
-      values: [
-        `"${namespace.replaceAll('"', '""')}"`,
-        initial ? (readerTimeoutMs === undefined ? startupName : null) : generatedName,
-        identity.applicationName,
-        ...(initial ? [`${lockTimeoutMs}ms`, `${readerTimeoutMs ?? statementTimeoutMs}ms`] : []),
-      ],
+          : "") +
+        custody,
+      values,
       query_timeout: setupTimeoutMs,
     };
-    const result = await client.query<{
-      generated_name: string | null;
-      backend_pid: number;
-      transaction_read_only?: string;
-      in_recovery?: boolean;
-    }>(settings);
+    const result = await client
+      .query<{
+        generated_name: string | null;
+        backend_pid: number;
+        transaction_read_only?: string;
+        in_recovery?: boolean;
+      }>(settings)
+      .catch((error: unknown) => {
+        if (lock && error instanceof pg.DatabaseError && !isPostgresConnectionError(error.code)) {
+          throw new PostgresOwnerLockError("Cannot verify the PostgreSQL installation owner lock", {
+            cause: error,
+          });
+        }
+        throw error;
+      });
     const row = result.rows[0];
+    if (lock && !row) {
+      throw new PostgresOwnerLockError(
+        "PostgreSQL writer endpoint does not match the installation owner lock",
+      );
+    }
     if (
       data.requireWritable &&
       (row?.transaction_read_only !== "off" || row.in_recovery !== false)
@@ -340,7 +374,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       throw new Error("Cannot switch PostgreSQL schemas inside a transaction");
     }
     try {
-      if (switching) {
+      if (switching || data.ownerLock) {
         await configureSchema(namespace);
       } else {
         const validation = { text: "SELECT 1", query_timeout: setupTimeoutMs };
@@ -349,6 +383,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     } catch (error) {
       if (
         readerTimeoutMs !== undefined ||
+        error instanceof PostgresOwnerLockError ||
         (data.requireWritable && error instanceof pg.DatabaseError && error.code === "25006")
       ) {
         throw error;
@@ -362,6 +397,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   async function query(request: QueryRequest, batch?: PostgresStatementBatch) {
     if (
       !data.readOnly ||
+      (readerTimeoutMs !== undefined && request.beginSnapshot) ||
+      /^SET TRANSACTION SNAPSHOT '[0-9A-Fa-f-]+'$/u.test(request.sql) ||
       /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(request.sql) ||
       /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(request.sql)
     ) {
@@ -373,6 +410,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         await client.query("BEGIN READ ONLY");
       }
       await client.query("SELECT 1");
+      if (readerTimeoutMs !== undefined && request.readBatch && request.parameters.length === 0) {
+        const results: QueryResult[] = [];
+        for (const sql of request.readBatch) {
+          const result = await submit({ ...request, sql }, batch);
+          results.push(...(Array.isArray(result) ? result : [result]));
+        }
+        return results;
+      }
       return await submit(request, batch);
     } finally {
       if (
@@ -558,7 +603,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         if (client && data.requireWritable && !connectionError) {
           try {
             await configureSchema(request.schema);
-          } catch {
+          } catch (error) {
+            if (error instanceof PostgresOwnerLockError) {
+              throw error;
+            }
             await connect(request.schema);
           }
         } else {
@@ -686,7 +734,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     send(reply);
     if (
       request.operation === "close" ||
-      (request.operation === "connect" && "error" in reply) ||
+      ("error" in reply &&
+        (request.operation === "connect" || reply.error.name === "PostgresOwnerLockError")) ||
       readerTimeout ||
       (readerTimeoutMs !== undefined && "error" in reply && reply.error.code === "57014") ||
       ("reusable" in reply && !reply.reusable)

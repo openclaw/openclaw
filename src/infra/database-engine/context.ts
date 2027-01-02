@@ -5,6 +5,7 @@ import type {
   DatabaseEngineFamily,
   DatabaseEngineInput,
   DatabaseEngineSelection,
+  PostgresOwnerLock,
 } from "./types.js";
 export type { DatabaseEngineSelection } from "./types.js";
 
@@ -17,12 +18,51 @@ const maintenance = resolveGlobalSingleton(
   () => new AsyncLocalStorage<DatabaseEngineSelection>(),
 );
 
+const ownedSelections = resolveGlobalSingleton(
+  Symbol.for("openclaw.databaseEngineOwnerLock"),
+  () => new WeakMap<DatabaseEngineSelection, DatabaseEngineSelection>(),
+);
+
+export function bindDatabasePostgresOwnerLock(
+  input: NonNullable<DatabaseEngineInput>,
+  ownerLock: PostgresOwnerLock,
+): () => void {
+  const selection = maintenance.getStore() ?? state.selection;
+  if (!selection || selection.postgres !== input || ownedSelections.has(selection)) {
+    throw new Error("PostgreSQL owner lock does not belong to the current database selection");
+  }
+  const owned = Object.freeze({
+    ...selection,
+    postgres: Object.freeze({ ...input, ownerLock: Object.freeze(ownerLock) }),
+  });
+  ownedSelections.set(selection, owned);
+  return () => {
+    if (ownedSelections.get(selection) === owned) {
+      ownedSelections.delete(selection);
+    }
+  };
+}
+
+function withOwnerLock(selection: DatabaseEngineSelection | undefined) {
+  return selection && (ownedSelections.get(selection) ?? selection);
+}
+
 export function getDatabaseEngineSelection() {
-  return maintenance.getStore() ?? state.selection;
+  return withOwnerLock(maintenance.getStore() ?? state.selection);
 }
 
 export function getScopedDatabaseEngineSelection() {
-  return maintenance.getStore();
+  return withOwnerLock(maintenance.getStore());
+}
+
+export function postgresWriterAdmission(input: NonNullable<DatabaseEngineInput>) {
+  if (!input.reader || input.readOnly) {
+    return {};
+  }
+  if (input.ownership === "installation" && !input.ownerLock) {
+    throw new Error("PostgreSQL writer requires the installation owner lock");
+  }
+  return { requireWritable: true, ownerLock: input.ownerLock };
 }
 
 export function withDatabaseEngineSelection<T>(
@@ -37,13 +77,33 @@ export function getDatabaseEngineInput(family: DatabaseEngineFamily): DatabaseEn
   return selection?.effectiveEngines[family] === "postgres" ? selection.postgres : undefined;
 }
 
+function sameOwnerLock(previous?: PostgresOwnerLock, next?: PostgresOwnerLock): boolean {
+  return (
+    previous?.key === next?.key &&
+    previous?.database === next?.database &&
+    previous?.pid === next?.pid &&
+    previous?.backendStartMicros === next?.backendStartMicros
+  );
+}
+
 export function installDatabaseEngineSelection(selection: DatabaseEngineSelection): void {
   if (state.selection) {
     assertSameDatabaseEngineSelection(state.selection, selection);
-    return;
+    const local = ownedSelections.get(state.selection);
+    const next = selection.postgres?.ownerLock;
+    if (local) {
+      if (next && !sameOwnerLock(local.postgres?.ownerLock, next)) {
+        throw new Error("PostgreSQL owner lock conflicts with the local installation owner");
+      }
+      return;
+    }
+    if (sameOwnerLock(state.selection.postgres?.ownerLock, next)) {
+      return;
+    }
   }
   Object.freeze(selection.effectiveEngines);
   if (selection.postgres) {
+    Object.freeze(selection.postgres.ownerLock);
     Object.freeze(selection.postgres.reader);
     Object.freeze(selection.postgres);
   }

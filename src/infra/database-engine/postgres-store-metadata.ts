@@ -1,3 +1,4 @@
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import type { Client } from "pg";
 import {
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -6,28 +7,149 @@ import {
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
+import {
+  readerLagSql,
+  readerPlatformSql,
+  ReaderAdmissionError,
+  readerCaughtUp,
+  requiredReplayPosition,
+} from "./postgres-reader.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
 
 export class DatabasePortDataError extends Error {}
 
-export async function withPostgresConnection<T>(
+type ConnectionOptions = {
+  connectionTimeoutMillis?: number;
+  query_timeout?: number;
+  signal?: AbortSignal;
+  onSingleConnection?: () => void;
+  deferControl?: boolean;
+};
+type ConnectionTask<T> = (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>;
+
+export class PostgresReaderRoleError extends DatabasePortDataError {
+  constructor() {
+    super(
+      "PostgreSQL reader is not a standby or read-only Aurora replica. Check database.postgres.readConnection.",
+    );
+  }
+}
+
+function readerFailure(message: string, error: unknown) {
+  const code = extractErrorCode(error);
+  const cause =
+    typeof code === "string" && /^(?:[A-Z0-9]{5}|E[A-Z_]{2,31})$/u.test(code)
+      ? { code }
+      : undefined;
+  return new DatabasePortDataError(message, { cause });
+}
+
+export function withPostgresConnection<T>(
   input: NonNullable<DatabaseEngineInput>,
-  run: (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>,
-  options?: {
-    connectionTimeoutMillis?: number;
-    query_timeout?: number;
-    signal?: AbortSignal;
-    onSingleConnection?: () => void;
-    deferControl?: boolean;
-  },
+  run: ConnectionTask<T>,
+  options?: ConnectionOptions,
+): Promise<T> {
+  return withConnection(input.connection, run, options);
+}
+
+export async function withPostgresReadConnection<T>(
+  input: NonNullable<DatabaseEngineInput>,
+  run: ConnectionTask<T>,
+  options?: ConnectionOptions,
+): Promise<T> {
+  if (!input.reader) {
+    return withPostgresConnection(input, run, options);
+  }
+  const { connection, timeoutMs } = input.reader;
+  if (!connection.trim()) {
+    throw new Error(
+      "PostgreSQL reader connection is missing. Check database.postgres.readConnection.",
+    );
+  }
+  const bound = (timeout?: number) =>
+    timeout && timeout > 0 ? Math.min(timeoutMs, timeout) : timeoutMs;
+  let admitted = false;
+  try {
+    return await withConnection(
+      connection,
+      (client, reserveControl) => {
+        admitted = true;
+        return run(client, reserveControl);
+      },
+      {
+        ...options,
+        connectionTimeoutMillis: bound(options?.connectionTimeoutMillis),
+        query_timeout: bound(options?.query_timeout),
+      },
+      bound(options?.query_timeout),
+    );
+  } catch (error) {
+    options?.signal?.throwIfAborted();
+    if (error instanceof PostgresReaderRoleError || error instanceof ReaderAdmissionError) {
+      throw error;
+    }
+    if (!admitted) {
+      throw readerFailure(
+        "PostgreSQL reader connection or validation failed. Check database.postgres.readConnection.",
+        error,
+      );
+    }
+    const { DatabaseError } = await import("pg");
+    if (
+      error instanceof DatabaseError ||
+      (error instanceof Error &&
+        /^(?:Query read timeout|Connection terminated|Client has encountered a connection error)/i.test(
+          error.message,
+        ))
+    ) {
+      throw readerFailure(
+        "PostgreSQL reader query failed. Check database.postgres.readConnection and reader availability.",
+        error,
+      );
+    }
+    throw error;
+  }
+}
+
+async function admitReadConnection(client: Client, timeout: number) {
+  await client.query(
+    "SELECT set_config('application_name', 'openclaw:reader:maintenance', false), set_config('default_transaction_read_only', 'on', false), set_config('statement_timeout', $1, false)",
+    [`${timeout}ms`],
+  );
+  const platform = await client.query<{ aurora: number }>(readerPlatformSql);
+  const position = requiredReplayPosition();
+  const deadline = performance.now() + timeout;
+  const sql = `SELECT current_setting('transaction_read_only') AS read_only, status.* FROM (${readerLagSql(platform.rows[0]?.aurora === 1)}) AS status`;
+  for (;;) {
+    const { rows } = await client.query<{
+      read_only: string;
+      replica: number;
+      position: string;
+      lag_ms: number | null;
+    }>(sql);
+    if (rows.length !== 1 || rows[0]?.read_only !== "on" || rows[0].replica !== 1) {
+      throw new PostgresReaderRoleError();
+    }
+    if (readerCaughtUp(rows[0], position, deadline)) {
+      return;
+    }
+    await client.query("SELECT pg_catalog.pg_sleep(0.005)");
+  }
+}
+
+async function withConnection<T>(
+  connection: string,
+  run: ConnectionTask<T>,
+  options?: ConnectionOptions,
+  readerTimeoutMs?: number,
 ): Promise<T> {
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
   const client = new Client({
-    connectionString: input.connection,
+    connectionString: connection,
     ...connectionOptions,
   });
   client.on("error", () => undefined);
@@ -69,11 +191,17 @@ export async function withPostgresConnection<T>(
   try {
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
+    if (readerTimeoutMs !== undefined) {
+      await admitReadConnection(client, readerTimeoutMs);
+    }
     let work: Backend | undefined;
     if (signal || onSingleConnection || deferControl) {
       const result = await client.query<Backend>(
         "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-        [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
+        [
+          `${POSTGRES_LOCK_TIMEOUT_MS}ms`,
+          `${readerTimeoutMs ?? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`,
+        ],
       );
       signal?.throwIfAborted();
       work = result.rows[0];
@@ -87,9 +215,12 @@ export async function withPostgresConnection<T>(
       }
       signal?.throwIfAborted();
       const probe = new Client({
-        connectionString: input.connection,
-        connectionTimeoutMillis: 3000,
-        query_timeout: 3000,
+        connectionString: connection,
+        connectionTimeoutMillis:
+          readerTimeoutMs === undefined
+            ? 3000
+            : Math.min(3000, connectionOptions.connectionTimeoutMillis ?? readerTimeoutMs),
+        query_timeout: Math.min(3000, readerTimeoutMs ?? 3000),
       });
       probe.on("error", () => undefined);
       control = probe;
@@ -97,12 +228,16 @@ export async function withPostgresConnection<T>(
         await racePromiseWithAbortSignal(async () => {
           await probe.connect();
           signal?.throwIfAborted();
-          await probe.query("SELECT 1");
+          if (readerTimeoutMs !== undefined) {
+            await admitReadConnection(probe, readerTimeoutMs);
+          } else {
+            await probe.query("SELECT 1");
+          }
         }, signal);
         backend = work;
       } catch (error) {
         signal?.throwIfAborted();
-        if (!deferControl && !onSingleConnection) {
+        if (error instanceof PostgresReaderRoleError || (!deferControl && !onSingleConnection)) {
           throw error;
         }
         await client.query("SET lock_timeout = '1s'");
@@ -194,7 +329,7 @@ export function withPostgresStoreMetadata<T>(
     metadata: { store: string; version: number; minReader: number },
   ) => Promise<T>,
 ): Promise<T> {
-  return withPostgresConnection(input, async (client) =>
+  return withPostgresReadConnection(input, async (client) =>
     run(client, await readPostgresStoreMetadata(client, anchor)),
   );
 }

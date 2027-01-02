@@ -61,25 +61,25 @@ it.each([
   },
 );
 
+const missingReader = 'Environment variable "DATABASE_READER_DSN" is missing or empty.';
 it.each([
-  [readConnection, false],
-  [readConnection, true],
-  [{ source: "file", provider: "unconfigured", id: "/reader" }, false],
+  [readConnection, false, missingReader],
+  [readConnection, true, missingReader],
+  [
+    { source: "file", provider: "unconfigured", id: "/reader" },
+    false,
+    'Secret provider "unconfigured" is not configured',
+  ],
 ] as const)(
-  "isolates an unavailable reader from the writer (%j, isolate=%s)",
-  async (reader, isolate) => {
-    const snapshot = await prepare(
-      { database: { engine: "postgres", postgres: { connection, readConnection: reader } } },
-      { DATABASE_DSN: "postgresql:///fixture-writer" },
-      isolate,
-    );
-    expect(snapshot.config.database?.postgres?.connection).toBe("postgresql:///fixture-writer");
-    expect(snapshot.warnings).toMatchObject([
-      { code: "SECRETS_OWNER_UNAVAILABLE", path: "database.postgres.readConnection" },
-    ]);
-    expect(JSON.stringify(snapshot.warnings)).not.toMatch(
-      /fixture-writer|DATABASE_READER_DSN|\/reader/,
-    );
+  "refuses an unavailable PostgreSQL reader even with a working writer (%j, isolate=%s)",
+  async (reader, isolate, message) => {
+    await expect(
+      prepare(
+        { database: { engine: "postgres", postgres: { connection, readConnection: reader } } },
+        { DATABASE_DSN: "postgresql:///fixture-writer" },
+        isolate,
+      ),
+    ).rejects.toThrow(message);
   },
 );
 

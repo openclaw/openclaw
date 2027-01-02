@@ -174,29 +174,34 @@ async function preflight(
   task: Extract<DatabasePortTask, { operation: "preflight" }>,
   assertCurrent: () => void,
 ) {
-  return withDatabasePortConnection(task.config, async (db) => {
-    await readPostgresPortCapabilities(db, {
-      minimumPostgresVersion: Math.max(
-        ...databasePortProviders.map((provider) => provider.minimumPostgresVersion),
-      ),
-    });
-    if (task.probe) {
-      const namespace = task.namespace ?? `port_probe_${randomUUID().replaceAll("-", "")}`;
-      await db.query("BEGIN");
-      try {
-        assertCurrent();
-        await db.query(
-          `CREATE SCHEMA "${namespace}"; CREATE TABLE "${namespace}".probe (n INTEGER); INSERT INTO "${namespace}".probe VALUES (1); SELECT n FROM "${namespace}".probe; DROP TABLE "${namespace}".probe; DROP SCHEMA "${namespace}"`,
-        );
-      } catch {
-        refuse(
-          "observed failed namespace privilege probe; required CREATE, INSERT, SELECT and DROP privileges",
-        );
-      } finally {
-        await db.query("ROLLBACK");
+  return withDatabasePortConnection(
+    task.config,
+    async (db) => {
+      await readPostgresPortCapabilities(db, {
+        minimumPostgresVersion: Math.max(
+          ...databasePortProviders.map((provider) => provider.minimumPostgresVersion),
+        ),
+      });
+      if (task.probe) {
+        const namespace = task.namespace ?? `port_probe_${randomUUID().replaceAll("-", "")}`;
+        await db.query("BEGIN");
+        try {
+          assertCurrent();
+          await db.query(
+            `CREATE SCHEMA "${namespace}"; CREATE TABLE "${namespace}".probe (n INTEGER); INSERT INTO "${namespace}".probe VALUES (1); SELECT n FROM "${namespace}".probe; DROP TABLE "${namespace}".probe; DROP SCHEMA "${namespace}"`,
+          );
+        } catch {
+          refuse(
+            "observed failed namespace privilege probe; required CREATE, INSERT, SELECT and DROP privileges",
+          );
+        } finally {
+          await db.query("ROLLBACK");
+        }
       }
-    }
-  });
+    },
+    undefined,
+    { readOnly: !task.probe },
+  );
 }
 async function stage(
   task: Extract<DatabasePortTask, { operation: "stage" }>,
@@ -262,7 +267,16 @@ async function stage(
       descriptor,
     ).then(
       () => true,
-      () => false,
+      (error: unknown) => {
+        if (
+          engine === "postgres" &&
+          (task.config.database?.postgres?.readConnection !== undefined ||
+            getScopedDatabaseEngineSelection()?.postgres?.reader)
+        ) {
+          throw error;
+        }
+        return false;
+      },
     );
     if (verified) {
       await admit();
@@ -310,8 +324,12 @@ async function stage(
       if (error instanceof DatabasePortDataError) {
         throw error;
       }
-      await withDatabasePortConnection(task.config, async (db) =>
-        compare(await inspectPostgres(db, descriptor, task, true, legacyDigest), verification),
+      await withDatabasePortConnection(
+        task.config,
+        async (db) =>
+          compare(await inspectPostgres(db, descriptor, task, true, legacyDigest), verification),
+        undefined,
+        { readOnly: true },
       );
     }
     assertCurrent();
@@ -360,8 +378,11 @@ async function verify(
   const legacyDigest = recordedLegacyDigest(task);
   const actual =
     task.engine === "postgres"
-      ? await withDatabasePortConnection(task.config, (db) =>
-          inspectPostgres(db, descriptor, task, true, legacyDigest),
+      ? await withDatabasePortConnection(
+          task.config,
+          (db) => inspectPostgres(db, descriptor, task, true, legacyDigest),
+          undefined,
+          { readOnly: true },
         )
       : (source?.facts ?? (await inspectSqlite(task.sourcePath, descriptor, legacyDigest)))
           .verification!;
@@ -417,6 +438,8 @@ export async function executeDatabasePortTask(
           task.config,
           engine,
           async (_db, family) => family,
+          undefined,
+          { readOnly: true },
         );
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
@@ -441,11 +464,16 @@ export async function executeDatabasePortTask(
   if (task.operation === "inspect") {
     const facts =
       engine.engine === "postgres"
-        ? await withDatabasePortConnection(task.config, async (db) => ({
-            version: descriptor.version,
-            migrationRequired: false,
-            verification: await inspectPostgres(db, descriptor, engine, false),
-          }))
+        ? await withDatabasePortConnection(
+            task.config,
+            async (db) => ({
+              version: descriptor.version,
+              migrationRequired: false,
+              verification: await inspectPostgres(db, descriptor, engine, false),
+            }),
+            undefined,
+            { readOnly: true },
+          )
         : source.facts!;
     return {
       ...engine,

@@ -43,21 +43,21 @@ export const DatabaseConfigSchema = z
           .register(sensitive)
           .register(configUiMetadata, {
             label: "PostgreSQL Connection",
-            help: "Shared PostgreSQL DSN, required when any effective family engine is postgres. Supports env, file, and exec SecretRefs and TLS connections; see the PostgreSQL operator guide for setup and qualification limits. Store-backed refs cannot bootstrap the database. The host resolves it once for database workers. Connection failures never fall back to SQLite.",
+            help: "PostgreSQL DSN, required when any effective family engine is postgres. Handles all work by default. When readConnection is set, writes and their transactions stay on this connection. Supports env, file, and exec SecretRefs and TLS connections; see the PostgreSQL operator guide for setup and qualification limits. Store-backed refs cannot bootstrap the database. The host resolves it once for database workers. Connection failures never fall back to SQLite.",
           }),
         readConnection: PostgresConnectionSchema.optional()
           .register(sensitive)
           .register(configUiMetadata, {
             label: "PostgreSQL Read Connection",
-            help: "Optional DSN for eligible reads. Accepts the same env, file, and exec SecretRefs as connection. Reads use the writer when the reader is unavailable or too far behind.",
+            help: "Optional PostgreSQL DSN for all read-only work. Accepts the same env, file, and exec SecretRefs as connection. When configured, reads never fall back to the writer.",
           }),
         readMaxLagMs: z.number().int().positive().optional().register(configUiMetadata, {
           label: "PostgreSQL Maximum Reader Lag (ms)",
-          help: "Maximum acceptable replication lag in milliseconds for eligible reads (default: 5000).",
+          help: "Reader lag warning threshold in milliseconds (default: 5000). Reporting only; reads never switch to the writer.",
         }),
         readTimeoutMs: z.number().int().positive().optional().register(configUiMetadata, {
           label: "PostgreSQL Reader Timeout (ms)",
-          help: "Reader timeout in milliseconds before falling back to the writer (default: 1500).",
+          help: "Reader timeout in milliseconds (default: 1500). A timeout fails the read without retrying on the writer.",
         }),
         schemaPrefix: z
           .string()

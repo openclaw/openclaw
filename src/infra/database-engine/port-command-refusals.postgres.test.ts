@@ -75,6 +75,14 @@ it.skipIf(!connection)(
       await client.query(`GRANT CREATE ON DATABASE "${database}" TO "${role}"`);
       const copied = await run(stage);
       const anchor = await hash(targetPath);
+      const split = {
+        database: {
+          engine: "postgres" as const,
+          postgres: { connection: restricted.href, readConnection: restricted.href },
+        },
+      };
+      await expect(run({ ...stage, resume: true, config: split })).rejects.toThrow(/reader/i);
+      expect(await hash(targetPath)).toBe(anchor);
       await expect(stageAt("occupied.sqlite")).rejects.toThrow("occupied target namespace");
       await client.query(`ALTER SCHEMA "${namespace}" OWNER TO CURRENT_USER`);
       await expect(inspect()).rejects.toThrow("different owner");

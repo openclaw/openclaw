@@ -54,26 +54,21 @@ describe("host database engine selection", () => {
     expect(Object.isFrozen(selection.postgres)).toBe(true);
   });
 
-  it("resolves a separate reader without making its credential a writer prerequisite", async () => {
+  it("requires a configured reader and preserves its settings when resolved", async () => {
     const readConnection = { source: "env", provider: "default", id: "TEST_READER_DSN" } as const;
     const database = { engine: "postgres", postgres: { connection, readConnection } } as const;
     const replica = "postgresql://localhost/replica";
-    const expected = { connection, schemaPrefix: "openclaw" };
-    expect((await select(database, {})).postgres).toEqual({
-      ...expected,
-      reader: {
-        connection: "",
-        connectionEnvKey: "TEST_READER_DSN",
-        maxLagMs: 5000,
-        timeoutMs: 1500,
-      },
-    });
+    await expect(select(database, {})).rejects.toThrow(/database\.postgres\.readConnection/);
+    await expect(
+      select({ ...database, postgres: { connection, readConnection: " " } }, {}),
+    ).rejects.toThrow(/database\.postgres\.readConnection/);
     const resolved = await select(
       { ...database, postgres: { ...database.postgres, readMaxLagMs: 200, readTimeoutMs: 50 } },
       { TEST_READER_DSN: replica },
     );
     expect(resolved.postgres).toEqual({
-      ...expected,
+      connection,
+      schemaPrefix: "openclaw",
       reader: {
         connection: replica,
         connectionEnvKey: "TEST_READER_DSN",

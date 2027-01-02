@@ -313,6 +313,7 @@ export async function verifyPostgresCaptureRows(
     undefined,
     {
       signal,
+      readOnly: true,
       onSingleConnection() {
         throw new PostgresRetirementDeferredError();
       },

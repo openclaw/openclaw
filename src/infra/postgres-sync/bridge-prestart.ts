@@ -6,6 +6,7 @@ import {
   POSTGRES_LOCK_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
+import type { PostgresOwnerLock } from "../database-engine/types.js";
 import { hasIdlePostgresBridge } from "./idle-bridges.js";
 import {
   createPostgresPoolUnavailableError,
@@ -23,6 +24,7 @@ type PostgresBridgeParameters = {
   reuse?: boolean;
   readOnly?: boolean;
   requireWritable?: boolean;
+  ownerLock?: PostgresOwnerLock;
   readerTimeoutMs?: number;
 };
 
@@ -35,6 +37,7 @@ export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string
       params.readOnly === true,
       params.requireWritable === true,
       params.readerTimeoutMs,
+      params.ownerLock,
     ]),
   );
 }
@@ -65,6 +68,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
           statementTimeoutMs: params.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS,
           readOnly: params.readOnly === true,
           requireWritable: params.requireWritable,
+          ownerLock: params.ownerLock,
           readerTimeoutMs: params.readerTimeoutMs,
         },
       } satisfies PostgresPoolSetup,

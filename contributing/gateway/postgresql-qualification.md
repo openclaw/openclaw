@@ -5,6 +5,31 @@ support claims in the [PostgreSQL operator guide](https://docs.openclaw.ai/gatew
 The public page keeps the support status and user-facing limits; this file keeps
 run labels, versions, digests, test counts and measurements for maintainers.
 
+## Physical streaming read/write qualification
+
+Run the paired lane against a **disposable** primary and its physical hot
+standby, not an operator database. Use the same database and ordinary runtime
+role at both endpoints. The database must allow the role to create its own
+schemas; preinstall `pg_trgm`, `unaccent` and `vector` on the primary. Leave
+PostgreSQL's default `track_counts` enabled on the standby.
+
+With the two DSNs already supplied in the environment, run:
+
+```sh
+OPENCLAW_TEST_POSTGRES_CONFORMANCE_CONNECTION_STRING="$WRITER" \
+OPENCLAW_TEST_POSTGRES_CONFORMANCE_READ_CONNECTION_STRING="$READER" \
+node scripts/test-database-conformance.mjs --engine postgres --streaming-split
+```
+
+Both endpoints are required. The test checks that only the reader is in
+recovery before opening any store. State and agent reads report the executing
+server's recovery state alongside committed data. State also checks a read
+snapshot, a write returning rows, and rollback with a read inside the write
+transaction. Workboard, Logbook and Team Reports each write a record, read it
+back through their store, and require a scan of that store's table on the
+standby. The runner neither starts nor promotes a server; the existing
+single-server conformance command does not qualify a physical split.
+
 ## App and node qualification
 
 These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.

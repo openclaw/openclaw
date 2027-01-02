@@ -1,5 +1,6 @@
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { MessagePort } from "node:worker_threads";
+import type { PostgresOwnerLock } from "../database-engine/types.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
 
@@ -47,6 +48,8 @@ export type BridgeCommand =
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];
+      readBatch?: string[];
+      beginSnapshot?: boolean;
       reconnectIfIdle?: boolean;
       validateIfIdle?: boolean;
     };
@@ -71,18 +74,34 @@ export type BridgeWorkerData = {
   statementTimeoutMs: number;
   readOnly?: boolean;
   requireWritable?: boolean;
+  ownerLock?: PostgresOwnerLock;
   readerTimeoutMs?: number;
 };
 
-export function preparePostgresQuery(sql: string): {
+const writerFunction =
+  /^(?:PG_(?:TRY_)?ADVISORY_(?:XACT_)?(?:LOCK|UNLOCK)(?:_SHARED|_ALL)?|NEXTVAL|SETVAL|PG_NOTIFY|SET_CONFIG)$/iu;
+const readCommand = /^(?:SELECT|WITH|VALUES|TABLE|SHOW|EXPLAIN)$/u;
+
+export function preparePostgresQuery(
+  sql: string,
+  split = false,
+): {
   sql: string;
   mutation?: PostgresResult["mutation"];
+  route?: "read" | "snapshot" | "writer";
+  readBatch?: string[];
 } {
   let result = "";
   let parameter = 0;
   let statementStart = true;
   let previousToken: string | undefined;
   let mutation: PostgresResult["mutation"];
+  let command: string | undefined;
+  let needsWriter = false;
+  let readOnlyBegin = false;
+  let statementOffset = 0;
+  let batch: string[] | undefined;
+  let functionCandidate = false;
   for (let i = 0; i < sql.length;) {
     const rest = sql.slice(i);
     const quoted =
@@ -117,6 +136,8 @@ export function preparePostgresQuery(sql: string): {
       result += quoted[0];
       i += quoted[0].length;
       if (!quoted[0].startsWith("--")) {
+        functionCandidate =
+          split && quoted[0].startsWith('"') && writerFunction.test(quoted[0].slice(1, -1));
         previousToken = undefined;
         statementStart = false;
       }
@@ -135,6 +156,26 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
+        if (split) {
+          if (statementStart) {
+            if (command !== undefined) {
+              (batch ??= []).push(result.slice(statementOffset));
+              statementOffset = result.length;
+            }
+            command ??= keyword;
+            needsWriter ||=
+              !readCommand.test(keyword) && keyword !== "BEGIN" && keyword !== "START";
+          }
+          if (
+            (command === "BEGIN" || command === "START") &&
+            previousToken === "READ" &&
+            keyword === "ONLY"
+          ) {
+            readOnlyBegin = true;
+          }
+          functionCandidate = writerFunction.test(keyword);
+          needsWriter ||= previousToken === "FOR" && /^(?:UPDATE|NO|KEY|SHARE)$/u.test(keyword);
+        }
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -154,6 +195,8 @@ export function preparePostgresQuery(sql: string): {
       }
       const character = sql.charAt(i);
       if (!/\s/.test(character)) {
+        needsWriter ||= functionCandidate && character === "(";
+        functionCandidate = false;
         previousToken = character;
       }
       if (character === "?" && sql[i + 1] === "?") {
@@ -173,7 +216,22 @@ export function preparePostgresQuery(sql: string): {
       }
     }
   }
-  return { sql: result, mutation };
+  if (!split) {
+    return { sql: result, mutation };
+  }
+  const route =
+    mutation || needsWriter
+      ? "writer"
+      : readOnlyBegin
+        ? "snapshot"
+        : readCommand.test(command ?? "")
+          ? "read"
+          : "writer";
+  if (batch && route === "read") {
+    batch.push(result.slice(statementOffset));
+    return { sql: result, mutation, route, readBatch: batch };
+  }
+  return { sql: result, mutation, route };
 }
 
 export function validatePostgresBindings(parameters: readonly unknown[]): void {

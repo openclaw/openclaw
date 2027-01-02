@@ -3,8 +3,11 @@ import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Client, QueryConfig } from "pg";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getDatabaseEngineInput } from "./database-engine/context.js";
-import type { DatabaseEngineInput } from "./database-engine/types.js";
+import {
+  bindDatabasePostgresOwnerLock,
+  getDatabaseEngineInput,
+} from "./database-engine/context.js";
+import type { DatabaseEngineInput, PostgresOwnerLock } from "./database-engine/types.js";
 import { GatewayStateOwnerContentionError } from "./gateway-state-owner-errors.js";
 import { createNamedPostgresClient } from "./postgres-application-name.js";
 
@@ -63,11 +66,15 @@ async function acquireGatewayPostgresOwner(
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
   });
-  const endSession = () =>
-    Promise.race([
+  let unbindOwnerLock: (() => void) | undefined;
+  const endSession = () => {
+    unbindOwnerLock?.();
+    unbindOwnerLock = undefined;
+    return Promise.race([
       client.end().catch(() => undefined),
       sleep(timing.timeoutMs, undefined, { ref: false }),
     ]);
+  };
   let held = false;
   let lost = false;
   let lossError: Error | undefined;
@@ -92,13 +99,21 @@ async function acquireGatewayPostgresOwner(
   client.on("end", () => lose(new Error("the ownership session ended")));
   try {
     await client.connect();
+    const acquire = "SELECT pg_catalog.pg_try_advisory_lock($1::bigint) AS acquired";
     const query: OwnerQuery = {
-      text: "SELECT pg_try_advisory_lock($1::bigint) AS acquired",
+      text: input.reader
+        ? `${acquire}, pg_catalog.current_database() AS database, pid,
+             (extract(epoch FROM backend_start) * 1000000)::bigint::text AS "backendStartMicros"
+           FROM pg_catalog.pg_stat_get_activity(pg_catalog.pg_backend_pid())`
+        : "SELECT pg_try_advisory_lock($1::bigint) AS acquired",
       values: [key],
       query_timeout: timing.timeoutMs,
     };
-    const { rows } = await client.query<{ acquired: boolean }>(query);
-    if (!rows[0]?.acquired) {
+    const { rows } = await client.query<{ acquired: boolean } & Omit<PostgresOwnerLock, "key">>(
+      query,
+    );
+    const row = rows[0];
+    if (!row?.acquired) {
       const holder = await readHolder(client, key, timing.timeoutMs);
       throw new GatewayStateOwnerContentionError(
         `PostgreSQL schema prefix ${input.schemaPrefix}`,
@@ -109,6 +124,14 @@ async function acquireGatewayPostgresOwner(
     }
     if (lossError) {
       throw lossError;
+    }
+    if (input.reader) {
+      unbindOwnerLock = bindDatabasePostgresOwnerLock(input, {
+        key,
+        database: row.database,
+        pid: row.pid,
+        backendStartMicros: row.backendStartMicros,
+      });
     }
     held = true;
   } catch (error) {

@@ -81,7 +81,7 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
     );
   });
 
-  it("reports the PostgreSQL reader separately from writer connectivity", async () => {
+  it("inspects all PostgreSQL stores through the configured reader only", async () => {
     const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
     const config = diagnosticConfig(connection);
     const checkReader = async (readConnection: string, reason: string, readMaxLagMs?: number) => {
@@ -89,14 +89,16 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
         ...config,
         database: { ...config.database, postgres: { connection, readConnection, readMaxLagMs } },
       });
-      const state = stores.find(
-        (store) => store.path === path.join(postgresRoot, diagnosticPaths.state),
-      );
-      expect(state).toMatchObject({
-        connectivity: "reachable",
-        reader: { configured: true, routing: reason === "available" ? "reader" : "writer", reason },
-      });
-      expect(stores.find((store) => store.family === "agent")?.reader).toBeUndefined();
+      const available = reason === "available" || reason === "lagging";
+      for (const relative of Object.values(diagnosticPaths)) {
+        const store = stores.find((entry) => entry.path === path.join(postgresRoot, relative));
+        expect(store).toMatchObject({
+          reader: { configured: true, routing: available ? "reader" : "blocked", reason },
+        });
+        if (!available) {
+          expect(store?.schema.version).toBeNull();
+        }
+      }
     };
     await checkReader(
       "postgresql://localhost/test?host=/nonexistent&sslmode=disable",

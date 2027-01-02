@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { PostgresReaderStatus } from "../../infra/database-engine/postgres-reader.js";
 
 export type ChannelIngressFailedHealth = {
   channelId: string;
@@ -26,7 +25,6 @@ export type ChannelIngressPressureSnapshot = {
 export type ChannelIngressHealthErrors = { failed?: string; pressure?: string };
 
 export type ChannelIngressHealthSnapshot = {
-  reader?: PostgresReaderStatus;
   failed?: ChannelIngressFailedHealth[];
   pressure?: ChannelIngressPressureSnapshot;
   errors: ChannelIngressHealthErrors;
@@ -35,10 +33,7 @@ export type ChannelIngressHealthSnapshot = {
 export type ChannelIngressReadCommand =
   | { type: "channelIngress.accounts"; input: { channelId: string } }
   | { type: "channelIngress.failedHealth"; input?: undefined }
-  | {
-      type: "channelIngress.health";
-      input: { now: number; failed: boolean; pressure: boolean; useReader?: boolean };
-    };
+  | { type: "channelIngress.health"; input: { now: number; failed: boolean; pressure: boolean } };
 
 export function isChannelIngressReadCommand(value: unknown): value is ChannelIngressReadCommand {
   if (!isRecord(value)) {
@@ -55,7 +50,6 @@ export function isChannelIngressReadCommand(value: unknown): value is ChannelIng
     isRecord(value.input) &&
     typeof value.input.now === "number" &&
     typeof value.input.failed === "boolean" &&
-    (value.input.useReader === undefined || typeof value.input.useReader === "boolean") &&
     typeof value.input.pressure === "boolean"
   );
 }

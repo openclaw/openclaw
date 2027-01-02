@@ -1,0 +1,379 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { getEnvironmentData } from "node:worker_threads";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
+import { withOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../../state/openclaw-state-db.js";
+import {
+  loadBundledPluginFacade,
+  resolveBundledPluginPublicModulePath,
+} from "../../test-utils/bundled-plugin-public-surface.js";
+import { getPostgresPool } from "../postgres-sync/pool.js";
+import { createPluginRuntimeProcessEntrypoint } from "../runtime-process-manifest.js";
+import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
+import { withEngineStoreAdmission } from "./admission-scope.js";
+import { installDatabaseEngineSelection } from "./context.js";
+import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
+import {
+  createPostgresEngineTestFixture,
+  openPostgresEngineTestStore,
+} from "./engine-store.test-support.js";
+import { runOwnedReadSnapshotSync } from "./owned-read-snapshot.js";
+import { withPostgresReadConnection } from "./postgres-store-metadata.js";
+import { resolveDatabaseFamilyEngines } from "./registry.js";
+import { openEngineWorkerStore, runEngineStoreOperation } from "./worker-store.js";
+
+const writer: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
+const reader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
+const dirs = useAutoCleanupTempDirTracker(afterAll);
+const prefix = `split_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+
+function backendUrl(
+  pluginId: string,
+  name: "logbookStore" | "teamReportsStore" | "workboardSqlite",
+) {
+  const entry = resolveBundledPluginPublicModulePath({ pluginId, artifactBasename: "index.js" });
+  return resolveRuntimeWorkerUrl(
+    createPluginRuntimeProcessEntrypoint(name, pathToFileURL(entry).href),
+  );
+}
+
+describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREAMING_SPLIT !== "1")(
+  "physical streaming endpoint split",
+  () => {
+    let primary: Client;
+    let standby: Client;
+    let root: string;
+    function input() {
+      assert(typeof writer === "string" && writer, "Missing streaming conformance writer");
+      assert(typeof reader === "string" && reader, "Missing streaming conformance reader");
+      return {
+        connection: writer,
+        schemaPrefix: prefix,
+        reader: { connection: reader, maxLagMs: 60_000, timeoutMs: 5_000 },
+      };
+    }
+
+    beforeAll(async () => {
+      const pg = input();
+      primary = new Client({ connectionString: pg.connection });
+      standby = new Client({ connectionString: pg.reader.connection });
+      await primary.connect();
+      await standby.connect();
+      for (const [client, recovery] of [
+        [primary, false],
+        [standby, true],
+      ] as const) {
+        expect((await client.query("SELECT pg_is_in_recovery() AS recovery")).rows).toEqual([
+          { recovery },
+        ]);
+      }
+      root = dirs.make("pg-streaming-split-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", root);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+      installDatabaseEngineSelection({
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: pg,
+      });
+    });
+
+    afterAll(async () => {
+      try {
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+        if (root) {
+          const { rows } = await primary.query<{ nspname: string }>(
+            "SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1)",
+            [`${prefix}_`],
+          );
+          for (const { nspname } of rows) {
+            await primary.query(`DROP SCHEMA ${primary.escapeIdentifier(nspname)} CASCADE`);
+          }
+        }
+      } finally {
+        await Promise.all([primary?.end(), standby?.end()]);
+        resetDatabaseEngineSelectionForTest();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("keeps RETURNING and reads inside a write transaction on the writer; ordinary and snapshot state reads go to the standby", async () => {
+      withEngineStoreAdmission(() => {
+        const database = openOpenClawStateDatabase();
+        const write = (value: string) =>
+          database.db
+            .prepare(
+              "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, 1) RETURNING pg_is_in_recovery()::int AS replica",
+            )
+            .get(value, JSON.stringify(value));
+        const prepared = database.db.prepare("SELECT pg_is_in_recovery()::int AS replica");
+        expect(write("committed")).toEqual({ replica: 0 });
+        expect(
+          database.db.prepare("SELECT 1; SELECT pg_is_in_recovery()::int AS replica").get(),
+        ).toEqual({ replica: 1 });
+        database.db.exec("BEGIN READ ONLY");
+        try {
+          expect(database.db.isTransaction).toBe(true);
+          expect(prepared.get()).toEqual({ replica: 1 });
+        } finally {
+          database.db.exec("ROLLBACK");
+        }
+        expect(() =>
+          runOpenClawStateWriteTransaction(
+            ({ db }) => {
+              expect(prepared.get()).toEqual({ replica: 0 });
+              expect(write("rolled-back")).toEqual({ replica: 0 });
+              expect(
+                db
+                  .prepare(
+                    "SELECT pg_is_in_recovery()::int AS replica, state_key FROM config_machine_state WHERE state_key = 'rolled-back'",
+                  )
+                  .get(),
+              ).toEqual({ replica: 0, state_key: "rolled-back" });
+              throw new Error("rollback fixture");
+            },
+            { database },
+          ),
+        ).toThrow("rollback fixture");
+      });
+      const read = () =>
+        withEngineStoreAdmission(() =>
+          withOpenClawStateDatabaseReadOnly(({ db }) => {
+            const rows = () =>
+              db
+                .prepare(
+                  "SELECT pg_is_in_recovery()::int AS replica, state_key FROM config_machine_state WHERE state_key IN ('committed', 'rolled-back')",
+                )
+                .all();
+            return [rows(), runOwnedReadSnapshotSync(db, rows)];
+          }),
+        );
+      const expected = [{ replica: 1, state_key: "committed" }];
+      await expect.poll(read, { timeout: 8_000 }).toEqual([expected, expected]);
+    });
+
+    it("opens an explicitly read-only store without a writer and never silently replaces a missing reader", async () => {
+      const pg = input();
+      const absent = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+      const schema = {
+        id: "reader_fixture",
+        version: 1,
+        sqlite: "",
+        postgres: "CREATE TABLE items (id bigint PRIMARY KEY)",
+      };
+      using fixture = createPostgresEngineTestFixture({
+        directory: dirs.make("split-reader-"),
+        connection: pg.connection,
+        schemaPrefix: prefix,
+        schema,
+      });
+      const { anchor } = withEngineStoreAdmission(() => fixture.open());
+      const fetch = (connection: string, readConnection: string) =>
+        withEngineStoreAdmission(() => {
+          const db = openPostgresEngineTestStore({
+            anchor,
+            schema,
+            input: {
+              ...pg,
+              connection,
+              readOnly: true,
+              reader: { ...pg.reader, connection: readConnection },
+            },
+          });
+          try {
+            return db.prepare("SELECT pg_is_in_recovery()::int AS replica").get();
+          } finally {
+            db.close();
+          }
+        });
+      expect.soft(() => fetch(pg.connection, absent)).toThrow(/reader|readConnection/i);
+      expect.soft(() => fetch(pg.connection, pg.connection)).toThrow(/reader|readConnection/i);
+      await expect
+        .poll(() => fetch(absent, pg.reader.connection), { timeout: 5_000 })
+        .toEqual({ replica: 1 });
+      const buffer = getPostgresPool().replayPosition;
+      assert(buffer);
+      const position = new BigUint64Array(buffer);
+      const before = Atomics.exchange(position, 1, 1n);
+      try {
+        expect.soft(() => fetch(absent, pg.reader.connection)).toThrow(/replay-pending/);
+        await expect(
+          withPostgresReadConnection(pg, async (client) => client.query("SELECT 1")),
+        ).rejects.toThrow(/replay-pending/);
+      } finally {
+        Atomics.store(position, 1, before);
+      }
+    });
+
+    it("returns the committed agent row from the standby", async () => {
+      const options = { agentId: "split-proof" };
+      withEngineStoreAdmission(() => {
+        const { db } = openOpenClawAgentDatabase(options);
+        expect(
+          db
+            .prepare(
+              "UPDATE schema_meta SET updated_at = 123 WHERE meta_key = 'primary' RETURNING pg_is_in_recovery()::int AS replica",
+            )
+            .get(),
+        ).toEqual({ replica: 0 });
+      });
+      const read = () =>
+        withEngineStoreAdmission(() =>
+          withOpenClawAgentDatabaseReadOnly(
+            ({ db }) =>
+              db
+                .prepare(
+                  "SELECT pg_is_in_recovery()::int AS replica, updated_at::int AS stamp FROM schema_meta WHERE meta_key = 'primary'",
+                )
+                .get(),
+            options,
+          ),
+        );
+      await expect
+        .poll(read, { timeout: 8_000 })
+        .toEqual({ found: true, value: { replica: 1, stamp: 123 } });
+    });
+
+    async function expectStandbyRead(
+      table: string,
+      read: () => Promise<unknown>,
+      expected: unknown,
+    ) {
+      const scans = async () => {
+        const result = await standby.query<{ scans: string }>(
+          "SELECT (seq_scan + COALESCE(idx_scan, 0))::text AS scans FROM pg_stat_user_tables WHERE starts_with(schemaname, $1) AND relname = $2",
+          [`${prefix}_`, table],
+        );
+        return result.rows.length === 1 ? Number(result.rows[0]!.scans) : -1;
+      };
+      await expect.poll(scans, { timeout: 8_000 }).toBeGreaterThanOrEqual(0);
+      const before = await scans();
+      await expect.poll(read, { timeout: 8_000 }).toEqual(expected);
+      await expect
+        .poll(
+          async () => {
+            await read();
+            return scans();
+          },
+          { timeout: 8_000 },
+        )
+        .toBeGreaterThan(before);
+    }
+
+    it("writes a Workboard sessions board and reads it on the standby", async () => {
+      type Store = {
+        ready(): Promise<void>;
+        upsertBoard(board: { id: string; name: string; kind: "sessions" }): Promise<unknown>;
+        getSessionsBoard(id: string): Promise<{ name: string }>;
+        close(): Promise<void>;
+      };
+      const { WorkboardStore } = await loadBundledPluginFacade<{
+        WorkboardStore: { openSqlite(url: URL): Store };
+      }>({ pluginId: "workboard", artifactBasename: "runtime-api.js" });
+      const store = WorkboardStore.openSqlite(backendUrl("workboard", "workboardSqlite"));
+      try {
+        await store.ready();
+        await store.upsertBoard({ id: "split-proof", name: "Streaming board", kind: "sessions" });
+        await expectStandbyRead(
+          "workboard_boards",
+          async () => (await store.getSessionsBoard("split-proof")).name,
+          "Streaming board",
+        );
+      } finally {
+        await store.close();
+      }
+    });
+
+    it("writes a Logbook standup and reads it on the standby", async () => {
+      const day = "2026-08-20";
+      const text = "Streaming standup";
+      type Commands = {
+        saveStandup: { input: { day: string; text: string }; output: unknown };
+        getStandup: { input: { day: string }; output: { text: string } | null };
+      };
+      const pg = input();
+      const databasePath = path.join(root, "logbook.sqlite");
+      const store = await openEngineWorkerStore<Commands>(
+        {
+          moduleUrl: backendUrl("logbook", "logbookStore"),
+          databasePath,
+          input: { dataDir: root, postgresInput: pg },
+        },
+        pg,
+      );
+      try {
+        await runEngineStoreOperation(
+          store,
+          pg,
+          true,
+          (scope) => scope.execute({ type: "saveStandup", input: { day, text } }),
+          undefined,
+          databasePath,
+        );
+        await expectStandbyRead(
+          "standups",
+          async () =>
+            (
+              await runEngineStoreOperation(
+                store,
+                pg,
+                false,
+                (scope) => scope.execute({ type: "getStandup", input: { day } }),
+                undefined,
+                databasePath,
+              )
+            )?.text,
+          text,
+        );
+      } finally {
+        await store.close();
+      }
+    });
+
+    it("writes a Team Reports run and lists it on the standby", async () => {
+      type Store = {
+        startRun(run: {
+          id: string;
+          kind: "manual";
+          startedAtMs: number;
+          periods: never[];
+        }): Promise<unknown>;
+        listRuns(): Promise<{ id: string }[]>;
+        close(): Promise<void>;
+      };
+      const { createTeamReportsStore } = await loadBundledPluginFacade<{
+        createTeamReportsStore: (options: {
+          stateDir: string;
+          workerModuleUrl: URL;
+        }) => Promise<Store>;
+      }>({ pluginId: "team-reports", artifactBasename: "api.js" });
+      const store = await createTeamReportsStore({
+        stateDir: root,
+        workerModuleUrl: backendUrl("team-reports", "teamReportsStore"),
+      });
+      try {
+        await store.startRun({ id: "streaming-run", kind: "manual", startedAtMs: 1, periods: [] });
+        await expectStandbyRead(
+          "team_reports_runs",
+          async () => (await store.listRuns()).map((run) => run.id),
+          ["streaming-run"],
+        );
+      } finally {
+        await store.close();
+      }
+    });
+  },
+);

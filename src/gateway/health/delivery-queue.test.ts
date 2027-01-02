@@ -37,13 +37,6 @@ it("reads ingress health without waiting for outbound storage", async () => {
   expect(await summary).toEqual({ failed: outboundFailed, ingressFailed });
 });
 
-it("replaces both expired replica counts with a writer report before publication", async () => {
-  countIngress.mockResolvedValueOnce({ failed: [], pressure: ingressPressure, expiresAt: 0 });
-  countIngress.mockResolvedValueOnce({ failed: ingressFailed, pressure: [] });
-  expect(await buildDeliveryQueueHealthSummary()).toEqual({ failed: [], ingressFailed });
-  expect(countIngress).toHaveBeenCalledTimes(2);
-});
-
 it.each([
   [
     "outbound failures on ingress rejection",

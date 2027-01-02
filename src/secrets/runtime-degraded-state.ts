@@ -25,7 +25,7 @@ export type SecretOwnerKind =
   | "route"
   | "unknown";
 
-export type SecretAssignmentDisposition = "fail-closed" | "isolate" | "optional";
+export type SecretAssignmentDisposition = "fail-closed" | "isolate";
 
 export type DegradedSecretOwner = {
   ownerKind: Exclude<SecretOwnerKind, "unknown">;

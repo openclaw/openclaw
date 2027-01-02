@@ -8,11 +8,94 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { portBackupFixture } from "./port-backup.test-support.js";
 import { fixtureDescriptor } from "./port-provider-fixture.test-support.js";
 import { runProviderRoundtrip } from "./port-provider-roundtrip.test-support.js";
-import { materializeDatabasePort } from "./port.worker.js";
+import { withDatabasePortConnection } from "./port-provider.js";
+import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
+const streamingReader: unknown = getEnvironmentData("openclaw.test.state.conformance.reader");
+
+it.skipIf(!connection || typeof streamingReader !== "string")(
+  "routes direct maintenance reads only to a real read-only replica",
+  async () => {
+    if (!connection || typeof streamingReader !== "string") {
+      throw new Error("Expected the streaming PostgreSQL pair");
+    }
+    const observe = async (client: Client) =>
+      (
+        await client.query(
+          "SELECT pg_is_in_recovery() AS replica, current_setting('transaction_read_only') AS read_only, current_setting('application_name') AS name",
+        )
+      ).rows[0];
+    const config = (readConnection?: string) => ({
+      database: {
+        engine: "postgres" as const,
+        postgres: { connection, readConnection, readTimeoutMs: 500 },
+      },
+    });
+    const read = (readConnection?: string) =>
+      withDatabasePortConnection(config(readConnection), observe, undefined, { readOnly: true });
+    await expect(read()).resolves.toMatchObject({ replica: false });
+    await expect(read(streamingReader)).resolves.toEqual({
+      replica: true,
+      read_only: "on",
+      name: "openclaw:reader:maintenance",
+    });
+    await expect(
+      withDatabasePortConnection(config(streamingReader), observe),
+    ).resolves.toMatchObject({
+      replica: false,
+    });
+    const descriptor = fixtureDescriptor();
+    const directory = tempDirs.make("split-port-verify-");
+    await withDatabasePortConnection(config(streamingReader), async (writer) => {
+      const fixture = portBackupFixture(writer, directory, descriptor);
+      const sourcePath = path.join(directory, "source.sqlite");
+      {
+        using seed = openNodeSqliteDatabase(sourcePath);
+        seed.exec(descriptor.sqlite);
+        seed.exec("INSERT INTO port_items VALUES ('split', 'reader proof', 0)");
+      }
+      try {
+        await fixture.forward(sourcePath);
+        const { rows } = await writer.query("SELECT pg_current_wal_lsn()::text AS lsn");
+        await withDatabasePortConnection(
+          config(streamingReader),
+          async (reader) => {
+            await expect
+              .poll(
+                async () =>
+                  (
+                    await reader.query("SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn AS visible", [
+                      rows[0].lsn,
+                    ])
+                  ).rows[0].visible,
+              )
+              .toBe(true);
+            const result = await inspectDatabasePort(
+              { ...fixture.postgres, db: reader },
+              descriptor,
+              fixture.storeId,
+              true,
+            );
+            expect(result.tables.port_items?.rows).toBe(1);
+          },
+          undefined,
+          { readOnly: true },
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+    const primary = new URL(connection);
+    primary.searchParams.set("options", "-c default_transaction_read_only=on");
+    await expect(read(primary.href)).rejects.toThrow(/PostgreSQL reader.*standby/);
+    const missing = new URL(streamingReader);
+    missing.searchParams.set("host", tempDirs.make("absent-reader-socket-"));
+    await expect(read(missing.href)).rejects.toThrow(/PostgreSQL reader/);
+  },
+);
 
 describe.skipIf(!connection).each([
   { queryTimeout: 0, verificationReads: process.env.NODE_PG_FORCE_NATIVE ? 3 : 1 },

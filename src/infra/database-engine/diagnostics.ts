@@ -21,13 +21,17 @@ import {
 import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
 import {
-  assessPostgresReader,
-  postgresReaderFallback,
-  readerIdentitySql,
+  describeReplicaLag,
+  postgresReaderBlocked,
+  ReaderAdmissionError,
   readerLagSql,
   readerPlatformSql,
 } from "./postgres-reader.js";
-import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
+import {
+  PostgresReaderRoleError,
+  readPostgresStoreMetadata,
+  withPostgresReadConnection,
+} from "./postgres-store-metadata.js";
 import {
   inspectSqliteStoreImage,
   observeLease,
@@ -93,10 +97,17 @@ async function inspectPostgres(
     return;
   }
   try {
-    await withPostgresConnection(
+    await withPostgresReadConnection(
       input,
       async (client) => {
         result.connectivity = "reachable";
+        if (input.reader) {
+          const platform = await client.query<{ aurora: number }>(readerPlatformSql);
+          const sample = await client.query<{ lag_ms: number | null }>(
+            readerLagSql(platform.rows[0]?.aurora === 1),
+          );
+          result.reader = describeReplicaLag(sample.rows[0]?.lag_ms, input.reader.maxLagMs);
+        }
         await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
         let success = false;
         try {
@@ -133,41 +144,6 @@ async function inspectPostgres(
             );
           }
           if (result.family === "state") {
-            if (input.reader) {
-              const { connection, timeoutMs, maxLagMs } = input.reader;
-              result.reader = postgresReaderFallback("unreachable");
-              if (connection) {
-                const position = asOptionalRecord(stored.rows[0]?.metadata);
-                if (position) {
-                  result.reader = await withPostgresConnection(
-                    { connection, schemaPrefix: input.schemaPrefix },
-                    async (reader) => {
-                      await reader.query(
-                        "SELECT set_config('application_name', 'openclaw:reader:doctor', false), set_config('default_transaction_read_only', 'on', false)",
-                      );
-                      const platform = await reader.query<{ aurora: number }>(readerPlatformSql);
-                      const lag = await reader.query<Record<string, unknown>>(
-                        readerLagSql(platform.rows[0]?.aurora === 1),
-                      );
-                      const response = await reader.query<Record<string, unknown>>(
-                        readerIdentitySql(engine.namespace),
-                      );
-                      return assessPostgresReader(
-                        { ...position, database: result.database },
-                        { ...response.rows[0], ...lag.rows[0] },
-                        maxLagMs,
-                      );
-                    },
-                    {
-                      connectionTimeoutMillis: timeoutMs,
-                      query_timeout: timeoutMs,
-                      signal: AbortSignal.timeout(timeoutMs),
-                      deferControl: true,
-                    },
-                  ).catch(() => postgresReaderFallback("unreachable"));
-                }
-              }
-            }
             const rows = await client.query<{
               owner: string;
               createdAt: string;
@@ -202,9 +178,34 @@ async function inspectPostgres(
           await client.query(success ? "COMMIT" : "ROLLBACK");
         }
       },
-      { connectionTimeoutMillis: 3_000, query_timeout: 3_000 },
+      {
+        connectionTimeoutMillis: 3_000,
+        query_timeout: 3_000,
+        ...(input.reader
+          ? { signal: AbortSignal.timeout(input.reader.timeoutMs), deferControl: true }
+          : {}),
+      },
     );
-  } catch {
+  } catch (error) {
+    if (input.reader) {
+      const wrongRole = error instanceof PostgresReaderRoleError;
+      result.reader =
+        error instanceof ReaderAdmissionError
+          ? error.status
+          : postgresReaderBlocked(
+              wrongRole
+                ? "wrong-role"
+                : result.connectivity === "reachable"
+                  ? "read-failed"
+                  : "unreachable",
+            );
+      result.connectivity = result.reader.reachable ? "reachable" : "unreachable";
+      result.issues.push("PostgreSQL reader inspection failed. No read was retried on the writer.");
+      result.nextSteps.push(
+        "Check database.postgres.readConnection, the reader role, and replication, then rerun openclaw doctor.",
+      );
+      return;
+    }
     if (result.connectivity === "reachable") {
       result.issues.push("PostgreSQL store metadata or owner lease could not be verified.");
       result.nextSteps.push(

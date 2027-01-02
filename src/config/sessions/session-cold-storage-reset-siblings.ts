@@ -137,13 +137,11 @@ export function findSiblingColdFiles(
       if (!input) {
         throw new Error("PostgreSQL connection required to check this store");
       }
-      const pg = new PostgresSyncConnection(
-        input.connection,
-        engine.namespace,
-        anchor,
-        engine.storeId,
-        { readOnly: true },
-      );
+      const pg = input.reader
+        ? PostgresSyncConnection.openReader(input.reader, engine.namespace, anchor, engine.storeId)
+        : new PostgresSyncConnection(input.connection, engine.namespace, anchor, engine.storeId, {
+            readOnly: true,
+          });
       try {
         runSqliteReadSnapshotSync(pg, () => {
           const k = getTranscriptKysely<{

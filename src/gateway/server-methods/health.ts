@@ -4,12 +4,11 @@ import {
   prepareChildRuntimeViability,
   type ChildRuntimeViability,
 } from "../../infra/child-runtime-viability.js";
-import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { readGatewayMaintenanceWork } from "../../infra/gateway-active-work.js";
 import { getGatewayRecentCrashes } from "../../infra/gateway-crash.js";
+import { buildColdStartStatusSummary } from "../../status/empty-summary.js";
 import { prepareStatusSummary } from "../../status/summary.js";
-import { isExpiredHealthSummary } from "../health/summary-expiry.js";
 import type { HealthSummary } from "../health/types.js";
 import { createGatewayServerActiveWorkInspectors } from "../server-active-work.js";
 import type { GatewayShutdownStatus } from "../server-public.js";
@@ -38,13 +37,6 @@ const unpublishedHealth: HealthSummary = {
   sessions: { path: "", count: 0, recent: [] },
 };
 
-async function replaceExpiredQueueHealth(summary: HealthSummary): Promise<HealthSummary> {
-  const { buildDeliveryQueueHealthSummary } = await import("../health/delivery-queue.js");
-  const { deliveryQueues: _expired, ...unchanged } = summary;
-  const deliveryQueues = await buildDeliveryQueueHealthSummary(undefined, undefined, true);
-  return deliveryQueues ? { ...unchanged, deliveryQueues } : unchanged;
-}
-
 export const healthHandlers: GatewayRequestHandlers = {
   health: async ({ respond, context, params, client, signal }) => {
     const { getHealthCache, refreshHealthSnapshot, logHealth } = context;
@@ -70,12 +62,9 @@ export const healthHandlers: GatewayRequestHandlers = {
     };
     if (params?.probe === true) {
       await respondUnavailableOnThrow(respond, async () => {
-        let snap = await refreshHealthSnapshot({ probe: true, includeSensitive });
+        const snap = await refreshHealthSnapshot({ probe: true, includeSensitive });
         const childRuntime = await prepareChildRuntimeViability();
         const sessionMaintenanceWarnings = await getSessionWarnings();
-        if (isExpiredHealthSummary(snap)) {
-          snap = await replaceExpiredQueueHealth(snap);
-        }
         respond(true, {
           ...snap,
           ...liveFields(childRuntime.publish()),
@@ -85,14 +74,7 @@ export const healthHandlers: GatewayRequestHandlers = {
       return;
     }
     const sessionMaintenanceWarnings = await getSessionWarnings();
-    let snapshot =
-      getHealthCache() ??
-      (getDatabaseEngineInput("state")?.reader
-        ? await refreshHealthSnapshot({ probe: false, includeSensitive })
-        : null);
-    if (snapshot && isExpiredHealthSummary(snapshot)) {
-      snapshot = await replaceExpiredQueueHealth(snapshot);
-    }
+    const snapshot = getHealthCache();
     const { eventLoop: _sampledEventLoop, ...sample } = snapshot ?? unpublishedHealth;
     const eventLoop = context.getEventLoopHealth?.();
     const hotReloadStatus = context.getConfigReloaderHotReloadStatus?.();
@@ -124,6 +106,39 @@ export const healthHandlers: GatewayRequestHandlers = {
       includeCliProjection: params.includeCliProjection === true,
       sessionRowProjection: getSessionRowProjection(context),
       ...(hostDesktopStatus ? { hostDesktopStatus } : {}),
+    }).catch(async (error: unknown) => {
+      if (!(error instanceof Error) || !error.message.includes("PostgreSQL reader blocked:")) {
+        throw error;
+      }
+      const cfg = context.getRuntimeConfig();
+      if (!cfg.database?.postgres?.readConnection) {
+        throw error;
+      }
+      const { describeAdmittedDatabaseStores } =
+        await import("../../infra/database-engine/admitted-diagnostics.js");
+      const stores = describeAdmittedDatabaseStores(cfg);
+      const blocked = stores.find((store) => store.reader?.routing === "blocked");
+      if (!blocked) {
+        throw error;
+      }
+      blocked.issues.push(
+        "PostgreSQL reader unavailable. Session and heartbeat details could not be loaded.",
+      );
+      return {
+        publish: () => ({
+          summary: {
+            ...buildColdStartStatusSummary(),
+            partial: true,
+            ...(params.includeCliProjection === true
+              ? {
+                  databaseStores: includeSensitive
+                    ? stores
+                    : stores.map((store) => Object.assign({}, store, { path: null })),
+                }
+              : {}),
+          },
+        }),
+      };
     });
     const workerPools = await readGatewayWorkerPoolFacts();
     const childRuntime = await prepareChildRuntimeViability();

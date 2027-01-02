@@ -7,6 +7,7 @@ import {
   runSqliteDeferredTransactionSync,
   runSqliteReadSnapshotSync,
 } from "../sqlite-transaction.js";
+import { postgresWriterAdmission } from "./context.js";
 import type { DatabaseEngineAdapter } from "./contract.js";
 import { observeConnection } from "./observation.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_STATEMENT_TIMEOUT_MS } from "./policy.js";
@@ -42,6 +43,15 @@ export const databaseEngineAdapters: {
       if (!store.input || !store.storeId || !store.namespace) {
         throw new Error("PostgreSQL store is not admitted");
       }
+      if (store.input.readOnly && store.input.reader) {
+        return PostgresSyncConnection.openReader(
+          store.input.reader,
+          store.namespace,
+          store.anchor,
+          store.storeId,
+          store.reusePostgresConnection,
+        );
+      }
       try {
         return new PostgresSyncConnection(
           store.input.connection,
@@ -51,7 +61,7 @@ export const databaseEngineAdapters: {
           {
             reuse: store.reusePostgresConnection,
             readOnly: store.input.readOnly,
-            requireWritable: store.input.reader !== undefined && !store.input.readOnly,
+            ...postgresWriterAdmission(store.input),
             lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
             statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
           },

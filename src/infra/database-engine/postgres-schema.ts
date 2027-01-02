@@ -54,7 +54,7 @@ export function admitPostgresCapabilities(db: PostgresSqlConnection): PostgresCa
   }
   const row = db
     .prepare(
-      "SELECT current_setting('server_version_num')::int AS version, current_setting('server_encoding') AS server_encoding, current_setting('client_encoding') AS client_encoding, current_database() AS database",
+      "SELECT current_setting('server_version_num')::int AS version, current_setting('server_encoding') AS server_encoding, current_setting('client_encoding') AS client_encoding",
     )
     .get();
   if (
@@ -69,7 +69,6 @@ export function admitPostgresCapabilities(db: PostgresSqlConnection): PostgresCa
     );
   }
   const facts: PostgresCapabilities = {
-    ...(typeof row.database === "string" ? { database: row.database } : {}),
     serverMajor: Math.floor(row.version / 10000),
     serverEncoding: "UTF8",
     clientEncoding: "UTF8",

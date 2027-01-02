@@ -8,6 +8,15 @@ import {
   POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
+import { observePostgresReader } from "../database-engine/postgres-reader-status.js";
+import {
+  describeReplicaLag,
+  postgresReaderBlocked,
+  readerPlatformSql,
+  ReaderAdmissionError,
+  requiredReplayPosition,
+} from "../database-engine/postgres-reader.js";
+import type { PostgresOwnerLock, PostgresReaderInput } from "../database-engine/types.js";
 import type {
   PostgresSqlConnection,
   PostgresTransactionOptions,
@@ -44,6 +53,13 @@ import {
   type PostgresResult,
   type PostgresBridge,
 } from "./protocol.js";
+import {
+  admitReaderSnapshot,
+  captureReaderTarget,
+  recordReaderWrite,
+  waitForReader,
+  type ReaderTarget,
+} from "./reader.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
 const carrier: { dedicatedPostgresWriter?: boolean } | null = workerData;
@@ -76,7 +92,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
-  private readonly readerDeadline?: number;
+  private readerDeadline?: number;
+  private reader?: ReaderTarget;
+  private explicitReader?: { aurora: boolean; input: PostgresReaderInput; position: bigint };
+  private snapshot?: PostgresSyncConnection;
   private maintenance = false;
 
   constructor(
@@ -90,6 +109,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       reuse?: boolean;
       readOnly?: boolean;
       requireWritable?: boolean;
+      ownerLock?: PostgresOwnerLock;
       readerTimeoutMs?: number;
     },
   ) {
@@ -103,6 +123,46 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.bridgeParameters = { url, schema, storeId, ...options };
     this.reuseKey = options?.reuse ? postgresBridgeReuseKey(this.bridgeParameters) : undefined;
     this.connect();
+  }
+
+  enableReader(input: PostgresReaderInput, store: string, version: number) {
+    this.reader = captureReaderTarget(input, store, version, this);
+  }
+
+  static openReader(
+    input: PostgresReaderInput,
+    schema: string,
+    anchor: DatabaseSync,
+    storeId: string,
+    reuse?: boolean,
+  ) {
+    let reader: PostgresSyncConnection | undefined;
+    try {
+      reader = new PostgresSyncConnection(input.connection, schema, anchor, storeId, {
+        readOnly: true,
+        readerTimeoutMs: input.timeoutMs,
+        reuse,
+      });
+      const aurora = reader.prepare(readerPlatformSql).get()?.aurora === 1;
+      const position = requiredReplayPosition();
+      const role = waitForReader(reader, aurora, position, reader.readerDeadline!);
+      const identity = reader.prepare("SELECT store_id FROM openclaw_schema_meta").all();
+      if (identity.length !== 1 || identity[0]?.store_id !== storeId) {
+        throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+      }
+      observePostgresReader(describeReplicaLag(role.lag_ms, input.maxLagMs));
+      reader.explicitReader = { aurora, input, position };
+      reader.readerDeadline = undefined;
+      return reader;
+    } catch (error) {
+      const status =
+        error instanceof ReaderAdmissionError
+          ? error.status
+          : postgresReaderBlocked(reader?.isOpen ? "read-failed" : "unreachable");
+      reader?.discardReader();
+      observePostgresReader(status);
+      throw new ReaderAdmissionError(status);
+    }
   }
 
   private connect(): PostgresBridge {
@@ -232,10 +292,11 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const deadline =
       this.readerDeadline ??
       started +
-        (this.maintenance
-          ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
-          : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) +
-        30_000;
+        (readerTimeoutMs ??
+          (this.maintenance
+            ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
+            : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) +
+            30_000);
     const deadlineMs = deadline - started;
     if (deadlineMs <= 0) {
       throw this.loseConnection(
@@ -314,6 +375,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (request.operation === "connect") {
         throw decodePostgresError(reply.error);
       }
+      if (reply.error.name === "PostgresOwnerLockError") {
+        this.retireWriter = true;
+        bridge.port.close();
+        this.bridge = undefined;
+        throw decodePostgresError(reply.error);
+      }
       if (
         readerTimeoutMs !== undefined &&
         (reply.error.code === "ETIMEDOUT" || reply.error.code === "57014")
@@ -352,22 +419,51 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   query(sql: string, parameters: readonly SQLInputValue[] = [], readBigInts = false) {
     return observeDatabaseOperation("postgres", "statement", sql, () =>
-      this.execute(preparePostgresQuery(sql), parameters, readBigInts),
+      this.execute(preparePostgresQuery(sql, this.reader !== undefined), parameters, readBigInts),
     );
   }
 
   private execute(
-    { sql, mutation: hintedMutation }: ReturnType<typeof preparePostgresQuery>,
+    prepared: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
   ) {
     validatePostgresBindings(parameters);
+    if (this.explicitReader && !this.isTransaction) {
+      const state = this.explicitReader;
+      const position = requiredReplayPosition();
+      if (position > state.position) {
+        this.explicitReader = undefined;
+        this.readerDeadline = performance.now() + state.input.timeoutMs;
+        try {
+          waitForReader(this, state.aurora, position, this.readerDeadline);
+          state.position = position;
+        } finally {
+          this.readerDeadline = undefined;
+          this.explicitReader = state;
+        }
+      }
+    }
+    const { sql, mutation: hintedMutation, route } = prepared;
+    if (
+      this.snapshot ||
+      (this.reader && !this.isTransaction && (route === "read" || route === "snapshot"))
+    ) {
+      return this.executeOnReader(prepared, parameters, readBigInts);
+    }
     const wasTransaction = this.isTransaction;
     if (/^\s*BEGIN\b/i.test(sql)) {
       this.isTransaction = true;
     }
     const result = this.request(
-      { operation: "query", schema: this.schema, sql, parameters },
+      {
+        operation: "query",
+        schema: this.schema,
+        sql,
+        parameters,
+        ...(this.admissionReadOnly && prepared.readBatch ? { readBatch: prepared.readBatch } : {}),
+        ...(this.admissionReadOnly && route === "snapshot" ? { beginSnapshot: true } : {}),
+      },
       !wasTransaction || /^\s*COMMIT\b/i.test(sql),
     );
     const wasReadOnlyTransaction = this.readOnlyTransaction;
@@ -393,6 +489,23 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), mutation === "unscoped");
     }
     if (!this.isTransaction && (mutated || wasTransaction)) {
+      if (this.reader && this.pendingWrite && result.command !== "ROLLBACK") {
+        const target = this.reader;
+        try {
+          recordReaderWrite(
+            target,
+            (statement) =>
+              this.request(
+                { operation: "query", schema: this.schema, sql: statement, parameters: [] },
+                false,
+              ).rows[0],
+          );
+          Atomics.store(target.position, 1, 0n);
+        } catch {
+          Atomics.store(target.position, 1, 1n);
+          observePostgresReader(postgresReaderBlocked("replay-pending"));
+        }
+      }
       withSqlitePostCommitPublications(sqlPublicationAnchor(this), () => {
         this.finishWrite();
       });
@@ -405,18 +518,103 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     };
   }
 
+  private executeOnReader(
+    prepared: ReturnType<typeof preparePostgresQuery>,
+    parameters: readonly SQLInputValue[],
+    readBigInts: boolean,
+  ): {
+    rows: ReturnType<typeof decodePostgresRows>;
+    rowCount: number;
+    columns: { name: string }[];
+  } {
+    this.assertOpen();
+    const target = this.reader!;
+    const { input } = target;
+    let active = this.snapshot;
+    if (!active) {
+      try {
+        active = new PostgresSyncConnection(
+          input.connection,
+          this.schema,
+          this.anchor,
+          this.storeId,
+          {
+            readOnly: true,
+            reuse: true,
+            readerTimeoutMs: input.timeoutMs,
+          },
+        );
+        active.traceStore = this.traceStore;
+        admitReaderSnapshot(target, this.schema, this.storeId, active, active.readerDeadline!);
+      } catch (cause) {
+        const status =
+          cause instanceof ReaderAdmissionError
+            ? cause.status
+            : postgresReaderBlocked(active?.isOpen ? "read-failed" : "unreachable");
+        observePostgresReader(status);
+        active?.discardReader();
+        throw new ReaderAdmissionError(status);
+      }
+    }
+    try {
+      if (prepared.mutation) {
+        throw new Error("PostgreSQL read snapshot cannot execute a mutation");
+      }
+      const result = active.execute(prepared, parameters, readBigInts);
+      if (active.isTransaction) {
+        active.readerDeadline = undefined;
+        this.snapshot = active;
+        this.isTransaction = true;
+      } else {
+        this.snapshot = undefined;
+        this.isTransaction = false;
+        active.close();
+      }
+      return result;
+    } catch (error) {
+      if (active !== this.snapshot || !active.isOpen) {
+        active.discardReader();
+        this.snapshot = undefined;
+        this.isTransaction = false;
+        if (
+          !(
+            error instanceof Error &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            !isPostgresConnectionError(error.code) &&
+            error.code !== "ETIMEDOUT"
+          )
+        ) {
+          observePostgresReader(postgresReaderBlocked("read-failed"));
+          throw new ReaderAdmissionError(postgresReaderBlocked("read-failed"));
+        }
+      }
+      throw error;
+    }
+  }
+
+  private discardReader() {
+    this.bridge?.port.close();
+    this.bridge = undefined;
+    this.isOpen = false;
+  }
+
   exec(sql: string): void {
     this.query(sql);
   }
 
   prepare(sql: string): SqlStatement {
     this.assertOpen();
-    const prepared = preparePostgresQuery(sql);
+    const prepared = preparePostgresQuery(sql, this.reader !== undefined);
     let readBigInts = false;
     let columns: { name: string }[] = [];
     const execute = (parameters: SQLInputValue[]) => {
       const result = observeDatabaseOperation("postgres", "statement", sql, () =>
-        this.execute(prepared, parameters, readBigInts),
+        this.execute(
+          this.reader && !prepared.route ? preparePostgresQuery(sql, true) : prepared,
+          parameters,
+          readBigInts,
+        ),
       );
       columns = result.columns;
       return result;
@@ -461,6 +659,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!this.isOpen) {
       return;
     }
+    this.snapshot?.discardReader();
+    this.snapshot = undefined;
     try {
       if (this.reuseKey && !this.isTransaction) {
         this.releaseIdleTransport();

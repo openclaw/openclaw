@@ -1,9 +1,10 @@
+import type { Client } from "pg";
 import { z } from "zod";
 import { resolveStateDir } from "../config/paths.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema.js";
-import { withPostgresConnection } from "../infra/database-engine/postgres-store-metadata.js";
+import { withPostgresReadConnection } from "../infra/database-engine/postgres-store-metadata.js";
 import { assertDatabasePortStartupAllowed } from "../infra/database-port-recovery.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { acquireStateDatabaseSchemaLease } from "../infra/gateway-state-owner.js";
@@ -74,13 +75,14 @@ export async function prepareDatabaseState(options: {
       );
     }
     phase = "namespace-inspection";
-    const exists = await withPostgresConnection(input, async (client) => {
+    const namespaceExists = async (client: Client) => {
       const result = await client.query(
         "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1",
         [expectedNamespace],
       );
       return result.rows.length !== 0;
-    });
+    };
+    const exists = await withPostgresReadConnection(input, namespaceExists);
     lease.assertCurrent();
     if (!exists) {
       phase = "writable-bootstrap";

@@ -66,8 +66,8 @@ Per Gateway (up to 13 agents), allow 40 writer connections and `max_connections`
 | `database.engine`                            | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
 | `database.families.<id>.engine`              | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
 | `database.postgres.connection`               | DSN or env/file/exec SecretRef          | None                | Required PostgreSQL writer.                                                                                                                                      |
-| `database.postgres.readConnection`           | Same as writer                          | None                | Optional [reporting reader](#reporting-reader).                                                                                                                  |
-| `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Maximum replica age (ms).                                                                                                                                        |
+| `database.postgres.readConnection`           | Same as writer                          | None                | Optional [reader endpoint](#reader-endpoint).                                                                                                                    |
+| `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Replica age warning (ms), not a routing limit.                                                                                                                   |
 | `database.postgres.readTimeoutMs`            | positive integer                        | 1500                | Reader connection and request timeout (ms).                                                                                                                      |
 | `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
 | `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
@@ -88,9 +88,9 @@ Per Gateway (up to 13 agents), allow 40 writer connections and `max_connections`
 
 Restart after changing settings or secrets. PostgreSQL never falls back to SQLite. [Migrate existing data](#migrate-an-existing-installation) before switching engines.
 
-### Reporting reader
+### Reader endpoint
 
-If Gateway ingress failure and queue pressure counts can lag, add this field beside `connection` for PostgreSQL shared state:
+Without a reader, `connection` handles everything. To split reads for all PostgreSQL stores, add beside it:
 
 ```json5 validate=false
 readConnection: { source: "env", provider: "default", id: "OPENCLAW_READER_DSN" }
@@ -104,13 +104,13 @@ Point both secrets at the same replicated database with `sslmode=verify-full`:
 | RDS PostgreSQL    | Primary instance | Read replica      |
 | Aurora PostgreSQL | Cluster writer   | Cluster reader    |
 
-Allow two extra reader sessions per shared-state read pool, plus one for Doctor. Look for `:reader:` in `application_name`. No extra extensions or superuser required.
+Budget one extra session per concurrent reader, up to two idle sessions per worker and separate maintenance connections. Check `:reader:` in `pg_stat_activity.application_name`. Reader sessions are read-only. No extra extensions or superuser required.
 
-Only those display counts can lag. Writes, read-after-write, permissions, leases, migrations, Doctor inspections, backups, restores and updates need authoritative writer data.
+Standalone reads, snapshots, reports and lease inspections use the reader. Writes, lock acquisition, schema changes, restores and entire write transactions use the writer. OpenClaw replaces read-only writer sessions without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway.
 
-`openclaw status` reports the last route; `openclaw doctor` probes reachability and lag. Slow, unavailable or mismatched readers and excessive or unknown lag send both counts to the writer. On an idle primary, old or missing replay timestamps conservatively send reads to the writer. WAL offsets alone cannot prove shared replication history. Aurora needs instance-specific replica lag. Verify managed endpoints before deployment.
+Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. Aurora reports instance lag. Neither changes routing.
 
-In split mode, a read-only writer session is replaced without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway. Remove reader settings to disable routing or downgrade.
+Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
 
 ## Requirements
 

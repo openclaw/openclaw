@@ -56,25 +56,7 @@ function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
   };
 }
 
-export function buildColdStartStatusSummary() {
-  return {
-    runtimeVersion: null,
-    heartbeat: {
-      defaultAgentId: "main",
-      agents: [],
-    },
-    channelSummary: [],
-    queuedSystemEvents: [],
-    degradedSecretOwners: [],
-    sessions: {
-      paths: [],
-      count: 0,
-      defaults: { model: null, contextTokens: null },
-      recent: [],
-      byAgent: [],
-    },
-  };
-}
+export { buildColdStartStatusSummary } from "../status/empty-summary.js";
 
 type StatusScanCoreBootstrapParams<TAgentStatus> = {
   coldStart: boolean;

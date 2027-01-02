@@ -6,6 +6,7 @@ import { readEngineAnchorIdentity } from "./database-engine/physical-store-inspe
 import {
   readPostgresStoreMetadata,
   withPostgresConnection,
+  withPostgresReadConnection,
 } from "./database-engine/postgres-store-metadata.js";
 import type { RecoveryLease } from "./gateway-lock-recovery-lease.js";
 import { assertGatewayRecoveryLeaseNotLive } from "./gateway-lock-recovery-lease.js";
@@ -163,7 +164,7 @@ export async function inspectPostgresGatewayRecovery(
     if (anchor.engine !== "postgres") {
       throw new Error("PostgreSQL Gateway recovery requires its original anchor");
     }
-    const result = await withPostgresConnection(
+    const result = await withPostgresReadConnection(
       input,
       (client) =>
         transaction(client, true, async () => ({

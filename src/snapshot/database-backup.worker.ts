@@ -46,8 +46,11 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       throw new Error("PostgreSQL anchor disappeared.");
     }
     if (task.operation === "fingerprint") {
-      return withDatabasePortConnection(task.params.config, (client) =>
-        fingerprintPostgresDatabase({ client, anchor }),
+      return withDatabasePortConnection(
+        task.params.config,
+        (client) => fingerprintPostgresDatabase({ client, anchor }),
+        undefined,
+        { readOnly: true },
       );
     }
     return withDatabasePortPostgres(
@@ -55,6 +58,7 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       anchor,
       (_client, descriptor) => Promise.resolve(descriptor.id),
       task.params.pluginOwners,
+      { readOnly: true },
     );
   }
   return control.runNativeSection<BackupReply>(() =>

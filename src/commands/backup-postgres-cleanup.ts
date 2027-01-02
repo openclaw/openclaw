@@ -244,7 +244,7 @@ async function inventory(
       return copies;
     },
     undefined,
-    { signal, deferControl: true },
+    { signal, deferControl: true, readOnly: true },
   );
 }
 
