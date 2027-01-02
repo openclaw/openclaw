@@ -173,7 +173,7 @@ struct SessionDashboardScreen: View {
             queryItems: [])
     }
 
-    static func encodedRouteSegment(_ value: String) -> String? {
+    nonisolated static func encodedRouteSegment(_ value: String) -> String? {
         if value == "." {
             return "~dot"
         }
