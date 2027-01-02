@@ -11,10 +11,9 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
-import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { ensureTranscriptV2Schema } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
@@ -25,9 +24,9 @@ import {
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
+import * as transcriptIndex from "./session-transcript-index.js";
 import type { TranscriptProjectionPublicationOperations } from "./session-transcript-projection-publication.worker.js";
 import { readTranscriptIndexBacklog } from "./session-transcript-projection-writer.js";
-import * as transcriptIndex from "./session-transcript-index.js";
 import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as fixtures from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
@@ -42,6 +41,18 @@ import { holdReconcileAck } from "./session-transcript-reconcile.test-support.js
 vi.mock("node:worker_threads", async () =>
   (await import("./session-transcript-reconcile.test-support.js")).createObservedWorkerThreads(),
 );
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => {
+      const logger = actual.createSubsystemLogger(name);
+      return name === "sessions/transcript-index" ? { ...logger, warn } : logger;
+    },
+  };
+});
 
 const { observer, tempDirs } = fixtures.useReconcileTestRuntime();
 
@@ -255,174 +266,70 @@ it.each([
   },
 );
 
-it("rebuilds every chat opened during a backlog before the rest of that backlog", async () => {
-  const { options, scope, close } = readinessScope("opened-during", "a");
-  let release: (() => void) | undefined;
-  try {
-    for (const sessionId of ["a", "b", "c", "d"]) {
-      await fixtures.seedTranscript(
-        { ...scope, sessionId, sessionKey: `agent:main:${sessionId}` },
-        "seed",
-        "Opened during",
-        null,
-      );
-    }
-    await waitForSessionTranscriptIndexReconcile(options);
-    const database = openOpenClawAgentDatabase(options);
-    fixtures.markRebuild(database.db);
-    const held = holdReconcileAck(observer, "plan-start", "a");
-    release = held.release;
-    const observeTask = observer.onTask;
-    const work: string[] = [];
-    using _ = fixtures.interceptWorkerExecution((execute) => async (command, commandOptions) => {
-      if (
-        isRecord(command.input) &&
-        isRecord(command.input.command) &&
-        command.input.command.type === "sweep"
-      ) {
-        work.push("sweep");
-      }
-      return await execute(command, commandOptions);
-    });
-    observer.onTask = (task) => {
-      observeTask?.(task);
-      task.observeMessage((message) => {
-        if (message.type === "plan-finish") {
-          work.push(message.sessionId);
-        }
-      });
-    };
-    startSessionTranscriptIndexReconcile(options);
-    await held.paused;
-    for (const preferredSessionId of ["d", "c"]) {
-      startSessionTranscriptIndexReconcile({ ...options, preferredSessionId });
-    }
-    release();
-    await waitForSessionTranscriptIndexReconcile(options);
-    expect(work).toEqual(["a", "d", "c", "b", "sweep"]);
-  } finally {
-    release?.();
-    await close();
-  }
-});
+it.each(["planner", "publication"] as const)(
+  "keeps rebuilding healthy chats without logging damaged data after %s failure",
+  async (failure) => {
+    const { options, scope, close } = readinessScope("opened-broken", "a");
 
-it.each([
-  { during: "scan", dirty: ["a", "b"], opened: "a", work: ["a", "b", "sweep"] },
-  { during: "last rebuild", dirty: ["a"], opened: "b", work: ["a", "b"] },
-])(
-  "rebuilds a chat opened during the $during before other work",
-  async ({ during, dirty, opened, work: expected }) => {
-    const { options, scope, close } = readinessScope("opened-handoff", "a");
-    const gate = createDeferred();
-    const held = createDeferred();
-    let release = () => gate.resolve();
     try {
-      for (const sessionId of ["a", "b"]) {
+      for (const sessionId of ["a", "b", "broken", "c"]) {
         await fixtures.seedTranscript(
           { ...scope, sessionId, sessionKey: `agent:main:${sessionId}` },
           "seed",
-          "Opened handoff",
+          "Opened broken",
           null,
         );
       }
       await waitForSessionTranscriptIndexReconcile(options);
       const database = openOpenClawAgentDatabase(options);
-      for (const sessionId of dirty) {
-        fixtures.markRebuild(database.db, sessionId);
+      fixtures.markRebuild(database.db);
+      if (failure === "planner") {
+        database.db
+          .prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 1")
+          .run('{"text": private-note}', "broken");
       }
-      let paused = held.promise;
-      if (during === "last rebuild") {
-        const ack = holdReconcileAck(observer, "plan-start", "a");
-        paused = ack.paused.then(() => undefined);
-        release = ack.release;
-      }
-      const work: string[] = [];
       using _ = fixtures.interceptWorkerExecution((execute) => async (command, commandOptions) => {
-        const type =
-          isRecord(command.input) && isRecord(command.input.command)
-            ? command.input.command.type
-            : undefined;
-        if (type === "sweep") {
-          work.push("sweep");
-        }
-        if (type === "listPendingSessions" && during === "scan") {
-          held.resolve();
-          await gate.promise;
+        if (
+          failure === "publication" &&
+          isRecord(command.input) &&
+          isRecord(command.input.command) &&
+          command.input.command.type === "finalize" &&
+          isRecord(command.input.command.input) &&
+          isRecord(command.input.command.input.plan) &&
+          command.input.command.input.plan.sessionId === "broken"
+        ) {
+          throw new Error("Invalid JSON: private-note");
         }
         return await execute(command, commandOptions);
       });
-      const observeTask = observer.onTask;
+      warn.mockClear();
+      const failures: string[] = [];
       observer.onTask = (task) => {
-        observeTask?.(task);
         task.observeMessage((message) => {
-          if (message.type === "plan-finish") {
-            work.push(message.sessionId);
+          if (message.type === "failed") {
+            failures.push(message.error);
           }
         });
       };
-      startSessionTranscriptIndexReconcile(options);
-      await paused;
-      fixtures.markRebuild(database.db, opened);
-      startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: opened });
-      release();
+      startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: "broken" });
       await waitForSessionTranscriptIndexReconcile(options);
-      expect(work).toEqual(expected);
-      for (const sessionId of ["a", "b"]) {
+      for (const sessionId of ["a", "b", "c"]) {
         expect(fixtures.rebuildState(database.db, sessionId)).toEqual({ needs_rebuild: 0 });
       }
+      expect(fixtures.rebuildState(database.db, "broken")).toEqual({ needs_rebuild: 1 });
+      if (failure === "planner") {
+        expect(failures).toEqual(Array(2).fill("Saved transcript contains invalid JSON"));
+      }
+      expect(warn.mock.calls).toEqual([
+        ["Opened session transcript rebuild failed; continuing with other sessions"],
+        ["Session transcript reconcile failed"],
+      ]);
+      expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(false);
     } finally {
-      release();
       await close();
     }
   },
 );
-
-it("keeps rebuilding healthy chats when an opened chat cannot be rebuilt", async () => {
-  const { options, scope, close } = readinessScope("opened-broken", "a");
-  let release: (() => void) | undefined;
-  try {
-    for (const sessionId of ["a", "b", "broken", "c"]) {
-      await fixtures.seedTranscript(
-        { ...scope, sessionId, sessionKey: `agent:main:${sessionId}` },
-        "seed",
-        "Opened broken",
-        null,
-      );
-    }
-    await waitForSessionTranscriptIndexReconcile(options);
-    const database = openOpenClawAgentDatabase(options);
-    fixtures.markRebuild(database.db);
-    database.db
-      .prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 1")
-      .run('{"text": private-note}', "broken");
-    const held = holdReconcileAck(observer, "plan-start", "a");
-    release = held.release;
-    const observeTask = observer.onTask;
-    const failures: string[] = [];
-    observer.onTask = (task) => {
-      observeTask?.(task);
-      task.observeMessage((message) => {
-        if (message.type === "failed") {
-          failures.push(message.error);
-        }
-      });
-    };
-    startSessionTranscriptIndexReconcile(options);
-    await held.paused;
-    startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: "broken" });
-    release();
-    await waitForSessionTranscriptIndexReconcile(options);
-    for (const sessionId of ["a", "b", "c"]) {
-      expect(fixtures.rebuildState(database.db, sessionId)).toEqual({ needs_rebuild: 0 });
-    }
-    expect(fixtures.rebuildState(database.db, "broken")).toEqual({ needs_rebuild: 1 });
-    expect(failures).toEqual(Array(2).fill("Saved transcript contains invalid JSON"));
-    expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(false);
-  } finally {
-    release?.();
-    await close();
-  }
-});
 
 it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
   const { options, scope, close } = readinessScope("scan-reuse", "zz-late");
@@ -482,7 +389,7 @@ it("observes foreground traversal completion while foreign writes continue", asy
   let closePeer: (() => Promise<void>) | undefined;
   try {
     const { db, path } = await seedLateBacklog(options, scope);
-    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+    const execution = await agentExecution.captureOpenClawAgentDatabaseExecutionAsync(options);
     const peer =
       await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
         { ...options, path },

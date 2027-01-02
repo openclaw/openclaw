@@ -85,7 +85,7 @@ type RunningReconcile = {
   pending: boolean;
   projectionWaiters: Map<string, Set<() => void>>;
   signal?: AbortSignal;
-  preferredSessionIds: Set<string>;
+  preferredSessionId?: string;
   promise?: Promise<SessionTranscriptReconcileResult>;
 };
 
@@ -108,13 +108,6 @@ export type SessionTranscriptReconcileResult = {
 
 type PreparedReconcileResult = SessionTranscriptReconcileResult & { pending: boolean };
 type ReconcilePassResult = PreparedReconcileResult & { yielded: boolean };
-type ReconcilePassWork =
-  | { sessionId: string }
-  | {
-      sessionId?: undefined;
-      order: (sessionIds: readonly string[]) => string[];
-      hasPreferred: () => boolean;
-    };
 
 export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
@@ -166,13 +159,7 @@ export async function reconcileSessionTranscriptIndexes(
     : undefined;
   try {
     const result = await runSessionTranscriptReconcileOperation(
-      (operation) =>
-        reconcilePreparedTranscriptIndexes(
-          prepared,
-          operation,
-          preferredSessions(prepared),
-          execution,
-        ),
+      (operation) => reconcilePreparedTranscriptIndexes(prepared, operation, execution),
       { agentId: prepared.agentId, path: resolveOpenClawAgentSqlitePath(prepared) },
       prepared.signal,
     );
@@ -190,55 +177,36 @@ export async function reconcileSessionTranscriptIndexes(
   }
 }
 
-function preferredSessions(params: PreparedReconcileParams): Set<string> {
-  return new Set(params.preferredSessionId ? [params.preferredSessionId] : []);
-}
-
 async function reconcilePreparedTranscriptIndexes(
   params: PreparedReconcileParams,
   operation: SessionTranscriptReconcileOperation,
-  preferred: Set<string>,
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<PreparedReconcileResult> {
-  const served = new Set<string>();
-  const failed = new Set<string>();
-  const rank = (sessionId: string) => (failed.has(sessionId) ? 2 : served.has(sessionId) ? 0 : 1);
-  const backlog: ReconcilePassWork = {
-    order: (sessionIds) =>
-      sessionIds
-        .filter((sessionId) => !preferred.has(sessionId))
-        .toSorted((left, right) => rank(left) - rank(right)),
-    hasPreferred: () => [...preferred].some((sessionId) => !served.has(sessionId)),
-  };
   let reconciledSessions = 0;
-  while (true) {
-    for (const sessionId of preferred) {
-      if (served.has(sessionId)) {
-        continue;
-      }
-      served.add(sessionId);
-      preferred.delete(sessionId);
-      try {
-        const result = await reconcilePreparedTranscriptIndexesPass(
-          params,
-          operation,
-          { sessionId },
-          execution,
-        );
-        reconciledSessions += result.reconciledSessions;
-      } catch (error) {
-        operation.signal.throwIfAborted();
-        failed.add(sessionId);
-        log.warn(
-          `opened session transcript rebuild failed agent=${params.agentId} session=${sessionId} error=${toStringifiedError(error).message}`,
-        );
-      }
+  let failedPreferred = false;
+  if (params.preferredSessionId) {
+    try {
+      const result = await reconcilePreparedTranscriptIndexesPass(
+        params,
+        operation,
+        "opened",
+        execution,
+      );
+      reconciledSessions += result.reconciledSessions;
+    } catch {
+      operation.signal.throwIfAborted();
+      params.assertCurrent?.();
+      execution?.assertCurrent();
+      failedPreferred = true;
+      log.warn("Opened session transcript rebuild failed; continuing with other sessions");
     }
+  }
+  while (true) {
     operation.signal.throwIfAborted();
     const result = await reconcilePreparedTranscriptIndexesPass(
       params,
       operation,
-      backlog,
+      failedPreferred ? "retry-last" : "backlog",
       execution,
     );
     reconciledSessions += result.reconciledSessions;
@@ -251,7 +219,7 @@ async function reconcilePreparedTranscriptIndexes(
 async function reconcilePreparedTranscriptIndexesPass(
   params: PreparedReconcileParams,
   operation: SessionTranscriptReconcileOperation,
-  work: ReconcilePassWork,
+  phase: "opened" | "backlog" | "retry-last",
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<ReconcilePassResult> {
   operation.signal.throwIfAborted();
@@ -275,6 +243,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     | undefined;
   let publication: ProjectionPublisher | undefined;
   let releaseDatabase: (() => void) | undefined;
+  const opened = phase === "opened" ? params.preferredSessionId : undefined;
   let sessionIds: string[];
   let pending = false;
   try {
@@ -296,8 +265,8 @@ async function reconcilePreparedTranscriptIndexesPass(
       publication = {
         execute: (command) => client.execute(command, assertCurrent, { signal: operation.signal }),
       };
-      if (work.sessionId !== undefined) {
-        sessionIds = [work.sessionId];
+      if (opened !== undefined) {
+        sessionIds = [opened];
       } else {
         const status = await readTranscriptIndexBacklog(
           databaseOptions,
@@ -315,8 +284,8 @@ async function reconcilePreparedTranscriptIndexesPass(
         "sessions.transcript-index.preflight",
         (database) => {
           let candidates: string[];
-          if (work.sessionId !== undefined) {
-            candidates = [work.sessionId];
+          if (opened !== undefined) {
+            candidates = [opened];
           } else {
             deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
             candidates = listSessionsNeedingTranscriptIndexReconcile(database.db);
@@ -328,11 +297,9 @@ async function reconcilePreparedTranscriptIndexesPass(
         },
       );
     }
-    if (work.sessionId === undefined) {
-      if (work.hasPreferred()) {
-        return { reconciledSessions: 0, pending, yielded: true };
-      }
-      sessionIds = work.order(sessionIds);
+    const preferred = params.preferredSessionId;
+    if (phase === "retry-last" && preferred && sessionIds.includes(preferred)) {
+      sessionIds = [...sessionIds.filter((id) => id !== preferred), preferred];
     }
     if (sessionIds.length === 0) {
       return { reconciledSessions: 0, pending, yielded: false };
@@ -340,7 +307,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     const input: SessionTranscriptReconcileWorkerInput = {
       mode: "disk",
       sessionIds,
-      skipCurrent: work.sessionId !== undefined,
+      skipCurrent: opened !== undefined,
       leaseId: `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`,
       agentId: params.agentId,
       path: databasePath,
@@ -381,9 +348,8 @@ async function reconcilePreparedTranscriptIndexesPass(
               settle(() => reject(new Error("session transcript reconcile worker ended mid-plan")));
               return;
             }
-            if (work.sessionId !== undefined || message.yielded || work.hasPreferred()) {
-              const yielded = work.sessionId === undefined;
-              settle(() => resolve({ reconciledSessions, pending, yielded }));
+            if (opened !== undefined) {
+              settle(() => resolve({ reconciledSessions, pending, yielded: false }));
               return;
             }
             try {
@@ -452,10 +418,7 @@ async function reconcilePreparedTranscriptIndexesPass(
                 {
                   accepted: finalized,
                   type: "continue",
-                  ...(work.sessionId === undefined &&
-                  (operation.shouldYield() || work.hasPreferred())
-                    ? { yield: true }
-                    : {}),
+                  ...(operation.shouldYield() ? { yield: true } : {}),
                 },
                 [],
               );
@@ -541,15 +504,13 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
   const running = runningReconciles.get(key);
   if (running) {
     running.pending = true;
-    if (params.preferredSessionId) {
-      running.preferredSessionIds.add(params.preferredSessionId);
-    }
+    running.preferredSessionId ??= params.preferredSessionId;
     return;
   }
   const state: RunningReconcile = {
     pending: false,
     projectionWaiters: new Map(),
-    preferredSessionIds: preferredSessions(params),
+    ...(params.preferredSessionId ? { preferredSessionId: params.preferredSessionId } : {}),
   };
   state.assertCurrent = () => {
     params.signal?.throwIfAborted();
@@ -569,12 +530,9 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
           operation.signal.throwIfAborted();
           state.assertCurrent?.();
           state.pending = false;
-          const result = await reconcilePreparedTranscriptIndexes(
-            params,
-            operation,
-            state.preferredSessionIds,
-            execution,
-          );
+          const pass = { ...params, preferredSessionId: state.preferredSessionId };
+          delete state.preferredSessionId;
+          const result = await reconcilePreparedTranscriptIndexes(pass, operation, execution);
           reconciledSessions += result.reconciledSessions;
           state.pending ||= result.pending;
           if (state.pending) {
@@ -600,10 +558,8 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
     }
   });
   const pending = accepted
-    .catch((error: unknown) => {
-      log.warn(
-        `session transcript reconcile failed agent=${params.agentId} error=${error instanceof Error ? error.message : String(error)}`,
-      );
+    .catch(() => {
+      log.warn("Session transcript reconcile failed");
       return { reconciledSessions: 0 };
     })
     .finally(() => {
