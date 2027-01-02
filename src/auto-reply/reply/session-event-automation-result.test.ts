@@ -1149,8 +1149,9 @@ it.for<{
   own?: boolean;
   rejected?: Error;
   noId?: boolean;
-  report?: "confirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
+  report?: "confirmed" | "unconfirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
   thinking?: boolean;
+  alone?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1224,6 +1225,23 @@ it.for<{
     sent: ["Checking the numbers", "Daily report", "Joined answer"],
   },
   {
+    text: "Daily report",
+    meta: { durationMs: 1 },
+    label:
+      "records a rejected report as not delivered when its reasoning arrived and nobody joined",
+    thinking: true,
+    alone: true,
+    report: "both rejected",
+    sent: ["Checking the numbers", "Daily report"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps the joined answer's failure out of an unconfirmed report's record",
+    report: "unconfirmed",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
     text: "Joined answer",
     meta: { durationMs: 1 },
     label: "records a confirmed answer as delivered when only the job's reasoning was rejected",
@@ -1245,7 +1263,7 @@ it.for<{
 ])(
   "$label",
   (
-    { text, quiet, reported, late, own, rejected, noId, report, thinking, meta, sent },
+    { text, quiet, reported, late, own, rejected, noId, report, thinking, alone, meta, sent },
     { signal },
   ) =>
     withOpenClawTestState(
@@ -1265,13 +1283,16 @@ it.for<{
               return { channel: "telegram", messageId: "thinking-1" };
             }
             const isReport = line.includes("Daily report");
-            if ((isReport && report !== "confirmed") || report === "both rejected") {
+            const accepted = report === "confirmed" || report === "unconfirmed";
+            if (isReport ? !accepted : report === "both rejected" || report === "unconfirmed") {
               throw new PlatformMessageNotDispatchedError(
                 isReport ? "report rejected" : "answer rejected",
                 { cause: undefined },
               );
             }
-            const confirmed = isReport || report === "rejected" || report === "reasoning";
+            const confirmed = isReport
+              ? report === "confirmed"
+              : report === "rejected" || report === "reasoning";
             const messageId = confirmed ? "sent-1" : "";
             return { channel: "telegram", messageId };
           });
@@ -1283,7 +1304,7 @@ it.for<{
           if (reported) {
             noteReplyOperationSourceReply(operation);
           }
-          if (quiet || report) {
+          if (quiet || (report && !alone)) {
             noteReplyOperationJoinedChannelInput(operation);
           }
           if (quiet) {
@@ -1315,11 +1336,11 @@ it.for<{
                 ? [
                     setReplyPayloadMetadata(
                       { text: "Checking the numbers", isReasoning: true },
-                      { precedingInputAnswer: true, beforeFirstInput: true },
+                      alone ? {} : { precedingInputAnswer: true, beforeFirstInput: true },
                     ),
                   ]
                 : []),
-              ...(report
+              ...(report && !alone
                 ? [
                     setReplyPayloadMetadata(
                       { text: "Daily report", isReasoning: report === "reasoning" },
@@ -1378,6 +1399,11 @@ it.for<{
                 error: outcome.deliveryError,
                 deliverySuppressionReason: outcome.deliverySuppressionReason,
               });
+            if (report === "unconfirmed") {
+              expect(delivery.status).toBe("unknown");
+              expect(outcome.deliveryError ?? "").not.toContain("answer rejected");
+              return;
+            }
             if (report) {
               const delivered = report === "confirmed" || report === "reasoning";
               expect(delivery.status).toBe(delivered ? "delivered" : "not-delivered");
