@@ -21,6 +21,7 @@ const { values } = parseArgs({
     warmup: { type: "string", default: "5" },
     durable: { type: "boolean", default: false },
     append: { type: "boolean", default: false },
+    "rewrite-prompt": { type: "boolean", default: false },
     matrix: { type: "boolean", default: false },
   },
 });
@@ -49,6 +50,7 @@ assert(
   "Node 26 allocation counter required",
 );
 assert(!values.append || values.durable, "--append requires --durable");
+assert(!values["rewrite-prompt"] || values.append, "--rewrite-prompt requires --append");
 assert(!values.matrix || (values.append && values.durable), "--matrix requires --append --durable");
 assert(!values.matrix || selectedWrites === undefined, "--writes cannot be combined with --matrix");
 const ownerUrl = new URL("../../src/agents/code-mode-session-store.ts", import.meta.url);
@@ -74,6 +76,7 @@ const { SessionManager } = await import("../../src/agents/sessions/session-manag
 async function measure(
   manager: ReturnType<typeof SessionManager.inMemory>,
   fixture = { entries: selectedEntries, keys: selectedKeys, valueBytes: selectedValueBytes },
+  rewritePrompt?: (index: number) => Promise<void>,
 ) {
   const { entries, keys, valueBytes } = fixture;
   const payloadBytes =
@@ -141,6 +144,9 @@ async function measure(
       networkContent: { [key]: networkContent },
     });
     expected.set(key, { value, networkContent });
+    if (rewritePrompt) {
+      await rewritePrompt(appended);
+    }
   }
 
   async function replay() {
@@ -248,6 +254,7 @@ async function measure(
       storeModule,
       durable: values.durable,
       append: values.append,
+      rewritePrompt: Boolean(rewritePrompt),
       appended,
       sourceSha256: createHash("sha256").update(source).digest("hex"),
       entries,
@@ -298,7 +305,32 @@ if (values.durable) {
       };
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       const manager = await SessionManager.openAsync(target, state.root);
-      await withSelectedTranscriptReader(target, () => measure(manager, fixture), true);
+      const rewritePrompt = async (turnNumber: number) => {
+        const { readActiveTranscriptEntryAnchorAsync } =
+          await import("../../src/config/sessions/session-transcript-anchor-read.js");
+        const { capturePreparedTranscriptModelPromptProjection } =
+          await import("../../src/config/sessions/session-message-rewrite.js");
+        const entryId = await manager.appendMessageAsync({
+          role: "user",
+          content: `Synthetic prompt ${turnNumber}`,
+          timestamp: turnNumber,
+        });
+        assert(entryId);
+        const anchor = await readActiveTranscriptEntryAnchorAsync({ ...target, entryId });
+        assert(anchor);
+        const changed = await capturePreparedTranscriptModelPromptProjection(
+          anchor,
+          `Rendered prompt ${turnNumber}`,
+          () => {},
+        );
+        assert(changed && changed.generation !== anchor.generation);
+        await manager.reloadPersistedTranscriptAsync();
+      };
+      await withSelectedTranscriptReader(
+        target,
+        () => measure(manager, fixture, values["rewrite-prompt"] ? rewritePrompt : undefined),
+        true,
+      );
     }
   });
 } else {
