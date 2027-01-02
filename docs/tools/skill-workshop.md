@@ -117,9 +117,28 @@ reads OpenClaw does not fully observe.
 Cleanup only trusts days it observed. Each agent has a start of continuous
 observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
 with usage tracking on. Any other turn, such as one on another harness or in a
-sandbox, restarts it. Nothing is archived until 30 days after that start, so
-after an upgrade or a switch back from another harness, skills get a full 30
-observed days before they can be archived.
+sandbox, restarts it. By default, nothing is archived until 30 days after that start, so after an
+upgrade or a switch back from another harness, skills get a full 30 observed
+days before they can be archived.
+
+<a id="skill-workshop-usage-decay" />
+
+### Skill Workshop usage decay (Labs)
+
+Enable **Settings → Labs → Skill Workshop usage decay**
+(`agents.defaults.experimental.skillWorkshopDecay: true`, default off) to opt
+into faster reversible archiving for learned skills under `workshop-skills/`
+only. While enabled, cleanup still runs only in `auto` mode, and repository,
+workspace, `.agents/skills/`, and ClawHub skills are untouched.
+
+- Soft-archives a learned skill after at least 7 idle days and 150 observed
+  turns without use (50 if never used), capped at the 30-day ceiling.
+  Cron-referenced skills stay live; cron, heartbeat, scheduled/HTTP hook,
+  incognito, and failed attempts do not count toward turn thresholds.
+- Archived recovery copies are retained indefinitely and can be restored any
+  time.
+
+Daily turn counts are only recorded while this flag is enabled. See [Experimental features](/concepts/experimental-features).
 
 ## Skill diet
 

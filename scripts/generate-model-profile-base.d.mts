@@ -93,6 +93,11 @@ type AnthropicOpusProfileRoutes =
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
+      exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",
+      source: Readonly<{ reasoningProfile: "anthropic-claude-5" }>,
+      binding?: never,
+    ]
+  | readonly [
       exportStem: "ANTHROPIC_OPUS_56" | "ANTHROPIC_OPUS_5",
       source: AnthropicOpusProfileRoutes[keyof AnthropicOpusProfileRoutes] & {
         wireModelIds?: never;

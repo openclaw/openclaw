@@ -118,11 +118,11 @@ async function runDailyWorkshopMaintenance(
     ) {
       return;
     }
-    const { archiveUnusedWorkshopSkills } = await import("./unused-archive.js");
-    const archived = await archiveUnusedWorkshopSkills(config, agentId, nowMs).catch(
+    const { runWorkshopDecayPass } = await import("./unused-archive.js");
+    const { archived } = await runWorkshopDecayPass(config, agentId, nowMs).catch(
       (error: unknown) => {
         workshopLog().warn(`unused skill archive failed: ${formatErrorMessage(error)}`);
-        return [];
+        return { archived: [] };
       },
     );
     if (archived.length > 0) {
@@ -131,6 +131,9 @@ async function runDailyWorkshopMaintenance(
       );
     }
     if (abortSignal.aborted) {
+      return;
+    }
+    if (resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode !== "auto") {
       return;
     }
     const { runWorkshopSkillDiet } = await import("./skill-diet.js");
@@ -166,8 +169,9 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
     const rawSessionKey = ctx.sessionKey?.trim();
     const skipBaselineNote = Boolean(rawSessionKey && isInternalSessionEffectsKey(rawSessionKey));
     try {
+      const turnNote = Object.is(event.success, false) ? { ...ctx, countTurn: false } : ctx;
       if (!skipBaselineNote) {
-        await noteUnusedArchiveTurn(agentId, ctx).catch((error: unknown) => {
+        await noteUnusedArchiveTurn(agentId, turnNote).catch((error: unknown) => {
           workshopLog().warn(`unused skill archive turn note failed: ${formatErrorMessage(error)}`);
         });
       }

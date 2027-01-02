@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import { createApiRegistry, createNodeLlmRuntime, type Context, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { beforeAll, expect, it, vi } from "vitest";
 import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
@@ -17,6 +17,7 @@ import type {
   ProviderModelProfilePolicy,
 } from "../../src/agents/model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "../../src/agents/model-profiles/base.generated.js";
+import { resolvePreparedBuiltInProfile } from "../../src/agents/model-profiles/built-in-registry.js";
 import { resolveBuiltInModelProfile } from "../../src/agents/model-profiles/built-in.js";
 import { resolveThinkingDefault } from "../../src/agents/model-thinking-default.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
@@ -37,11 +38,9 @@ type AnthropicPolicy = ProviderModelProfilePolicy & {
 function releaseFixture(name: string) {
   const profileId = `openclaw/anthropic-${name}`;
   const classId = `openclaw:anthropic-${name}`;
-  const authored = parseAgentProfileV2Yaml(
-    fs.readFileSync(
-      new URL(`../../extensions/anthropic/model-profiles/${name}.yml`, import.meta.url),
-      "utf8",
-    ),
+  const resource = expectDefined(
+    resolvePreparedBuiltInProfile.prepared.data.profiles[profileId],
+    profileId,
   );
   const resolveLowerDefault = prepareOpenClawModelProfiles(
     {
@@ -49,7 +48,7 @@ function releaseFixture(name: string) {
       profiles: [
         parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
         {
-          ...authored,
+          ...resource,
           spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "low" } } } } } },
         },
       ],
@@ -57,10 +56,10 @@ function releaseFixture(name: string) {
     },
     { fallbackProfileId: "openclaw/base" },
   );
-  return { profileId, classId, authored, resolveLowerDefault };
+  return { profileId, classId, resource, resolveLowerDefault };
 }
 const opusSonnet = releaseFixture("opus-sonnet-5");
-const { profileId, classId, authored } = opusSonnet;
+const { profileId, classId, resource } = opusSonnet;
 const opus5Id = "openclaw/anthropic-opus-5";
 const opusSonnet56 = releaseFixture("opus-sonnet-5-6");
 const opus56Id = "openclaw/anthropic-opus-5-6";
@@ -295,6 +294,9 @@ it.each([
 it.each([
   ["claude-opus-5", opus5Id, opusSonnet.profileId, "high"],
   ["claude-opus-5-6", opus56Id, opusSonnet56.profileId, "medium"],
+  ["claude-sonnet-5", profileId, profileId, "high"],
+  ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
+  ["claude-mythos-5", mythos.profileId, mythos.profileId, "high"],
 ] as const)(
   "keeps the named and automatic %s Messages requests byte-identical",
   async (id, profile, parent, effort) => {
@@ -318,6 +320,11 @@ it.each([
       expect(resolved.profileId).toBe(profile);
       expect(resolved.selection.source).toBe(source);
       expect(resolved.common).toEqual(baseline.modelProfile.resolved.common);
+      expect(resolved.common?.behavior?.chat?.defaults).toEqual({ reasoning: { level: effort } });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId: parent,
+        inherited: parent !== profile,
+      });
       const actual = await captureRequest(candidate, attempt(candidate, prepared).level, "short");
       expect(actual.bytes).toBe(original.bytes);
     }
@@ -327,32 +334,32 @@ it.each([
 async function expectRelease(
   id: string,
   canonical: string | undefined,
-  authoredProfile: ReturnType<typeof releaseFixture>,
+  parentProfile: ReturnType<typeof releaseFixture>,
   expected: "medium" | "high",
-  selectedProfileId = authoredProfile.profileId,
+  selectedProfileId = parentProfile.profileId,
 ) {
   const candidate = model(id, canonical);
   const prepared = prepare(candidate);
   expect(prepared.catalogCanonicalModelId).toBe(canonical);
   const resolved = prepared.modelProfile.resolved;
-  const inherited = selectedProfileId !== authoredProfile.profileId;
+  const inherited = selectedProfileId !== parentProfile.profileId;
   expect(resolved.profileId).toBe(selectedProfileId);
   expect(resolved.selection.source).toBe("class");
   expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([
     "openclaw/base",
-    authoredProfile.profileId,
+    parentProfile.profileId,
     ...(inherited ? [selectedProfileId] : []),
   ]);
   expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual(
-    authoredProfile.authored.spec.common?.behavior?.chat?.defaults?.reasoning,
+    parentProfile.resource.spec.common?.behavior?.chat?.defaults?.reasoning,
   );
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-    profileId: authoredProfile.profileId,
+    profileId: parentProfile.profileId,
     packIdentity: "openclaw/built-in",
     inherited,
   });
-  const explicit = prepare(candidate, "openclaw", { defaults: authoredProfile.profileId });
-  expect(explicit.modelProfile.resolved.profileId).toBe(authoredProfile.profileId);
+  const explicit = prepare(candidate, "openclaw", { defaults: parentProfile.profileId });
+  expect(explicit.modelProfile.resolved.profileId).toBe(parentProfile.profileId);
   expect(explicit.modelProfile.resolved.selection.source).toBe("defaults-explicit");
   expect(explicit.modelProfile.resolved.common).toEqual(resolved.common);
   const selected = select(candidate, prepared);
@@ -365,13 +372,13 @@ async function expectRelease(
 
   const changed = {
     ...prepared,
-    modelProfile: authoredProfile.resolveLowerDefault({
+    modelProfile: parentProfile.resolveLowerDefault({
       ...resolved.context,
       runtime: "embedded",
       task: "chat",
     }),
   };
-  expect(changed.modelProfile.resolved.profileId).toBe(authoredProfile.profileId);
+  expect(changed.modelProfile.resolved.profileId).toBe(parentProfile.profileId);
   expect(select(candidate, changed)).toEqual(expectedProfileThinking("low", "low", true));
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ level: "low" });
@@ -507,7 +514,7 @@ it.each([
   const candidate = model("sonnet-5", "claude-sonnet-5-20261101");
   const prepared = prepare(candidate, "openclaw", { agent, defaults });
   const { resolved } = prepared.modelProfile;
-  expect(authored.appliesTo?.classes).toEqual([classId]);
+  expect(resource.appliesTo?.classes).toEqual([classId]);
   expect(resolved.context.classes).toContain(classId);
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe(source);
