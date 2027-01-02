@@ -600,6 +600,9 @@ class TelegramRecorder {
     const fields = { actionType: "click", buttonText: action.buttonText };
     await this.observeUntil(expires, signal, undefined, () => this.#callback(action));
     signal?.throwIfAborted();
+    // A previous send can outlast the button wait. Apply edits and deletions
+    // already received before choosing the callback payload to dispatch.
+    this.#drainReceived(deadline);
     const match = this.#callback(action);
     if (!match || this.#closed || this.#clock() >= deadline) {
       this.#append(

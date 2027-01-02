@@ -1077,6 +1077,42 @@ test("clicks the edited inline callback and stores the answer only in the privat
   assert.deepEqual(row.raw, { "@type": "callbackQueryAnswer", text: "private answer" });
 });
 
+test("rechecks the keyboard after an earlier send ran past the button wait", async (t) => {
+  for (const deleted of [false, true]) {
+    const { options, requests, invoke, add } = nativeFixture(t);
+    let now = startedAt;
+    invoke((request, n) => {
+      if (n === 1) {
+        add(message(8, "pick", { reply_markup: keyboard("b2xk") }));
+        now += click.timeoutMs + 1;
+        options.client.emit(
+          "update",
+          deleted
+            ? { _: "updateDeleteMessages", chat_id: chatId, message_ids: [8], is_permanent: true }
+            : {
+                _: "updateMessageEdited",
+                chat_id: chatId,
+                message_id: 8,
+                reply_markup: keyboard("bmV3"),
+              },
+        );
+        return message(baseId, "");
+      }
+      return { _: "callbackQueryAnswer" };
+    });
+    const result = await recordSelectedChat({
+      ...options,
+      clock: () => now,
+      actions: [{ type: "send", text: "slow" }, click],
+    });
+    assert.equal(result.actions[1].status, deleted ? "failed" : "completed");
+    assert.equal(requests.length, deleted ? 1 : 2);
+    if (!deleted) {
+      assert.equal(requests[1].payload.data, "bmV3");
+    }
+  }
+});
+
 test("waits for a new button and records missing, failed and timed-out clicks without retrying", async (t) => {
   for (const phase of ["absent", "error", "expired"]) {
     const { options, requests, invoke, add } = nativeFixture(t);
