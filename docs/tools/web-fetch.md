@@ -246,16 +246,24 @@ save the file; the result then says full output is unavailable.
 
 ## Tool profiles
 
-If you use tool profiles or allowlists, add `web_fetch` or `group:web`:
+The `minimal` and `messaging` [tool profiles](/gateway/config-tools/tool-policy#tool-profiles)
+do not include web tools. Add the ones you want with `alsoAllow`:
 
 ```json5
 {
   tools: {
-    allow: ["web_fetch"],
-    // or: allow: ["group:web"]  (includes web_fetch, web_search, and x_search)
+    alsoAllow: ["web_fetch"],
+    // or: alsoAllow: ["group:web"]  (includes web_fetch, web_search, and x_search)
   },
 }
 ```
+
+If you copied an older version of this example just to add web tools, replace `allow` with
+`alsoAllow`. If you already have an `alsoAllow` list, add the tool to that list instead. An agent's own
+list replaces the global one.
+
+An `allow` list that you set on purpose, or a profile for one provider, can still hide the tool. See
+[Tool policy](/gateway/config-tools/tool-policy).
 
 ## Related
 
