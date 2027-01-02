@@ -331,6 +331,33 @@ struct GatewayTLSRequestTests {
         await #expect(throws: GatewayBoundedDataError.self) { try await session.data(for: request, maximumBytes: 2) }
     }
 
+    @Test @MainActor func `bounded chunked downloads assemble multi-chunk bodies and enforce limits and currency`()
+        async throws
+    {
+        let partA = String(repeating: "a", count: 40000)
+        let partB = String(repeating: "b", count: 40000)
+        let hexLen = String(partA.count, radix: 16)
+        let chunked =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+            "\(hexLen)\r\n\(partA)\r\n\(hexLen)\r\n\(partB)\r\n0\r\n\r\n"
+        let server = try GatewayHTTPFixture(reply: chunked)
+        defer { server.stop() }
+        let session = Self.session()
+        defer { session.finishTasksAndInvalidate() }
+        let request = try await URLRequest(url: server.readyURL())
+
+        let (data, response) = try await session.data(for: request, maximumBytes: 80000)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        #expect(data == Data((partA + partB).utf8))
+
+        await #expect(throws: GatewayBoundedDataError.responseTooLarge(maximumBytes: 50000)) {
+            _ = try await session.data(for: request, maximumBytes: 50000)
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await session.data(for: request, maximumBytes: 80000, isCurrent: { false })
+        }
+    }
+
     @Test(arguments: [true, false])
     @MainActor func `cancellation interrupts incomplete HTTP responses`(headerOnly: Bool) async throws {
         let server = try GatewayHTTPFixture(reply: headerOnly ? "" : "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\na")

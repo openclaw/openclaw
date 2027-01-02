@@ -875,39 +875,22 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
         guard isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
         if let result = try await self.pinnedRequest(request, maximumBytes: maximumBytes) { return result }
-        let (bytes, response) = try await self.bytes(for: request)
-        let expectedLength = response.expectedContentLength
-        guard expectedLength < 0 || expectedLength <= Int64(maximumBytes) else {
-            bytes.task.cancel()
-            throw GatewayBoundedDataError.responseTooLarge(maximumBytes: maximumBytes)
-        }
-
-        var data = Data()
-        if expectedLength > 0 {
-            data.reserveCapacity(Int(expectedLength))
-        }
-        return try await withTaskCancellationHandler {
-            do {
-                for try await byte in bytes {
-                    guard data.count < maximumBytes else {
-                        bytes.task.cancel()
-                        throw GatewayBoundedDataError.responseTooLarge(maximumBytes: maximumBytes)
-                    }
-                    data.append(byte)
-                }
-            } catch {
-                bytes.task.cancel()
-                throw error
-            }
-            return (data, response)
-        } onCancel: {
-            bytes.task.cancel()
-        }
-    }
-
-    private func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        let delegate = GatewayHTTPBoundedDataDelegate(
+            owner: self,
+            maximumBytes: maximumBytes)
+        let task = self.session.dataTask(with: request)
+        task.delegate = delegate
+        defer { delegate.cancel(task: task) }
         do {
-            return try await self.session.bytes(for: request, delegate: self)
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                guard isCurrent() else { throw CancellationError() }
+                return try await withCheckedThrowingContinuation { continuation in
+                    delegate.start(task: task, continuation: continuation)
+                }
+            } onCancel: {
+                delegate.cancel(task: task)
+            }
         } catch {
             throw self.consumeHTTPFailure(error)
         }
@@ -1007,6 +990,141 @@ private final class GatewayHTTPResponseDelegate: NSObject, URLSessionDataDelegat
 
     func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: Error?) {
         self.responses.continuation.finish(throwing: error ?? URLError(.badServerResponse))
+    }
+}
+
+private final class GatewayHTTPBoundedDataDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let maxInitialCapacity = 4 * 1024 * 1024
+
+    private let owner: GatewayTLSPinningSession
+    private let maximumBytes: Int
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var cancelled = false
+    private var finished = false
+    private var response: URLResponse?
+    private var data = Data()
+
+    init(
+        owner: GatewayTLSPinningSession,
+        maximumBytes: Int)
+    {
+        self.owner = owner
+        self.maximumBytes = maximumBytes
+    }
+
+    func start(
+        task: URLSessionDataTask,
+        continuation: CheckedContinuation<(Data, URLResponse), Error>)
+    {
+        let shouldCancel = self.lock.withLock { () -> Bool in
+            if self.cancelled || Task.isCancelled {
+                self.finished = true
+                return true
+            }
+            self.continuation = continuation
+            return false
+        }
+        if shouldCancel {
+            task.cancel()
+            continuation.resume(throwing: CancellationError())
+        } else {
+            task.resume()
+        }
+    }
+
+    func cancel(task: URLSessionDataTask) {
+        self.lock.withLock {
+            self.cancelled = true
+        }
+        task.cancel()
+    }
+
+    private var isFinished: Bool {
+        self.lock.withLock { self.finished }
+    }
+
+    private func complete(with result: Result<(Data, URLResponse), Error>) {
+        let continuation = self.lock.withLock { () -> CheckedContinuation<(Data, URLResponse), Error>? in
+            guard !self.finished else { return nil }
+            self.finished = true
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(with: result)
+    }
+
+    func urlSession(
+        _: URLSession,
+        dataTask _: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void)
+    {
+        guard !self.isFinished else {
+            completionHandler(.cancel)
+            return
+        }
+        let expectedLength = response.expectedContentLength
+        guard expectedLength < 0 || expectedLength <= Int64(self.maximumBytes) else {
+            self.complete(with: .failure(GatewayBoundedDataError.responseTooLarge(maximumBytes: self.maximumBytes)))
+            completionHandler(.cancel)
+            return
+        }
+        self.response = response
+        self.data = Data()
+        if expectedLength > 0 {
+            self.data.reserveCapacity(min(Int(expectedLength), Self.maxInitialCapacity))
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard !self.isFinished else { return }
+        guard chunk.count <= self.maximumBytes - self.data.count else {
+            self.data = Data()
+            self.complete(with: .failure(GatewayBoundedDataError.responseTooLarge(maximumBytes: self.maximumBytes)))
+            dataTask.cancel()
+            return
+        }
+        self.data.append(chunk)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void)
+    {
+        self.owner.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void)
+    {
+        self.owner.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            self.data = Data()
+            self.complete(with: .failure(error))
+        } else if let response = self.response {
+            let payload = self.data
+            self.data = Data()
+            self.complete(with: .success((payload, response)))
+        } else {
+            self.data = Data()
+            self.complete(with: .failure(URLError(.badServerResponse)))
+        }
     }
 }
 
