@@ -15,6 +15,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { CronAgentAvailability } from "../agent-availability.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
+import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
@@ -23,6 +24,7 @@ import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronJobScratchState } from "../scratch-contract.js";
 import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
   CronWebhookDeliveryOutcome,
@@ -50,6 +52,8 @@ import type {
   CronNotificationIntent,
   CronNotificationJob,
   CronNotificationRouting,
+  CronSessionNotice,
+  FailureAlertTargetMatches,
   ResolvedFailureAlert,
 } from "./notification-intents.js";
 
@@ -57,6 +61,7 @@ export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
   runNotStarted?: boolean;
+  onRenewalNoticeMissed?: () => Promise<void>;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
@@ -127,6 +132,10 @@ export type CronServiceDeps = {
   ) => boolean;
   resolvePluginCommandScheduleHosts?: () => PluginCommandScheduleHost[];
   listConfiguredChannels?: () => readonly string[] | Promise<readonly string[]>;
+  resolveReportDestination?: (
+    job: CronStoredJob,
+    plan: import("../delivery-target-validation.js").CronReportSnapshotPlan,
+  ) => Promise<import("../delivery-target-validation.js").CronReportDestination | null>;
   admitScheduledOccurrence?: (params: { job: CronStoredJob }) => Promise<ScheduledOccurrence>;
   evaluateCronTrigger?: (params: {
     occurrence: ScheduledOccurrence;
@@ -160,24 +169,27 @@ export type CronServiceDeps = {
     sessionKey?: string;
     agentId?: string;
   }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resumeOpenClawIdSuspension?: () => Promise<void>;
+  retiringOpenClawIdLineage?: () =>
+    | import("./openclaw-id-impact.js").OpenClawIdScheduleLineage
+    | undefined;
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,
-    opts?: {
+    opts?: CronSessionNotice & {
       agentId?: string;
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
-      skipRepairAfterPost?: true;
-      plainOnly?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
       createIfMissing?: true;
       assertAcceptanceCurrent?: () => void;
       jobId?: string;
+      replyExpectation?: "allow-silence";
     },
-  ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => void | Promise<{ ok: true } | { ok: false; error: string; deliveryUnknown?: true }>;
   postScriptNotice?: (
     text: string,
     target: SessionEventTarget,
@@ -230,6 +242,7 @@ export type CronServiceDeps = {
     admissionSource?: AdmittedRunContext["admissionSource"];
     message: string;
     abortSignal?: AbortSignal;
+    onSessionAbort?: (reason: Error) => void;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
@@ -310,11 +323,14 @@ export type CronServiceDeps = {
   }) => void | Promise<void>;
   sendCronFailureAlert?: (params: {
     job: CronNotificationJob;
+    displayOnly?: true;
+    beforeOwnerPost?: () => Promise<boolean>;
     routing: CronNotificationRouting;
     payload: ReplyPayload;
     runAtMs?: number;
     channel: CronMessageChannel;
     target?: ResolvedFailureAlert["target"];
+    listedOwnerOnly?: ResolvedFailureAlert["listedOwnerOnly"];
     directPolicy?: ResolvedFailureAlert["directPolicy"];
     to?: string;
     mode?: "announce" | "webhook";
@@ -326,6 +342,7 @@ export type CronServiceDeps = {
   failureRepairTimeoutMs?: number;
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;
   onEvent?: (evt: CronEvent, context?: CronEventContext) => void;
+  stopSuspendedWatcher?: (job: CronStoredJob) => Promise<void>;
   onDefinitionChange?: (previous: CronJob | undefined, next: CronJob | undefined) => void;
   onProvisionedJobsReloaded?: () => Promise<void>;
 };
@@ -333,6 +350,8 @@ export type CronServiceDeps = {
 export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
+  onAccepted?: () => void;
+  onOwnerTold?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;
@@ -355,6 +374,7 @@ export type CronJobPolicyContext = {
   deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
     Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
+  failureAlertTargetMatches?: FailureAlertTargetMatches;
 };
 
 export type CronServiceState = {
@@ -368,8 +388,10 @@ export type CronServiceState = {
     source: CronJob[] | undefined;
     rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
+    channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
     lists: {
       filteredJobs: CronJob[];
+      channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
       sortBy: CronJobsSortBy;
       sortDir: CronSortDir;
       jobs: CronJob[];
@@ -566,7 +588,9 @@ export function emitCronDefinitionChanges(
       }
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
+          previous.state.retiredAtMs !== next.state.retiredAtMs ||
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
+          Boolean(previous.state.lastRunStatus && !next.state.lastRunStatus) ||
           previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
           previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
           Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
@@ -636,9 +660,7 @@ export type CronAddInput = CronJobCreate;
 export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
-  | "operatorSource"
-  | "directGatewayCapture"
-  | "operatorSourceExecutionRevision"
+  | "saver"
   | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
@@ -648,16 +670,14 @@ export type CronUpdateOptions = Pick<
   | "execPolicy"
   | "streamExecApproval"
   | "streamSandbox"
-  | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
-  offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
-  requireOwnerReauthorization?: true;
-  operatorSourceCaptured?: true;
+  reauthorizeOpenClawId?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
+  retireTemporary?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };
@@ -669,4 +689,17 @@ export type CronRemoveOptions = CronCommitGuardOptions & {
   systemOwned?: boolean;
   expectedConfigRevision?: string;
 };
-export type CronUpdatePrecondition = (job: CronJob, nowMs: number) => void | Promise<void>;
+export type CronPreparedDelivery = {
+  failureDeliveryIntent?: string;
+  lastChannel?: string;
+  failureDestination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
+};
+
+export type CronDeliveryReader = (
+  onChannelResolved?: (read: CronDeliveryChannelRead) => void,
+) => Promise<string | undefined | CronPreparedDelivery>;
+
+export type CronUpdatePrecondition = (
+  job: CronJob,
+  nowMs: number,
+) => void | Promise<void> | { readDelivery: CronDeliveryReader };

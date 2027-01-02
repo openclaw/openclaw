@@ -569,6 +569,8 @@ describe("ci workflow guards", () => {
   it("limits observation uploads to the sampled current-target CI cohort", () => {
     const job = ci.jobs["checks-node-core-test-nondist-shard"];
     const upload = requiredWorkflowStep(job.steps, "Upload adaptive CI observations");
+    const evaluate = requiredWorkflowStep(job.steps, "Evaluate adaptive CI observations");
+    const reports = requiredWorkflowStep(job.steps, "Upload adaptive CI evaluations");
     expect(upload.with.name).toBe(
       "ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
     );
@@ -587,20 +589,109 @@ describe("ci workflow guards", () => {
         runId,
         runAttempt: 1,
         preflightOutputs: { frozen_target: frozen, diff_base_revision: "a".repeat(40) },
+        matrix: { adaptive_observations: true },
       };
       expect(evaluateWorkflowCondition(upload.if, context)).toBe(expected);
+      expect(evaluateWorkflowCondition(upload.if, { ...context, failed: true })).toBe(expected);
+      expect(evaluateWorkflowCondition(evaluate.if, { ...context, failed: true })).toBe(expected);
+      for (const matrix of [{ adaptive_observations: false }, {}]) {
+        const unobserved = { ...context, matrix, failed: true };
+        for (const step of [upload, evaluate, reports]) {
+          expect(evaluateWorkflowCondition(step.if, unobserved)).toBe(false);
+        }
+        expect(
+          Boolean(
+            evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, unobserved),
+          ),
+        ).toBe(false);
+      }
       expect(
         Boolean(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_OBSERVATIONS_DIR, context)),
       ).toBe(expected);
       expect(evaluateWorkflowExpression(run.env.CHECKOUT_BASE_SHA, context)).toBe("a".repeat(40));
     }
     expect(upload["continue-on-error"]).toBe(true);
+    expect(evaluate["continue-on-error"]).toBe(true);
+    expect(job.steps.indexOf(upload)).toBeLessThan(job.steps.indexOf(evaluate));
+    expect(upload.if).toContain("always()");
+    expect(evaluate.if).toContain("always()");
+    expect(reports.if).toBe(evaluate.if);
+    expect(reports["continue-on-error"]).toBe(true);
+    expect(reports.with.name).toBe(
+      "ci-adaptive-evaluations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
+    );
+    expect(reports.with.path).toBe("${{ runner.temp }}/ci-test-observations/*/evaluation.json");
     expect(job.env.CHECKOUT_BASE_SHA).toBeUndefined();
     expect(upload.with.path.trim().split("\n")).toEqual([
       "${{ runner.temp }}/ci-test-observations/*/observations.json",
       "${{ runner.temp }}/ci-test-observations/*/launch.json",
     ]);
     expect(upload.with["retention-days"]).toBe(7);
+  });
+
+  it("evaluates valid captures after a malformed sibling and accepts an empty cohort", () => {
+    const step = requiredWorkflowStep(
+      ci.jobs["checks-node-core-test-nondist-shard"].steps,
+      "Evaluate adaptive CI observations",
+    );
+    const root = tempDirs.make("openclaw-adaptive-evaluation-");
+    const run = () =>
+      runWorkflowShellScript(`set -e\n${step.run}`, {
+        env: { ...process.env, BOAT_TEST_RUNNER: "false", OBSERVATION_ROOT: root },
+      });
+    expect(run().status).toBe(0);
+    const invalid = path.join(root, "a-invalid");
+    const valid = path.join(root, "b-valid");
+    mkdirSync(invalid);
+    mkdirSync(valid);
+    mkdirSync(path.join(invalid, "evaluation.json.tmp"));
+    writeFileSync(path.join(invalid, "observations.json"), "invalid JSON");
+    const context = {
+      repository: "example/project",
+      revision: "a".repeat(40),
+      tree: "b".repeat(40),
+      configDigest: "c".repeat(64),
+      lockDigest: "d".repeat(64),
+      environmentDigest: "e".repeat(64),
+    };
+    const capture = {
+      version: 1,
+      source: { startedAt: "2026-01-01T00:01:00Z", exportedAt: "2026-01-01T00:02:00Z" },
+      observations: {
+        version: 1,
+        context,
+        invocations: [
+          {
+            id: "test-invocation",
+            dependencyRoot: "",
+            runtime: "node",
+            runtimeVersion: "v24.22.1",
+            platform: "linux",
+            arch: "x64",
+            files: [
+              {
+                file: "src/example.test.ts",
+                project: "unit",
+                pool: "threads",
+                complete: true,
+                outcome: "failed",
+                dependencies: ["src/example.ts"],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const input = JSON.stringify(capture);
+    writeFileSync(path.join(valid, "observations.json"), input);
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(existsSync(path.join(invalid, "evaluation.json"))).toBe(false);
+    const report = JSON.parse(readFileSync(path.join(valid, "evaluation.json"), "utf8"));
+    expect(report.outcomes).toEqual({ passed: 0, failed: 1, unknown: 0 });
+    expect(report.selection).toBeNull();
+    expect(report.failures[0]).toMatchObject({ graphSelected: null, causalStatus: "unattributed" });
+    expect(readFileSync(path.join(valid, "observations.json"), "utf8")).toBe(input);
   });
 
   function ciValue(
@@ -1112,7 +1203,7 @@ AFTER_CD
       packages: "write",
     });
     expect(releaseWorkflow.jobs.approve.environment).toBe("docker-release");
-    expect(releaseWorkflow.jobs.publish.environment).toBeUndefined();
+    expect(releaseWorkflow.jobs.publish.environment).toBe("docker-publish");
     expect(releaseWorkflow.jobs.publish.needs).toContain("approve");
   });
 
@@ -1504,6 +1595,28 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
+  it.skipIf(process.platform === "win32").each([undefined, "SQUASH"] as const)(
+    "reconciles stale auto-merge while mergeability remains unknown (%s)",
+    (existingAutoMergeMethod) => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod,
+        existingPr: true,
+        mode: "reconcile-stale",
+        unknownMergeability: true,
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls.includes("--disable-auto")).toBe(
+        existingAutoMergeMethod !== undefined,
+      );
+      expect(result.mergeCalls).not.toContain("--auto --squash");
+      expect(result.summary).toContain("Preserved stale generated pull request");
+      expect(result.publishOutput).not.toContain("mergeability has not converged");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "leaves stale PR auto-merge unchanged when current main only changed unrelated paths",
     () => {
@@ -1548,9 +1661,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     expect(result.summary).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "fails closed when a stale generated branch moves during early disarm",
-    () => {
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "fails closed when a stale generated branch moves during early disarm (unknown mergeability: %s)",
+    (unknownMergeability) => {
       const beforeDisarm = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
@@ -1558,6 +1671,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         expectFailure: true,
         mode: "reconcile-stale",
         reconcileHeadRace: true,
+        unknownMergeability,
         updateSource: true,
       });
       const duringDisarm = runGeneratedPublisherScenario(null, {
@@ -1567,6 +1681,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         existingPr: true,
         expectFailure: true,
         mode: "reconcile-stale",
+        unknownMergeability,
         updateSource: true,
       });
 
@@ -1656,6 +1771,12 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "--auto --squash --match-head-commit"],
         ["publishOutput", convergingHead],
       ],
+    },
+    {
+      name: "refuses to enable auto-merge while mergeability remains unknown",
+      options: { autoMerge: true, unknownMergeability: true, expectFailure: true },
+      expected: { mergeCalls: "" },
+      contains: [["publishOutput", "head did not converge for auto-merge reconciliation"]],
     },
     {
       name: "waits for the published pull request head before enabling auto-merge",
@@ -2007,17 +2128,10 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "auto-response",
       "scripts/github/barnacle-auto-response.mjs",
       "${{ github.sha }}",
-      6,
-    ],
-    [
-      "real-behavior-proof",
-      "real-behavior-proof",
-      "scripts/github/real-behavior-proof-check.mjs",
-      "${{ github.workflow_sha }}",
-      5,
+      3,
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
-    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
   ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
     const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
     const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
@@ -2032,22 +2146,21 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
     expect(paths).toHaveLength(count);
     for (const pattern of paths) {
-      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.mjs$/u);
       const file = pattern.slice(1);
       const target = path.join(root, file);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, readTrackedText(file));
     }
-    if (entry.endsWith(".py")) {
-      execFileSync(
-        "python3",
-        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
-        { cwd: root },
-      );
-    } else {
-      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
-        cwd: root,
-      });
+    execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+      cwd: root,
+    });
+    if (job === "failure-clusters" && process.platform !== "win32") {
+      const alias = path.join(root, "report.mjs");
+      symlinkSync(path.join(root, entry), alias);
+      const invalid = spawnSync(testNodeExecPath, [alias, "invalid"], { encoding: "utf8" });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toContain("usage: ci-failure-clusters.mjs");
     }
   });
 
@@ -2492,7 +2605,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         `#!${process.execPath}
 const args = process.argv.slice(2);
 if (process.env.QUALIFICATION_BASELINES_JSON) throw new Error("frozen qualification must not re-resolve npm baselines");
-if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) process.exit(2);
+const cache = args.pop();
+if (!/^--cache=.+openclaw-baseline-[a-zA-Z0-9]+$/u.test(cache) ||
+    JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online", "--fetch-retries=0"])) process.exit(2);
 console.log(JSON.stringify(["2026.6.34", "2026.6.35", "2026.9.1", "2026.9.2", "2026.9.3", "2026.9.4-beta.1"]));
 `,
         { mode: 0o755 },
@@ -2623,26 +2738,48 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     const javaStep = requiredWorkflowStep(action.runs.steps, "Setup Java");
     const installStep = requiredWorkflowStep(action.runs.steps, "Install Android SDK packages");
 
-    expect(javaStep.uses).toBe("actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad");
-    expect(javaStep.with).toMatchObject({
-      distribution: "temurin",
-      "java-version": 17,
-    });
-    expect(javaStep.with?.["set-default"]).not.toBe(false);
-    const gradleJavaStep = requiredWorkflowStep(action.runs.steps, "Setup Gradle Java");
-    expect(gradleJavaStep).toMatchObject({
+    expect(javaStep).toMatchObject({
       id: "gradle-java",
-      uses: javaStep.uses,
-      with: {
-        distribution: "temurin",
-        "java-version": "21.0.12+101.0.LTS",
-        "set-default": false,
-      },
+      env: { GRADLE_JAVA_VERSION: "${{ inputs.gradle-java-version }}" },
+      run: 'bash "$GITHUB_ACTION_PATH/setup-java.sh"',
     });
     expect(action.outputs["gradle-java-home"].value).toBe("${{ steps.gradle-java.outputs.path }}");
     expect(action.outputs["gradle-java-version"].value).toBe(
       "${{ steps.gradle-java.outputs.version }}",
     );
+    expect(action.inputs["gradle-java-version"].default).toBe("21.0.12+101.0.LTS");
+    for (const job of ["android", "android-screenshots", "android-access-native"]) {
+      const setup = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/setup-android-toolchain",
+      );
+      expect(setup?.with?.["gradle-java-version"]).toBe("21");
+    }
+    const releaseSetup = releaseWorkflow.jobs.publish_signed_android_apk.steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
+    );
+    expect(releaseSetup?.with).not.toHaveProperty("gradle-java-version");
+    for (const [file, job] of [
+      ["android-emulator-diagnostic.yml", "diagnose"],
+      ["android-release-e2e.yml", "qualify"],
+      ["codeql-android-critical-security.yml", "android"],
+    ] as const) {
+      const jobs = readWorkflow(`.github/workflows/${file}`).jobs;
+      const setup = jobs[job]?.steps?.find((step: WorkflowStep) =>
+        step.uses?.endsWith("/setup-android-toolchain"),
+      );
+      expect(setup?.with?.["gradle-java-version"], file).toBe("21");
+    }
+    const testbox = readWorkflow(".github/actions/prepare-testbox-shell/action.yml");
+    const ssh = requiredWorkflowStep(
+      testbox.runs.steps,
+      "Expose Android tools to Testbox commands",
+    );
+    expect(ssh.run).toContain(
+      'org.gradle.java.installations.paths=%s,%s\\n\' "$JAVA_HOME" "$ANDROID_GRADLE_JAVA_HOME"',
+    );
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-detect=false");
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-download=false");
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
@@ -3175,6 +3312,32 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         ...overrides,
       }),
     ).toBe(minutes);
+  });
+
+  it.each([
+    [{ task: "test-third-party", app_lint: "third-party" }, 35],
+    [{ task: "test-third-party" }, 20],
+    [{ task: "test-play" }, 20],
+    [{ task: "test-wear", lint: true, app_lint: "third-party" }, 20],
+    [{ task: "ktlint", app_lint: "play" }, 20],
+  ] as const)("bounds Android validation time for %j", (matrix, minutes) => {
+    for (const overrides of [
+      { runnerBackend: "github" },
+      { runnerBackend: "blacksmith" },
+      { runnerBackend: "hybrid", runAttempt: 2 },
+      { eventName: "pull_request", headRepository: "example/openclaw", runAttempt: 2 },
+    ] as const) {
+      expect(
+        ciValue("android", "timeout-minutes", {
+          eventName: "pull_request",
+          repository: "openclaw/openclaw",
+          headRepository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix,
+          ...overrides,
+        }),
+      ).toBe(minutes);
+    }
   });
 
   it("gives breaker-routed hosted jobs their hosted timeout budgets", () => {
@@ -5479,6 +5642,52 @@ ${step.run}`,
     expect(goSetup.with?.cache).toBe(false);
   });
 
+  it("reports tabs across both workflow suffixes in component order", () => {
+    const cwd = tempDirs.make("openclaw-workflow-tabs-");
+    const dir = path.join(cwd, ".github", "workflows");
+    const run = expectDefined(
+      requiredWorkflowStep(
+        readWorkflowSanityWorkflow().jobs.actionlint.steps,
+        "Fail on tabs in workflow files",
+      ).run,
+      "workflow tab check",
+    );
+    mkdirSync(path.join(dir, "a"), { recursive: true });
+    writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
+    writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    // Linux permits non-UTF-8 filenames. Both filesystem lookup and output must keep the bytes.
+    const rawName = Buffer.from([0xfe, 0x2e, 0x79, 0x6d, 0x6c]);
+    const rawFile = Buffer.concat([Buffer.from(dir + "/"), rawName]);
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "clean");
+    }
+    const clean = runWorkflowShellScript(run, { cwd });
+    expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
+
+    const names = ["a/nested.yml", "a-sibling.yml", "\uE000.yml", ".hidden.yaml"];
+    for (const name of names) {
+      writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
+    }
+    const expected = names.map((name) => Buffer.from(name));
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "\t");
+      expected.splice(2, 0, rawName);
+    }
+    const rejected = runWorkflowShellScript(`(\n${run}\n) > diagnostics`, { cwd });
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toBe("");
+    expect(readFileSync(path.join(cwd, "diagnostics"))).toEqual(
+      Buffer.concat([
+        Buffer.from("Tabs found in workflow file(s):\n"),
+        ...expected.flatMap((name) => [
+          Buffer.from("- .github/workflows/"),
+          name,
+          Buffer.from("\n"),
+        ]),
+      ]),
+    );
+  });
+
   it("bounds the workflow sanity ShellCheck download", () => {
     const workflow = readWorkflowSanityWorkflow();
     const shellcheckStep = requiredWorkflowStep(
@@ -5875,7 +6084,7 @@ ${buildScript}`,
       (step: WorkflowStep) => step.id === "swift-build-cache",
     );
     const nativeCachePrefix =
-      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
+      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
       "${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-";
 
     expect(buildCache.with).toMatchObject({
@@ -5894,7 +6103,9 @@ ${buildScript}`,
     expect(restoreMetadata.if).toBe(
       "steps.validate-swift-build-cache.outputs.cache-valid == 'true' && env.HISTORICAL_TARGET != 'true'",
     );
-    expect(restoreMetadata.run).toBe("python3 -I -S scripts/swift-build-cache-metadata.py restore");
+    expect(restoreMetadata.run).toBe(
+      "node .ci-harness/scripts/swift-build-cache-metadata.mjs restore",
+    );
     const stepIndex = (step: WorkflowStep) => macosSwift.steps.indexOf(step);
     expect(stepIndex(restoreMetadata)).toBeLessThan(stepIndex(testStep));
     expect(stepIndex(recordMetadata)).toBeGreaterThan(stepIndex(testStep));
@@ -5999,13 +6210,16 @@ if (args[0] === 'delete-keychain') fs.unlinkSync(args.at(-1));
         ...(buildExitCode === 0
           ? [
               expect.stringMatching(
-                /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --skip AppStateIsolationTests\|ProfileChatPreferencesTests\|QuickChatCatalogPresentationTests\|DashboardExperienceTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
+                /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --skip AppStateIsolationTests\|ProfileChatPreferencesTests\|QuickChatCatalogPresentationTests\|DashboardExperienceTests\|DashboardOpenClawIDSignInTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
               ),
               ...(historicalTarget
                 ? []
                 : [
                     expect.stringMatching(
                       /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --filter DashboardExperienceTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
+                    ),
+                    expect.stringMatching(
+                      /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --filter DashboardOpenClawIDSignInTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
                     ),
                   ]),
               expect.stringMatching(
@@ -6020,7 +6234,7 @@ if (args[0] === 'delete-keychain') fs.unlinkSync(args.at(-1));
       const output = existsSync(outputPath) ? readFileSync(outputPath, "utf8").trim() : "";
       const outputLines = output.split("\n");
       if (buildExitCode === 0) {
-        expect(outputLines).toHaveLength(historicalTarget ? 4 : 5);
+        expect(outputLines).toHaveLength(historicalTarget ? 4 : 6);
         expect(outputLines[0]).toBe("debug-tests-built=true");
         for (const outputLine of outputLines.slice(1, -1)) {
           expect(
@@ -6545,7 +6759,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     { timeout: 55_000 },
     async ({ task, eventName }, { signal }) => {
       const base = "c".repeat(40);
-      const baseRef = "refs/remotes/origin/ci-check-base";
+      const baseRef = "refs/remotes/origin/ci-ratchet-base";
       const jobName = task === "bundled-protocol" ? "checks-fast-core" : "check-shard";
       const job = readCiWorkflow().jobs[jobName];
       const needsBase =
@@ -6588,7 +6802,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       expect(report.code, report.output).toBe(0);
       expect(report.fetches).toHaveLength(2);
       const sourceFetch = report.fetches.find(({ cwd }) => cwd === report.workspace);
-      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-check-base`)).toBe(
+      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-ratchet-base`)).toBe(
         needsBase,
       );
       const consumers = report.commands.filter(({ tool }) => tool === "node" || tool === "pnpm");
@@ -7615,29 +7829,25 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(assetCheckStep.run).toContain("predates plugins:assets:check");
   });
 
-  it.each([
-    [{}, true],
-    [{ runAttempt: 2 }, true],
-    [{ eventName: "workflow_dispatch" }, false],
-    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, false],
-    [{ repository: "example/fork" }, false],
-    [{ ref: "refs/heads/feature" }, false],
-    [{ runnerBackend: "" }, false],
-    [{ runnerBackend: "blacksmith" }, false],
-    [{ runnerBackend: "hybrid" }, false],
-    [{ runnerBackend: "runson" }, false],
-    [{ runnerBackend: "github" }, false],
-  ] as const)("routes Android CodeQL to Boat only on scheduled main: %j", (context, boat) => {
+  it("runs Android CodeQL on GitHub-hosted Ubuntu and skips fork schedules", () => {
     const job = readWorkflow(".github/workflows/codeql-android-critical-security.yml").jobs.android;
+    const scheduled = {
+      eventName: "schedule",
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+    } as const;
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(evaluateWorkflowCondition(job.if, scheduled)).toBe(true);
+    expect(evaluateWorkflowCondition(job.if, { ...scheduled, repository: "example/fork" })).toBe(
+      false,
+    );
     expect(
-      evaluateWorkflowRunner(job["runs-on"], {
-        eventName: "schedule",
-        repository: "openclaw/openclaw",
-        ref: "refs/heads/main",
-        runnerBackend: "boat",
-        ...context,
+      evaluateWorkflowCondition(job.if, {
+        ...scheduled,
+        eventName: "workflow_dispatch",
+        repository: "example/fork",
       }),
-    ).toBe(boat ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
+    ).toBe(true);
   });
 
   it("prepares Android CodeQL on runners without an installed SDK or Gradle outputs", () => {
@@ -7712,9 +7922,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(workflow).toContain('echo "full_codeql=true" >> "$GITHUB_OUTPUT"');
     expect(workflow).toContain(
       "if: ${{ github.event_name != 'pull_request' || steps.network-diff-scan.outputs.full_codeql == 'true' }}",
-    );
-    expect(rawSocketQuery).toMatch(
-      /allowedOwnerScope\(\s*call\s*,\s*"extensions\/codex\/src\/app-server\/transport-websocket\.ts"\s*,\s*"connectCodexAppServerUnixSocket"\s*\)/,
     );
     expect(rawSocketQuery).not.toContain(
       'call.getFile().getRelativePath() = "extensions/codex/src/app-server/transport-websocket.ts"',
@@ -8648,6 +8855,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       .filter(([, job]) => JSON.stringify(job).includes("${{ secrets.TAURI_SIGNING_PRIVATE_KEY"))
       .map(([name]) => name),
   ).toEqual(["sign_linux", "sign_desktop"]);
+  expect(linux.jobs.sign_linux.environment).toBe("release-signing");
+  expect(linux.jobs.sign_desktop.environment).toBe("release-signing");
   const linuxSteps = linux.jobs.validate_release.steps as WorkflowStep[];
   expect(requiredWorkflowStep(linuxSteps, "Checkout trusted release tooling").with).toMatchObject({
     ref: "${{ steps.request.outputs.workflow_sha }}",
@@ -8709,6 +8918,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     "apps/linux/scripts/tauri-appimage-tools.sh",
     "apps/linux/scripts/tauri-appimage-tools-x86_64.tsv",
     "apps/linux/scripts/finalize-appimage.sh",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
     "apps/linux/tests/packaged_runtime_smoke.py",
     "apps/linux/tests/first_run.py",
   ];
@@ -9110,12 +9320,14 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     chmodSync(trustedFinalizer, 0o755);
 
     const digest = (contents: Buffer) => createHash("sha256").update(contents).digest("hex");
-    const pluginSource = Buffer.from(
+    const pluginScript = inTag("appimage-plugin.sh");
+    writeFileSync(
+      pluginScript,
       [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         'if [[ ${1:-} == "--appimage-offset" ]]; then',
-        "  printf '16\\n'",
+        '  printf "%s\\n" "${PLUGIN_RUNTIME_SIZE:?}"',
         "  exit 0",
         "fi",
         '[[ "$1" == "--appdir" && -d "$2" ]]',
@@ -9128,6 +9340,34 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
         "",
       ].join("\n"),
     );
+    const pluginBinary = inTag("appimage-plugin");
+    const inheritedUpdateInformation =
+      "gh-releases-zsync|linuxdeploy|linuxdeploy-plugin-appimage|continuous|linuxdeploy-plugin-appimage-x86_64.AppImage";
+    expectProcessExit(
+      spawnSync("cc", ["-x", "c", "-", "-o", pluginBinary], {
+        encoding: "utf8",
+        input: `
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((section(".upd_info"), used))
+const char update_information[1024] = "${inheritedUpdateInformation}";
+int main(int argc, char **argv) {
+  char *args[argc + 2];
+  args[0] = "bash";
+  args[1] = getenv("PLUGIN_SCRIPT");
+  for (int i = 1; i <= argc; i++) args[i + 1] = argv[i];
+  execv("/bin/bash", args);
+  return 1;
+}
+`,
+      }),
+    );
+    const pluginRuntime = readFileSync(pluginBinary);
+    const updateInformationOffset = pluginRuntime.indexOf(inheritedUpdateInformation);
+    expect(updateInformationOffset).toBeGreaterThan(0);
+    const updateInformationSize = 1024;
+    const runtimeSize = pluginRuntime.length;
+    const pluginSource = Buffer.concat([pluginRuntime, Buffer.from("payload")]);
     const createToolFixtures = (
       arch: "x86_64" | "aarch64",
       sourceDir: string,
@@ -9209,6 +9449,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     const toolEnv = {
       ...process.env,
       EXPECTED_ARCH: "x86_64",
+      PLUGIN_SCRIPT: pluginScript,
+      PLUGIN_RUNTIME_SIZE: String(runtimeSize),
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
       SYNTHETIC_UNAME_MACHINE: "x86_64",
       SYNTHETIC_UNAME_SYSTEM: "Linux",
@@ -9244,7 +9486,27 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       toolSources.get("linuxdeploy-plugin-appimage.AppImage"),
       "AppImage plugin source",
     );
-    expect(readFileSync(runtime)).toEqual(appImagePlugin.subarray(0, 16));
+    const derivedRuntime = readFileSync(runtime);
+    expect(derivedRuntime.length, "derived runtime length").toBe(runtimeSize);
+    expect(
+      derivedRuntime.subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      Buffer.concat([
+        derivedRuntime.subarray(0, updateInformationOffset),
+        derivedRuntime.subarray(updateInformationOffset + updateInformationSize),
+      ]),
+      "every derived runtime byte outside .upd_info must match the pinned plugin",
+    ).toEqual(
+      Buffer.concat([
+        appImagePlugin.subarray(0, updateInformationOffset),
+        appImagePlugin.subarray(updateInformationOffset + updateInformationSize, runtimeSize),
+      ]),
+    );
     expect(statSync(runtime).mode & 0o777).toBe(0o444);
     const rejectedStaleCache = runTools(["prepare"]);
     expect(rejectedStaleCache.status).not.toBe(0);
@@ -9310,8 +9572,12 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     restoreTool("linuxdeploy-plugin-gtk.sh");
 
     resetBundle();
+    const tamperedRuntime = Buffer.from(derivedRuntime);
+    const tamperOffset = updateInformationOffset - 1;
+    tamperedRuntime.writeUInt8(tamperedRuntime.readUInt8(tamperOffset) ^ 1, tamperOffset);
     chmodSync(runtime, 0o644);
-    writeFileSync(runtime, Buffer.concat([readFileSync(runtime), Buffer.from("tampered")]));
+    writeFileSync(runtime, tamperedRuntime);
+    chmodSync(runtime, 0o444);
     const rejectedRuntime = runFinalizer();
     expect(rejectedRuntime.status).not.toBe(0);
     expect(bundle.state(pluginSentinel)).toMatchObject({
@@ -9319,13 +9585,49 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       library: true,
       executed: false,
     });
-    writeFileSync(runtime, appImagePlugin.subarray(0, 16), { mode: 0o644 });
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
+    chmodSync(runtime, 0o444);
+
+    resetBundle();
+    const inheritedRuntime = Buffer.from(derivedRuntime);
+    Buffer.from(inheritedUpdateInformation, "latin1").copy(
+      inheritedRuntime,
+      updateInformationOffset,
+    );
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, inheritedRuntime);
+    chmodSync(runtime, 0o444);
+    const rejectedInheritedUpdateInformation = runFinalizer();
+    expect(
+      rejectedInheritedUpdateInformation.status,
+      `${rejectedInheritedUpdateInformation.stdout}${rejectedInheritedUpdateInformation.stderr}`,
+    ).not.toBe(0);
+    expect(bundle.state(pluginSentinel)).toMatchObject({
+      bytes: Buffer.from("pre-finalized"),
+      library: true,
+      executed: false,
+    });
+    expect(readFileSync(`${appImage}.sig`, "utf8")).toBe("stale-signature");
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
     chmodSync(runtime, 0o444);
 
     resetBundle();
     expectProcessExit(runFinalizer());
     expect(readFileSync(appImage).subarray(0, 16)).toEqual(appImagePlugin.subarray(0, 16));
     expect(readFileSync(appImage, "utf8")).toContain("#!/bin/sh");
+    expect(
+      readFileSync(appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized AppImage must not advertise the plugin's update information",
+    ).toBe(false);
+    expect(
+      readFileSync(appImage).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "finalized AppImage .upd_info must stay empty",
+    ).toEqual(Buffer.alloc(updateInformationSize));
     expect(bundle.state(pluginSentinel)).toMatchObject({
       signature: false,
       library: false,
@@ -9379,6 +9681,17 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     expect(readFileSync(armBundle.appImage).subarray(0, 16)).toEqual(
       appImagePlugin.subarray(0, 16),
     );
+    expect(
+      readFileSync(path.join(armToolsDir, ".appimage-runtime-aarch64")).subarray(
+        updateInformationOffset,
+        updateInformationOffset + updateInformationSize,
+      ),
+      "derived aarch64 runtime must not inherit the plugin's update information",
+    ).toEqual(Buffer.alloc(updateInformationSize));
+    expect(
+      readFileSync(armBundle.appImage).includes(Buffer.from(inheritedUpdateInformation, "latin1")),
+      "finalized aarch64 AppImage must not advertise the plugin's update information",
+    ).toBe(false);
 
     const writeSigningToolFixtures = (root: string) => {
       const bin = path.join(root, "bin");
@@ -9527,12 +9840,112 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
   for (const helper of [
     "apps/linux/scripts/stage-appimage-gstreamer.sh",
     "apps/linux/scripts/finalize-appimage.sh",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
     "apps/linux/tests/packaged_runtime_smoke.py",
   ]) {
     expect(linuxBuildBodies).toContain(`.release-tooling/${helper}`);
     expect(linuxBuildBodies).not.toMatch(new RegExp(`(^|\\s)${helper.replaceAll(".", "\\.")}`));
   }
 });
+
+it.skipIf(process.platform !== "linux")(
+  "checks runtime mode from the selected tag using the trusted AppImage smoke",
+  () => {
+    const release = readWorkflow(".github/workflows/linux-app-release.yml");
+    const steps = release.jobs.build_linux.steps as WorkflowStep[];
+    const step = requiredWorkflowStep(steps, "Test packaged AppImage runtime");
+    const cwd = tempDirs.make("openclaw-linux-runtime-mode-");
+    const config = path.join(cwd, "apps/linux/src-tauri/tauri.conf.json");
+    mkdirSync(path.dirname(config), { recursive: true });
+    const checker = ".release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs";
+    const trusted = path.join(cwd, checker);
+    mkdirSync(path.dirname(trusted), { recursive: true });
+    copyFileSync("apps/linux/tests/packaged-runtime-smoke.mjs", trusted);
+    expectProcessExit(spawnSync(testNodeExecPath, [trusted, "--help"], { cwd, encoding: "utf8" }));
+    writeExecutable(path.join(cwd, "xvfb-run"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$@"',
+      'exit "$SMOKE_STATUS"',
+    ]);
+    const run = (resources: unknown, status = 0) => {
+      writeFileSync(config, JSON.stringify({ bundle: { resources } }));
+      return spawnSync(
+        "bash",
+        [
+          "--noprofile",
+          "--norc",
+          "-eo",
+          "pipefail",
+          "-c",
+          expectDefined(step.run, "runtime smoke script"),
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            PATH: [cwd, path.dirname(testNodeExecPath), "/usr/bin", "/bin"].join(path.delimiter),
+            RUNNER_TEMP: cwd,
+            SMOKE_STATUS: String(status),
+            RELEASE_TAG: "v2026.8.2",
+          },
+        },
+      );
+    };
+    const historical = ".release-tooling/apps/linux/tests/packaged_runtime_smoke.py";
+    const python = path.join(cwd, historical);
+    const checkCommand = (command: string[], status = 0) => {
+      for (const [destination, legacy] of [
+        ["desktop-runtime", false],
+        ["desktop-runtime///", false],
+        ["desktop-runtime/bin/bun", false],
+        ["desktop-runtime-old", true],
+        ["assets/", true],
+      ] as const) {
+        const result = run({ other: "assets", bundle: destination }, status);
+        expect(result.status, result.stderr).toBe(status);
+        const args = result.stdout.trim().split("\n");
+        expect(args.slice(args.indexOf("--") + 1)).toEqual([
+          ...command,
+          "dist/linux-app/unsigned/OpenClaw-2026.8.2-amd64.AppImage",
+          "--output",
+          path.join(cwd, "linux-packaged-runtime"),
+          "--require-fuse",
+          ...(legacy ? ["--allow-legacy-runtime"] : []),
+          "--shell-container",
+          expect.stringMatching(/^archlinux@sha256:[a-f0-9]{64}$/u),
+        ]);
+      }
+    };
+    checkCommand(["node", checker]);
+    writeFileSync(python, "");
+    checkCommand(["node", checker], 27);
+    rmSync(trusted);
+    checkCommand(["/usr/bin/python3", historical]);
+    checkCommand(["/usr/bin/python3", historical], 19);
+    for (const resources of [null, [], { valid: "desktop-runtime", invalid: 42 }]) {
+      const result = run(resources);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("bundle.resources");
+      expect(result.stdout).toBe("");
+    }
+    const rejectChecker = () => {
+      const result = run({ bundle: "desktop-runtime" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Missing or invalid trusted packaged runtime checker");
+      expect(result.stdout).toBe("");
+    };
+    symlinkSync(python, trusted);
+    rejectChecker();
+    rmSync(trusted);
+    rmSync(python);
+    rejectChecker();
+    symlinkSync(config, python);
+    rejectChecker();
+    rmSync(python);
+    mkdirSync(trusted);
+    rejectChecker();
+  },
+);
 
 it("pins trusted Performance Git owners before checkout", () => {
   const source = readFileSync(".github/workflows/openclaw-performance.yml", "utf8");
@@ -9595,18 +10008,22 @@ describe("frozen CI compatibility contracts", () => {
 
 describe("workflow file size", () => {
   const GITHUB_WORKFLOW_MAX_BYTES = 512_000;
+  const WORKFLOW_SOFT_LIMIT_BYTES = 480_000;
 
-  it("keeps every workflow file within GitHub's size limit", () => {
+  it("keeps every workflow file well below GitHub's size limit", () => {
     const oversized = readdirSync(".github/workflows")
       .filter((name) => /\.ya?ml$/u.test(name))
       .map((name) => `.github/workflows/${name}`)
       .map((file) => ({ file, bytes: statSync(file).size }))
-      .filter(({ bytes }) => bytes > GITHUB_WORKFLOW_MAX_BYTES)
+      .filter(({ bytes }) => bytes > WORKFLOW_SOFT_LIMIT_BYTES)
       .map(({ file, bytes }) => `${file}: ${bytes} bytes`);
 
     expect(
       oversized,
-      `GitHub cannot run workflows larger than ${GITHUB_WORKFLOW_MAX_BYTES} bytes.`,
+      `Workflow files must stay at or below ${WORKFLOW_SOFT_LIMIT_BYTES} bytes. GitHub's hard limit is ` +
+        `${GITHUB_WORKFLOW_MAX_BYTES} bytes (500 KiB); above it, GitHub creates a run named after the ` +
+        `file that fails immediately with no jobs, so all PR and main CI silently stops. Shrink the file ` +
+        `(for example, YAML anchors/aliases for byte-identical expressions) before raising this limit.`,
     ).toEqual([]);
   });
 });

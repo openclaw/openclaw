@@ -19,7 +19,7 @@ import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import {
   parseNodeHostOpenClawIdTarget,
   parseNodeRelayUrl,
-  type NodeHostOpenClawIdTarget,
+  type NodeV1Target,
 } from "./openclaw-id-target.js";
 
 export class OpenClawIdNodeRemovedError extends Error {
@@ -106,7 +106,7 @@ export async function assessNodeDescriptor(
     peerKey: IrohEndpointKey;
     joining?: boolean;
   },
-): Promise<{ target: NodeHostOpenClawIdTarget; error?: Error }> {
+): Promise<{ target: NodeV1Target; error?: Error }> {
   const invalid = new Error(
     "Discovery returned an invalid node descriptor. Check --discovery-url with the claw owner, then join with a new link.",
   );
@@ -154,6 +154,9 @@ export async function assessNodeDescriptor(
     discoveryUrl: context.discoveryUrl,
     freshness: freshness.state,
   });
+  if (target.v === 2) {
+    throw invalid;
+  }
   if (!freshness.verdict.ok) {
     return {
       target,

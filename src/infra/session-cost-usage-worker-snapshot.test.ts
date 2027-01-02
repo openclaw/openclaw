@@ -3,8 +3,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
@@ -99,7 +99,7 @@ function cacheDatabase() {
   ensureSessionUsageTables(db);
   return db;
 }
-function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
+function reportFile(filePath: string, inode: number): UsageCostTranscriptFile & { kind: "jsonl" } {
   return {
     filePath,
     sourcePath: filePath,
@@ -110,7 +110,10 @@ function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
     inode,
   };
 }
-function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRollupEntry {
+function reportEntry(
+  file: UsageCostTranscriptFile & { size: number },
+  tokens: number,
+): UsageCostRollupEntry {
   const rollup = createSessionUsageRollupData();
   appendSessionUsageRollupContribution(rollup, {
     timestamp,
@@ -242,25 +245,44 @@ function execute(
   );
 }
 
-it("identifies a transcript deleted after full refresh selection", async () => {
+it.for(["full", "targeted"])("reports a transcript deleted after %s selection", async (mode) => {
   const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
   fs.writeFileSync(file, "{}\n");
   const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
   fs.writeFileSync(corrupt, "invalid");
   const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
-  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const gone = reportFile(file, 1);
+  const alias = corrupt + ".older";
+  const requested = mode === "targeted" ? [file + ".older", alias, corrupt] : undefined;
+  fixture.inventory.mockResolvedValue([bad, gone]);
+  fixture.selectedFiles
+    .mockResolvedValueOnce([gone, { ...bad, sourcePath: alias, mtimeMs: 0 }, bad])
+    .mockResolvedValueOnce([]);
   const db = cacheDatabase();
   borrowDatabase(db);
   try {
-    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
-      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
-        fs.unlinkSync(file);
-      }
-      return { input: undefined, consumed() {} };
-    });
+    const result = await execute(
+      { kind: "refresh", pricingFingerprint, sessionFiles: requested },
+      async (request) => {
+        if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+          fs.unlinkSync(file);
+        }
+        return { input: undefined, consumed() {} };
+      },
+    );
     expect(result).toMatchObject({
       unreadableFiles: [{ sessionFile: corrupt }],
       disappearedDuringScan: [file],
+      ...(requested
+        ? {
+            missingTranscripts: [file + ".older"],
+            unreadableSelectors: [alias, corrupt],
+            archiveSources: new Map([
+              [file + ".older", file],
+              [alias, corrupt],
+            ]),
+          }
+        : {}),
     });
   } finally {
     db.close();
@@ -359,6 +381,9 @@ it.for([
       expect(result).toEqual({
         kind: "refresh",
         changed: committed.length > 0,
+        ...(selected && !deferred
+          ? { archiveSources: new Map([[requested[1]!.sourcePath, files[1]!.sourcePath]]) }
+          : {}),
         ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
         ...(deferred
           ? {
@@ -441,7 +466,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
   borrowDatabase(db);
-  const discovering = createDeferredCore();
+  const discovering = createTestCheckpoint();
   const resume = createDeferredCore();
   fixture.inventory.mockImplementationOnce(async () => {
     discovering.resolve();
@@ -460,10 +485,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
     });
   const pending = report();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(discovering.promise, pending, "Report did not reach discovery"),
-      signal,
-    );
+    await discovering.waitBefore(pending, "Report did not reach discovery", signal);
     const insideReportSnapshot = db.isTransaction;
     write(7);
     resume.resolve();
@@ -482,8 +504,8 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  const file: UsageCostTranscriptFile = {
-    kind: "sqlite",
+  const file = {
+    kind: "sqlite" as const,
     filePath,
     sourcePath: filePath,
     sessionId: "usage-rewritten",

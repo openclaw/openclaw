@@ -37,11 +37,7 @@ const evidenceCompilerTempDir = useAutoCleanupTempDirTracker(afterAll).make(
 const TYPESCRIPT_NODE_MODULES = path.dirname(
   path.dirname(fileURLToPath(import.meta.resolve("typescript/package.json"))),
 );
-const MATURITY_GENERATED_PR_PATHS = [
-  "qa/maturity-scores.yaml",
-  "docs/maturity/scorecard.md",
-  "docs/maturity/taxonomy.md",
-];
+const MATURITY_GENERATED_PR_PATHS = ["docs/maturity/scorecard.md", "docs/maturity/taxonomy.md"];
 
 function writeFixture(file: string, contents: string | Buffer) {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -260,7 +256,7 @@ function runMaturityArtifactCopyScenario(
     writeFixture(selected, `old ${generatedPath}\n`);
   }
   if (options.extraFile) {
-    writeFileSync(path.join(staging, "unexpected.txt"), "unexpected\n", "utf8");
+    writeFixture(path.join(staging, "qa/maturity-scores.yaml"), "unexpected\n");
   }
   const firstGeneratedPath = expectDefined(
     MATURITY_GENERATED_PR_PATHS[0],
@@ -714,6 +710,40 @@ describe("ci workflow guards", () => {
     );
   });
 
+  it.skipIf(process.platform === "win32")(
+    "downloads only the selected aggregate from a provided QA run",
+    () => {
+      const download = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Download provided QA evidence artifact",
+      );
+      expect(download.env?.TARGET_SHA).toBe(
+        "${{ needs.validate_selected_ref.outputs.selected_revision }}",
+      );
+      const targetSha = "a".repeat(40);
+      const result = runBash(
+        'gh() { printf "%s\\n" "$@"; }\n' + expectDefined(download.run, "QA evidence download"),
+        { GITHUB_REPOSITORY: "fixture/project", QA_EVIDENCE_RUN_ID: "42", TARGET_SHA: targetSha },
+        tempDirs.make("openclaw-maturity-download-"),
+      );
+      expectSuccess(result);
+      expect(result.stdout).toContain(`\n--name\nqa-profile-evidence-all-${targetSha}\n`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "accepts valid maturity score sources before rendering",
+    () => {
+      const { run } = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Validate maturity score sources",
+      );
+      expectSuccess(
+        runWorkflowShellScript(expectDefined(run, "maturity score source validation"), {}),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["v2", "v3", "absent"] as const)(
     "Mantis readers use the owning API for %s evidence",
     (mode) => {
@@ -975,14 +1005,14 @@ describe("ci workflow guards", () => {
       );
 
       for (const [option, message] of [
-        ["extraFile", "Generated PR artifact must contain exactly 3 files."],
+        ["extraFile", "Generated PR artifact must contain exactly 2 files."],
         [
           "sourceSymlink",
-          "Generated PR artifact path must be a regular file: qa/maturity-scores.yaml",
+          "Generated PR artifact path must be a regular file: docs/maturity/scorecard.md",
         ],
         [
           "destinationSymlink",
-          "Selected worktree destination must be a regular file: qa/maturity-scores.yaml",
+          "Selected worktree destination must be a regular file: docs/maturity/scorecard.md",
         ],
       ] as const) {
         const result = runMaturityArtifactCopyScenario({ [option]: true });

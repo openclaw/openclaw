@@ -7,6 +7,7 @@ import {
   type SessionsPatchManyTarget,
   type SessionsPatchMutation,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import { isSessionDefaultDirectiveValue } from "../../auto-reply/thinking.shared.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../config/sessions/lifecycle.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -62,7 +63,7 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
     }
     patch.ttlMinutes = params.ttlMinutes;
   }
-  for (const field of ["pinned", "archived"] as const) {
+  for (const field of ["pinned", "archived", "sidebarRoot"] as const) {
     const value = params[field];
     if (value !== undefined) {
       if (typeof value !== "boolean") {
@@ -85,7 +86,8 @@ export function readSessionsToolPatch(params: Record<string, unknown>): Sessions
       normalizeToolModelOverride(readToolStringParam(params, "model", { required: true })) ?? null;
   }
   if (params.thinkingLevel !== undefined) {
-    patch.thinkingLevel = readToolStringParam(params, "thinkingLevel", { required: true });
+    const thinkingLevel = readToolStringParam(params, "thinkingLevel", { required: true });
+    patch.thinkingLevel = isSessionDefaultDirectiveValue(thinkingLevel) ? null : thinkingLevel;
   }
   const fields = Object.keys(patch);
   if (patch.pinned !== undefined && fields.length > 1) {
@@ -136,7 +138,9 @@ export async function runSessionsToolPatchMany(params: {
       }
       const expectedSessionId = readToolStringParam(input, "expectedSessionId");
       if (
-        (typeof params.patch.archived === "boolean" || params.patch.snoozedUntil !== undefined) &&
+        (typeof params.patch.archived === "boolean" ||
+          typeof params.patch.sidebarRoot === "boolean" ||
+          params.patch.snoozedUntil !== undefined) &&
         !expectedSessionId
       ) {
         throw new ToolInputError("Session lifecycle action requires a durable session identity");

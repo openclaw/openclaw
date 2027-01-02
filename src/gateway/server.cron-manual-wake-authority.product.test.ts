@@ -1,10 +1,11 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -71,6 +72,7 @@ it(
     ] as const;
     const outputs = new Map<string, string>();
     const finished = new Map(markers.map((marker) => [marker, createDeferred()]));
+    const releaseImmediate = createDeferred();
     const passiveInputs: string[] = [];
     const provider = productProvider(errors, (raw, response) => {
       if (raw.includes("WAKE_PASSIVE") || raw.includes("HISTORICAL_PASSIVE")) {
@@ -97,11 +99,17 @@ it(
         outputs.set(marker, String(output.output));
         finished.get(marker)!.resolve();
       }
-      writeOpenAiResponsesText(response, {
-        text: "Handled",
-        messageId: randomUUID(),
-        responseId: randomUUID(),
-      });
+      const reply = () =>
+        writeOpenAiResponsesText(response, {
+          text: "Handled",
+          messageId: randomUUID(),
+          responseId: randomUUID(),
+        });
+      if (marker === "WAKE_IMMEDIATE" && output) {
+        void releaseImmediate.promise.then(reply);
+      } else {
+        reply();
+      }
     });
     cleanup.defer(() => closeProvider(provider));
     const model = buildMockOpenAiResponsesProvider(
@@ -198,6 +206,7 @@ it(
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "manual wake proof complete" });
     });
+    cleanup.defer(() => releaseImmediate.resolve());
     await gateway.server.startupSettled;
     let admin = gateway.client;
     expect(
@@ -260,8 +269,8 @@ it(
     const script = await writer.request<{ id: string }>("cron.add", {
       name: "Restricted script follow-up",
       agentId: "main",
-      enabled: true,
-      schedule: { kind: "every", everyMs: 3_600_000 },
+      enabled: false,
+      schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
       sessionTarget: "main",
       payload: {
         kind: "script",
@@ -316,6 +325,12 @@ it(
       { id: script.id, mode: "force", waitTimeoutMs: 30_000 },
       { timeoutMs: 35_000 },
     );
+    expect(run).toMatchObject({ ok: true });
+    const remaining = await admin.request<{ jobs: Array<{ id: string }> }>("cron.list", {
+      includeDisabled: true,
+    });
+    expect(remaining.jobs.some((entry) => entry.id === script.id)).toBe(false);
+    releaseImmediate.resolve();
     await withinTest(finished.get("SCRIPT_IMMEDIATE")!.promise, signal);
     const evidence = {
       run,
@@ -357,6 +372,7 @@ it(
     });
     await gateway.server.startupSettled;
     admin = gateway.client;
+    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
     await admin.request("cron.update", {
       id: job.id,
       patch: {
@@ -374,6 +390,12 @@ it(
     expect(ensureProfileForEmail("manual-target@wake.example.test").role).toBe("writer");
     expect(outputs.get("WAKE_DEFERRED")).toContain("needs the Gateway owner's authority");
     expect(outputs.get("SCRIPT_DELAYED")).toContain("needs the Gateway owner's authority");
+    for (const text of ["WAKE_DEFERRED", "SCRIPT_DELAYED"]) {
+      expect(handoff).toHaveBeenCalledWith(
+        text,
+        expect.objectContaining({ replyExpectation: "allow-silence" }),
+      );
+    }
     expect(passiveInputs).toEqual([]);
     expect(errors).toEqual([]);
   },

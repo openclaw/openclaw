@@ -5,6 +5,16 @@ import { containsComposed } from "../overlay-registry.ts";
 export const MENU_FORM_CONTROL_SELECTOR =
   ':is(input, textarea, select, [data-form-control], button, a[href]):not([role^="menuitem"]):not([aria-haspopup="menu"]:not([data-form-control]))';
 
+export function preventMenuTriggerPointerFocus(event: PointerEvent) {
+  if (
+    event.pointerType !== "touch" &&
+    event.button !== 2 &&
+    !(event.button === 0 && event.ctrlKey && /^Mac/i.test(navigator.platform))
+  ) {
+    event.preventDefault();
+  }
+}
+
 export function ownsMenuTarget(
   overlay: Overlay,
   target: HTMLElement,

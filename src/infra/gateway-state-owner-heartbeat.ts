@@ -14,6 +14,7 @@ import {
   type GatewayStateOwnerHeartbeatLoss,
   heartbeatStartup,
   isGatewayStateOwnerLockSnapshotCurrent,
+  remainingHeartbeatMs,
 } from "./gateway-state-owner-heartbeat.runtime.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
@@ -134,8 +135,7 @@ export function startGatewayStateOwnerHeartbeat(
     });
     const remainingUntilInspection = () => {
       const renewedAt = Atomics.load(lastBeat, 0);
-      const age = now() - Number(renewedAt);
-      return age < 0 ? 0 : 60_000 - age;
+      return remainingHeartbeatMs(now() - Number(renewedAt), 60_000);
     };
     const inspect = () => {
       const remaining = remainingUntilInspection();

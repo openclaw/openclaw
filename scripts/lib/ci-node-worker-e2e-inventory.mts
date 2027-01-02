@@ -1,5 +1,4 @@
 export const NODE_WORKER_E2E_TEST_FILES = [
-  "test/e2e/qa-lab/runtime/cloud-worker-midturn-loss.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-node-app-server.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-node-exec-server.e2e.test.ts",
   "test/e2e/qa-lab/runtime/gateway-node-control-plane.e2e.test.ts",
@@ -7,7 +6,6 @@ export const NODE_WORKER_E2E_TEST_FILES = [
   "test/e2e/qa-lab/runtime/gateway-node-exec-routing.e2e.test.ts",
   "test/e2e/qa-lab/runtime/gateway-node-mcp.stress.e2e.test.ts",
   "test/e2e/qa-lab/runtime/gateway-node-pending-work.e2e.test.ts",
-  "test/e2e/qa-lab/runtime/native-worker-slot.e2e.test.ts",
   "test/e2e/qa-lab/runtime/node-worker-launch-wire.e2e.test.ts",
   "test/e2e/qa-lab/runtime/paired-node-worker-lifecycle-wire.e2e.test.ts",
   "test/e2e/qa-lab/runtime/paired-node-worker-upgrade-wire.e2e.test.ts",

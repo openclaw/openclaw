@@ -38,13 +38,14 @@ const ARTIFACT_DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
 const ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
-const ACTIVE_SAME_RUN_STATUSES = new Set([
+const ACTIVE_WORKFLOW_RUN_STATUSES = new Set([
   "in_progress",
   "pending",
   "queued",
   "requested",
   "waiting",
 ]);
+
 const SUPPORTED_ZIP_FLAGS = 0x0808;
 const ZIP_DATA_DESCRIPTOR_FLAG = 0x0008;
 const ZIP_UTF8_FLAG = 0x0800;
@@ -782,6 +783,10 @@ export function validateArtifactMetadata(artifact, expected) {
   }
 }
 
+export function isActiveActionsWorkflowRun(run) {
+  return ACTIVE_WORKFLOW_RUN_STATUSES.has(run.status) && run.conclusion === null;
+}
+
 export function validateActionsArtifactBinding(params) {
   const expected = requireExpectedBinding(params);
   validateArtifactMetadata(params.artifactMetadata, expected);
@@ -818,7 +823,7 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Observation workflow must finish before the consumer starts.");
     }
   } else if (expected.runStatePolicy === "completed-producer-before-cutoff") {
-    const active = run.status === "in_progress" && run.conclusion === null;
+    const active = isActiveActionsWorkflowRun(run);
     const completed = run.status === "completed" && ["success", "failure"].includes(run.conclusion);
     const startedAt = Date.parse(run.created_at);
     const publishedAt = Date.parse(params.artifactMetadata.created_at);
@@ -842,7 +847,7 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Producer workflow attempt must be completed.");
     }
   } else if (expected.runAttempt === expected.consumerRunAttempt) {
-    const active = ACTIVE_SAME_RUN_STATUSES.has(run.status) && run.conclusion === null;
+    const active = isActiveActionsWorkflowRun(run);
     const sealedTerminal =
       run.status === "completed" && ["success", "failure"].includes(run.conclusion);
     if (!active && !sealedTerminal) {

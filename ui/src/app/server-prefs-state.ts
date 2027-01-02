@@ -10,19 +10,19 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 import { isThemeId, normalizeThemeMode } from "../../../packages/gateway-protocol/src/theme-ids.ts";
-import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../app-navigation.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
+import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../sidebar-entries.ts";
 import {
   normalizeAccentColor,
   normalizeChatFollowUpModeOverride,
   normalizeChatSendShortcut,
+  normalizeTypefaceOverride,
   UI_APPEARANCE_DEFAULTS,
   type ChatSendShortcut,
   type UiPreferences,
   type UiSettings,
 } from "./settings-contract.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
-import { normalizeTypefaceOverride } from "./typography.ts";
 
 export function isAppearancePref(key: string): key is keyof typeof UI_APPEARANCE_PREFERENCE_KEYS {
   return Object.hasOwn(UI_APPEARANCE_PREFERENCE_KEYS, key);

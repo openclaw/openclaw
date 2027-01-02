@@ -133,10 +133,6 @@ export const CreateAnnotations = Type.Object(
   { additionalProperties: false },
 );
 export const Scope = Type.Union([
-  Type.Object(
-    { visibility: Type.Literal("space"), spaceId: Type.String({ pattern: "^[a-f0-9]{64}$" }) },
-    { additionalProperties: false },
-  ),
   Type.Object({ visibility: Type.Literal("sample") }, { additionalProperties: false }),
   Type.Object({ visibility: Type.Literal("private") }, { additionalProperties: false }),
   Type.Object(
@@ -148,6 +144,8 @@ export const Scope = Type.Union([
   ),
 ]);
 export type Scope = Static<typeof Scope>;
+export const scopeKey = (scope: Scope) =>
+  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
 export const MergedFrom = Type.Object(
   {
     id,

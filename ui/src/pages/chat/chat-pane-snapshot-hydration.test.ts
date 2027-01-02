@@ -164,6 +164,40 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
+  it.each([
+    { next: "agent:main:main:thread:$ab", accepts: false },
+    { next: "AGENT:MAIN:MAIN:THREAD:$Ab", accepts: true },
+  ])("fences a held opaque Matrix snapshot for $next", async ({ next, accepts }) => {
+    const originalKey = "agent:main:main:thread:$Ab";
+    const snapshot = {
+      messages: [nativeHistoryMessage(1, "Original thread reply")],
+      sessionId: "original-session",
+      pagination: { hasMore: false as const },
+    };
+    const read = createDeferred<typeof snapshot>();
+    const store = new SessionSnapshotStore();
+    vi.spyOn(store, "read").mockReturnValue(read.promise);
+    const pane = createMountedPane(originalKey, new Map());
+    pane.sessionSnapshotStore = store;
+    let pending: Promise<void> | undefined;
+    try {
+      const state = startPane(pane);
+      pending = expectDefined(
+        chatHistoryRequests(state).initialSnapshotHydration,
+        "held snapshot hydration",
+      ).promise;
+      state.sessionKey = next;
+      read.resolve(snapshot);
+      await pending;
+      expect(state.chatMessages).toEqual(accepts ? snapshot.messages : []);
+    } finally {
+      read.resolve(snapshot);
+      await pending;
+      pane.disconnectedCallback();
+      store.disconnect();
+    }
+  });
+
   it.each(
     ["memory", "stored"].flatMap((cacheMode) =>
       ["Gateway Author", undefined].map((senderName) => ({ cacheMode, senderName })),

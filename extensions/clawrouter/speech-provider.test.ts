@@ -78,12 +78,17 @@ async function withFixture(
             }
             if (req.url === "/v1/catalog" || req.url === "/v1/redirected-catalog") {
               catalogRequests.push(req.headers.authorization ?? "");
+              const path =
+                catalog.path ??
+                (catalog.providerId === "gradium" ? "/api/post/speech/tts" : "/v1/audio/speech");
+              const modelId =
+                catalog.model === null ? null : catalog.providerId + "/" + catalog.model;
               const route =
                 catalog.route ??
                 (catalog.routeKind === "unified"
                   ? "/v1/audio/speech"
                   : catalog.routeKind === "native"
-                    ? `/v1/native/${catalog.providerId}${catalog.path ?? (catalog.providerId === "gradium" ? "/api/post/speech/tts" : "/v1/audio/speech")}`
+                    ? `/v1/native/${catalog.providerId}${path}`
                     : `/v1/proxy/${catalog.providerId}/speech`);
               res.setHeader("content-type", "application/json");
               res.end(
@@ -104,11 +109,7 @@ async function withFixture(
                       routes: [
                         {
                           endpoint: "speech",
-                          path:
-                            catalog.path ??
-                            (catalog.providerId === "gradium"
-                              ? "/api/post/speech/tts"
-                              : "/v1/audio/speech"),
+                          path,
                           methods: ["POST"],
                           requestFormat: catalog.requestFormat,
                           responseFormat: catalog.responseFormat,
@@ -119,7 +120,7 @@ async function withFixture(
                           ? []
                           : [
                               {
-                                id: catalog.providerId + "/" + catalog.model,
+                                id: modelId,
                                 upstream: catalog.model,
                                 capabilities: ["audio.speech"],
                               },
@@ -127,10 +128,7 @@ async function withFixture(
                       offers: [
                         {
                           endpoint: "speech",
-                          modelId:
-                            catalog.model === null
-                              ? null
-                              : catalog.providerId + "/" + catalog.model,
+                          modelId,
                           routeKind: catalog.routeKind,
                           route,
                           transport: "http",
@@ -246,27 +244,17 @@ describe("ClawRouter native speech", () => {
         expect(transport).toEqual(["GET /v1/catalog", `POST ${route}`]);
         expect(catalogRequests).toEqual(["Bearer fixture-router"]);
         expect(requests).toHaveLength(1);
+        const body = {
+          model: "gpt-4o-mini-tts",
+          input: "Hello from ClawRouter",
+          voice: "coral",
+          instructions: "Speak softly",
+          response_format: "mp3",
+        };
         expect(requests[0]).toMatchObject({
           url: route,
           auth: "Bearer fixture-router",
-          body:
-            routeKind === "manifest"
-              ? {
-                  body: {
-                    model: "gpt-4o-mini-tts",
-                    input: "Hello from ClawRouter",
-                    voice: "coral",
-                    instructions: "Speak softly",
-                    response_format: "mp3",
-                  },
-                }
-              : {
-                  model: "gpt-4o-mini-tts",
-                  input: "Hello from ClawRouter",
-                  voice: "coral",
-                  instructions: "Speak softly",
-                  response_format: "mp3",
-                },
+          body: routeKind === "manifest" ? { body } : body,
         });
       });
     },
@@ -670,7 +658,10 @@ describe("ClawRouter native speech", () => {
   });
 });
 
-function selectGradium(fixture: Fixture) {
+function selectGradium(
+  fixture: Fixture,
+  selection?: { speakerVoiceId?: string; voiceId?: string },
+) {
   Object.assign(fixture.catalog, {
     providerId: "gradium",
     model: null,
@@ -683,7 +674,11 @@ function selectGradium(fixture: Fixture) {
     agents: { defaults: {} },
     tts: {
       provider: "clawrouter",
-      providers: { clawrouter: { upstreamProvider: "gradium", voiceId: "synthetic-voice" } },
+      providers: {
+        clawrouter: selection
+          ? { upstreamProvider: "gradium", ...selection }
+          : { upstreamProvider: "gradium", voiceId: "synthetic-voice" },
+      },
     },
   } satisfies OpenClawConfig;
 }
@@ -699,6 +694,17 @@ function respondGradium(res: ServerResponse, request: Request) {
   res.end(body.output_format === "wav" ? GRADIUM_WAV : GRADIUM_OPUS);
 }
 
+function gradiumRequestBody(routeKind: "native" | "manifest", voiceId: string) {
+  const body = {
+    text: "Hello from ClawRouter",
+    voice_id: voiceId,
+    only_audio: true,
+    output_format: "wav",
+    json_config: '{"padding_bonus":0}',
+  };
+  return routeKind === "manifest" ? { body } : body;
+}
+
 describe("ClawRouter native Gradium speech", () => {
   it.each([
     ["native", {}, "YTpq7expH9539ERJ"],
@@ -707,27 +713,12 @@ describe("ClawRouter native Gradium speech", () => {
     ["manifest", { speakerVoiceId: " chosen ", voiceId: "legacy" }, "chosen"],
   ] as const)("selects the Gradium voice for %s with %j", async (routeKind, selection, voiceId) => {
     await withFixture(async (fixture) => {
-      const cfg = selectGradium(fixture);
+      const cfg = selectGradium(fixture, selection);
       fixture.catalog.routeKind = routeKind;
-      const result = await fixture.tts({
-        cfg: {
-          ...cfg,
-          tts: {
-            provider: "clawrouter",
-            providers: { clawrouter: { upstreamProvider: "gradium", ...selection } },
-          },
-        },
-      });
+      const result = await fixture.tts({ cfg });
       expect(result).toMatchObject({ success: true, audioBuffer: GRADIUM_WAV });
-      const body = {
-        text: "Hello from ClawRouter",
-        voice_id: voiceId,
-        only_audio: true,
-        output_format: "wav",
-        json_config: '{"padding_bonus":0}',
-      };
       expect(fixture.requests.map((request) => request.body)).toEqual([
-        routeKind === "manifest" ? { body } : body,
+        gradiumRequestBody(routeKind, voiceId),
       ]);
     }, respondGradium);
   });
@@ -837,24 +828,7 @@ describe("ClawRouter native Gradium speech", () => {
                 : "/v1/proxy/gradium/speech",
             auth: "Bearer fixture-router",
             vendorKey: undefined,
-            body:
-              routeKind === "manifest"
-                ? {
-                    body: {
-                      text: "Hello from ClawRouter",
-                      voice_id: "synthetic-voice",
-                      only_audio: true,
-                      output_format: "wav",
-                      json_config: '{"padding_bonus":0}',
-                    },
-                  }
-                : {
-                    text: "Hello from ClawRouter",
-                    voice_id: "synthetic-voice",
-                    only_audio: true,
-                    output_format: "wav",
-                    json_config: '{"padding_bonus":0}',
-                  },
+            body: gradiumRequestBody(routeKind, "synthetic-voice"),
           },
         ]);
       }, respondGradium);

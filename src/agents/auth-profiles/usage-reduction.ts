@@ -185,6 +185,13 @@ export function reduceAuthProfileFailure(
   if (currentWhamResult && (previousStats?.lastProbeAt ?? 0) > input.observedAt) {
     return undefined;
   }
+  const lastSuccessAt = Math.max(
+    previousStats?.lastUsed ?? 0,
+    previousStats?.lastInheritedUse ?? 0,
+  );
+  if (reason === "timeout" && lastSuccessAt > input.observedAt) {
+    return undefined;
+  }
   if (reason === "no_error_details" && !currentWhamResult) {
     return undefined;
   }

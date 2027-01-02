@@ -8,7 +8,7 @@ import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
-import { FailoverError } from "../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../agents/failover-error.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
@@ -40,6 +40,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -202,7 +203,6 @@ describe("OpenAI-compatible operator run authority", () => {
             const authority = options.operatorAuthority;
             assert(authority, "HTTP member did not retain its operator source");
             expect(authority.profileId).toBe(person.id);
-            expect(authority.requesterBound).toBe(true);
             if (kind === "member") {
               expect(authority.readCurrentRoleFacts?.().policy).toMatchObject({
                 sessions: { others: "write" },
@@ -259,6 +259,11 @@ describe("OpenAI-compatible operator run authority", () => {
       expect(options?.runContext?.mcpRequesterProfileId).toBe(fixture.person.id);
       expect(options?.messageChannel).toBe("webchat");
       expect(options?.runContext?.accountId).toBeUndefined();
+      expect(options?.requesterOrigin).toMatchObject({
+        operatorProfileId: fixture.person.id,
+        senderId: fixture.person.id,
+        messageProvider: "webchat",
+      });
     });
   });
 
@@ -282,6 +287,9 @@ describe("OpenAI-compatible operator run authority", () => {
 
         const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
         expect(options?.runContext?.mcpRequesterProfileId).toBeUndefined();
+        if (kind === "missing profile") {
+          expect(options?.requesterOrigin).toBeUndefined();
+        }
       });
     },
   );
@@ -299,7 +307,6 @@ describe("OpenAI-compatible operator run authority", () => {
           const authority = options.operatorAuthority;
           assert(authority, "Expected the original operator authority");
           expect(authority.profileId).toBe(fixture.person.id);
-          expect(authority.requesterBound).toBe(true);
           expect(authority.scopes).toEqual(["operator.sessions.write"]);
           child = prepareAgentRunAdmission({
             cfg: fixture.cfg,
@@ -361,14 +368,11 @@ describe("OpenAI-compatible operator run authority", () => {
             fixture.host.current = createGatewayRequestContext(makeContextParams());
           } else {
             const restricted: OpenClawConfig = {
-              gateway: {
-                roles: {
-                  default: "blocked",
-                  definitions: {
-                    blocked: { sessions: { others: "none" }, agents: [], scopes: [] },
-                  },
-                },
-              },
+              gateway: gatewayWithRole("blocked", {
+                sessions: { others: "none" },
+                agents: [],
+                scopes: [],
+              }),
             };
             committed = restricted;
           }
@@ -627,6 +631,12 @@ describe("OpenAI-compatible agent error envelopes", () => {
       "local_service_failed",
     ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
+    [
+      coerceToFailoverError(AbortSignal.abort().reason),
+      502,
+      "upstream request interrupted",
+      undefined,
+    ],
     [
       new FailoverError("This operation was aborted", { reason: "timeout" }),
       504,

@@ -12,6 +12,15 @@ struct ChatMermaidRenderedImage {
     let svg: String
     let size: CGSize
     let byteCount: Int
+    let scale: Double
+    let isDark: Bool
+
+    static func scale(svg: String, width: Double) -> Double {
+        guard let match = svg.prefix(2000).firstMatch(of: /viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/),
+              let natural = Double(match.1), natural > 0
+        else { return 1 }
+        return min(1, width / natural)
+    }
 }
 
 @MainActor
@@ -28,6 +37,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         let request: ChatMermaidRequest
         var completions: [UUID: Completion]
         var phase = Phase.loading
+        var hasRestarted = false
 
         init(request: ChatMermaidRequest, token: UUID, completion: @escaping Completion) {
             self.request = request
@@ -48,7 +58,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     private var queued: [Job] = []
     private var active: Job?
     private var timeout: Task<Void, Never>?
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
+    var pageLimit: Duration = .seconds(20)
     private var documentReady = false
     #if DEBUG
     private var traceDocumentID: UUID?
@@ -136,16 +147,21 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
             self.finish(job, result: .failure(.unavailable))
             return
         }
+        self.watch(job)
+        self.start(job)
+    }
+
+    private func watch(_ job: Job) {
+        let limit = self.pageLimit
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
+        self.timeout?.cancel()
         self.timeout = Task { [weak self, weak job] in
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            do { try await Task.sleep(for: limit) } catch { return }
             guard let self, let job, self.active === job else { return }
             self.trace("watchdog-expired", job: job)
-            self.retireDocument()
-            self.finish(job, result: .failure(.timedOut))
+            self.restart(job, failure: .timedOut)
         }
-        self.start(job)
     }
 
     private func prepareDocument(width: Int) throws {
@@ -205,8 +221,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                 self.trace("javascript-returned", job: job, javascriptEnteredAtMs: value as? Double)
             case let .failure(error):
                 self.trace("javascript-failed", job: job, error: error)
-                self.retireDocument()
-                self.finish(job, result: .failure(.unavailable))
+                self.restart(job)
             }
         }
     }
@@ -242,20 +257,25 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func capture(_ response: ChatMermaidResponse, for job: Job, webView: WKWebView) {
-        self.layout(webView, size: response.size)
+        self.layout(webView, size: response.bitmapSize)
         self.trace("snapshot-started", job: job)
         // Snapshot widths are points and WebKit multiplies them by its own
         // device scale. Read that producer fact instead of assuming UIScreen's scale.
         webView.evaluateJavaScript("window.devicePixelRatio") { [weak self, weak webView, weak job] value, error in
             guard let self, let webView, let job, self.isCurrent(job, webView: webView) else { return }
-            guard error == nil, let scale = value as? Double, scale.isFinite, scale > 0 else {
+            if let error {
                 self.trace("scale-failed", job: job, error: error)
+                self.restart(job)
+                return
+            }
+            guard let scale = value as? Double, scale.isFinite, scale > 0 else {
+                self.trace("scale-failed", job: job)
                 self.retireDocument()
                 self.finish(job, result: .failure(.invalidResult))
                 return
             }
             let configuration = WKSnapshotConfiguration()
-            configuration.rect = CGRect(origin: .zero, size: response.size)
+            configuration.rect = CGRect(origin: .zero, size: response.bitmapSize)
             configuration.snapshotWidth = NSNumber(value: response.size.width * job.request.displayScale / scale)
             configuration.afterScreenUpdates = true
             webView.takeSnapshot(with: configuration) { [weak self, weak webView, weak job] image, error in
@@ -269,7 +289,9 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                     image: image,
                     svg: response.svg,
                     size: response.size,
-                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count)))
+                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count,
+                    scale: ChatMermaidRenderedImage.scale(svg: response.svg, width: response.size.width),
+                    isDark: job.request.theme.darkMode)))
             }
         }
     }
@@ -405,9 +427,25 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
 
     private func documentFailed(_ webView: WKWebView) {
         guard self.webView === webView else { return }
-        let active = self.active
+        if let active = self.active { self.restart(active) } else { self.retireDocument() }
+    }
+
+    private func restart(_ job: Job, failure: ChatMermaidFailure = .unavailable) {
         self.retireDocument()
-        if let active { self.finish(active, result: .failure(.unavailable)) }
+        guard !job.hasRestarted else {
+            self.finish(job, result: .failure(failure))
+            return
+        }
+        job.hasRestarted = true
+        job.phase = .loading
+        self.trace("restarted", job: job)
+        do {
+            try self.prepareDocument(width: job.request.width)
+            self.watch(job)
+        } catch {
+            self.trace("prepare-failed", job: job, error: error)
+            self.finish(job, result: .failure(.unavailable))
+        }
     }
 
     /// Temporary incident trace for Debug screenshot fixtures; never retain diagram content or error descriptions.

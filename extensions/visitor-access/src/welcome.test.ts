@@ -89,7 +89,7 @@ async function welcomeHarness(grants: VisitorGrant[], config: OpenClawConfig = g
     assert(grant, "welcome fixture requires a grant");
     return welcome.ensure(guestClient(grant.grantId!, profile));
   };
-  return { fixture, sessions, messages, gateway, creates, welcome, restart, ensure };
+  return { fixture, sessions, messages, gateway, logger, creates, welcome, restart, ensure };
 }
 
 describe("visitor-access.welcome.ensure", () => {
@@ -157,7 +157,6 @@ describe("visitor-access.welcome.ensure", () => {
       mentions: [{ profileId: JOSH.profileId, start: 50, end: 55 }],
       idempotencyKey: `visitor-welcome:${grant.grantId}`,
     });
-    expect(message.text.slice(50, 55)).toBe("@Josh");
     expect(message.text).toBe(
       [
         "Hi, I'm Mantis. Welcome to OpenClaw, Sam Rivera.",
@@ -334,6 +333,32 @@ describe("visitor-access.welcome.ensure", () => {
     expect(h.fixture.grants.get(EMAIL)?.onboarding).toEqual(failed);
     await expect(h.ensure()).resolves.toEqual(readyResult(reserved?.welcomeSessionKey));
     expect(h.sessions.size).toBe(1);
+    expect(h.messages.size).toBe(1);
+  });
+
+  it("directs an admitted guest to their administrator when role setup changes", async () => {
+    const config = structuredClone(gatewayConfig);
+    const grant = pendingWelcomeGrant();
+    const h = await welcomeHarness([grant], config);
+    const client = guestClient(grant.grantId!);
+    const role = config.gateway!.roles!.definitions.guest!;
+    delete role.modelPolicy;
+
+    expect(await h.welcome.ensure(client)).toEqual({
+      status: "failed",
+      retryable: true,
+      message:
+        "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
+    });
+    expect(h.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Set modelPolicy explicitly."),
+    );
+    expect(h.gateway.request).not.toHaveBeenCalled();
+    expect(h.fixture.grants.get(EMAIL)).toEqual(grant);
+
+    role.modelPolicy = {};
+    expect(await h.welcome.ensure(client)).toMatchObject({ status: "ready", created: true });
+    expect(h.creates()).toHaveLength(1);
     expect(h.messages.size).toBe(1);
   });
 

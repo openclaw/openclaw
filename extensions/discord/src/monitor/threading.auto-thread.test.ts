@@ -1,9 +1,10 @@
+import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelType } from "../internal/discord.js";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
-import { maybeCreateDiscordAutoThread } from "./threading.js";
+import { maybeCreateDiscordAutoThread, resolveDiscordAutoThreadReplyPlan } from "./threading.js";
 type AutoThreadParams = Parameters<typeof maybeCreateDiscordAutoThread>[0];
 
 const { generateConversationLabelMock } = vi.hoisted(() => ({
@@ -37,7 +38,6 @@ function createBaseParams(overrides: Partial<AutoThreadParams> = {}): AutoThread
     channelConfig: { allowed: true, autoThread: true },
     channelType: ChannelType.GuildText,
     baseText: "test",
-    combinedBody: "test",
     cfg: EMPTY_DISCORD_TEST_CONFIG,
     ...overrides,
   };
@@ -81,6 +81,14 @@ function mockThreadCreation() {
 }
 
 describe("maybeCreateDiscordAutoThread", () => {
+  it("uses a neutral name without generation for a media-only starter in default mode", async () => {
+    mockThreadCreation();
+    const result = await maybeCreateDiscordAutoThread(createBaseParams({ baseText: "" }));
+    expectRestBodyField(postMock, "name", "Thread");
+    expect(result?.onMediaTitleSource).toBeUndefined();
+    expect(generateConversationLabelMock).not.toHaveBeenCalled();
+  });
+
   it("skips auto-thread for unsupported stage voice channels", async () => {
     const result = await maybeCreateDiscordAutoThread(
       createBaseParams({ channelType: ChannelType.GuildStageVoice }),
@@ -101,7 +109,7 @@ describe("maybeCreateDiscordAutoThread", () => {
         }),
       );
 
-      expect(result).toBe(threadId);
+      expect(result?.id).toBe(threadId);
       expect(postMock).not.toHaveBeenCalled();
     },
   );
@@ -113,12 +121,11 @@ describe("maybeCreateDiscordAutoThread", () => {
     const result = await maybeCreateDiscordAutoThread(
       generatedParams({
         baseText: "Need help with deploy rollout",
-        combinedBody: "Need help with deploy rollout",
         channelName: "openclaw",
         channelDescription: "OpenClaw development coordination and release planning",
       }),
     );
-    expect(result).toBe("thread1");
+    expect(result?.id).toBe("thread1");
     expectRestBodyField(postMock, "name", "Need help with deploy rollout");
     expectRestBodyField(postMock, "auto_archive_duration", 10080);
     await flushAsyncWork();
@@ -130,6 +137,63 @@ describe("maybeCreateDiscordAutoThread", () => {
     expectRestBodyField(patchMock, "name", "Deploy rollout summary");
   });
 
+  it.each(["current", "manual name", "before media", "during generation", "during lookup"])(
+    "only renames an active media thread: %s",
+    async (phase) => {
+      mockThreadCreation();
+      using work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
+      let current = true;
+      const lookup = createDeferred<void>();
+      const channel = createDeferred<{ name: string }>();
+      getMock.mockImplementationOnce(() => {
+        lookup.resolve();
+        return channel.promise;
+      });
+      const title = createDeferred<string | null>();
+      generateConversationLabelMock.mockReturnValueOnce(title.promise);
+      const plan = await resolveDiscordAutoThreadReplyPlan({
+        ...generatedParams({ baseText: "" }),
+        isCurrent: () => current,
+        replyToMode: "off",
+        parentSessionKey: "agent:main:discord:channel:text1",
+      });
+      expect(plan.deliverTarget).toBe("channel:thread1");
+      expectRestBodyField(postMock, "name", "Thread");
+      expect(generateConversationLabelMock).not.toHaveBeenCalled();
+      current = phase !== "before media";
+      plan.onMediaTitleSource?.("Review our deployment plan");
+      plan.onMediaTitleSource?.("Repeated preparation");
+      if (!current) {
+        expect(plan.onMediaTitleSource).toBeDefined();
+        expect(generateConversationLabelMock).not.toHaveBeenCalled();
+        expect(patchMock).not.toHaveBeenCalled();
+        return;
+      }
+      expect(generateConversationLabelMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userMessage: "Message:\nReview our deployment plan" }),
+      );
+      expect(patchMock).not.toHaveBeenCalled();
+      current = phase !== "during generation";
+      title.resolve("Deployment plan");
+      const finished = Promise.all(work.mock.results.map((result) => result.value));
+      if (current) {
+        await Promise.race([lookup.promise, finished]);
+        expect(getMock).toHaveBeenLastCalledWith("/channels/thread1");
+        current = phase !== "during lookup";
+      }
+      channel.resolve({ name: phase === "manual name" ? "Manual name" : "Thread" });
+      await finished;
+      if (phase === "during generation") {
+        expect(getMock).toHaveBeenCalledTimes(1);
+      }
+      if (phase === "current") {
+        expectRestBodyField(patchMock, "name", "Deployment plan");
+      } else {
+        expect(patchMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("does not block thread creation while title summary is pending", async () => {
     mockThreadCreation();
     patchMock.mockResolvedValueOnce({});
@@ -137,7 +201,7 @@ describe("maybeCreateDiscordAutoThread", () => {
     generateConversationLabelMock.mockReturnValueOnce(title.promise);
 
     const result = await maybeCreateDiscordAutoThread(generatedParams());
-    expect(result).toBe("thread1");
+    expect(result?.id).toBe("thread1");
     expect(patchMock).not.toHaveBeenCalled();
 
     title.resolve("Async summary");
@@ -171,11 +235,10 @@ describe("maybeCreateDiscordAutoThread", () => {
     const result = await maybeCreateDiscordAutoThread(
       generatedParams({
         baseText: "Need help with deploy rollout",
-        combinedBody: "Need help with deploy rollout",
       }),
     );
 
-    expect(result).toBe("thread1");
+    expect(result?.id).toBe("thread1");
     await flushAsyncWork();
     expect(patchMock).not.toHaveBeenCalled();
   });
@@ -235,9 +298,11 @@ describe("generated auto-thread title normalization", () => {
         generateConversationLabelMock.mockRejectedValueOnce(new Error("network timeout"));
       }
       expect(
-        await maybeCreateDiscordAutoThread(
-          generatedParams({ baseText: outcome === "input" ? " " : "Generate title." }),
-        ),
+        (
+          await maybeCreateDiscordAutoThread(
+            generatedParams({ baseText: outcome === "input" ? " " : "Generate title." }),
+          )
+        )?.id,
       ).toBe("thread1");
       await flushAsyncWork();
       expect(patchMock).not.toHaveBeenCalled();

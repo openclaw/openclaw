@@ -42,30 +42,6 @@ const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   maxTokens: 8192,
 });
 const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
-});
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -92,11 +68,11 @@ function configWithModelAlias(alias: string, agentId?: string): OpenClawConfig {
   };
 }
 
-function createAliasIndex(): ModelAliasIndex {
-  const alias = { alias: "fable", ref: modelRef };
+function createAliasIndex(name = "fable"): ModelAliasIndex {
+  const alias = { alias: name, ref: modelRef };
   return {
-    byAlias: new Map([["fable", alias]]),
-    byKey: new Map([["anthropic/claude-opus-4-6", ["fable"]]]),
+    byAlias: new Map([[name, alias]]),
+    byKey: new Map([["anthropic/claude-opus-4-6", [name]]]),
   };
 }
 
@@ -112,7 +88,10 @@ async function resolveModelDirective(params: {
   body: string;
   agentText?: string;
   authorized?: boolean;
+  suppressed?: boolean;
+  sessionEntry?: ReturnType<typeof createSessionEntry>;
   cfg?: OpenClawConfig;
+  indexedAlias?: string;
   surface?: string;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
   opts?: Parameters<typeof resolveReplyDirectives>[0]["opts"];
@@ -122,7 +101,7 @@ async function resolveModelDirective(params: {
   const agentText = params.agentText ?? body;
   const surface = params.surface ?? "whatsapp";
   const sessionKey = "agent:main:whatsapp:+2000";
-  const sessionEntry = createSessionEntry();
+  const sessionEntry = params.sessionEntry ?? createSessionEntry();
   const sessionCtx = {
     Body: agentText,
     BodyStripped: agentText,
@@ -142,6 +121,30 @@ async function resolveModelDirective(params: {
       },
     },
   });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
+    },
+  });
   using ambientPolicy = vi
     .spyOn(activeThinkingPolicy, "resolveActiveProviderThinkingProfile")
     .mockImplementation(() => {
@@ -156,6 +159,7 @@ async function resolveModelDirective(params: {
             Body: agentText,
             CommandBody: body,
             CommandAuthorized: authorized,
+            CommandInterpretationSuppressed: params.suppressed,
             Provider: surface,
             Surface: surface,
           }),
@@ -171,7 +175,7 @@ async function resolveModelDirective(params: {
           commandAuthorized: authorized,
           defaultProvider: "anthropic",
           defaultModel: "claude-opus-4-6",
-          aliasIndex: createAliasIndex(),
+          aliasIndex: createAliasIndex(params.indexedAlias),
           ...modelRef,
           preparedModelCatalog: preparedDirectiveCatalog,
         }),
@@ -297,6 +301,12 @@ describe("reply directive resolution", () => {
       expected: { rawModelDirective: "localfast" },
     },
     {
+      body: "/model 数学",
+      indexedAlias: "数学",
+      cleaned: "",
+      expected: { rawModelDirective: "数学", modelDirectiveSource: "model" },
+    },
+    {
       body: "/default",
       cfg: { commands: { text: true } },
       cleaned: "",
@@ -384,6 +394,36 @@ describe("reply directive resolution", () => {
       });
     },
   );
+
+  it.each([
+    { body: "/btw hello", text: false, suppressed: false },
+    { body: "/side hello", text: true, suppressed: true },
+  ])("repairs a disallowed model for literal $body", async ({ body, text, suppressed }) => {
+    const defaults = {
+      model: { primary: "anthropic/claude-opus-4-6" },
+      modelPolicy: { allow: ["anthropic/claude-opus-4-6"] },
+    };
+    const entry = createSessionEntry({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
+      authProfileOverride: "openai:chosen",
+      authProfileOverrideSource: "user",
+    });
+    const { result } = await resolveModelDirective({
+      body,
+      surface: "discord",
+      cfg: { commands: { text }, agents: { defaults } },
+      agentCfg: defaults,
+      suppressed,
+      sessionEntry: entry,
+    });
+    const resolved = continued(result);
+    expect(resolved.cleanedBody).toBe(body);
+    expect(resolved.modelState.resetModelOverride).toBe(true);
+    expect(entry.modelOverride).toBeUndefined();
+    expect(entry.authProfileOverride).toBeUndefined();
+  });
 
   it.each([
     {

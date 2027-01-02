@@ -22,8 +22,13 @@ const suite = createControlUiE2eSuite({
 
 const sessionKey = "agent:main:main";
 
-const newPage = async () =>
-  (await suite.newBrowserContext({ viewport: { height: 760, width: 1180 } })).newPage();
+const newPage = async () => {
+  const page = await (
+    await suite.newBrowserContext({ viewport: { height: 760, width: 1180 } })
+  ).newPage();
+  await page.clock.install();
+  return page;
+};
 
 function presenceUser(
   id: "alice" | "owner" | "zoe",
@@ -192,7 +197,6 @@ suite.define(() => {
       sessions: sessionRow("owner").sessions,
       methodResponses: { "session.typing": { ok: true, broadcast: true } },
     });
-    await page.clock.install();
     await pauseVirtualClock(page);
     const draft =
       "This is the last PR in a series.\n\nIt adds a requiredProfile.\nWe considered per-agent settings, but that can come later.\nAnd the last of several PRs.  \n";
@@ -250,7 +254,6 @@ suite.define(() => {
 
   it("aligns the watched caret with text across text sizes and paragraph boundaries", async () => {
     const { page, gateway } = await openSuggestions("owner");
-    await page.clock.install();
     await pauseVirtualClock(page);
     const preview = page.locator(".agent-chat__typing-preview-text");
     const draft = "Text in progress.\n\nSecond paragraph.\n";
@@ -436,7 +439,6 @@ suite.define(() => {
       const previewBubble = typingRow.locator(".agent-chat__typing-preview-text");
       const caret = previewBubble.locator(".agent-chat__typing-caret");
 
-      await page.clock.install();
       const ownerTyping = (preview?: string) => typingEvent(gateway, preview ? { preview } : {});
 
       await ownerTyping();

@@ -15,6 +15,7 @@ import {
   requireString,
   waitForRequests,
 } from "./chat-flow.test-support.ts";
+import { questionRecord, showQuestion } from "./question-flow.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -344,7 +345,7 @@ suite.define(() => {
   });
 
   it.each(["queue", "steer", "collect"] as const)(
-    "explains and submits the opposite of %s with modified Enter",
+    "submits the opposite of %s with modified Enter and sends past an open question",
     async (followUpMode) => {
       const inheritsQueueMode = followUpMode === "collect";
       const runtimeConfig = { messages: { queue: { mode: followUpMode } } };
@@ -388,7 +389,12 @@ suite.define(() => {
       if (followUpMode === "steer") {
         const queuedRow = page.locator(".chat-queue__item", { hasText: followUpText });
         await queuedRow.waitFor();
-        await expectRequestCountStable(gateway, "chat.send", 1);
+        const sends = await waitForRequests(gateway, "chat.send", 2);
+        expect(requireRecord(sends[1]?.params)).toMatchObject({
+          message: followUpText,
+          queueMode: "followup",
+          sessionKey: "agent:main:main",
+        });
         await gateway.setMethodResponse("chat.history", {
           messages: [chatMessage("user", initialText)],
           sessionId: "session:agent:main:main",
@@ -402,13 +408,6 @@ suite.define(() => {
           thinkingLevel: null,
         });
         await gateway.emitChatFinal({ runId, text: "The original run is done." });
-        const sends = await waitForRequests(gateway, "chat.send", 2);
-        const queuedParams = requireRecord(sends[1]?.params);
-        expect(queuedParams).toMatchObject({
-          message: followUpText,
-          sessionKey: "agent:main:main",
-        });
-        expect(queuedParams).not.toHaveProperty("queueMode");
         await queuedRow.waitFor({ state: "detached" });
         await expectRequestCountStable(gateway, "chat.send", 2);
       } else {
@@ -422,6 +421,54 @@ suite.define(() => {
         });
         expect(steerParams).not.toHaveProperty("expectedRunId");
         expect(steerParams).not.toHaveProperty("expectedLeafEntryId");
+
+        if (followUpMode === "queue") {
+          const requests = [
+            {
+              ...questionRecord("child-question", { question: "Which child target?" }),
+              sessionKey: "agent:main:subagent:child",
+              requesterSessionKey: defaultSessionKey,
+              runId: "child-run",
+            },
+            {
+              ...questionRecord("app-question", { question: "Which app target?" }),
+              sessionKey: defaultSessionKey,
+            },
+            {
+              ...questionRecord("side-question", { question: "Which side target?" }),
+              sessionKey: defaultSessionKey,
+              runId: "side-run",
+            },
+          ];
+          for (const [index, request] of requests.entries()) {
+            const message = `wait behind ${request.id}`;
+            await showQuestion(page, gateway, request);
+            await composer.fill(message);
+            await composer.press("Enter");
+            await page.locator(".chat-queue__item", { hasText: message }).waitFor();
+            const waiting = await waitForRequests(gateway, "chat.send", index + 3);
+            expect(waiting[index + 2]?.params).toMatchObject({ message, queueMode: "followup" });
+            await gateway.emitGatewayEvent("question.resolved", {
+              id: request.id,
+              status: "cancelled",
+            });
+          }
+        }
+
+        const request = {
+          ...questionRecord("open-question", { multiSelect: true }),
+          sessionKey: defaultSessionKey,
+          runId,
+        };
+        await showQuestion(page, gateway, request);
+        const sent = (await gateway.getRequests("chat.send")).length;
+        for (const [index, key] of ["Enter", "Control+Enter"].entries()) {
+          const message = `past the question with ${key}`;
+          await composer.fill(message);
+          await composer.press(key);
+          const pastSends = await waitForRequests(gateway, "chat.send", sent + index + 1);
+          expect(pastSends[sent + index]?.params).toMatchObject({ message, queueMode: "steer" });
+        }
       }
     },
   );

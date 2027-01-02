@@ -128,7 +128,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
     private let helloMethods: [String]
     private let helloCapabilities: [String]
     private let helloSessionDefaults: [String: Any]?
-    private let helloControlUiBasePath: String?
+    private let helloControlUi: [String: String]
     private let helloDelayNanoseconds: UInt64
     private let challenge: (delayNanoseconds: UInt64, nonce: String)
     private let challengeCapabilities: [String]
@@ -154,7 +154,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         helloMethods: [String] = [],
         helloCapabilities: [String] = [],
         helloSessionDefaults: [String: Any]? = nil,
-        helloControlUiBasePath: String? = nil,
+        helloControlUi: [String: String] = [:],
         helloDelayNanoseconds: UInt64 = 0,
         challenge: (delayNanoseconds: UInt64, nonce: String) = (0, "nonce-1"),
         challengeCapabilities: [String] = [],
@@ -165,7 +165,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         self.helloMethods = helloMethods
         self.helloCapabilities = helloCapabilities
         self.helloSessionDefaults = helloSessionDefaults
-        self.helloControlUiBasePath = helloControlUiBasePath
+        self.helloControlUi = helloControlUi
         self.helloDelayNanoseconds = helloDelayNanoseconds
         self.challenge = challenge
         self.challengeCapabilities = challengeCapabilities
@@ -347,7 +347,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
                     methods: self.helloMethods,
                     capabilities: self.helloCapabilities,
                     sessionDefaults: self.helloSessionDefaults,
-                    controlUiBasePath: self.helloControlUiBasePath))
+                    controlUi: self.helloControlUi))
             }
             try await Task.sleep(nanoseconds: 1_000_000)
         }
@@ -360,7 +360,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
             methods: self.helloMethods,
             capabilities: self.helloCapabilities,
             sessionDefaults: self.helloSessionDefaults,
-            controlUiBasePath: self.helloControlUiBasePath))
+            controlUi: self.helloControlUi))
     }
 
     func receive(
@@ -467,7 +467,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         methods: [String] = [],
         capabilities: [String] = [],
         sessionDefaults: [String: Any]? = nil,
-        controlUiBasePath: String? = nil) -> Data
+        controlUi: [String: String] = [:]) -> Data
     {
         var payload: [String: Any] = [
             "type": "hello-ok",
@@ -500,9 +500,7 @@ final class FakeGatewayWebSocketTask: WebSocketTasking, @unchecked Sendable {
         if let auth {
             payload["auth"] = auth
         }
-        if let controlUiBasePath {
-            payload["controlUiBasePath"] = controlUiBasePath
-        }
+        payload.merge(controlUi) { _, new in new }
         if let sessionDefaults {
             payload["snapshot"] = [
                 "presence": [["ts": 1]],
@@ -566,7 +564,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
     private let helloMethods: [String]
     private let helloCapabilities: [String]
     private let helloSessionDefaults: [String: Any]?
-    private let helloControlUiBasePath: String?
+    private let helloControlUi: [String: String]
     private let helloDelayNanoseconds: UInt64
     private var challenge: (delayNanoseconds: UInt64, nonce: String)
     private let challengeCapabilities: [String]
@@ -583,7 +581,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
         helloMethods: [String] = [],
         helloCapabilities: [String] = [],
         helloSessionDefaults: [String: Any]? = nil,
-        helloControlUiBasePath: String? = nil,
+        helloControlUi: [String: String] = [:],
         helloDelayNanoseconds: UInt64 = 0,
         challenge: (delayNanoseconds: UInt64, nonce: String) = (0, "nonce-1"),
         challengeCapabilities: [String] = [],
@@ -595,7 +593,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
         self.helloMethods = helloMethods
         self.helloCapabilities = helloCapabilities
         self.helloSessionDefaults = helloSessionDefaults
-        self.helloControlUiBasePath = helloControlUiBasePath
+        self.helloControlUi = helloControlUi
         self.helloDelayNanoseconds = helloDelayNanoseconds
         self.challenge = challenge
         self.challengeCapabilities = challengeCapabilities
@@ -646,7 +644,7 @@ final class FakeGatewayWebSocketSession: WebSocketSessioning, GatewayTLSRouteMet
                 helloMethods: self.helloMethods,
                 helloCapabilities: self.helloCapabilities,
                 helloSessionDefaults: self.helloSessionDefaults,
-                helloControlUiBasePath: self.helloControlUiBasePath,
+                helloControlUi: self.helloControlUi,
                 helloDelayNanoseconds: self.helloDelayNanoseconds,
                 challenge: self.challenge,
                 challengeCapabilities: self.challengeCapabilities,
@@ -827,6 +825,22 @@ private actor NodeInvokeControlProbe {
     func values() -> ([String], [String]) {
         (self.inputs.map { "\($0.id):\($0.seq):\($0.payloadjson)" }, self.cancellations)
     }
+}
+
+private func makeGatewaySessionPair() -> (session: FakeGatewayWebSocketSession, gateway: GatewayNodeSession) {
+    (FakeGatewayWebSocketSession(), GatewayNodeSession())
+}
+
+private func macNodeOptions(caps: [String] = [], commands: [String] = []) -> GatewayConnectOptions {
+    nodeConnectOptions(
+        caps: caps,
+        commands: commands,
+        clientId: "openclaw-macos",
+        clientDisplayName: "macOS Test")
+}
+
+private func canvasRefreshPayload(url: String) -> [String: Any] {
+    ["surface": "canvas", "pluginSurfaceUrls": ["canvas": url]]
 }
 
 private func nodeConnectOptions(
@@ -1222,8 +1236,7 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `changed connection options renegotiate the advertised handshake`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let url = try testURL("ws://gateway.example.invalid")
         var options = nodeConnectOptions()
         try await gateway.connectForTest(url, options: options, session: session)
@@ -1246,8 +1259,7 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `operator canvas refresh uses the operator surface method`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = operatorConnectOptions(
             caps: [OpenClawGatewayClientCapability.inlineWidgets],
             clientId: "openclaw-ios")
@@ -1262,12 +1274,7 @@ struct GatewayNodeSessionTests {
         let request = try #require(task.sentRequests(method: "plugin.surface.refresh").first)
         try task.emitResponse(
             id: #require(request["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/operator-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/operator-token"))
 
         #expect(await refreshed?.hasSuffix("/operator-token") == true)
         #expect(task.sentRequestCount(method: "node.pluginSurface.refresh") == 0)
@@ -1278,7 +1285,7 @@ struct GatewayNodeSessionTests {
         let expectedFingerprint = String(repeating: "ab", count: 32)
         let session = FakeGatewayWebSocketSession(effectiveTLSFingerprintSHA256: expectedFingerprint)
         let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(caps: ["canvas"], clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["canvas"])
 
         try await gateway.connectForTest(testURL("wss://gateway.example.invalid"), options: options, session: session)
 
@@ -1295,12 +1302,7 @@ struct GatewayNodeSessionTests {
         let requestID = try #require(request["id"] as? String)
         task.emitResponse(
             id: requestID,
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/new-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/new-token"))
 
         let values = await (first, second, third)
         #expect(values.0 == values.1)
@@ -1314,9 +1316,8 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `timed out surface caller does not cancel rotation with longer waiter`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(caps: ["canvas"], clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = macNodeOptions(caps: ["canvas"])
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
 
@@ -1333,12 +1334,7 @@ struct GatewayNodeSessionTests {
         let request = try #require(task.sentRequests(method: "node.pluginSurface.refresh").first)
         try task.emitResponse(
             id: #require(request["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/new-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/new-token"))
 
         #expect(await longWait?.hasSuffix("/new-token") == true)
         #expect(task.sentRequestCount(method: "node.pluginSurface.refresh") == 1)
@@ -1346,9 +1342,8 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `last timed out surface waiter releases stalled rotation for retry`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(caps: ["canvas"], clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = macNodeOptions(caps: ["canvas"])
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
 
@@ -1362,12 +1357,7 @@ struct GatewayNodeSessionTests {
         let request = try #require(task.sentRequests(method: "node.pluginSurface.refresh").last)
         try task.emitResponse(
             id: #require(request["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/retry-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/retry-token"))
 
         let retryValue = await retry
         #expect(retryValue?.hasSuffix("/retry-token") == true)
@@ -1375,9 +1365,8 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `cancelled unbounded surface waiter releases stalled rotation for retry`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(caps: ["canvas"], clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = macNodeOptions(caps: ["canvas"])
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
 
@@ -1395,12 +1384,7 @@ struct GatewayNodeSessionTests {
         let request = try #require(task.sentRequests(method: "node.pluginSurface.refresh").last)
         try task.emitResponse(
             id: #require(request["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/retry-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/retry-token"))
 
         let retryValue = await retry
         #expect(retryValue?.hasSuffix("/retry-token") == true)
@@ -1408,9 +1392,8 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `lagging canvas refresh reuses the rotated capability`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(caps: ["canvas"], clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = macNodeOptions(caps: ["canvas"])
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
 
@@ -1422,12 +1405,7 @@ struct GatewayNodeSessionTests {
         let seedRequest = try #require(task.sentRequests(method: "node.pluginSurface.refresh").first)
         try task.emitResponse(
             id: #require(seedRequest["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/old-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/old-token"))
         let oldURL = try #require(await seeded)
 
         async let rotated = gateway.refreshCanvasHostUrl(replacing: oldURL)
@@ -1438,12 +1416,7 @@ struct GatewayNodeSessionTests {
         #expect(rotateParams["observedUrl"] as? String == oldURL)
         try task.emitResponse(
             id: #require(rotateRequest["id"] as? String),
-            payload: [
-                "surface": "canvas",
-                "pluginSurfaceUrls": [
-                    "canvas": "http://gateway.example.invalid/__openclaw__/cap/new-token",
-                ],
-            ])
+            payload: canvasRefreshPayload(url: "http://gateway.example.invalid/__openclaw__/cap/new-token"))
         let newURL = try #require(await rotated)
 
         let laggingURL = await gateway.refreshCanvasHostUrl(replacing: oldURL)
@@ -1454,13 +1427,8 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `node requests preserve numeric JSON params`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(
-            caps: ["terminal"],
-            commands: ["codex.terminal.resume.v1"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = macNodeOptions(caps: ["terminal"], commands: ["codex.terminal.resume.v1"])
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
 
@@ -1488,14 +1456,9 @@ struct GatewayNodeSessionTests {
     }
 
     @Test func `node invoke input and cancellation reach route callbacks`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let probe = NodeInvokeControlProbe()
-        let options = nodeConnectOptions(
-            caps: ["terminal"],
-            commands: ["codex.terminal.resume.v1"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["terminal"], commands: ["codex.terminal.resume.v1"])
 
         try await gateway.connectForTest(
             testURL("ws://gateway.example.invalid"),
@@ -1615,6 +1578,18 @@ struct GatewayNodeSessionTests {
         for _ in 0..<20 {
             try await WebSocketTaskBox(task: task).sendPing(timeout: .seconds(5))
         }
+        let held = FakeGatewayWebSocketTask()
+        held.holdPongs()
+        let socket = WebSocketTaskBox(task: held)
+        try await socket.sendPing(timeout: .zero) {
+            await held.waitForPings(count: 1)
+            task.sendPing { _ in held.finishPongs() }
+            return true
+        }
+        #expect(held.snapshotPingCount() == 1)
+        await #expect(throws: URLError(.timedOut)) {
+            try await WebSocketTaskBox(task: PingWebSocketTask(.omitted)).sendPing(timeout: .zero) { false }
+        }
     }
 
     @Test
@@ -1637,9 +1612,36 @@ struct GatewayNodeSessionTests {
     }
 
     @Test
+    func `a login outlives a pause but not a disconnect or another Gateway`() async throws {
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = nodeConnectOptions()
+        let first = try testURL("ws://first.example.invalid")
+        try await gateway.connectForTest(first, options: options, session: session)
+        let route = try #require(await gateway.currentRoute())
+        await gateway.pause()
+        #expect(await gateway.currentRoute() == nil)
+        #expect(await gateway.currentRemoteAddress() == nil)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        try await gateway.connectForTest(first, options: options, session: session)
+        let resumed = try #require(await gateway.currentRoute())
+        #expect(resumed != route)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        await gateway.pause()
+        try await gateway.connectForTest(
+            testURL("ws://second.example.invalid"), options: options, session: session)
+        let second = try #require(await gateway.currentRoute())
+        #expect(await !(gateway.hasSameLogin(as: route)))
+        #expect(await gateway.hasSameLogin(as: second))
+
+        await gateway.disconnect()
+        #expect(await !(gateway.hasSameLogin(as: second)))
+    }
+
+    @Test
     func `route invalidation follows the replaced channel owner`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let disconnects = DisconnectProbe()
         let invalidations = DisconnectProbe()
         let options = nodeConnectOptions()
@@ -1685,8 +1687,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `connect joins the snapshot dispatched connected callback`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let connectedGate = AsyncGate()
         let lifecycle = DisconnectProbe()
         let options = nodeConnectOptions()
@@ -1724,8 +1725,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `concurrent replacements wait for route invalidation before installing a channel`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invalidationGate = AsyncGate()
         let options = nodeConnectOptions()
 
@@ -1771,14 +1771,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `route switch rejects a decoded invoke before detached admission`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invocations = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         let onInvoke: @Sendable (BridgeInvokeRequest) async -> BridgeInvokeResponse = { request in
             await invocations.record(request.id)
@@ -1816,17 +1811,12 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `socket disconnect cancels a decoded invoke before delayed native admission`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invokeStarted = AsyncGate()
         let allowAdmission = AsyncGate()
         let invocations = DisconnectProbe()
         let disconnects = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -1875,8 +1865,7 @@ struct GatewayNodeSessionTests {
         OpenClawTalkCommand.pttStart.rawValue,
     ])
     func `route switch cancels queued device work and waits for invoke cleanup`(command: String) async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invokeGate = AsyncGate()
         let cancellations = DisconnectProbe()
         let options = nodeConnectOptions(commands: [command], clientId: "openclaw-macos")
@@ -1931,8 +1920,7 @@ struct GatewayNodeSessionTests {
     func `node invoke cancellation retires suspended side effects and preserves callbacks`(
         command: String) async throws
     {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invokeGate = AsyncGate()
         let taskCancellations = DisconnectProbe()
         let admissions = DisconnectProbe()
@@ -1979,8 +1967,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `node invoke cancellation before detached admission prevents the side effect`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let cancellation = InvokeCancellationFlag()
         let admissions = DisconnectProbe()
         let command = OpenClawCameraCommand.ptzControl.rawValue
@@ -2037,8 +2024,7 @@ struct GatewayNodeSessionTests {
     func `route replacement cancels notification work without awaiting its permission callback`(
         command: String) async throws
     {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let permission = AsyncGate()
         let settled = DisconnectProbe()
         let cancellation = InvokeCancellationFlag()
@@ -2086,14 +2072,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `queued old socket invoke cannot adopt replacement admission after disconnect cleanup`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invocations = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2133,14 +2114,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `stale connect completion cannot notify after admission changes`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let lifecycle = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2163,15 +2139,10 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `transport reconnect does not wait for blocked disconnect lifecycle`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invalidationGate = AsyncGate()
         let lifecycle = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2199,14 +2170,10 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `replacement invoke fails promptly while disconnect lifecycle is blocked`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invalidationGate = AsyncGate()
         let invocations = DisconnectProbe()
-        let options = nodeConnectOptions(
-            commands: ["system.which"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(commands: ["system.which"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2248,15 +2215,10 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `disconnect cleanup finishes after an in flight connected callback`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let connectedGate = AsyncGate()
         let lifecycle = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         let connect = Task {
             try await gateway.connectForTest(
@@ -2300,15 +2262,10 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `connected callback can disconnect its own route without deadlock`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let lifecycle = DisconnectProbe()
         let connectedExitGate = AsyncGate()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         let connect = Task {
             try? await gateway.connectForTest(
@@ -2359,14 +2316,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `route invalidation callback can disconnect without awaiting its own teardown`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let lifecycle = DisconnectProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2389,8 +2341,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `socket loss releases connected callback pending request before disconnect cleanup`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let lifecycle = DisconnectProbe()
         let options = nodeConnectOptions()
 
@@ -2430,14 +2381,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `detached channel cannot reconnect while route invalidation is suspended`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invalidationGate = AsyncGate()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://first.example.invalid"),
@@ -2469,8 +2415,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `upgrade request carries sanitized custom headers read per connect`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let secret = MutableHeaderValue(value: "first-secret")
         let options = nodeConnectOptions()
         let url = try #require(URL(string: "wss://gateway.example.invalid"))
@@ -2729,8 +2674,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `external authorization failure stays actionable without sending Gateway credentials`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         do {
             try await gateway.connectForTest(
                 testURL("wss://gateway.example.invalid"),
@@ -2781,8 +2725,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `cleartext upgrade never reads or attaches custom headers`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let secret = MutableHeaderValue(value: "must-not-be-read")
         let options = nodeConnectOptions()
 
@@ -2820,8 +2763,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `route bound node event request distinguishes handled and legacy acknowledgements`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = nodeConnectOptions(clientId: "openclaw-macos-test", clientDisplayName: "macOS Test")
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
@@ -2890,8 +2832,7 @@ struct GatewayNodeSessionTests {
 
     @Test(arguments: [false, true], [false, true])
     func `route bound requests validate both responses and denials`(retireRoute: Bool, deny: Bool) async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = nodeConnectOptions()
 
         try await gateway.connectForTest(testURL("ws://gateway.example.invalid"), options: options, session: session)
@@ -2940,8 +2881,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `captured route bound operations never use a replacement channel`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let composedGatewayID = "gw-\u{00E9}"
         let decomposedGatewayID = "gw-e\u{0301}"
         let options = nodeConnectOptions(deviceAuthGatewayID: composedGatewayID)
@@ -2997,8 +2937,7 @@ struct GatewayNodeSessionTests {
     @Test
     func `disconnect during channel shutdown prevents stale channel install`() async throws {
         let shutdownGate = AsyncGate()
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = nodeConnectOptions()
         await gateway.holdChannelShutdown(shutdownGate)
 
@@ -3039,8 +2978,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `invoke result is discarded after target switch`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let invokeStarted = AsyncStream<Void>.makeStream()
         let invokeRelease = AsyncStream<Void>.makeStream()
         var startedIterator = invokeStarted.stream.makeAsyncIterator()
@@ -3086,15 +3024,11 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `node invoke requests keep receiving while system run is blocked`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let systemRunStarted = AsyncStream<Void>.makeStream()
         var startedIterator = systemRunStarted.stream.makeAsyncIterator()
         let systemRunRelease = AsyncStream<Void>.makeStream()
-        let options = nodeConnectOptions(
-            commands: ["system.run"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(commands: ["system.run"])
 
         try await gateway.connectForTest(
             testURL("ws://example.invalid"),
@@ -3157,11 +3091,7 @@ struct GatewayNodeSessionTests {
         let session = FakeGatewayWebSocketSession(
             helloCapabilities: permissionErrorsSupported ? ["node-permission-errors"] : [])
         let gateway = GatewayNodeSession()
-        let options = nodeConnectOptions(
-            caps: ["mcp"],
-            commands: ["mcp.tools.call.v1", "system.run"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["mcp"], commands: ["mcp.tools.call.v1", "system.run"])
 
         try await gateway.connectForTest(
             testURL("ws://example.invalid"),
@@ -3216,14 +3146,9 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `computer invoke receipts deduplicate in flight and after reconnect`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let probe = ComputerInvokeProbe()
-        let options = nodeConnectOptions(
-            caps: ["computer"],
-            commands: ["computer.act"],
-            clientId: "openclaw-macos",
-            clientDisplayName: "macOS Test")
+        let options = macNodeOptions(caps: ["computer"], commands: ["computer.act"])
 
         try await gateway.connectForTest(
             testURL("ws://example.invalid"),
@@ -3574,8 +3499,7 @@ struct GatewayNodeSessionTests {
             role: "operator",
             token: "stored-device-token")
 
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = operatorConnectOptions(includeDeviceIdentity: true)
 
         try await gateway.connectForTest(
@@ -3701,8 +3625,7 @@ struct GatewayNodeSessionTests {
             token: "gateway-a-device-token",
             gatewayID: "gateway-a")
 
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = nodeConnectOptions(
             includeDeviceIdentity: true,
             allowStoredDeviceAuth: true,
@@ -3774,8 +3697,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `password takes precedence over bootstrap token`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = operatorConnectOptions()
 
         try await gateway.connectForTest(
@@ -4547,7 +4469,7 @@ struct GatewayNodeSessionTests {
             helloDelayNanoseconds: 750_000_000)
         let gateway = GatewayNodeSession()
         let capturedMainSessionKey = StringCapture()
-        let options = nodeConnectOptions(clientId: "openclaw-macos", clientDisplayName: "macOS Test")
+        let options = macNodeOptions()
 
         try await gateway.connectForTest(
             testURL("ws://example.invalid"),
@@ -4573,7 +4495,7 @@ struct GatewayNodeSessionTests {
 
     @Test
     func `control UI base path follows the current hello route`() async throws {
-        let session = FakeGatewayWebSocketSession(helloControlUiBasePath: " /gateway ")
+        let session = FakeGatewayWebSocketSession(helloControlUi: ["controlUiBasePath": " /gateway "])
         let gateway = GatewayNodeSession()
 
         try await gateway.connectForTest(
@@ -4588,10 +4510,30 @@ struct GatewayNodeSessionTests {
         #expect(await gateway.currentControlUiBasePath(ifCurrentRoute: route) == nil)
     }
 
+    @Test(arguments: [
+        (["controlUiUrl": "https://gateway.example/ui"], "https://gateway.example/ui"),
+        (
+            ["controlUiUrl": "https://gateway.example/ui", "controlUiClawUrl": "https://claw.example/ui"],
+            "https://claw.example/ui"),
+    ])
+    func `shared links use the address the gateway advertises`(hello: [String: String], expected: String) async throws {
+        let session = FakeGatewayWebSocketSession(helloControlUi: hello)
+        let gateway = GatewayNodeSession()
+        try await gateway.connectForTest(
+            testURL("ws://example.invalid"),
+            options: operatorConnectOptions(),
+            session: session)
+
+        let route = try #require(await gateway.currentRoute())
+        #expect(await gateway.currentControlUiLinkURL(ifCurrentRoute: route)?.absoluteString == expected)
+
+        await gateway.disconnect()
+        #expect(await gateway.currentControlUiLinkURL(ifCurrentRoute: route) == nil)
+    }
+
     @Test
     func `emits synthetic seq gap after reconnect snapshot`() async throws {
-        let session = FakeGatewayWebSocketSession()
-        let gateway = GatewayNodeSession()
+        let (session, gateway) = makeGatewaySessionPair()
         let options = operatorConnectOptions()
 
         let stream = await gateway.subscribeServerEvents(bufferingNewest: 32)

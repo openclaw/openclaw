@@ -1,5 +1,8 @@
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
+import { loadDragPreview } from "../../app/drag-preview.ts";
+import { releaseChatAttachmentPayload } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -12,6 +15,7 @@ import {
 } from "./components/chat-composer-dom.ts";
 import { prepareComposerWidthEdge } from "./components/chat-composer-width-ref.tsx";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import baseStyles from "../../styles/base.css?inline";
 import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
 import composerStyles from "../../styles/chat/composer.css?inline";
@@ -21,6 +25,10 @@ import startupStyles from "../../styles/chat/startup-layout.css?inline";
 const settled = () =>
   new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+const nextFrame = () =>
+  new Promise<number>((resolve) => {
+    requestAnimationFrame(resolve);
   });
 
 describe("composer layout", () => {
@@ -138,6 +146,31 @@ describe("composer layout", () => {
           .getBoundingClientRect();
         expect(attach.left - input.left).toBeCloseTo(input.right - send.right, 0);
       }
+    });
+
+    it("keeps an attached Dashboard draft above the toolbar when the keyboard opens", async () => {
+      await page.viewport(402, 742);
+      const f = fixture();
+      container.closest(".chat")!.setAttribute("data-dashboard-dock", "");
+      const attachment = createChatWorkContextAttachment({
+        page: "switchboard",
+        title: "Which day should I book our team lunch?",
+      });
+      onTestFinished(() => releaseChatAttachmentPayload(attachment.id));
+      f.props.attachments = [attachment];
+      f.props.draft = "Could we do Friday instead?";
+      f.draw();
+      await settled();
+      f.editor().focus();
+      await page.viewport(402, 355);
+      await settled();
+      const editor = f.editor().getBoundingClientRect();
+      const footer = f
+        .input()
+        .querySelector<HTMLElement>(".agent-chat__composer-footer")!
+        .getBoundingClientRect();
+      expect(editor.bottom).toBeLessThanOrEqual(footer.top + 1);
+      expect(footer.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
     });
 
     it.each(["wrapped", "compact"] as const)(
@@ -331,7 +364,7 @@ describe("composer layout", () => {
 
   describe("border width control", () => {
     beforeEach(async () => {
-      await prepareComposerWidthEdge();
+      await Promise.all([prepareComposerWidthEdge(), loadDragPreview()]);
     });
 
     function startDrag(edge: HTMLElement, clientX: number) {
@@ -470,7 +503,8 @@ describe("composer layout", () => {
         const root = container.closest<HTMLElement>(".chat")!;
         const saved = root.style.getPropertyValue("--chat-thread-max-width");
         startDrag(edge, 330);
-        expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
+        await nextFrame();
+        expect(f.input().getBoundingClientRect().width).toBe(1021);
         if (reason === "blur") {
           window.dispatchEvent(new Event("blur"));
         } else {
@@ -478,11 +512,51 @@ describe("composer layout", () => {
         }
         window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 350 }));
         window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
+        flush();
         expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe(saved);
         expect(f.onWidthChange).not.toHaveBeenCalled();
         expect(f.input().getBoundingClientRect().width).toBe(1081);
+        expect(root.querySelector<HTMLElement>(".chat-thread-inner")!.style.maxWidth).toBe("");
       },
     );
+
+    it("previews a drag on the width consumers without restyling the chat root", async () => {
+      await page.viewport(1440, 900);
+      const f = fixture();
+      await settled();
+      const root = container.closest<HTMLElement>(".chat")!;
+      const thread = root.querySelector<HTMLElement>(".chat-thread")!;
+      const column = root.querySelector<HTMLElement>(".chat-thread-inner")!;
+      const shell = f.input().closest<HTMLElement>(".agent-chat__composer-shell")!;
+      const move = (clientX: number) =>
+        window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX }));
+      f.edge().dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerId: 7,
+          isPrimary: true,
+          button: 0,
+          clientX: 300,
+          bubbles: true,
+        }),
+      );
+      move(310);
+      move(330);
+      expect(shell.getBoundingClientRect().width).toBe(1081);
+      await nextFrame();
+      expect(shell.getBoundingClientRect().width).toBe(1021);
+      expect(column.getBoundingClientRect().width).toBe(1021);
+      expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1081px");
+      expect(getComputedStyle(thread).getPropertyValue("--chat-thread-max-width")).toBe("1081px");
+      move(350);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
+      flush();
+      expect(f.onWidthChange).toHaveBeenCalledExactlyOnceWith("981px");
+      expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("981px");
+      expect(shell.style.getPropertyValue("--chat-thread-max-width")).toBe("");
+      expect(column.style.maxWidth).toBe("");
+      expect(column.getBoundingClientRect().width).toBe(981);
+      expect(shell.getBoundingClientRect().width).toBe(981);
+    });
 
     it("retires the edge when a replacement banner hides the input", async () => {
       await page.viewport(1440, 900);
@@ -557,10 +631,14 @@ describe("composer layout", () => {
       await settled();
       expect(f.width()).toBe("1061px");
       startDrag(edge, 330);
+      await nextFrame();
       const root = container.closest<HTMLElement>(".chat")!;
-      expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1001px");
+      const column = root.querySelector<HTMLElement>(".chat-thread-inner")!;
+      expect(getComputedStyle(column).maxWidth).toBe("1001px");
       disposeComposer(container);
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
+      flush();
+      expect(getComputedStyle(column).maxWidth).toBe("1061px");
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1061px");
       expect(f.onWidthChange).toHaveBeenCalledTimes(1);
     });
@@ -623,14 +701,16 @@ describe("composer layout", () => {
       const edge = f.edge();
       expect(edge).not.toBeNull();
       startDrag(edge, 330);
+      await nextFrame();
       const root = container.closest<HTMLElement>(".chat")!;
-      expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
+      expect(shell.getBoundingClientRect().width).toBe(1021);
       f.props.onComposerWidthChange = undefined;
       f.draw();
       await settled();
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
       expect(f.edge()).toBeNull();
       expect(shell.style.maxWidth).toBe("");
+      expect(shell.style.getPropertyValue("--chat-thread-max-width")).toBe("");
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1081px");
       expect(f.onWidthChange).not.toHaveBeenCalled();
 

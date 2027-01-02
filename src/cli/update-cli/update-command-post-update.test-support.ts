@@ -494,6 +494,7 @@ export function registerServiceInstallationConvergenceTests(
       const identity = createManagedServiceIdentityFixture(makeHome());
       try {
         const absent = outcome === "absent";
+        using warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const absentMessage = "Gateway restart skipped: no Gateway service or listener is running.";
         const packageRoot = path.join(identity.home, "prefix-b");
         const serviceUpdateVerdict = absent
@@ -581,7 +582,8 @@ export function registerServiceInstallationConvergenceTests(
               stdoutTail: expect.stringMatching(/node install --force.*node restart/u),
             }),
           ]);
-          expect(defaultRuntime.error).toHaveBeenCalledWith(absentMessage);
+          expect(warn).toHaveBeenCalledWith(absentMessage);
+          expect(defaultRuntime.error).not.toHaveBeenCalledWith(absentMessage);
         }
       } finally {
         identity.restore();

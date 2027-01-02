@@ -4,7 +4,9 @@ import { pathToFileURL } from "node:url";
 import { main as runControllerGuard } from "./check-control-ui-controllers.mts";
 import { main as runSettingIdCheck } from "./check-control-ui-setting-ids.mts";
 import { main as runTestSelectorCheck } from "./check-control-ui-test-selectors.mts";
-import { booleanFlag, parseFlagArgs } from "./lib/arg-utils.mts";
+import { main as runModelProfilesLint } from "./check-model-profiles-lint.mts";
+import { main as runSourceCommentCheck } from "./check-source-comments.mts";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
@@ -14,8 +16,8 @@ import { runStylelint } from "./run-stylelint.mts";
 await runWithFailedTrailer("lint", async () => {
   const args = parseFlagArgs(
     process.argv.slice(2),
-    { staged: false, oxlint: new Array<string>() },
-    [booleanFlag("--staged", "staged")],
+    { base: "", staged: false, oxlint: new Array<string>() },
+    [stringFlag("--base", "base"), booleanFlag("--staged", "staged")],
     {
       onUnhandledArg(arg, parsed) {
         parsed.oxlint.push(arg);
@@ -30,8 +32,24 @@ await runWithFailedTrailer("lint", async () => {
     process.exitCode = failure;
     return stopped;
   };
-  const controllerArgs = args.staged ? ["--staged"] : [];
-  if (collect(runControllerGuard(process.cwd(), controllerArgs))) {
+  const ratchetArgs = args.staged ? ["--staged"] : [];
+  if (args.base) {
+    ratchetArgs.push("--base", args.base);
+  } else if (!args.staged && process.env.CHECKOUT_BASE_SHA) {
+    ratchetArgs.push("--base", process.env.CHECKOUT_BASE_SHA, "--no-merge-base");
+  }
+  if (collect(runSourceCommentCheck(process.cwd(), ratchetArgs))) {
+    return;
+  }
+  const hostedInventory =
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.PROFILE_RATCHET_JOB === "true" &&
+    !args.staged &&
+    !args.base;
+  if (!hostedInventory && collect(runModelProfilesLint(process.cwd(), ratchetArgs))) {
+    return;
+  }
+  if (collect(runControllerGuard(process.cwd(), ratchetArgs))) {
     return;
   }
   if (collect(runSettingIdCheck(process.cwd(), []))) {

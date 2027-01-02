@@ -5,6 +5,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   clearCronJobActive,
@@ -16,7 +17,10 @@ import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJob } from "../types.js";
-import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
+import {
+  abortActiveCronTaskRuns,
+  getSuspensionVisibleCronTaskRunCount,
+} from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
 import { stop } from "./ops-lifecycle.js";
 import { waitForCronJobRun } from "./run-queue.js";
@@ -430,6 +434,56 @@ it("keeps timed-out cron runs from being overwritten by late cancellation", asyn
 });
 
 it.each([false, true])(
+  "reports a pending exec approval in the timeout error (resolved before deadline: %s)",
+  async (resolved) => {
+    resetActiveCronTaskRunsForTests();
+    const job = agentJob(`approval-wait-timeout-${resolved}`, 1);
+    const agentRunId = `agent-run-approval-${resolved}`;
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ ...attribution(job.id), runId: agentRunId }),
+    );
+    const { state, advance } = await fixture(job, {
+      runIsolatedAgentJob: runner.run,
+    });
+    const timer = onTimer(state);
+    try {
+      await runner.started.promise;
+      const emitApproval = (phase: "waiting-approval" | "approval-resolved") =>
+        emitAgentEvent({
+          runId: agentRunId,
+          sessionId: "sess-attrib-successor",
+          stream: "lifecycle",
+          data: { phase, approvalId: "approval-1" },
+        });
+      emitApproval("waiting-approval");
+      if (resolved) {
+        emitApproval("approval-resolved");
+      }
+      await advance(1_010);
+      await timer;
+      await settleRunner(state, job, runner);
+      const [record] = readCronRunRecordsForTests(job.id);
+      expect(record).toMatchObject({ status: "timed_out" });
+      expect(record?.error).toContain(
+        "cron: job execution timed out (last phase: tool-execution-started)",
+      );
+      if (resolved) {
+        expect(record?.error).not.toContain("while waiting for command approval");
+      } else {
+        expect(record?.error).toContain("while waiting for command approval");
+        expect(record?.error).toContain("have a reviewer available");
+      }
+      expect(requireJob(state, job.id).state.lastErrorReason).toBe("timeout");
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+      resetActiveCronTaskRunsForTests();
+    }
+  },
+);
+
+it.each([false, true])(
   "retries a timed-out one-shot only without reported effects (effects: %s)",
   async (effects) => {
     const job = agentJob("prompt-settlement-timeout", 1);
@@ -596,6 +650,42 @@ it.each(["one-shot", "recurring"])(
       runner.result.resolve(done);
       cleanup.resolve();
       await drain(first);
+    }
+  },
+);
+
+it.each([true, false])(
+  "uses the settled restart transcript only for the same run key (same: %s)",
+  async (sameKey) => {
+    const job = dueJob("restart-compaction", { delivery: { mode: "none" } });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const sessionKey = "agent:main:cron:restart-compaction:run:original";
+    const { state, jobState } = await fixture(job, {
+      runIsolatedAgentJob: async ({ onExecutionStarted }) => {
+        onExecutionStarted?.({ jobId: job.id, sessionKey, sessionId: "original" });
+        entered.resolve();
+        await release.promise;
+        return {
+          status: "error",
+          interruptedByRestart: true,
+          sessionKey: sameKey ? sessionKey : "agent:main:cron:other:run:other",
+          sessionId: "compacted",
+        };
+      },
+    });
+    const tick = onTimer(state);
+    try {
+      await entered.promise;
+      expect(abortActiveCronTaskRuns()).toBe(1);
+      await tick;
+      release.resolve();
+      await waitForCronJobRun(state, job.id);
+      expect(jobState().restartResume?.sessionId).toBe(sameKey ? "compacted" : "original");
+    } finally {
+      release.resolve();
+      stop(state);
+      await drain(tick);
     }
   },
 );

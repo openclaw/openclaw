@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { isPathInside } from "../infra/path-guards.js";
 import { isTypeScriptPackageEntry } from "./package-entrypoints.js";
 import {
@@ -10,7 +11,10 @@ import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
 } from "./plugin-instance.types.js";
-import { getSharedPluginCodeReloadWarning } from "./plugin-shared-module-loader.js";
+import {
+  createBundledModuleRecovery,
+  getSharedPluginCodeReloadWarning,
+} from "./plugin-shared-module-loader.js";
 import { bindPluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
 import {
   preparePluginLoaderAliases,
@@ -79,6 +83,38 @@ export async function resolveBundledPluginStateOperationCaptureAsync(
   );
 }
 
+function bindBundledPluginStateOperationModules(
+  params: OperationCaptureSource,
+  instance: PluginModuleLoaderOwner,
+  artifact: Parameters<typeof bindPluginStateOperationModuleSource>[0]["artifact"],
+) {
+  bindPluginStateOperationModuleSource({
+    instance,
+    rootDir: params.rootDir,
+    source: params.source,
+    origin: "bundled",
+    artifact,
+    assertCodeCurrent: () => {
+      if (getSharedPluginCodeReloadWarning(instance)) {
+        throw new Error(
+          "Bundled plugin code changed; restart the Gateway before using state operations",
+        );
+      }
+    },
+  });
+}
+
+function embeddedPluginStateOperationModules(params: OperationCaptureSource) {
+  const bind = (instance: PluginModuleLoaderOwner) =>
+    bindBundledPluginStateOperationModules(params, instance, {
+      rootDir: params.rootDir,
+      hasSource: isEmbeddedStandaloneModule,
+      resolve: (filename) => filename,
+      prepareModule: () => [],
+    });
+  return { bind, capture: (): PluginModuleLoaderRecovery => ({ bind, async dispose() {} }) };
+}
+
 export function captureBundledPluginStateOperationModules(params: {
   rootDir: string;
   source: string;
@@ -86,6 +122,9 @@ export function captureBundledPluginStateOperationModules(params: {
   pluginSdkResolution?: PluginSdkResolutionPreference;
   preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
+  if (isEmbeddedStandaloneModule(params.source)) {
+    return embeddedPluginStateOperationModules(params);
+  }
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
@@ -128,20 +167,7 @@ export function captureBundledPluginStateOperationModules(params: {
   };
   const bind = (instance: PluginModuleLoaderOwner) => {
     instance.onModuleDispose(release);
-    bindPluginStateOperationModuleSource({
-      instance,
-      rootDir: params.rootDir,
-      source: params.source,
-      origin: "bundled",
-      artifact,
-      assertCodeCurrent: () => {
-        if (getSharedPluginCodeReloadWarning(instance)) {
-          throw new Error(
-            "Bundled plugin code changed; restart the Gateway before using state operations",
-          );
-        }
-      },
-    });
+    bindBundledPluginStateOperationModules(params, instance, artifact);
   };
   return {
     bind(instance: PluginModuleLoaderOwner) {
@@ -150,24 +176,11 @@ export function captureBundledPluginStateOperationModules(params: {
     },
     capture(): PluginModuleLoaderRecovery {
       retain();
-      let available = true;
-      let disposal: Promise<void> | undefined;
-      return {
-        bind(instance) {
-          if (!available) {
-            throw new Error("Plugin operation module recovery was already consumed or released");
-          }
-          available = false;
-          bind(instance);
-        },
-        async dispose() {
-          if (available) {
-            available = false;
-            disposal = release();
-          }
-          await disposal;
-        },
-      };
+      return createBundledModuleRecovery({
+        bind,
+        release,
+        consumedMessage: "Plugin operation module recovery was already consumed or released",
+      });
     },
   };
 }

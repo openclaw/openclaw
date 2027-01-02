@@ -1,26 +1,39 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { captureUiProof, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  captureUiProof,
+  chatSessionListResponse,
+  waitForChatScrollIdle,
+} from "./chat-flow.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
+import { sideForkResponse, sideForkKey, chatInputs } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Unsent highlight comment recovery" });
 const passage = "Review the deployment checklist before the release.";
 
-async function reloadAfterCommentSave(page: Page) {
-  await page.locator(".chat-session-rail__save-status").waitFor({ state: "hidden" });
+async function reloadAfterCommentSave(page: Page, text: string | null) {
+  await waitForCommittedComposerDraft(
+    page,
+    `chat:v3:${storedChatOutboxScopeKey({ agentId: "main", sessionKey: sideForkKey })}`,
+    text,
+    0,
+  );
   const navigated = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
   await page.reload();
   await navigated;
 }
 
 suite.define(() => {
-  it("restores a comment-only side-chat draft after reloading and preserves edits and removal", async () => {
+  it("restores a quote-only side-chat draft after reloading and preserves edits and removal", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, locale: "en-US" },
       async ({ page }) => {
-        await installMockGateway(page, {
+        const gateway = await installMockGateway(page, {
+          methodResponses: sideForkResponse,
           historyMessages: [{ role: "assistant", content: passage }],
         });
         await page.goto(suite.server.baseUrl + "chat");
@@ -35,39 +48,29 @@ suite.define(() => {
         const input = page
           .getByRole("dialog", { name: "Comment", exact: true })
           .getByRole("textbox");
-        await input.fill("Confirm the checklist owner.");
         await input.press("Enter");
-        const chip = page.locator(".chat-selection-annotations__chip");
-        await chip.waitFor({ state: "visible" });
-        expect(await chip.textContent()).toContain("1");
-        await reloadAfterCommentSave(page);
-        await chip.waitFor({ state: "visible" });
-        expect(await chip.textContent()).toContain("1");
-        await chip.click();
-        const list = page.locator(".chat-comment-preview__list");
-        await list.getByText("Confirm the checklist owner.", { exact: true }).waitFor();
-        await list.getByText(passage, { exact: true }).waitFor();
-        await list.getByRole("button", { name: "Edit comment 1", exact: true }).click();
-        await input.fill("Confirm the revised checklist owner.");
-        await input.press("Enter");
-        await expect
-          .poll(() =>
-            chip
-              .locator(".chat-selection-annotations__trigger")
-              .evaluate((element) => document.activeElement === element),
-          )
-          .toBe(true);
-        await chip.click();
-        await list.getByText("Confirm the revised checklist owner.", { exact: true }).waitFor();
-        await reloadAfterCommentSave(page);
-        await chip.click();
-        await list.getByText("Confirm the revised checklist owner.", { exact: true }).waitFor();
-        await list.getByRole("button", { name: "Delete comment", exact: true }).click();
-        await chip.waitFor({ state: "hidden" });
-        expect(await chip.count()).toBe(0);
-        await reloadAfterCommentSave(page);
-        await source.waitFor();
-        expect(await chip.count()).toBe(0);
+        const child = chatInputs(page).last();
+        const draft = `> Review the deployment checklist before the release\\.\n\n`;
+        await expect.poll(() => child.inputValue()).toBe(draft);
+        await gateway.setSessionsListResponse(
+          chatSessionListResponse(
+            ["agent:main:main", sideForkKey].map((key) => ({
+              key,
+              label: key,
+              kind: "direct",
+              updatedAt: 1,
+            })),
+          ),
+        );
+        await reloadAfterCommentSave(page, draft);
+        await expect.poll(() => child.inputValue()).toBe(draft);
+        const edited = `${draft}Confirm the checklist owner.`;
+        await child.fill(edited);
+        await reloadAfterCommentSave(page, edited);
+        await expect.poll(() => child.inputValue()).toBe(edited);
+        await child.fill("");
+        await reloadAfterCommentSave(page, null);
+        await expect.poll(() => child.inputValue()).toBe("");
       },
     );
   });
@@ -113,7 +116,7 @@ suite.define(() => {
         await captureUiProof(suite, page, "main-inline", "before-document-reload.png");
         await page.keyboard.press("Escape");
         await editor.waitFor({ state: "hidden" });
-        await reloadAfterCommentSave(page);
+        await page.reload();
         await pin.waitFor({ state: "visible" });
         expect(await pin.count()).toBe(1);
         await pin.click();

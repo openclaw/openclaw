@@ -104,9 +104,23 @@ it("keeps capability listing, the MiMo alias, and absent optional speech hooks",
   expect(provider.voices).toEqual(voices);
   expect(await provider.listVoices!({})).toEqual(voices.map((id) => ({ id, name: id })));
   expect(provider.resolveTalkConfig).toBeUndefined();
-  expect(provider.resolveTalkOverrides).toBeUndefined();
   expect(provider.streamSynthesize).toBeUndefined();
   expect(provider.synthesizeTelephony).toBeUndefined();
+});
+
+it("sends explicit voice and model choices instead of configured defaults", async () => {
+  mockAudioResponse();
+  await synthesize({
+    providerConfig: { apiKey: "sk-test", model: "mimo-v2.5-tts-voicedesign", voice: "Mia" },
+    providerOverrides: provider.resolveTalkOverrides?.({
+      talkProviderConfig: {},
+      params: { voiceId: " Dean ", modelId: " mimo-v2.5-tts " },
+    }),
+  });
+  expect(JSON.parse(requestInit()!.body as string)).toMatchObject({
+    model: "mimo-v2.5-tts",
+    audio: { format: "mp3", voice: "Dean" },
+  });
 });
 
 it.each([
@@ -184,6 +198,42 @@ it.each([
       voiceCompatible: false,
     });
     expect(transcodeMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    "mimo-v2.5-tts-voicedesign",
+    undefined,
+    undefined,
+    "Warm, natural, and friendly voice with clear pronunciation and conversational pacing.",
+  ],
+  ["mimo-v2.5-tts-voicedesign", "Slow", undefined, "Slow"],
+  ["mimo-v2.5-tts-voicedesign", "Slow", "Quiet", "Quiet"],
+  ["mimo-v2.5-tts", undefined, undefined, undefined],
+  ["mimo-v2.5-tts-voicedesign-preview", undefined, undefined, undefined],
+  ["mimo-v2.5-tts", undefined, "Quiet", "Quiet"],
+] as const)(
+  "serializes the complete style and audio request for %s %#",
+  async (model, style, override, expected) => {
+    mockAudioResponse();
+    await synthesize({
+      providerConfig: { apiKey: "sk-test", model, style, format: "wav", voice: "Mia" },
+      providerOverrides: { style: override },
+    });
+    expect(requestInit()!.body).toBe(
+      JSON.stringify({
+        model,
+        messages: [
+          ...(expected === undefined ? [] : [{ role: "user", content: expected }]),
+          { role: "assistant", content: "Hello from OpenClaw." },
+        ],
+        audio:
+          model === "mimo-v2.5-tts-voicedesign"
+            ? { format: "wav" }
+            : { format: "wav", voice: "Mia" },
+      }),
+    );
   },
 );
 

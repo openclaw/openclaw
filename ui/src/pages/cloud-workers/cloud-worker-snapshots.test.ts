@@ -8,6 +8,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showToast } from "../../lib/toast.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -660,11 +661,11 @@ it("points invalid rebuild sources to the OpenClaw host without reporting a buil
     result: localSnapshot(),
     response: (method) => {
       if (method === "environments.prepare") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Project must be an accessible local Git checkout root with committed files",
-          details: { code: "invalid_project" },
-        });
+        throw gatewayRequestError(
+          "INVALID_REQUEST",
+          "Project must be an accessible local Git checkout root with committed files",
+          { details: { code: "invalid_project" } },
+        );
       }
       return undefined;
     },
@@ -799,11 +800,7 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
         return result;
       }
       if (method === "environments.prepare") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "full",
-          details: { code: "capacity" },
-        });
+        throw gatewayRequestError("INVALID_REQUEST", "full", { details: { code: "capacity" } });
       }
       return undefined;
     },

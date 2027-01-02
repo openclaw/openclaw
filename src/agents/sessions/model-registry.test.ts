@@ -12,6 +12,7 @@ import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
@@ -167,7 +168,9 @@ describe("ModelRegistry", () => {
         ),
         expect.objectContaining({ type: "DeprecationWarning" }),
       );
-      expect(warning.mock.calls[0]?.[0]).toContain("first January 2027 stable release");
+      expect(warning.mock.calls[0]?.[0]).toContain(
+        "removal is pending until published plugins have migrated",
+      );
       expect(oauthIds(registry.authStorage)).not.toContain("warning-fixture");
     } finally {
       warning.mockRestore();
@@ -927,10 +930,7 @@ describe("ModelRegistry source composition", () => {
 });
 
 describe("ModelRegistry no-auth", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   function noAuthRegistry(params: {
     providerApi?: "openai-completions" | "openai-responses";

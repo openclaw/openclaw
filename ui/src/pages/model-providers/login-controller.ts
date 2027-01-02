@@ -1,6 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
 import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -66,6 +67,7 @@ export function createModelProviderLogin(options: {
   let methodChoices: HTMLDivElement | undefined;
   let apiKeyChoice: HTMLButtonElement | undefined;
   let focusPicker: "search" | "method" | null = null;
+  let returnFocusTarget: HTMLElement | undefined;
   let generation = 0;
   let mutationActive = false;
   let presentationReady: (() => void) | undefined;
@@ -85,7 +87,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");
@@ -114,6 +118,7 @@ export function createModelProviderLogin(options: {
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
+        signIn.free,
       ),
   });
   const view = projectSource(null, {
@@ -163,19 +168,20 @@ export function createModelProviderLogin(options: {
   function recoveryView() {
     view.read();
     const missing = selection().missing;
+    if (!missing) {
+      return null;
+    }
     const providers = options
       .getScope()
       .authStatus?.providerCapabilities?.filter(
-        (capability) => canonicalModelAuthProviderId(capability.provider) === missing?.provider,
+        (capability) => canonicalModelAuthProviderId(capability.provider) === missing.provider,
       )
       .map((capability) => capability.provider);
-    return missing
-      ? {
-          model: missing.model,
-          disabled: !options.canStart() || busy(),
-          onChoose: () => void open(providers),
-        }
-      : null;
+    return {
+      model: missing.model,
+      disabled: !options.canStart() || busy(),
+      onChoose: () => void open(providers),
+    };
   }
 
   async function activateSavedProfile(profileId: string, modelRef: string): Promise<void> {
@@ -212,9 +218,23 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { pluginId, select, signInAs }: { pluginId?: string; select?: string; signInAs?: string } = {},
+    {
+      pluginId,
+      select,
+      signInAs,
+      returnTarget,
+    }: {
+      pluginId?: string;
+      select?: string;
+      signInAs?: string;
+      returnTarget?: HTMLElement;
+    } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
+      return;
+    }
+    if (!providers && !pluginId && !select && options.onDiscover) {
+      options.onDiscover();
       return;
     }
     const scope = options.getScope();
@@ -222,6 +242,7 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
+    returnFocusTarget = returnTarget;
     const allowSetup = signInAs === undefined && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
@@ -266,7 +287,7 @@ export function createModelProviderLogin(options: {
           (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
         setProvider(provider?.id ?? "");
-        if (!scope.authStatus) {
+        if (provider || !scope.authStatus) {
           focusPicker = provider ? "method" : "search";
         }
         request.result.resolve(authStatus);
@@ -303,6 +324,7 @@ export function createModelProviderLogin(options: {
     inventoryRequest = undefined;
     currentPicker = null;
     focusPicker = null;
+    returnFocusTarget = undefined;
     searchInput = undefined;
     methodChoices = undefined;
     apiKeyChoice = undefined;
@@ -319,11 +341,21 @@ export function createModelProviderLogin(options: {
     notify();
   }
 
+  function setDialog(element: OpenClawModalDialog): void {
+    if (returnFocusTarget) {
+      element.setReturnFocusTarget(returnFocusTarget);
+    }
+  }
+
+  function pickerTarget(method: boolean) {
+    const target = method ? (methodChoices?.firstElementChild ?? apiKeyChoice) : searchInput;
+    return target instanceof HTMLElement && target.isConnected ? target : null;
+  }
+
   function focusPickerTarget() {
     if (focusPicker && currentPicker) {
-      const target =
-        focusPicker === "search" ? searchInput : (methodChoices?.firstElementChild ?? apiKeyChoice);
-      if (target instanceof HTMLElement) {
+      const target = pickerTarget(focusPicker === "method");
+      if (target) {
         focusPicker = null;
         target.focus({ preventScroll: true });
       }
@@ -378,6 +410,7 @@ export function createModelProviderLogin(options: {
 
     return {
       inventory: picker.inventory,
+      initialFocus: () => pickerTarget(Boolean(provider)),
       unavailable: authStatus?.unavailable,
       query: query(),
       provider,
@@ -439,7 +472,19 @@ export function createModelProviderLogin(options: {
         options.onDiscover?.();
       },
       onBack: () => {
-        if (!canSelect()) {
+        if (currentPicker !== picker) {
+          return;
+        }
+        if (returnFocusTarget) {
+          reset();
+          return;
+        }
+        if (!picker.isCurrent()) {
+          return;
+        }
+        if (options.onDiscover) {
+          reset();
+          options.onDiscover();
           return;
         }
         picker.providers = undefined;
@@ -485,11 +530,15 @@ export function createModelProviderLogin(options: {
       modelRef,
       signIn.authProviderId,
       completion.modelActivation?.modelName,
+      signIn.free,
     );
     notify();
   }
 
-  async function complete(completion: ModelSetupWizardCompletion): Promise<void> {
+  async function complete(
+    completion: ModelSetupWizardCompletion,
+    refreshing: Promise<string | null>,
+  ): Promise<void> {
     const { context, agentId } = options.getScope();
     const client = context.gateway.snapshot.client;
     const currentGeneration = generation;
@@ -527,16 +576,13 @@ export function createModelProviderLogin(options: {
           .join("\n") || undefined,
     };
     notify();
-    try {
-      await options.refresh(providerId);
-    } catch (error) {
-      if (currentGeneration === generation) {
-        refreshWarning = formatUiError(error, t("modelProviders.requestFailed"));
-        notify();
-      }
-    }
+    const error = await refreshing;
     if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
       return;
+    }
+    if (error) {
+      refreshWarning = error;
+      notify();
     }
     if (client && agentId && providerId) {
       completionCatalog.bind(context.gateway, { agentId });
@@ -599,17 +645,19 @@ export function createModelProviderLogin(options: {
               throw new Error(t("modelProviders.requestFailed"));
             }
             const completion = await task();
-            if (completion) {
-              invalidateModelAuthStatusRequests(mutationClient);
-              if (
-                currentGeneration === generation &&
-                options.getScope().context.gateway.snapshot.client === mutationClient &&
-                completion.isCurrent?.() !== false
-              ) {
-                showVerifiedStarter(completion);
-              }
+            if (!completion) {
+              return null;
             }
-            return completion;
+            invalidateModelAuthStatusRequests(mutationClient);
+            if (!isCurrent() || completion.isCurrent?.() === false) {
+              return null;
+            }
+            showVerifiedStarter(completion);
+            const refreshing = options.refresh(signIn.authProviderId).then(
+              () => null,
+              (error: unknown) => formatUiError(error, t("modelProviders.requestFailed")),
+            );
+            return { completion, refreshing };
           },
           {
             canDispatch: () =>
@@ -627,8 +675,8 @@ export function createModelProviderLogin(options: {
           return;
         }
         refreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
-        if (mutation.value && mutation.value.isCurrent?.() !== false) {
-          await complete(mutation.value);
+        if (mutation.value && mutation.value.completion.isCurrent?.() !== false) {
+          await complete(mutation.value.completion, mutation.value.refreshing);
         }
       } catch (error) {
         if (currentGeneration === generation) {
@@ -683,11 +731,18 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
+        onBack: returnFocusTarget
+          ? current.state.phase === "starting" || current.state.phase === "step"
+            ? current.onCancel
+            : current.onClose
+          : undefined,
+        onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };
     },
     saving: presentation.wizardSaving,
     doneAction,
+    completionPickerRequested: () => modelSelection.requested,
     completionModelPicker: () => {
       view.read();
       return modelSelection.picker();
@@ -695,6 +750,10 @@ export function createModelProviderLogin(options: {
     synchronize: signIn.synchronize,
     recoveryView,
     pickerView,
+    setDialog,
+    setReturnFocusTarget(target: HTMLElement) {
+      returnFocusTarget = target;
+    },
     setSearchInput(element: HTMLInputElement) {
       searchInput = element;
     },
@@ -706,6 +765,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

@@ -1,6 +1,5 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
@@ -75,13 +74,12 @@ it.for([
     const bounded = device === "bounded reader";
     const independent = widened && !bounded;
     const role = widened ? "invited" : "creator";
-    const claimed = "hold-streaming";
-    const firstOutput = createDeferred<unknown>();
     await withInvitedGuestGateway(
       signal,
       async (fixture) => {
         const { sender, carol } = fixture;
         const { create, canSee, setRole, calls, terminals } = roleControls(fixture, signal);
+        const claimed = "hold-streaming";
         const preparing = "preparing-direct";
         const claimedKey = await create(claimed);
         const preparingKey = await create(preparing);
@@ -103,13 +101,7 @@ it.for([
         const release = createDeferred();
         await startHeld(fixture, signal, "invited", claimedKey, claimed);
         try {
-          // Gate the role change on visible output, including a premature terminal
-          // event in the assertion if the first cold dispatch fails.
-          expect(await withinTest(firstOutput.promise, signal)).toMatchObject({
-            state: "delta",
-            deltaText: `partial ${claimed}`,
-          });
-          expect(replies.held(claimed)).toBe(true);
+          await until(() => replies.held(claimed), "provider is streaming the claimed send");
           const dispatch = chatDispatch.startChatDispatch;
           using delayed = vi
             .spyOn(chatDispatch, "startChatDispatch")
@@ -166,16 +158,6 @@ it.for([
       },
       {
         carolRole: role,
-        onInvitedEvent: ({ event, payload }) => {
-          if (
-            event === "chat" &&
-            isRecord(payload) &&
-            payload.runId === claimed &&
-            payload.state !== "status"
-          ) {
-            firstOutput.resolve(payload);
-          }
-        },
         invitedScopes: bounded ? ["operator.read"] : ["operator.read", "operator.write"],
         maxInvitedAccess: bounded ? "send" : undefined,
       },

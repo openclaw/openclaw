@@ -18,9 +18,12 @@ import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  beginThinkingAttempt,
+  checkpointSummaryRequest,
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
+  markRejectedThinkingRequest,
   preparePromptCacheHistory,
   readSessionForkContext,
   readSettledTurnRequest,
@@ -429,6 +432,119 @@ describe("provider prompt state", () => {
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ["identical body", {}, true],
+    ["new switch", { enable_thinking: false }, false],
+    ["new budget", { thinking: { budget_tokens: 256 } }, false],
+    ["tool change", { tools: [{ type: "web_search" }] }, false],
+    ["explicit none", { reasoning: { effort: "none" } }, false],
+    ["explicit off", { reasoning_effort: "off" }, false],
+  ] as const)("checks the finalized reasoning retry for %s", async (_label, patch, duplicate) => {
+    const runId = crypto.randomUUID();
+    const active = getProviderPromptState(runId);
+    const send = vi.fn();
+    const attempts = new Set<"high" | "low" | "medium">();
+    const request = (thinkLevel: "low" | "high" | "medium", final: object, route = model) => {
+      beginThinkingAttempt(runId, attempts, thinkLevel);
+      return wrapStreamFnWithProviderPromptState({
+        state: active,
+        effectiveContextTokenBudget: 128_000,
+        streamFn: async (target, _context, options) => {
+          const encode = prepareModelRequestBody(options, () => final);
+          const raw = { reasoning_effort: thinkLevel };
+          await options?.onPayload?.(raw, target);
+          await encode(raw);
+          send();
+        },
+      })(route, context);
+    };
+    const reject = (level: "low" | "medium" = "low") =>
+      markRejectedThinkingRequest({
+        runId,
+        route: attempts,
+        responseApi: model.api,
+        level,
+        message: "Unsupported reasoning effort",
+      });
+    try {
+      await request("high", {});
+      reject();
+      const retry = request("low", patch);
+      if (duplicate) {
+        await expect(retry).rejects.toThrow("Unsupported reasoning effort");
+        reject("medium");
+        await expect(request("medium", patch)).rejects.toThrow("Unsupported reasoning effort");
+        reject();
+        await request("low", { reasoning_effort: "low" });
+      } else {
+        await retry;
+      }
+      expect(send).toHaveBeenCalledTimes(2);
+      // An independent call at the same level has no pending rejection.
+      await request("low", {});
+      reject("medium");
+      await request("medium", {}, { ...model, baseUrl: "https://second.example.test" });
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      clearProviderPromptState(runId);
+    }
+  });
+
+  it.each([200, 400])(
+    "uses the chat response (%i) for prompt failures even after a summary",
+    async (status) => {
+      const runId = crypto.randomUUID();
+      const active = getProviderPromptState(runId);
+      const route = new Set<"high" | "low" | "medium">();
+      const send = vi.fn();
+      const request = (code: number, body: string) =>
+        wrapStreamFnWithProviderPromptState({
+          state: active,
+          effectiveContextTokenBudget: 128_000,
+          streamFn: async (target, _context, options) => {
+            const encode = prepareModelRequestBody(options);
+            const payload = { input: body };
+            await options?.onPayload?.(payload, target);
+            await encode(payload);
+            send();
+            await options?.onResponse?.({ status: code, headers: {} }, target);
+          },
+        })(model, context);
+      const reject = (level: "low" | "medium" = "low") =>
+        markRejectedThinkingRequest({
+          runId,
+          route,
+          level,
+          message: "Unsupported reasoning effort",
+        });
+      try {
+        beginThinkingAttempt(runId, route, "high");
+        await request(status, "chat");
+        await checkpointSummaryRequest.run(true, () =>
+          request(status === 400 ? 200 : 400, "summary"),
+        );
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        if (status === 400) {
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+          reject("medium");
+          beginThinkingAttempt(runId, route, "medium");
+          await expect(request(200, "chat")).rejects.toThrow("Unsupported reasoning effort");
+        } else {
+          await request(200, "chat");
+        }
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 2 : 3);
+        beginThinkingAttempt(runId, route, "high");
+        reject();
+        beginThinkingAttempt(runId, route, "low");
+        await request(200, "chat");
+        expect(send).toHaveBeenCalledTimes(status === 400 ? 3 : 4);
+      } finally {
+        clearProviderPromptState(runId);
+      }
+    },
+  );
+
   it("does not invent an identity for a custom transport without onPayload", async () => {
     const observed = observe(state, async (_model, _context, options) => {
       await options?.onPayload?.({ input: "observed" }, model);
@@ -502,7 +618,18 @@ describe("final model request gate", () => {
       });
       await wrapped(model, context, {});
       expect(sent).toMatchObject({ input: [{ content: ["original", "policy"] }] });
-      const saved = readSessionForkContext({ model, runId }).preparedRequest?.body;
+      const live = readSessionForkContext({
+        modelId: "selected-alias",
+        model,
+        runId,
+        promptCacheKey: "parent",
+      });
+      expect(live).toMatchObject({
+        modelId: "selected-alias",
+        model: { id: model.id },
+        promptCacheKey: "parent",
+      });
+      const saved = live.preparedRequest?.body;
       expect(saved?.input).toEqual([item()]);
       expect(readSettledTurnRequest({ model, runId })).toBe(saved);
       const child = {
@@ -526,7 +653,8 @@ describe("final model request gate", () => {
       const runId = "refused-gate-" + encoded;
       onTestFinished(() => clearProviderPromptState(runId));
       const observed = getProviderPromptState(runId);
-      const lookup = () => readSessionForkContext({ model, runId }).preparedRequest;
+      const lookup = () =>
+        readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest;
       let refuse = false;
       const wrapped = wrapStreamFnWithProviderPromptState({
         state: observed,
@@ -618,5 +746,96 @@ describe("final model request gate", () => {
     });
     await expect(wrapped(model, context, { signal: controller.signal })).rejects.toThrow();
     expect(gate).toHaveBeenCalledTimes(3);
+  });
+
+  it("passes the wire-adapted model to finalizePayload and settled-turn checks", async ({
+    onTestFinished,
+  }) => {
+    const runId = "adapted-wire-api";
+    onTestFinished(() => clearProviderPromptState(runId));
+    const observed = getProviderPromptState(runId);
+    const catalogModel = {
+      ...model,
+      provider: "lmstudio",
+      api: "openai-completions" as const,
+    };
+    const wireModel = {
+      ...catalogModel,
+      api: "anthropic-messages" as const,
+    };
+    const parentBody = {
+      model: catalogModel.id,
+      messages: [{ role: "user", content: "Question" }],
+      tools: [{ name: "exec", input_schema: { type: "object" } }],
+    };
+    let finalizedBody: Record<string, unknown> | undefined;
+    const parentWrapped = wrapStreamFnWithProviderPromptState({
+      state: observed,
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(structuredClone(parentBody), wireModel);
+        return createResultStream("stop");
+      },
+    });
+    await parentWrapped(catalogModel, context, {});
+    expect(readSettledTurnRequest({ model: catalogModel, runId })).toEqual(parentBody);
+
+    const saved = readSessionForkContext({
+      modelId: catalogModel.id,
+      model: catalogModel,
+      runId,
+    }).preparedRequest;
+    expect(saved?.model.api).toBe("anthropic-messages");
+
+    const forkWrapped = wrapStreamFnWithProviderPromptState({
+      state: {},
+      effectiveContextTokenBudget: 128000,
+      finalizePayload: (payload, payloadModel) =>
+        applySessionForkRequest(
+          payload,
+          {
+            preparedRequest: saved?.body,
+            preparedRequestApi: saved?.model.api,
+            ownOutputLimit: false,
+          },
+          { api: payloadModel.api, allowedTools: [] },
+        ),
+      streamFn: async (_model, _context, options) => {
+        const payload = {
+          model: catalogModel.id,
+          messages: [
+            { role: "user", content: "Question" },
+            { role: "user", content: "Review" },
+          ],
+          tools: [{ name: "exec", input_schema: { type: "object" } }],
+        };
+        finalizedBody = (await options?.onPayload?.(payload, wireModel)) as
+          | Record<string, unknown>
+          | undefined;
+        return createResultStream("stop");
+      },
+    });
+    await forkWrapped(catalogModel, context, {});
+    expect(finalizedBody?.tool_choice).toEqual({ type: "none" });
+
+    const reversedRunId = "adapted-wire-api-reversed";
+    onTestFinished(() => clearProviderPromptState(reversedRunId));
+    const reversedCatalog = { ...model, provider: "lmstudio", api: "anthropic-messages" as const };
+    const reversedWire = { ...reversedCatalog, api: "openai-completions" as const };
+    const reversedWrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(reversedRunId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(
+          { messages: [{ role: "user", content: "Structured" }] },
+          reversedWire,
+        );
+        return createResultStream("stop");
+      },
+    });
+    await reversedWrapped(reversedCatalog, context, {});
+    expect(
+      readSettledTurnRequest({ model: reversedCatalog, runId: reversedRunId }),
+    ).toBeUndefined();
   });
 });

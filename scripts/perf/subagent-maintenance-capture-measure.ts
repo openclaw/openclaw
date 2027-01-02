@@ -20,8 +20,11 @@ import type { ControlledSubagentRunsReadContext } from "../../src/agents/subagen
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import {
+  summarizeDurationDistribution,
+  summarizeEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
@@ -334,9 +337,11 @@ try {
     const actualNow = Date.now;
     Date.now = () => logicalNow!;
     try {
-      return flow === "prompt"
-        ? await buildActiveSubagentRuntimeContext({ cfg, controllerSessionKey })
-        : await buildControlledSubagentRunsReadContext(controllerSessionKey, "main", cfg);
+      if (flow !== "prompt") {
+        return await buildControlledSubagentRunsReadContext(controllerSessionKey, "main", cfg);
+      }
+      const context = await buildActiveSubagentRuntimeContext({ cfg, controllerSessionKey });
+      return context && [context.lists, context.results].filter(Boolean).join("\n\n");
     } finally {
       Date.now = actualNow;
     }
@@ -493,12 +498,7 @@ try {
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
   }
-  const gc = (kind?: number) =>
-    summarizeDurationDistribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, summarizeDurationDistribution);
   const totalGc = gc();
   const allocations = profile ? allocation(profile) : undefined;
   const promotion = values["gc-log"]
@@ -556,12 +556,7 @@ try {
     promotion: promotion
       ? { ...promotion, bytesPerOperation: promotion.promotedBytes / operations }
       : null,
-    eventLoop: {
-      samples: loop.count,
-      maxMs: loop.max / 1e6,
-      p95: { samples: loop.count, ms: loop.percentile(95) / 1e6 },
-      p99: { samples: loop.count, ms: loop.percentile(99) / 1e6 },
-    },
+    eventLoop: summarizeEventLoopDelay(loop),
     memory: { before, after, peakRssBytesIncludingSetup: process.resourceUsage().maxRSS * 1024 },
   };
   const output = `${JSON.stringify(result, null, 2)}\n`;

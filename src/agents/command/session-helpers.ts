@@ -63,6 +63,7 @@ export function prepareCommandUserTurnTranscript(
     conversationId: runContext.chatId,
     messageThreadId: params.opts.threadId,
     groupId: runContext.groupId,
+    groupParentId: runContext.groupParentId,
     groupChannel: runContext.groupChannel,
     groupSpace: runContext.groupSpace,
     senderId: runContext.senderId,

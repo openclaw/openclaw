@@ -9,6 +9,7 @@ import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gatewa
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import {
@@ -26,19 +27,12 @@ it("projects and invalidates recipient-local invited access without contaminatin
     }
     const cfg: OpenClawConfig = {
       agents: { defaults: { utilityModel: "" } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              scopes: ["operator.sessions.read"],
-              agents: "*",
-              sandbox: "required",
-              sessions: { others: "invited", maxInvitedAccess: "send" },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        scopes: ["operator.sessions.read"],
+        agents: "*",
+        sandbox: "required",
+        sessions: { others: "invited", maxInvitedAccess: "send" },
+      }),
     };
     const query = { agentId: "main", key: "agent:main:invited-row" };
     const scope = { agentId: "main", sessionKey: query.key };

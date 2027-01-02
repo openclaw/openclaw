@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import {
   beginSqliteDatabaseWrite,
@@ -12,6 +12,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as writeAdmission from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { readSessionTranscriptCohort } from "./session-transcript-read-cohort.js";
 
 describe("readSessionTranscriptCohort optimistic fast path", () => {
@@ -22,7 +23,7 @@ describe("readSessionTranscriptCohort optimistic fast path", () => {
       openOpenClawAgentDatabase(database);
       await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
 
-      const spy = vi.spyOn(writeAdmission, "runOpenClawAgentPreparedWriteAdmission");
+      using spy = vi.spyOn(writeAdmission, "runOpenClawAgentPreparedWriteAdmission");
       const result = await readSessionTranscriptCohort(
         database,
         { sessionId: "sess-idle", sessionKey: "agent:main:dashboard:sess-idle" },
@@ -54,7 +55,7 @@ describe("readSessionTranscriptCohort optimistic fast path", () => {
       });
       await writerEntered.promise;
 
-      const admitSpy = vi.spyOn(writeAdmission, "runOpenClawAgentPreparedWriteAdmission");
+      using admitSpy = vi.spyOn(writeAdmission, "runOpenClawAgentPreparedWriteAdmission");
       const pending = readSessionTranscriptCohort(
         database,
         { sessionId: "sess-contended", sessionKey: "agent:main:dashboard:sess-contended" },
@@ -76,6 +77,75 @@ describe("readSessionTranscriptCohort optimistic fast path", () => {
       await writer;
       expect(await pending).toBe("post-write");
     }));
+
+  it.each(["ordered", "unchanged", "changed", "aborted"] as const)(
+    "handles %s replay while a write reservation is active",
+    (change) =>
+      withOpenClawTestState({ label: "replay-cohort-contended" }, async (state) => {
+        const dbPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+        const database = { agentId: "main", path: dbPath, env: process.env };
+        const opened = openOpenClawAgentDatabase(database);
+        const writerEntered = createDeferred();
+        const releaseWriter = createDeferred();
+        let value = "before";
+        const writer = writeAdmission.runOpenClawAgentWriteAdmission(database, async () => {
+          writerEntered.resolve();
+          await releaseWriter.promise;
+          if (change === "changed") {
+            const anchor = sqlPublicationAnchor(opened.db);
+            beginSqliteDatabaseWrite(anchor, true);
+            value = "after";
+            finishSqliteDatabaseWrite(anchor);
+          }
+        });
+        let pending: Promise<string> | undefined;
+        try {
+          await awaitGateBeforeSettlement(writerEntered.promise, writer, "Writer did not enter");
+          using admit = vi.spyOn(writeAdmission, "runOpenClawAgentPreparedWriteAdmission");
+          const read = vi.fn(async () => value);
+          const consume = vi.fn((cohort: string) => cohort);
+          const abort = new AbortController();
+          const readBeforeWriteSettlement = change !== "ordered";
+          pending = readSessionTranscriptCohort(
+            database,
+            { sessionId: "sess-replay", sessionKey: "agent:main:dashboard:sess-replay" },
+            read,
+            consume,
+            () => {},
+            abort.signal,
+            "history.hydration",
+            readBeforeWriteSettlement,
+          );
+          await awaitGateBeforeSettlement(
+            vi.waitFor(() => expect(admit).toHaveBeenCalledOnce()),
+            pending,
+            "Replay settled before write admission",
+          );
+          expect(read).toHaveBeenCalledTimes(readBeforeWriteSettlement ? 1 : 0);
+          expect(consume).not.toHaveBeenCalled();
+          if (change === "aborted") {
+            abort.abort();
+            releaseWriter.resolve();
+            await expect(pending).rejects.toBe(abort.signal.reason);
+            expect(consume).not.toHaveBeenCalled();
+            return;
+          }
+          releaseWriter.resolve();
+          await writer;
+          const expected = change === "changed" ? "after" : "before";
+          expect(await pending).toBe(expected);
+          expect(consume).toHaveBeenCalledExactlyOnceWith(expected);
+          if (change === "unchanged" || change === "ordered") {
+            expect(admit).toHaveBeenCalledTimes(readBeforeWriteSettlement ? 1 : 2);
+            expect(read).toHaveBeenCalledOnce();
+          }
+        } finally {
+          releaseWriter.resolve();
+          await Promise.allSettled([writer, pending]);
+          await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
+        }
+      }),
+  );
 
   it("retries when a database write occurs during the optimistic read", () =>
     withOpenClawTestState({ label: "cohort-retry-on-write" }, async (state) => {
@@ -105,6 +175,45 @@ describe("readSessionTranscriptCohort optimistic fast path", () => {
         );
         expect(result).toBe("fresh-v2");
         expect(readSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
+      }
+    }));
+
+  it("keeps a transcript read when only another session is saved", () =>
+    withOpenClawTestState({ label: "cohort-other-session" }, async (state) => {
+      const dbPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+      const database = { agentId: "main", path: dbPath, env: process.env };
+      openOpenClawAgentDatabase(database);
+      const sessionKey = "agent:main:reading";
+      let updatedAt = 1;
+      const save = (key: string, sessionId: string) =>
+        replaceSessionEntrySync(
+          { agentId: "main", env: process.env, storePath: dbPath, sessionKey: key },
+          { sessionId, updatedAt: ++updatedAt },
+        );
+      save(sessionKey, "reading");
+      save("agent:main:other", "other");
+      const readWhileSaving = async (key: string, sessionId: string) => {
+        const read = vi.fn(async () => {
+          if (read.mock.calls.length === 1 || sessionId === "other") {
+            save(key, sessionId);
+          }
+          return read.mock.calls.length;
+        });
+        return await readSessionTranscriptCohort(
+          database,
+          { sessionId: "reading", sessionKey },
+          read,
+          (value) => value,
+          () => {},
+          undefined,
+          "history.hydration",
+        );
+      };
+      try {
+        expect(await readWhileSaving("agent:main:other", "other")).toBe(1);
+        expect(await readWhileSaving(sessionKey, "reading")).toBe(2);
       } finally {
         await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
       }

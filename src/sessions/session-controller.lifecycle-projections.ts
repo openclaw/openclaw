@@ -2,6 +2,7 @@ import { isAgentRunDirectAbortReason } from "../agents/run-termination.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { hasGatewayContextOwner } from "../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { notifyListeners } from "../shared/listeners.js";
 import type {
   ReplyOperation,
@@ -42,7 +43,7 @@ export function resolveSessionEffectAdmission(
   state: SessionControllerLifecycle,
   current: OwnerContext | undefined,
   input?: SessionControllerInput,
-): { allowed: boolean; finishingCapturedTurn: boolean } {
+): { allowed: boolean; finishingCapturedTurn: boolean; pendingInputBarrier?: Promise<void> } {
   const { entry } = effect;
   const operation = effect.ref.operation;
   const finishingCapturedTurn = Boolean(
@@ -57,13 +58,29 @@ export function resolveSessionEffectAdmission(
     input.phase === "preparing" &&
     !input.retirementRequested &&
     !input.abortSignal.aborted &&
-    !state.mutations.length &&
     !state.closures.size,
   );
+  const mutation = state.mutations[0];
   return {
     finishingCapturedTurn,
+    pendingInputBarrier:
+      preparingSource &&
+      state.mutations.length === 1 &&
+      mutation?.pendingInputBarrier &&
+      mutation.targets.some(
+        (target) =>
+          target.incarnation &&
+          target.incarnation === effect.ref.target.incarnation &&
+          target.sessionKey === effect.ref.target.sessionKey &&
+          sessionTargetOwnersMatch(target, effect.ref.target),
+      )
+        ? mutation.pendingInputBarrier.promise
+        : undefined,
     allowed:
-      !state.blocksTurnAdmission || borrowsMutation || finishingCapturedTurn || preparingSource,
+      !state.blocksTurnAdmission ||
+      borrowsMutation ||
+      finishingCapturedTurn ||
+      (preparingSource && !mutation),
   };
 }
 
@@ -197,10 +214,16 @@ export function collectSessionControllerTargets(
   owners?: ReadonlySet<object>,
   storeScope?: string,
 ): Map<string, Set<string>> {
-  const result = new Map<string, Set<string>>();
   const entries = storeScope
     ? (controllerStorage.sessionControllerEntriesByStore.get(storeScope) ?? [])
     : sessionControllers.values();
+  return collectTargetsFromEntries(entries, owners);
+}
+function collectTargetsFromEntries(
+  entries: Iterable<SessionControllerEntry>,
+  owners?: ReadonlySet<object>,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
   for (const entry of entries) {
     const effects = [...(entry.lifecycle?.effects ?? [])].filter(
       (effect) =>
@@ -229,42 +252,56 @@ export function collectSessionControllerTargets(
 }
 export function captureGatewaySessionControllerWork(resolveGatewayContext: GatewayContextResolver) {
   const owners = new Set<object>();
-  for (const effect of allEffects()) {
-    if (
-      isRestartRecoverableEffect(effect) &&
-      effect.generation === getAgentRunLifecycleGeneration() &&
-      hasGatewayContextOwner(effect, resolveGatewayContext)
-    ) {
-      owners.add(effect);
-    }
-  }
+  const entries: SessionControllerEntry[] = [];
   for (const entry of sessionControllers.values()) {
     const claim = entry.mailbox?.claim;
+    const { active, lifecycle } = entry;
+    if (!claim && !active && !lifecycle) {
+      continue;
+    }
+    let hasWork = false;
+    for (const effect of lifecycle?.effects ?? []) {
+      if (
+        isRestartRecoverableEffect(effect) &&
+        effect.generation === getAgentRunLifecycleGeneration() &&
+        hasGatewayContextOwner(effect, resolveGatewayContext)
+      ) {
+        owners.add(effect);
+        hasWork = true;
+      }
+    }
     if (
       claim &&
       isRestartRecoverableClaim(claim) &&
       hasGatewayContextOwner(claim, resolveGatewayContext)
     ) {
       owners.add(claim);
+      hasWork = true;
     }
     if (
-      entry.active &&
-      isRestartRecoverableOperation(entry.active) &&
-      hasGatewayContextOwner(entry.active, resolveGatewayContext)
+      active &&
+      isRestartRecoverableOperation(active) &&
+      hasGatewayContextOwner(active, resolveGatewayContext)
     ) {
-      owners.add(entry.active);
+      owners.add(active);
+      hasWork = true;
     }
-    for (const operation of entry.lifecycle?.operations ?? []) {
+    for (const operation of lifecycle?.operations ?? []) {
       if (
+        operation !== active &&
         isRestartRecoverableOperation(operation) &&
         hasGatewayContextOwner(operation, resolveGatewayContext)
       ) {
         owners.add(operation);
+        hasWork = true;
       }
+    }
+    if (hasWork) {
+      entries.push(entry);
     }
   }
   return {
-    targets: collectSessionControllerTargets(owners),
+    targets: collectTargetsFromEntries(entries, owners),
     isActive: (params: {
       scope: string;
       sessionKey: string;
@@ -304,7 +341,8 @@ export function listSessionControllerWorkHolders(): string[] {
         entry.active ||
         entry.mailbox?.claim ||
         entry.mailbox?.preparing ||
-        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
+        // No timer can start a turn while a restart is pending.
+        (entry.mailbox?.dispatchEnabled && entry.mailbox.timer && !isGatewayRestartDraining()) ||
         entry.lifecycle?.operations.size ||
         [...(entry.lifecycle?.effects ?? [])].some(
           (effect) => effect.phase === "acquired" || effect.phase === "writer",

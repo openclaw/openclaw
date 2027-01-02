@@ -13,6 +13,7 @@ import {
   getUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { triageCommand } from "./triage.js";
 import {
   createTriageRuntime,
@@ -119,10 +120,7 @@ describe("triage --run", () => {
     mocks.runUtf8CommandWithTimeout.mockReset().mockResolvedValue(doctorResult());
     resetTriageRepairRuntimeMocks(mocks, stateDir);
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([false, true])(
     "keeps update notifications unresolved (correlated: %s)",

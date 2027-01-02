@@ -36,8 +36,7 @@ forward the separate Gateway authentication header. See
 [HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
 
 Newer Gateways advertise support for independent HTTP credentials. Android then
-retains the proxy login while authenticating image and source-preview requests
-to the Gateway. Older Gateways keep their existing behavior. If chat connects
+retains the proxy login while authenticating image requests to the Gateway. Older Gateways keep their existing behavior. If chat connects
 but images fail, update the Gateway and check that the proxy forwards
 `X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
 
@@ -49,8 +48,11 @@ not the phone identity, server-side pairing, or server history.
 Basic login does not establish Gateway user identity or isolate users. Named
 operator roles also require trusted identity forwarding on WebSocket upgrades.
 If onboarding asks for an authenticated setup code, generate it with
-`openclaw qr --url` using that proxy's `wss://` address. Browser-only SSO does not
-authenticate the Android app. Mutually untrusted users need separate, isolated
+`openclaw qr --url` using that proxy's `wss://` address. For browser-session proxies,
+choose **Browser sign-in** when confirming the HTTPS destination. The app uses
+an isolated WebView profile. If pairing is required, approve it in the native
+flow. Only the Gateway’s operator response confirms the browser login.
+A login in an external browser does not authenticate the app. Mutually untrusted users need separate, isolated
 Gateways; see the [Gateway trust model](https://docs.openclaw.ai/gateway/security/trust-model#scope-one-trust-boundary-per-gateway).
 
 Failed credential writes preserve the saved login and Gateway authentication.
@@ -314,9 +316,9 @@ cd apps/android
 ## Mermaid diagrams
 
 Chat renders completed `mermaid` code blocks inline. Tap a diagram for a
-full-screen view with pinch-to-zoom and panning. The corner menu switches to
-source or retries a temporary failure, and the copy button copies the original
-Mermaid source. Incomplete streaming blocks remain readable code.
+reader with pinch-to-zoom and panning. **Source** shows the original Mermaid
+text, which the copy button always copies. **Retry** appears after a temporary
+failure. Incomplete streaming blocks remain readable code.
 
 The renderer shares its pinned Mermaid version, sandbox, and SVG sanitizer with
 the Control UI. Android keeps bounded bitmap previews in memory and retains the
@@ -418,6 +420,25 @@ reuses the process runtime. Same-scene re-entry retains the selected branch.
 For sidebar attention proof, use `openclaw.screenshotScene=attention`. The native drawer contains inactive sessions with multiple questions and execution, plugin, and Gateway-settings approvals. Tap or keyboard-focus an attention icon to inspect the oldest request. The `attention-expiry` scene uses successive short deadlines to exercise live removal without another Gateway event. These fixtures use the normal request parsers and lifecycle owners with synthetic in-memory responses; start a fresh app process between scenes.
 
 For session snooze proof, run `pnpm android:screenshots --snooze-proof before` before adding the feature, then `pnpm android:screenshots --snooze-proof after`. The synthetic `snooze` scene supplies one active and one snoozed session through the production list parser. The capture steps open Threads and both row menus, saving PNGs under `.artifacts/android-snooze-proof/before/` and `after/`. This mode requires no existing ADB devices, starts and stops its own phone emulator, and leaves store screenshots unchanged.
+
+With a prebuilt Play debug APK and a retained phone AVD, run
+`bash scripts/android-screenshots.sh --skip-build --snooze-proof after` (or
+`before` with the matching pre-feature fixture APK). The standalone Bash entry
+requires Node.js on PATH for snooze captures. The XML reader ships with the
+checkout, so this path can run offline without Python, a host compiler or
+installed JavaScript packages.
+If the offline host previously used only Python, install a Node.js version
+supported by this checkout before disconnecting, then use the same Bash command.
+
+For the hosted Android Emulator Diagnostic, choose `snooze`, set
+`snooze_apk_artifact` to the 4 KiB Android access CI artifact ID and copy the
+checkout SHA from its name into `target_sha`. The workflow ref selects the
+capture tools independently. The job verifies the producing job, archive and
+APK digest, builds the pre-feature app with the same synthetic session fixture,
+and captures both phases offline. The artifact contains four PNG/XML pairs and
+the raw UI dump per phase, plus both source revisions and APK digests.
+Select `snooze_after_only` to replay the prebuilt after APK when the before
+evidence is already available.
 
 For completed-work proof, use `openclaw.screenshotScene=completed-work`,
 `active-work`, or `work-boundaries`. These scenes use the same Chat screen with
@@ -643,7 +664,7 @@ Current OpenClaw Android implication:
 - Google Play build excludes SMS send/search, Call Log search, and recent-photo access unless the product is intentionally positioned and approved under the relevant policy exception.
 - The repo now ships this split as Android product flavors:
   - `play`: removes `READ_SMS`, `SEND_SMS`, `READ_CALL_LOG`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VISUAL_USER_SELECTED`, `READ_EXTERNAL_STORAGE`, and background location; hides SMS, Call Log, Photos, and `Always` location surfaces.
-  - Installed-app listing is user controlled. `device.apps` is advertised only after the user enables **Settings > Phone Capabilities > Installed Apps**. The command defaults to launcher-visible apps and does not require `QUERY_ALL_PACKAGES`.
+  - Installed-app listing is user controlled. `device.apps` is advertised only after the user enables **Settings > Phone permissions > Installed apps**. The command defaults to launcher-visible apps and does not require `QUERY_ALL_PACKAGES`.
   - `thirdParty`: keeps the full permission set and the existing SMS / Call Log / Photos functionality, and offers explicit `Always` location opt-in through Android settings.
 
 Policy links:
