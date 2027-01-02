@@ -48,7 +48,7 @@ export function isSkillRuntimeDestination(value: unknown): value is string {
 }
 
 export function isSkillRuntimeReceipt(value: unknown): value is string {
-  return typeof value === "string" && /^[a-f0-9]{64}(?:-[a-f0-9]{64})?$/u.test(value);
+  return typeof value === "string" && /^[a-f0-9]{64}-[a-f0-9]{64}$/u.test(value);
 }
 
 function validSelection(row: unknown): row is SyncedSkillSelection & Record<string, unknown> {

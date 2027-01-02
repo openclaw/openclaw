@@ -996,11 +996,15 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(publish.mock.calls[0]?.[0].destination).toBe(path.basename(path.dirname(readPath)));
   expect(publish.mock.calls[0]?.[0].files.map((file) => file.path)).toContain("helper.py");
   runCommand.mockResolvedValue(installedNodeProbe());
-  publish.mockRejectedValueOnce(new Error("remote destination has other files"));
-  expect(await sync()).toEqual([]);
-  expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("remote workspace"), "demo");
-  expect(await fs.readFile(helper, "utf8")).toBeTruthy();
-  f.pending.mockClear();
+  publish
+    .mockRejectedValueOnce(new Error("remote destination has other files"))
+    .mockResolvedValueOnce({ created: "c".repeat(64) });
+  for (const attempt of ["conflicting destination", "missing detached fingerprint"]) {
+    expect(await sync(), attempt).toEqual([]);
+    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("remote workspace"), "demo");
+    expect(await fs.readFile(helper, "utf8")).toBeTruthy();
+    f.pending.mockClear();
+  }
   const [current] = await sync();
   expect(current?.sourceRevision).toBe(f.revision);
   const delivered = publish.mock.calls.at(-1)![0];
