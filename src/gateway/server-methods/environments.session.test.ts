@@ -521,6 +521,63 @@ it("discovers and observes an existing sandbox browser through the session opera
     await expectUnauthorizedUpgrade(beforeMove, cleanup);
     await expectObserveRefused("does not work on the Gateway host");
     replaceSessionEntrySync(sessionStore, storedEntry);
+    let placementState = "local";
+    context.workerSessionPlacementService = {
+      prepareSessionPlacement: async () => ({
+        prepareRead: async () => {},
+        current: () => ({ state: placementState }),
+        release: () => {},
+      }),
+    } as unknown as NonNullable<typeof context.workerSessionPlacementService>;
+    const shared = structuredClone(config);
+    shared.agents!.defaults!.sandbox!.scope = "shared";
+    for (const change of [
+      ...[denied, disabledBrowser, headless, unsandboxed, shared].map((changed) => () => {
+        runtimeConfig = changed;
+      }),
+      () => replaceSessionEntrySync(sessionStore, { ...storedEntry, execNode: "example-node" }),
+      () => {
+        placementState = "remote";
+      },
+      () => {
+        client.invalidated = true;
+      },
+    ]) {
+      for (const control of [false, true]) {
+        const ticket = await issueTicket(control);
+        let looked = false;
+        execute.mockImplementation(async (engine, args, options) => {
+          const found = await inspectDocker(engine, args, options);
+          if (args[0] === "inspect") {
+            looked = true;
+            change();
+          }
+          return found;
+        });
+        await expectUnauthorizedUpgrade(ticket, cleanup);
+        expect(looked).toBe(true);
+        execute.mockImplementation(inspectDocker);
+        runtimeConfig = config;
+        placementState = "local";
+        client.invalidated = false;
+        replaceSessionEntrySync(sessionStore, storedEntry);
+      }
+    }
+    const busy = await issueTicket(false);
+    execute.mockImplementation(async (engine, args, options) => {
+      const found = await inspectDocker(engine, args, options);
+      runtimeConfig = structuredClone(config);
+      runtimeConfig.messages = { responsePrefix: "example" };
+      replaceSessionEntrySync(sessionStore, { ...storedEntry, updatedAt: 2, totalTokens: 1 });
+      return found;
+    });
+    const duringTurn = new WebSocket(busy);
+    await once(duringTurn, "open");
+    duringTurn.terminate();
+    execute.mockImplementation(inspectDocker);
+    runtimeConfig = config;
+    replaceSessionEntrySync(sessionStore, storedEntry);
+    delete context.workerSessionPlacementService;
     const beforeStop = await issueTicket(false);
     inspect.State.Running = false;
     await expectUnauthorizedUpgrade(beforeStop, cleanup);

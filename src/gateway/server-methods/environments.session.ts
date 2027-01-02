@@ -310,11 +310,10 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               resolveSandboxDesktopTarget,
               sandboxDesktopEnvironment,
             } = await import("../desktop/sandbox-source.js");
-            const entry = await caller.loadEntry();
             const offered = await resolveSandboxDesktopTarget({
-              config: context.getRuntimeConfig(),
+              getConfig: context.getRuntimeConfig,
               ...caller.identity,
-              entry,
+              loadEntry: caller.loadEntry,
               placementService: context.workerSessionPlacementService,
               assertCurrent: caller.assertCurrent,
             }).then(

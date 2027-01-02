@@ -900,11 +900,10 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         const resolveTarget = async (
           session: Awaited<ReturnType<typeof resolveSessionEnvironmentCaller>>,
         ) => {
-          const entry = await session.loadEntry();
           const target = await resolveSandboxDesktopTarget({
-            config: context.getRuntimeConfig(),
+            getConfig: context.getRuntimeConfig,
             ...session.identity,
-            entry,
+            loadEntry: session.loadEntry,
             placementService: context.workerSessionPlacementService,
             assertCurrent: session.assertCurrent,
           });

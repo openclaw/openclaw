@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   DesktopObserveResult,
   EnvironmentSummary,
@@ -40,22 +41,58 @@ const WORKSPACE_PENDING =
 const NOT_RUNNING =
   "No sandbox browser runs for this session. Let the agent open a page with the browser tool, then reopen Desktop. If the agent does not have that tool, allow it first.";
 
-export async function resolveSandboxDesktopTarget(params: {
-  config: OpenClawConfig;
-  agentId: string;
-  sessionKey: string;
-  entry: InternalSessionEntry;
-  placementService?: WorkerSessionPlacementReader;
-  assertCurrent: () => void;
-}): Promise<SandboxBrowserObserverTarget | { refusal: string }> {
-  const { config, agentId, sessionKey, entry } = params;
+const CHANGED_MEANWHILE =
+  "The settings or the session changed while Desktop looked for the sandbox browser. Reopen Desktop to retry.";
+
+function readSandboxDesktopPolicy(
+  config: OpenClawConfig,
+  agentId: string,
+  sessionKey: string,
+  entry: InternalSessionEntry,
+) {
   const runtime = resolvePreparedSandboxRuntimeStatus({
     cfg: config,
     agentId,
     sessionKey,
     preparedSessionEntry: entry,
   });
-  const { backend, browser } = resolveSandboxConfigForAgent(config, runtime.agentId);
+  const sandbox = resolveSandboxConfigForAgent(config, runtime.agentId);
+  return {
+    runtime,
+    sandbox,
+    librarySelections: entry.skillLibrarySelections ?? entry.skillsSnapshot?.librarySelections,
+    worksElsewhere: Boolean(entry.execNode || entry.deviceFolder),
+    workspacePending: Boolean(entry.localWorkspaceHandoff),
+    projectPending: Boolean(entry.pendingWorktree || entry.pendingProjectGitUrl),
+    worktree: entry.worktree,
+    workspaceOverride: resolveIngressWorkspaceOverrideForSessionRun({
+      spawnedBy: entry.spawnedBy,
+      workspaceDir: entry.spawnedWorkspaceDir,
+      cwd: entry.spawnedCwd,
+    }),
+    agentWorkspaceDir: resolveAgentWorkspaceDir(config, agentId),
+    agentWorkspaceAccess: resolveSandboxConfigForAgent(config, agentId).workspaceAccess,
+    sharedAgentWorkspaceDirs:
+      sandbox.scope === "shared"
+        ? listAgentIds(config).map((id) => resolveAgentWorkspaceDir(config, id))
+        : [],
+  };
+}
+
+export async function resolveSandboxDesktopTarget(params: {
+  getConfig: () => OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+  loadEntry: () => Promise<InternalSessionEntry>;
+  placementService?: WorkerSessionPlacementReader;
+  assertCurrent: () => void;
+}): Promise<SandboxBrowserObserverTarget | { refusal: string }> {
+  const { agentId, sessionKey } = params;
+  const entry = await params.loadEntry();
+  const config = params.getConfig();
+  const policy = readSandboxDesktopPolicy(config, agentId, sessionKey, entry);
+  const { runtime, workspaceOverride } = policy;
+  const { backend, browser } = policy.sandbox;
   let refusal: string | undefined;
   if (!runtime.sandboxed) {
     refusal = "This session does not run in a sandbox, so it has no sandbox browser to show.";
@@ -70,9 +107,9 @@ export async function resolveSandboxDesktopTarget(params: {
   } else if (!isNoVncEnabled(browser)) {
     refusal =
       "The sandbox browser has no live view. Set `sandbox.browser.headless` to `false` and `sandbox.browser.noVncEnabled` to `true`, let the agent open a page, then reopen Desktop.";
-  } else if (entry.execNode || entry.deviceFolder) {
+  } else if (policy.worksElsewhere) {
     refusal = WORKS_ELSEWHERE;
-  } else if (entry.localWorkspaceHandoff) {
+  } else if (policy.workspacePending) {
     refusal = WORKSPACE_PENDING;
   }
   if (refusal !== undefined) {
@@ -82,9 +119,7 @@ export async function resolveSandboxDesktopTarget(params: {
     config,
     agentId,
     sessionKey,
-    skillsSnapshot: {
-      librarySelections: entry.skillLibrarySelections ?? entry.skillsSnapshot?.librarySelections,
-    },
+    skillsSnapshot: { librarySelections: policy.librarySelections },
     preparedRuntimeStatus: runtime,
   });
   if (!resolved) {
@@ -100,16 +135,11 @@ export async function resolveSandboxDesktopTarget(params: {
   if (currentPlacement && currentPlacement.state !== "local") {
     return { refusal: WORKS_ELSEWHERE };
   }
-  const workspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
-    spawnedBy: entry.spawnedBy,
-    workspaceDir: entry.spawnedWorkspaceDir,
-    cwd: entry.spawnedCwd,
-  });
-  if (!workspaceOverride && (entry.pendingWorktree || entry.pendingProjectGitUrl)) {
+  if (!workspaceOverride && policy.projectPending) {
     return { refusal: WORKSPACE_PENDING };
   }
-  const workspaceDir = workspaceOverride ?? resolveAgentWorkspaceDir(config, agentId);
-  using localWorkspace = entry.worktree
+  const workspaceDir = workspaceOverride ?? policy.agentWorkspaceDir;
+  using localWorkspace = policy.worktree
     ? await resolveLocalWorkspaceOwner({
         cfg: config,
         agentId,
@@ -120,10 +150,7 @@ export async function resolveSandboxDesktopTarget(params: {
     : undefined;
   params.assertCurrent();
   const cfg = localWorkspace
-    ? resolveManagedWorktreeSandboxConfig(
-        resolved.cfg,
-        resolveSandboxConfigForAgent(config, agentId).workspaceAccess,
-      )
+    ? resolveManagedWorktreeSandboxConfig(resolved.cfg, policy.agentWorkspaceAccess)
     : resolved.cfg;
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg: localWorkspace ? { ...cfg, workspaceAccess: "rw" } : cfg,
@@ -141,14 +168,20 @@ export async function resolveSandboxDesktopTarget(params: {
   const target = await readSandboxBrowserObserverTarget({
     ...layout,
     cfg,
-    sharedAgentWorkspaceDirs:
-      cfg.scope === "shared"
-        ? listAgentIds(config).map((id) => resolveAgentWorkspaceDir(config, id))
-        : [],
+    sharedAgentWorkspaceDirs: cfg.scope === "shared" ? policy.sharedAgentWorkspaceDirs : [],
     workspaceSource: localWorkspace ? "managed-worktree" : undefined,
   });
+  const latest = await params.loadEntry();
   params.assertCurrent();
   localWorkspace?.assertCurrent();
+  if (
+    !isDeepStrictEqual(
+      readSandboxDesktopPolicy(params.getConfig(), agentId, sessionKey, latest),
+      policy,
+    )
+  ) {
+    return { refusal: CHANGED_MEANWHILE };
+  }
   const settledPlacement = placement?.current();
   if (settledPlacement && settledPlacement.state !== "local") {
     return { refusal: WORKS_ELSEWHERE };
