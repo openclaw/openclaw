@@ -663,13 +663,11 @@ describe("plugin management Gateway handlers", () => {
       plugins: [{ id: qqBot.id, catalogId: id }],
     });
     await expectBrowse({ query: "qqbot" }, { items: [row] });
-    expect(
-      (
-        await callHandler("plugins.catalog.get", {
-          id: encodePluginDiscoveryId(retired.packageName),
-        })
-      ).response,
-    ).toMatchObject({ plugin: row, detail: { origin: "local" } });
+    const listingId = encodePluginDiscoveryId(retired.packageName);
+    expect((await callHandler("plugins.catalog.get", { id: listingId })).response).toMatchObject({
+      plugin: { ...row, id: listingId },
+      detail: { origin: "local" },
+    });
     await expectBrowse({ query: "qqbot" }, { items: [row], remoteError: remoteUnavailable });
     expect(await callHandler("plugins.catalog.get", { id })).toMatchObject({
       ok: true,

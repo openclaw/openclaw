@@ -458,7 +458,7 @@ export function joinClawHubPluginDetail(params: {
   if (replacement) {
     return {
       ...joinLocalPluginDetail({ plugin: replacement, local }),
-      plugin: projectRetiredClawHubReplacement(remote, replacement, local, true),
+      plugin: projectRetiredClawHubReplacement(remote, replacement, local, false),
     };
   }
   const [plugin] = joinClawHubPluginCatalog({

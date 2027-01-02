@@ -218,7 +218,9 @@ export function createPluginDetailReads(options: {
           (plugin) =>
             plugin.installed &&
             (plugin.catalogId === detail.id ||
-              (plugin.catalogId === result.plugin.id && plugin.id === local.pluginId)),
+              (result.detail.origin === "local" &&
+                result.plugin.id === detail.id &&
+                plugin.id === local.pluginId)),
         );
         if (local.installed && state.result && !currentInstalled) {
           setState({ catalogDetail: null });

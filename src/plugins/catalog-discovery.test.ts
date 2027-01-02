@@ -87,7 +87,10 @@ describe("plugin discovery identity and local join", () => {
           allowRetiredReplacement: true,
           remote: retired,
         }),
-      ).toMatchObject({ plugin: replacement, detail: { packageName, origin: "local" } });
+      ).toMatchObject({
+        plugin: { ...replacement, id: "ch_QG9wZW5jbGF3L3FxYm90" },
+        detail: { packageName, origin: "local" },
+      });
     },
   );
 
