@@ -40,8 +40,15 @@ beforeEach(() => {
       if (!params.params) {
         throw new Error("expected system.run.prepare parameters");
       }
-      const prepared = buildSystemRunPreparePayload(params.params);
-      return { payload: { ...prepared.payload, execPolicy: policy } };
+      const cwd = gateway.platform === "windows" ? "C:\\skills\\demo" : "/srv/skills/demo";
+      const { payload } = buildSystemRunPreparePayload({ ...params.params, cwd });
+      return {
+        payload: {
+          ...payload,
+          cwdResolution: { requested: params.params.cwd, resolved: cwd },
+          execPolicy: policy,
+        },
+      };
     }
     if (method === "node.invoke" && params?.command === "system.run") {
       return { payload: { success: true, stdout: "# Demo", exitCode: 0 } };
