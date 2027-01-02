@@ -70,6 +70,7 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let detailCodeRaw: String?
     public let recommendedNextStepRaw: String?
     public internal(set) var canRetryWithDeviceToken: Bool
+    var retryAfterMs: Double?
     public let requestId: String?
     public let detailsReason: String?
     public let ownerRaw: String?

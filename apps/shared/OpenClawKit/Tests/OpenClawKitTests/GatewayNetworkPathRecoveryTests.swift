@@ -143,6 +143,14 @@ private struct PathRecoveryFixture: Sendable {
 }
 
 extension GatewayChannelActor {
+    fileprivate func announceRestart() {
+        self.connectFailureBackoff.restartAnnounced = true
+    }
+
+    fileprivate func nextRetry() -> ContinuousClock.Instant? {
+        self.connectFailureBackoff.deadline
+    }
+
     fileprivate func configurePathRecoveryTest(
         fixture: PathRecoveryFixture,
         probeTimeout: Duration,
@@ -686,10 +694,6 @@ struct GatewayNetworkPathRecoveryTests {
             let starting = GatewayConnectAuthError(
                 message: reason, detailCode: "UNAVAILABLE", canRetryWithDeviceToken: false, detailsReason: reason)
             #expect(try wait(&restarting, starting, at: 34) <= .milliseconds(600))
-            var early = GatewayConnectFailureBackoff()
-            early.restartAnnounced = true
-            let pause = try wait(&early, starting, at: 0)
-            #expect(pause >= .milliseconds(500) && pause <= .milliseconds(600))
         }
         restarting.resetDelay()
         #expect(try wait(&restarting, refused, at: 50) >= .milliseconds(1500))
@@ -720,6 +724,30 @@ struct GatewayNetworkPathRecoveryTests {
             #expect((pause <= .milliseconds(240)) == restarts)
             reconnect.release()
         }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [("startup-sidecars", 500), ("gateway-restarting", 1000)])
+    func `a restarting Gateway sets the shortest retry pause`(reason: String, requestedMs: Int) async throws {
+        let session = ScriptedGatewaySession { _ in
+            FakeGatewayWebSocketTask(connectError: [
+                "code": "UNAVAILABLE",
+                "message": "gateway starting; retry shortly",
+                "retryable": true,
+                "retryAfterMs": requestedMs,
+                "details": ["reason": reason],
+            ])
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: nil,
+            session: WebSocketSessionBox(session: session),
+            networkPathUpdates: nil)
+        await channel.announceRestart()
+        let started = ContinuousClock.now
+        await #expect(throws: GatewayConnectAuthError.self) { try await channel.connect() }
+        let retry = try #require(await channel.nextRetry())
+        #expect(started.duration(to: retry) >= .milliseconds(requestedMs))
+        await channel.shutdown()
     }
 
     @Test

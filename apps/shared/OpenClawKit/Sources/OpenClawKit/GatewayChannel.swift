@@ -1111,7 +1111,7 @@ extension GatewayChannelActor {
         let deviceAuthGatewayID = options.deviceAuthGatewayID
         if res.ok == false {
             let details = gatewayErrorDetails(res.error)
-            throw GatewayConnectAuthError(
+            var rejection = GatewayConnectAuthError(
                 message: res.error?.message ?? "gateway connect failed",
                 detailCode: details["code"]?.value as? String,
                 canRetryWithDeviceToken: details["canRetryWithDeviceToken"]?.value as? Bool ?? false,
@@ -1130,6 +1130,8 @@ extension GatewayChannelActor {
                 clientMaxProtocol: gatewayIntValue(details["clientMaxProtocol"]?.value),
                 expectedProtocol: gatewayIntValue(details["expectedProtocol"]?.value),
                 minimumProbeProtocol: gatewayIntValue(details["minimumProbeProtocol"]?.value))
+            rejection.retryAfterMs = details["retryAfterMs"]?.doubleValue
+            throw rejection
         }
         guard var payload = res.payload else {
             throw Self.failure(1, "connect failed (missing payload)")

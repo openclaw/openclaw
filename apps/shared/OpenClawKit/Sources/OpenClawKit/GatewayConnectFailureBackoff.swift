@@ -74,7 +74,8 @@ struct GatewayConnectFailureBackoff {
             self.restartingSince = now
         }
         if Self.isUnavailableDuringRestart(error), let interval = self.restartRetryInterval(now: now) {
-            let pause = error is GatewayConnectAuthError ? max(interval, .milliseconds(500)) : interval
+            let requestedMs = (error as? GatewayConnectAuthError)?.retryAfterMs ?? 0
+            let pause = max(interval, .milliseconds(min(max(requestedMs, 0), 30000)))
             self.retryNotBefore = now.advanced(by: pause * Double.random(in: 1...1.2))
             return
         }
