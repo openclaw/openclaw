@@ -355,7 +355,7 @@ When fallback stops early, the log records `model_fallback_chain_stopped` with a
 | `transcript_not_continuable` | The transcript cannot continue.                                                                                                             |
 | `returned_terminal_error`    | A model returned a final error and the turn could not be retried.                                                                           |
 
-When every account for a model is rate-limited, chat names the accounts by number, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers follow the order that `openclaw models auth list --provider <id>` shows.
+When every account for a model is rate-limited, chat numbers the accounts, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers match the order in `openclaw models auth list --provider <id>`.
 
 ## Related
 
