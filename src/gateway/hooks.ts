@@ -27,7 +27,7 @@ import {
   normalizeAgentIdStrict,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
-import type { HookExternalContentSource } from "../security/external-content.js";
+import type { HookExternalContentSource } from "../security/external-content-source.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
   hasHookTemplateExpressions,
@@ -316,7 +316,6 @@ export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
   effectiveAgentId: string;
   sessionKey: string;
   sourcePath: string;
-  allowUnsafeExternalContent?: boolean;
   externalContentSource?: HookExternalContentSource;
   mappingId?: string;
   admissionMode?: "bounded" | "background";

@@ -37,25 +37,6 @@ describe("Cron issue regressions", () => {
 
     expect(updated.state.nextRunAtMs).toBe(Date.parse("2026-02-06T12:00:00.000Z") + offsetMs);
 
-    const unsafeToggle = await cron.add({
-      name: "unsafe toggle",
-      enabled: true,
-      schedule: { kind: "every", everyMs: 60_000, anchorMs: Date.now() },
-      sessionTarget: "isolated",
-      wakeMode: "next-heartbeat",
-      payload: { kind: "agentTurn", message: "hi" },
-    });
-
-    const patched = await cron.update(unsafeToggle.id, {
-      payload: { kind: "agentTurn", allowUnsafeExternalContent: true },
-    });
-
-    expect(patched.payload).toMatchObject({
-      kind: "agentTurn",
-      allowUnsafeExternalContent: true,
-      message: "hi",
-    });
-
     cron.stop();
   });
 

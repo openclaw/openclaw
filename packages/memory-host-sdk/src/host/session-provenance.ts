@@ -9,10 +9,6 @@ export function classifySessionMessageOrigin(
   turnOrigin: MemoryOriginClass,
 ): MemoryOriginClass {
   if (message.role === "assistant") {
-    const openClawMetadata = asOptionalRecord(message["__openclaw"]);
-    if (openClawMetadata?.turnTainted === true) {
-      return "untrusted";
-    }
     return turnOrigin === "owner" ? "agent" : turnOrigin;
   }
   const provenance = asOptionalRecord(message.provenance);

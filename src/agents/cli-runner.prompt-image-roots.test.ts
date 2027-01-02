@@ -142,6 +142,36 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "loads only the image-scan text for outside content (before_agent_run=%s)",
+  async (inputPolicyHook) => {
+    const fixture = await imageFixture();
+    const own = fixture.paths[1]!;
+    const context = createPreparedCliContext(
+      {
+        provider: "claude-cli",
+        model: "model",
+        runId: `image-scan-${inputPolicyHook}`,
+        agentId: "mail",
+        sessionKey: "agent:mail:main",
+        workspaceDir: fixture.workspaceDir,
+        prompt: `Describe ${own}`,
+        imageScanPrompt: "",
+        config: fixture.config(false),
+      },
+      imageBackend(),
+      { workspaceDir: fixture.workspaceDir },
+    );
+    const hookImages: unknown[] = [];
+    setHookRunnerForTest(
+      inputPolicyHook ? passInputGate((event) => hookImages.push(...(event.images ?? []))) : null,
+    );
+    const argv = await runForArgv(context);
+    expect(argv).not.toContain("--image");
+    expect(hookImages).toEqual([]);
+  },
+);
+
 it("applies the same policy to steered structured images", async () => {
   const fixture = await imageFixture();
   const delivered: Buffer[][] = [];

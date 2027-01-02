@@ -4,7 +4,6 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
-import { createAgentTurnTaintState } from "../../agents/embedded-agent-runner/run/turn-taint-state.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -32,7 +31,7 @@ import { systemAgentHandlers } from "./system-agent.js";
 afterEach(() => vi.restoreAllMocks());
 
 it.for(["active", "revoked", "non-owner"] as const)(
-  "checks the %s source grant at admission for delegated role persistence after a network read",
+  "checks the %s source grant at admission for delegated role persistence",
   (state, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
       const config: OpenClawConfig = {
@@ -71,7 +70,6 @@ it.for(["active", "revoked", "non-owner"] as const)(
       });
       const operationalRunInstance = createOperationalRunInstanceRef("owner-role-write-run");
       const approvalAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
-      const taint = createAgentTurnTaintState();
       const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
       await metadata.run(async () => {
         const snapshot = await readConfigFileSnapshot();
@@ -147,15 +145,10 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     workspaceDir: fixture.workspaceDir,
                     senderIsOwner: state !== "non-owner",
                     pluginExecutionAuthority: authority,
-                    isTurnTainted: taint.isTainted,
                     toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                   });
                   const tool = tools.find((entry) => entry.name === "openclaw");
                   assert(tool);
-                  taint.observe({
-                    toolName: "web_fetch",
-                    resultContentSource: "network",
-                  });
                   const pending = tool.execute("assign-fixture-role", {
                     message: "Assign fixture-contributor the contributor role.",
                     sessionId: "fixture-delegation",
@@ -185,7 +178,6 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     });
                     await Promise.allSettled(handler.mock.results.map((result) => result.value));
                   }
-                  expect(taint.isTainted()).toBe(true);
                   const saved = await fs.readFile(fixture.configPath, "utf8");
                   if (state !== "non-owner") {
                     expect(JSON.parse(saved).gateway.roles.assignments.byGithubLogin).toEqual({

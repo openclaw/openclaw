@@ -11,10 +11,7 @@ import {
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  readAsyncStartedTaskIds,
-  type getInternalToolResultContentSource,
-} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { readAsyncStartedTaskIds } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
@@ -84,7 +81,6 @@ export type ToolTranscriptResultInput = {
   outcomeUnknown?: true;
   captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -190,7 +186,6 @@ export class CodexToolProgressProjection {
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
     details?: unknown;
-    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);

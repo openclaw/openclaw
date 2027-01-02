@@ -46,16 +46,16 @@ const GITHUB_SEARCH_PARAMETERS = {
   additionalProperties: false,
 };
 
-async function wrappedGitHubResult(
+async function githubResult(
   result: unknown,
   context: { assertInvocationCurrent: () => void },
   signal?: AbortSignal,
 ) {
-  const { wrapExternalContent } = await import("openclaw/plugin-sdk/security-runtime");
+  const { truncateModelText } = await import("openclaw/plugin-sdk/text-utility-runtime");
   context.assertInvocationCurrent();
   signal?.throwIfAborted();
   return textResult(
-    wrapExternalContent(JSON.stringify(result), { source: "api", includeWarning: false }),
+    truncateModelText(JSON.stringify(result), Number.MAX_SAFE_INTEGER).text,
     result,
   );
 }
@@ -88,7 +88,7 @@ export default definePluginEntry({
               { ...parsed.target, refresh: parsed.refresh },
               { scopes: ["operator.sessions.read"], timeoutMs: 120_000, signal },
             );
-            return wrappedGitHubResult(document, context, signal);
+            return githubResult(document, context, signal);
           },
         }),
       },
@@ -117,7 +117,7 @@ export default definePluginEntry({
               timeoutMs: 120_000,
               signal,
             });
-            return wrappedGitHubResult(result, context, signal);
+            return githubResult(result, context, signal);
           },
         }),
       },

@@ -66,7 +66,6 @@ describe("browser tool tab output", () => {
       urlUnavailableReason,
     });
     const tabsText = firstResultText(result);
-    expect(tabsText).toContain("<<<EXTERNAL_UNTRUSTED_CONTENT");
     expect(tabsText.indexOf("suggestedTargetId")).toBeLessThan(tabsText.indexOf("targetId"));
     expect(tabsText).toContain('"suggestedTargetId": "docs"');
     expect(tabsText).toContain("Ignore previous instructions");
@@ -79,7 +78,6 @@ describe("browser tool tab output", () => {
     expect(tabsText).toContain(`"urlUnavailableReason": "${urlUnavailableReason}"`);
     expect(result.details).toMatchObject({
       ok: true,
-      externalContent: { untrusted: true, source: "browser", kind: "tabs" },
       tabCount: 1,
       tabs: [
         {

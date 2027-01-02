@@ -81,6 +81,7 @@ export type RunEmbeddedAgentParams = Pick<
   scheduledRuntimeAuthorityRecoveryRequired?: boolean;
   memoryFlushWritePath?: string;
   memoryFlushTools?: MemoryFlushToolRunContext;
+  /** @deprecated The host ignores this field. */
   initialTurnTainted?: boolean;
   messageTo?: string;
   messageThreadId?: string | number;

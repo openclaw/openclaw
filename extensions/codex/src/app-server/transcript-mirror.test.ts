@@ -279,7 +279,7 @@ describe("mirrorTranscript", () => {
       mirroredAssistant("second step", "turn-1:commentary:2", 2),
     ];
     const advance = vi.fn();
-    const checkpoint = { state: { tainted: false }, advance };
+    const checkpoint = { state: {}, advance };
     const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
     await mirrorTranscript({ ...params, messages, checkpoint });
     await mirrorTranscript({ ...params, messages: messages.slice(1), checkpoint });
@@ -307,7 +307,7 @@ describe("mirrorTranscript", () => {
           idempotencyScope: "codex-app-server:thread-1",
           runId: "run-1",
           messages,
-          checkpoint: { state: { tainted: false }, advance: vi.fn() },
+          checkpoint: { state: {}, advance: vi.fn() },
         });
       await mirror(mirroredAssistant("preview", "turn-1:step", 1));
       await mirror(
@@ -330,7 +330,7 @@ describe("mirrorTranscript", () => {
       idempotencyScope: "codex-app-server:thread-1",
       runId: "run-1",
       messages: [mirroredAssistant(text, "turn-1:commentary:1", 1)],
-      checkpoint: { state: { tainted: false }, advance: vi.fn() },
+      checkpoint: { state: {}, advance: vi.fn() },
     });
 
     expect(openMirrorSequence).toHaveBeenCalledOnce();
@@ -342,7 +342,7 @@ describe("mirrorTranscript", () => {
     const hook = vi.fn();
     beforeMessageWrite(hook);
     const messages = [mirroredAssistant("first step", "turn-1:commentary:1", 1)];
-    const checkpoint = { state: { tainted: false }, advance: vi.fn() };
+    const checkpoint = { state: {}, advance: vi.fn() };
     const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
     await mirrorTranscript({ ...params, messages, checkpoint });
     await mirrorTranscript({ ...params, messages, checkpoint });

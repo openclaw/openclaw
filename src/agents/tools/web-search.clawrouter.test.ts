@@ -229,9 +229,7 @@ it.each(["native", "manifest"] as const)(
       query: "synthetic query",
       content: expect.stringContaining("Example answer."),
       citations: [{ url: "https://example.com/source" }],
-      externalContent: { untrusted: true, wrapped: true, provider: "clawrouter" },
     });
-    expect(JSON.stringify(result)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
     for (const omitted of [
       "inlineCitations",
       "x_posts_fetched",

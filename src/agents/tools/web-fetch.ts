@@ -17,7 +17,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -32,11 +31,7 @@ import { logDebug, logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
-import {
-  truncateSanitizedExternalContent,
-  wrapExternalContent,
-  wrapWebContent,
-} from "../../security/external-content.js";
+import { truncateModelText } from "../../security/external-content.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { isRecord } from "../../utils.js";
 import { extractReadableContent } from "../../web-fetch/content-extractors.runtime.js";
@@ -228,12 +223,6 @@ function looksLikeHtml(value: string): boolean {
   return head.startsWith("<!doctype html") || head.startsWith("<html");
 }
 
-const WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD = wrapWebContent("", "web_fetch").length;
-const WEB_FETCH_WRAPPER_NO_WARNING_OVERHEAD = wrapExternalContent("", {
-  source: "web_fetch",
-  includeWarning: false,
-}).length;
-
 function formatTerminalWebFetchOrigin(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) {
     return undefined;
@@ -265,33 +254,20 @@ function formatWebFetchTerminalPresentation(result: unknown): { text: string } |
   return { text: lines.join("\n") };
 }
 
-function wrapWebFetchContent(value: string, maxChars: number): WebFetchWrappedContent {
+function boundWebFetchContent(value: string, maxChars: number): WebFetchBoundedContent {
   if (maxChars <= 0) {
     return { text: "", truncated: true, rawLength: value.length, length: 0 };
   }
-  const includeWarning =
-    maxChars >=
-    WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD +
-      Math.min(value.length, WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD);
-  const wrapperOverhead = includeWarning
-    ? WEB_FETCH_WRAPPER_WITH_WARNING_OVERHEAD
-    : WEB_FETCH_WRAPPER_NO_WARNING_OVERHEAD;
-  const maxInner = Math.max(0, maxChars - wrapperOverhead);
-  const truncated = truncateSanitizedExternalContent(value, maxInner);
-  const wrapped = truncateWebFetchText(
-    wrapExternalContent(truncated.text, { source: "web_fetch", includeWarning }),
-    maxChars,
-  );
-
+  const bounded = truncateModelText(value, maxChars);
   return {
-    text: wrapped.text,
-    truncated: truncated.truncated || wrapped.truncated,
+    text: bounded.text,
+    truncated: bounded.truncated,
     rawLength: value.length,
-    length: wrapped.text.length,
+    length: bounded.text.length,
   };
 }
 
-type WebFetchWrappedContent = Pick<
+type WebFetchBoundedContent = Pick<
   Static<typeof WebFetchOutputSchema>,
   "text" | "truncated" | "rawLength" | "length" | "spill"
 >;
@@ -338,57 +314,48 @@ async function buildWebFetchPayload(params: {
     WEB_FETCH_METADATA_MAX_CHARS,
     Math.floor(params.maxChars / 2),
   );
-  const wrapMetadata = (value: unknown): string | undefined => {
+  const boundMetadata = (value: unknown): string | undefined => {
     if (typeof value !== "string" || !value) {
       return undefined;
     }
-    const maxInner = Math.max(0, remainingMetadataChars - WEB_FETCH_WRAPPER_NO_WARNING_OVERHEAD);
-    const bounded = truncateSanitizedExternalContent(
+    const bounded = truncateModelText(
       value,
-      Math.min(WEB_FETCH_FIELD_MAX_CHARS, maxInner),
+      Math.min(WEB_FETCH_FIELD_MAX_CHARS, Math.max(0, remainingMetadataChars)),
     );
     metadataTruncated ||= bounded.truncated;
     if (!bounded.text) {
       return undefined;
     }
-    const wrapped = wrapExternalContent(bounded.text, {
-      source: "web_fetch",
-      includeWarning: false,
-    });
-    remainingMetadataChars -= wrapped.length;
-    return wrapped;
+    remainingMetadataChars -= bounded.text.length;
+    return bounded.text;
   };
-  const warning = wrapMetadata(payload.warning);
-  const title = wrapMetadata(payload.title);
+  const warning = boundMetadata(payload.warning);
+  const title = boundMetadata(payload.title);
   const bodyMaxChars = params.maxChars - (title?.length ?? 0) - (warning?.length ?? 0);
   const rawText = typeof payload.text === "string" ? payload.text : "";
-  const initialWrapped = wrapWebFetchContent(rawText, bodyMaxChars);
+  const initialContent = boundWebFetchContent(rawText, bodyMaxChars);
   const spillSourceTruncated = payload.truncated === true;
   const spillOutput = params.output;
-  const spillWebFetchContent = async (): Promise<WebFetchWrappedContent> => {
-    if (!initialWrapped.truncated) {
-      return spillSourceTruncated ? { ...initialWrapped, truncated: true } : initialWrapped;
+  const spillWebFetchContent = async (): Promise<WebFetchBoundedContent> => {
+    if (!initialContent.truncated) {
+      return spillSourceTruncated ? { ...initialContent, truncated: true } : initialContent;
     }
-    const content = truncateUtf16Safe(rawText, WEB_FETCH_SPILL_MAX_CHARS);
-    const spillChars = content.length;
+    const saved = truncateModelText(rawText, WEB_FETCH_SPILL_MAX_CHARS);
+    const spillChars = saved.text.length;
     let spillPath: string;
     try {
-      spillPath = await writePrivateTempFile(
-        "openclaw-web-fetch",
-        wrapWebContent(content, "web_fetch"),
-        spillOutput,
-      );
+      spillPath = await writePrivateTempFile("openclaw-web-fetch", saved.text, spillOutput);
     } catch (error) {
       throwIfFetchAborted(spillOutput.signal);
       if (!spillOutput.sandbox) {
         throw error;
       }
       const notice = "\n\n[Full output unavailable in sandbox.]";
-      const visible = wrapWebFetchContent(rawText, bodyMaxChars - notice.length);
+      const visible = boundWebFetchContent(rawText, bodyMaxChars - notice.length);
       const text = `${visible.text}${notice}`;
       return { ...visible, truncated: true, text, length: text.length };
     }
-    const spillCapped = rawText.length > WEB_FETCH_SPILL_MAX_CHARS;
+    const spillCapped = saved.truncated;
     const isSpillTruncated = spillSourceTruncated || spillCapped;
     const spillNote = spillSourceTruncated
       ? " Spilled available content from truncated response."
@@ -398,13 +365,13 @@ async function buildWebFetchPayload(params: {
     const fullOutputFooter = formatFullOutputFooter(spillPath);
     const footer = `\n\n[Showing truncated web_fetch content. ${fullOutputFooter}.${spillNote}]`;
     const compactFooter = `[${fullOutputFooter}]`;
-    let visible = initialWrapped;
-    let text = initialWrapped.text;
+    let visible = initialContent;
+    let text = initialContent.text;
     if (footer.length <= bodyMaxChars) {
-      visible = wrapWebFetchContent(rawText, bodyMaxChars - footer.length);
+      visible = boundWebFetchContent(rawText, bodyMaxChars - footer.length);
       text = `${visible.text}${footer}`;
     } else if (compactFooter.length <= bodyMaxChars) {
-      visible = { ...initialWrapped, text: "", length: 0 };
+      visible = { ...initialContent, text: "", length: 0 };
       text = compactFooter;
     }
     return {
@@ -419,9 +386,9 @@ async function buildWebFetchPayload(params: {
       },
     };
   };
-  const wrapped = await spillWebFetchContent();
+  const content = await spillWebFetchContent();
   const providerRawLength =
-    resolveOptionalIntegerOption(payload.rawLength, { min: 0 }) ?? wrapped.rawLength;
+    resolveOptionalIntegerOption(payload.rawLength, { min: 0 }) ?? content.rawLength;
   const url = params.requestedUrl;
   const resolvedFinalUrl = normalizeProviderFinalUrl(payload.finalUrl) ?? url;
   const oversizedFinalUrl =
@@ -458,13 +425,13 @@ async function buildWebFetchPayload(params: {
       wrapped: true,
       ...(params.providerId ? { provider: params.providerId } : {}),
     },
-    truncated: wrapped.truncated || metadataTruncated,
-    length: wrapped.length,
+    truncated: content.truncated || metadataTruncated,
+    length: content.length,
     rawLength: providerRawLength,
-    ...(wrapped.spill ? { spill: wrapped.spill } : {}),
+    ...(content.spill ? { spill: content.spill } : {}),
     fetchedAt,
     tookMs: resolveOptionalIntegerOption(payload.tookMs, { min: 0 }) ?? params.tookMs,
-    text: wrapped.text,
+    text: content.text,
     ...(warning ? { warning } : {}),
   };
 }
@@ -701,11 +668,11 @@ export function createWebFetchTool(options?: {
                 }
                 detail = truncateWebFetchText(errorText.trim(), DEFAULT_ERROR_MAX_CHARS).text;
               }
-              const wrappedDetail = wrapWebFetchContent(
+              const boundedDetail = boundWebFetchContent(
                 detail || res.statusText,
                 DEFAULT_ERROR_MAX_CHARS,
               );
-              throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
+              throw new Error(`Web fetch failed (${res.status}): ${boundedDetail.text}`);
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
@@ -935,6 +902,7 @@ export function createWebFetchTool(options?: {
         const result = await runWebFetch();
         const {
           extractor: _extractor,
+          externalContent: _externalContent,
           length: _length,
           rawLength: _rawLength,
           fetchedAt: _fetchedAt,

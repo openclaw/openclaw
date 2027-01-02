@@ -109,10 +109,6 @@ export function buildSearchQuery(params: {
   const latest = clampSearchQuery(
     normalizeSearchQueryText(
       params.latestUserMessage
-        .replace(
-          /<<<EXTERNAL_UNTRUSTED_CONTENT\b[^>]*>>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT\b[^>]*>>>/g,
-          " ",
-        )
         .replace(/```(?:json)?\s*[\s\S]*?```/gi, " ")
         .replace(/<active_memory_plugin>[\s\S]*?<\/active_memory_plugin>/gi, " "),
     ),

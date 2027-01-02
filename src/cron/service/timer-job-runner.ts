@@ -63,6 +63,7 @@ type CronCoreRunOptions = {
   streamBatch?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
+  authorMessage?: string;
   onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
   providerRunSlot?: ExecuteJobCoreOptions["providerRunSlot"];
   onProviderAttempt?: (provider: string) => void;
@@ -444,6 +445,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamBatch: opts?.streamBatch,
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
+      authorMessage: opts?.authorMessage,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onSessionAbort: cancelRun,
       onPotentialSideEffects: () => {

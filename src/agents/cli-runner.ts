@@ -332,7 +332,6 @@ async function runPreparedCliAgentOwned(
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   context.submittedUserTurns = hasAgentEndHooks ? [] : undefined;
-  const turnTaint = (context.turnTaint = { observed: false });
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
   const forkImages = context.historyImages ?? context.forkImages;
@@ -797,7 +796,6 @@ async function runPreparedCliAgentOwned(
           yielded: output.yielded,
           // Only a request that sent the reseed records its view; a resumed session saw none.
           contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
-          tainted: turnTaint.observed,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
@@ -919,6 +917,7 @@ async function runPreparedCliAgentOwned(
       const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
+        imageScanPrompt: params.imageScanPrompt,
         workspaceDir: context.workspaceDir,
         agentId: params.agentId,
         config: params.config,

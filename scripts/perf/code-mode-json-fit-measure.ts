@@ -42,14 +42,10 @@ try {
       if (["output", "mixed", "unicode"].includes(scenario)) {
         state.append(output);
       }
-      return state.takeResult(
-        metadata,
-        {
-          ...(scenario === "output" || scenario === "error" ? {} : { value }),
-          ...(scenario === "error" ? { error: text } : {}),
-        },
-        scenario.startsWith("network"),
-      );
+      return state.takeResult(metadata, {
+        ...(scenario === "output" || scenario === "error" ? {} : { value }),
+        ...(scenario === "error" ? { error: text } : {}),
+      });
     };
     const stringify = JSON.stringify;
     const parse = JSON.parse;

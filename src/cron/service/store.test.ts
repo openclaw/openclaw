@@ -159,7 +159,7 @@ describe("cron service store seam coverage", () => {
         thinking: false,
         fallbacks: [7],
         toolsAllow: "read",
-        allowUnsafeExternalContent: "yes",
+        allowUnsafeExternalContent: true,
       }),
       agentTurn.id,
     );
@@ -172,7 +172,7 @@ describe("cron service store seam coverage", () => {
     await ensureLoaded(state);
 
     expect(state.store?.jobs.map((job) => [job.id, job.payload])).toEqual([
-      [agentTurn.id, { kind: "agentTurn", message: "check" }],
+      [agentTurn.id, { kind: "agentTurn", message: "check", allowUnsafeExternalContent: true }],
       [command.id, { kind: "command", argv: ["true"] }],
     ]);
   });

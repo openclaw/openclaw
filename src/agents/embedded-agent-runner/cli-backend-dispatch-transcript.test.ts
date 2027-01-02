@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { isActiveTurnTainted } from "../../../packages/agent-core/src/turn-taint.js";
 import { resolveStorePath, upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -58,12 +57,9 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
-it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
+const recallCases = ["wrapped", "bare-array"] as const;
+it.each(recallCases)("mirrors %s recall", async (shape) => {
   const recorder = createRecorder();
-  if (shape === "ambiguous") {
-    recorder.noteToolResultTaint();
-  }
   const details = shape === "wrapped" ? recallDetails : undefined;
   const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
   recorder.noteToolEvent({
@@ -76,8 +72,6 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     ...recallCall,
     result,
     isError: false,
-    resultContentSource:
-      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
   });
   await recorder.finalize("Lemon pepper.");
 
@@ -109,30 +103,10 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
-  const metadata = saved.slice(1).map(({ __openclaw }) => {
-    const { runId: _runId, ...taint } = __openclaw ?? {};
-    return Object.keys(taint).length ? taint : undefined;
-  });
-  expect(metadata).toEqual([
-    undefined,
-    shape === "wrapped"
-      ? { resultContentSource: "network" }
-      : shape === "quarantined" || shape === "ambiguous"
-        ? { turnTainted: true }
-        : { turnTainted: false },
-    shape === "bare-array" ? undefined : { turnTainted: true },
-  ]);
-});
-
-it("retains host-observed recall when interrupted before assistant output", async () => {
-  const recorder = createRecorder();
-  recorder.noteToolEvent({ phase: "start", ...recallCall });
-  recorder.noteToolResultTaint();
-  recorder.noteToolEvent({ phase: "result", ...recallCall, result: recallContent });
-  await recorder.finalize();
-  const saved = await messages();
-  expect(saved.at(-1)?.role).toBe("toolResult");
-  expect(isActiveTurnTainted(saved)).toBe(true);
+  for (const { __openclaw: metadata } of saved.slice(1)) {
+    expect(metadata?.turnTainted).toBeUndefined();
+    expect(metadata?.resultContentSource).toBeUndefined();
+  }
 });
 
 it("bounds a long CLI tool result and saves its full text", async () => {
@@ -205,18 +179,13 @@ it.each([
   recorder.noteToolEvent({
     phase: "result",
     ...recallCall,
-    resultContentSource: "untrusted-memory",
   });
   await vi.waitFor(async () => expect(await assistants()).toHaveLength(1), 10_000);
   await recorder.finalize(finalText);
   const saved = await assistants();
   expect(saved).toHaveLength(count);
   expect(saved[0]).toMatchObject(assistantMessage("partial before kill", "aborted"));
-  expect(saved[0]?.["__openclaw"]?.turnTainted).toBeUndefined();
   if (finalText) {
-    expect(saved[1]).toMatchObject({
-      ...assistantMessage(finalText, "stop"),
-      __openclaw: { turnTainted: true },
-    });
+    expect(saved[1]).toMatchObject(assistantMessage(finalText, "stop"));
   }
 });

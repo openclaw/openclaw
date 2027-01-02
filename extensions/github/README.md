@@ -33,7 +33,7 @@ not need GitHub credentials or network access in their shells.
 Actions job URLs use `/OWNER/REPO/actions/runs/RUN_ID/job/JOB_ID`. The tool reads
 the last 64 KiB of the completed job's log and includes its run, job, conclusion,
 and commit identity. Earlier output is explicitly marked omitted. Logs remain
-public-only, are redacted and treated as untrusted content, and are fetched fresh.
+public-only, are redacted, and are fetched fresh.
 Unavailable logs return an error; the selected identity may need Actions read
 access. Download URLs and credentials stay in the Gateway. UI job links continue
 to open on GitHub, and no CI rerun or archive download is provided.

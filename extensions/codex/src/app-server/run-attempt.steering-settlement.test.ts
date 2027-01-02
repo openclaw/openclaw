@@ -341,7 +341,7 @@ it("keeps one steering prefix and source through degraded tainted native complet
   ).toEqual([prefixText, steerText, codaText]);
   expect(messages.find((message) => messageText(message) === codaText)).toMatchObject({
     stopReason: "stop",
-    __openclaw: { turnTainted: true, settlementWarning: expect.any(Object) },
+    __openclaw: { settlementWarning: expect.any(Object) },
   });
   expect(resolveActiveEmbeddedRunSessionId(f.target.sessionKey)).toBeUndefined();
 });

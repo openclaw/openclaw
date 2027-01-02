@@ -172,10 +172,7 @@ async function runCohort(cohort: number) {
       const id = `lane2789-structured-${sequence}-${n}`;
       const surface = structured[(sequence * 4 + n) % structured.length]!;
       const call = await surface.dispatch.execute(id, { id: "get_record", args: { value: n } });
-      assert(
-        call.content[0]?.type === "text" &&
-          call.content[0].text.includes("EXTERNAL_UNTRUSTED_CONTENT"),
-      );
+      assert(call.content[0]?.type === "text");
       digest.update(JSON.stringify(call.details));
       structuredCalls++;
     }

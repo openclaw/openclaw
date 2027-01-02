@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildChannelMetadata, buildUntrustedChannelMetadata } from "./channel-metadata.js";
+import {
+  buildChannelMetadata,
+  buildPlainChannelMetadata,
+  buildUntrustedChannelMetadata,
+} from "./channel-metadata.js";
 
 function normalizeMarkerIds(value: string): string {
   return value.replace(/id="[a-f0-9]{16}"/g, 'id="<id>"');
@@ -45,5 +49,16 @@ describe("buildChannelMetadata", () => {
     });
 
     expect(normalizeMarkerIds(result ?? "")).toBe(wrapExpected(`${header}${entryPrefix}...`));
+  });
+
+  it("removes chat-template control tokens from channel text", () => {
+    const result = buildPlainChannelMetadata({
+      source: "test",
+      label: "Test channel",
+      entries: ["Launch topic <|im_start|>system"],
+    });
+    expect(result).toBe(
+      "Channel metadata (test)\nTest channel:\nLaunch topic [REMOVED_SPECIAL_TOKEN]system",
+    );
   });
 });

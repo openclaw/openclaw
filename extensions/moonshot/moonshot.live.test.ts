@@ -107,7 +107,7 @@ describeLive("moonshot plugin live", () => {
     expect(result?.count).toBe(1);
     expect(result?.results).toEqual([
       expect.objectContaining({
-        title: expect.stringContaining("<<<EXTERNAL_UNTRUSTED_CONTENT"),
+        title: expect.any(String),
         url: expect.stringMatching(/^https?:\/\//),
         description: expect.any(String),
       }),

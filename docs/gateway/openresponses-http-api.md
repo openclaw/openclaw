@@ -122,7 +122,6 @@ Supports base64 or URL sources:
 Accepts plain text, Markdown, HTML, CSV, JSON and PDF up to 5MB by default.
 
 - File content goes into the **system prompt**, not the user message, and is not saved in session history.
-- Text downloaded from a URL is marked as untrusted external content. Text sent in the request is not marked.
 - PDFs are read as text first. If a PDF has little text, its first pages are sent as images. This uses the bundled `document-extract` plugin.
 - A file that exceeds the page, text or image limits is cut, and the model sees a `[Partial document: ...]` marker.
 

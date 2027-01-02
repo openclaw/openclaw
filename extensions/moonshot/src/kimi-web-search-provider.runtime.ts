@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-onboard";
 import {
-  externalContentStamp,
   buildSearchCacheKey,
   buildUnsupportedSearchFilterResponse,
   DEFAULT_SEARCH_COUNT,
@@ -23,7 +22,6 @@ import {
   type SearchConfigRecord,
   type WebSearchProviderSetupContext,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import {
@@ -134,9 +132,9 @@ export async function executeKimiWebSearchProviderTool(
         const description = normalizeOptionalString(result.snippet);
         const date = normalizeOptionalString(result.date);
         return {
-          title: title ? wrapWebContent(title, "web_search") : "",
+          title: title ?? "",
           url,
-          description: description ? wrapWebContent(description, "web_search") : "",
+          description: description ?? "",
           published: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined,
           siteName: resolveSiteName(url) || undefined,
         };
@@ -149,7 +147,6 @@ export async function executeKimiWebSearchProviderTool(
     provider: "kimi",
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("kimi"),
     results,
   };
   writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);

@@ -80,19 +80,11 @@ describe("security audit gateway exposure findings", () => {
 
   it("warns on insecure or dangerous flags", () => {
     const cfg: OpenClawConfig = {
-      hooks: {
-        gmail: { allowUnsafeExternalContent: true },
-        mappings: [{ allowUnsafeExternalContent: true }],
-      },
       tools: { exec: { applyPatch: { workspaceOnly: false } } },
     };
     const dangerousFindings = dangerousFlags(audit(cfg));
     expect(dangerousFindings.every((finding) => finding.severity === "warn")).toBe(true);
-    for (const snippet of [
-      "hooks.gmail.allowUnsafeExternalContent=true",
-      "hooks.mappings[0].allowUnsafeExternalContent=true",
-      "tools.exec.applyPatch.workspaceOnly=false",
-    ]) {
+    for (const snippet of ["tools.exec.applyPatch.workspaceOnly=false"]) {
       expect(
         dangerousFindings.some((finding) => finding.detail.includes(snippet)),
         snippet,

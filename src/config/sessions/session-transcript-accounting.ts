@@ -113,7 +113,7 @@ function readAccountingTail(
       }
     }
   }
-  return readSessionTranscriptAccountingTail(events(), options, candidates.length);
+  return readSessionTranscriptAccountingTail(events(), options);
 }
 
 export function readSessionTranscriptAccountingFromProjection(
@@ -135,13 +135,9 @@ export function readSessionTranscriptAccountingFromProjection(
         onStats?.({ sessionId: projection.resolved.sessionId, version: projection.version, stats });
       }
     }
-    if (params.includeUsage || params.includeTurnTaint) {
+    if (params.includeUsage) {
       Object.assign(snapshot, readAccountingTail(projection, params));
     }
-  } catch {
-    if (params.includeTurnTaint) {
-      snapshot.turnTainted = true;
-    }
-  }
+  } catch {}
   return snapshot;
 }

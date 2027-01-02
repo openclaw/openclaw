@@ -36,18 +36,21 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 
 ## Result
 
-| Field                                | Meaning                                                                                 |
-| ------------------------------------ | --------------------------------------------------------------------------------------- |
-| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.                    |
-| `extractMode`, `extractor`           | How the content was extracted.                                                          |
-| `contentType`, `title`, `warning`    | Included when available.                                                                |
-| `text`                               | The content, marked as untrusted external content (`externalContent`).                  |
-| `truncated`, `length`, `rawLength`   | Whether content was cut, and its length with and without the untrusted-content wrapper. |
-| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.              |
-| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                            |
+| Field                                | Meaning                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.           |
+| `extractMode`, `extractor`           | How the content was extracted.                                                 |
+| `contentType`, `title`, `warning`    | Included when available.                                                       |
+| `text`                               | The page text.                                                                 |
+| `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation. |
+| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.     |
+| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                   |
 
-The model does not see `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs`.
-Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limit.
+Hooks and Code Mode can also read `externalContent.provider` when a provider fetched the page.
+The `wrapped` flag stays true for older apps that use it to show sources.
+Direct results sent to the model omit `externalContent`, `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs`.
+Code Mode can show these fields in a shortened JSON preview or when a later cell returns a saved result.
+`text`, `title`, and `warning` share the `maxChars` limit.
 
 ## How it works
 
@@ -222,7 +225,7 @@ resolution.
 When content exceeds the inline limit, the result includes `spill.path` and a
 **Full output** location. Use `read` with that path and bounded `offset`/`limit`
 to get the rest, including the rest of a document Firecrawl extracted. Saved
-output keeps the untrusted-content warning and is capped at 2,000,000 characters;
+output is capped at 2,000,000 characters;
 `spill.truncated` marks an incomplete save. Outside
 sandboxes, it is [removed after 30 days without activity](/tools#large-tool-results) in the conversation.
 

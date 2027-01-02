@@ -2,7 +2,7 @@
 doc-schema-version: 1
 summary: "Hook agent turns and subagent runs"
 read_when:
-  - You are dispatching an agent turn for untrusted external content
+  - You are dispatching an agent turn for external content
   - You are launching or waiting on a background subagent run
 title: "Plugin runtime background work"
 sidebarTitle: "Background work"
@@ -294,8 +294,8 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
 <AccordionGroup>
   <Accordion title="api.runtime.hooks">
-    Dispatch isolated agent turns for untrusted external content, such as an email
-    watcher. OpenClaw wraps the content and runs one turn at a time per session.
+    Dispatch isolated agent turns for external content, such as an email
+    watcher. OpenClaw runs one turn at a time per session.
     Plugin turns share the cron concurrency limit.
 
     ```typescript
@@ -318,7 +318,7 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
     `agentId` is required, and `sessionKey` must begin with `hook:` and contain
     no whitespace or control characters. `externalContentSource` currently
-    accepts only `"email"`; wrapping cannot be disabled. Set `deliver` to `false`
+    accepts only `"email"`. Set `deliver` to `false`
     to record completion without announcing it. Admission returns
     `{ ok: true, runId }` or `{ ok: false, reason }`.
 

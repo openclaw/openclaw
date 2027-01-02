@@ -105,6 +105,7 @@ export type ExecuteJobCoreOptions = {
   streamBatch?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
+  authorMessage?: string;
 };
 
 export function runsDetachedFromMainSession(job: CronJob): boolean {

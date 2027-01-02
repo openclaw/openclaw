@@ -9,7 +9,7 @@ import type {
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
-import type { HookExternalContentSource } from "../../security/external-content.js";
+import type { HookExternalContentSource } from "../../security/external-content-source.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 
 export type SessionActor = SchemaContract<

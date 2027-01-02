@@ -1,6 +1,7 @@
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
+  externalContentStamp,
   jsonResult,
   normalizeToIsoDate,
   readCache,
@@ -10,6 +11,7 @@ import {
   writeCache,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { resolveXaiResponsesEndpoint } from "./src/responses-tool-shared.js";
 import {
   hasXaiSubscriptionToolAuth,
@@ -51,6 +53,13 @@ type XSearchCacheEntry = {
 };
 
 const X_SEARCH_CACHE = resolveGlobalMap<string, XSearchCacheEntry>(X_SEARCH_CACHE_KEY);
+
+function xSearchResult(payload: Record<string, unknown>) {
+  return textResult(JSON.stringify(payload), {
+    ...payload,
+    externalContent: { ...externalContentStamp("xai"), source: "x_search" },
+  });
+}
 
 function normalizeOptionalIsoDate(value: string | undefined, label: string): string | undefined {
   if (!value) {
@@ -164,7 +173,7 @@ export function createXSearchTool(options?: {
     const cacheTtlMs = resolveCacheTtlMs(xSearchConfig?.cacheTtlMinutes, 15);
     const cached = readCache(X_SEARCH_CACHE, cacheKey, cacheTtlMs);
     if (cached) {
-      return jsonResult({ ...cached.value, cached: true });
+      return xSearchResult({ ...cached.value, cached: true });
     }
 
     const startedAt = Date.now();
@@ -187,6 +196,6 @@ export function createXSearchTool(options?: {
       options: xSearchOptions,
     });
     writeCache(X_SEARCH_CACHE, cacheKey, payload, cacheTtlMs);
-    return jsonResult(payload);
+    return xSearchResult(payload);
   });
 }

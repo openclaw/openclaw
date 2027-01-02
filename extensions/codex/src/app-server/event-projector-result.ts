@@ -61,7 +61,6 @@ export type CodexAppServerToolTelemetry = Partial<
 
 class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRunAttemptParams> {
   terminalReceipt: CodexTurn | undefined;
-  turnTainted = false;
 
   constructor(params: CodexRunAttemptParams, isActive: () => boolean) {
     super(params, isActive, { label: "codex app-server" });
@@ -329,7 +328,6 @@ export abstract class CodexTurnProjection {
       providerRefusal,
     } = this;
     const upstreamUserText = this.options.upstreamUserText;
-    const turnTainted = this.settlement.turnTainted;
     const observedItemCount = new Set([...this.observedItemIds, ...this.completedItemIds]).size;
     const activeItemCount = this.activeItemIds.size;
     const completedItemCount = this.completedItemIds.size;
@@ -441,7 +439,6 @@ export abstract class CodexTurnProjection {
             this.assistantProjection.collectTerminalAssistantItemIds(),
           )
         : undefined,
-      turnTainted,
     });
     const turnFailed = completedTurn?.status === "failed";
     const promptError = providerRefusal

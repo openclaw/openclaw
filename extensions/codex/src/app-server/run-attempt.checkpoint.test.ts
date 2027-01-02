@@ -337,7 +337,6 @@ describe("runCodexAppServerAttempt", () => {
       "toolResult",
     ]);
     expect(JSON.stringify(checkpoint[2])).toContain("Success. Updated the following files:");
-    expect(checkpoint[4]).toMatchObject({ __openclaw: { resultContentSource: "network" } });
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
     const finalMessages = await readTranscriptMessagesByIdentity(params);

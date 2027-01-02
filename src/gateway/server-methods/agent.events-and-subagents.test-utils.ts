@@ -816,7 +816,7 @@ describe("gateway agent handler", () => {
     const message = callArgs.message ?? "";
     const range = callArgs.execApprovalContinuationPromptRange;
     expect(message).not.toBe(EXEC_APPROVAL_FOLLOWUP_HANDOFF_MESSAGE);
-    expect(message).toContain("<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>");
+    expect(message).toContain("An async command the user already approved has completed.");
     expect(range).toBeDefined();
     expect(message.slice(range?.start, range?.end)).toBe(resultText);
     expect(callArgs.execApprovalContinuationTranscriptPromptRange).toBeDefined();

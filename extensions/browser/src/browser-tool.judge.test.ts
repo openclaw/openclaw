@@ -135,7 +135,7 @@ describe("explicit browser judgment", () => {
     const state = evaluateV2.mock.calls[0]![0].state;
     expect(state).toMatchObject({
       type: "text",
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+      text: expect.stringContaining("SECRET-EXCERPT"),
     });
     if (state.type !== "text") {
       throw new Error("expected bounded text evidence");

@@ -32,7 +32,9 @@ export function cronAgentTurnPayloadSchema<
     thinking: Type.Optional(params.thinking),
     timeoutSeconds: Type.Optional(params.timeoutSeconds),
     tokenBudget: Type.Optional(params.tokenBudget),
-    allowUnsafeExternalContent: Type.Optional(Type.Boolean()),
+    allowUnsafeExternalContent: Type.Optional(
+      Type.Boolean({ deprecated: true, description: "Deprecated and ignored." }),
+    ),
     lightContext: Type.Optional(Type.Boolean()),
     skipIfScratchEmpty: Type.Optional(Type.Boolean()),
     includeReasoning: Type.Optional(Type.Boolean()),

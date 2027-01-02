@@ -240,16 +240,12 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       return;
     }
     const isError = evt.data.isError === true || isToolResultError(evt.data.result);
-    const { resultContentSource } = evt.data;
     transcript?.noteToolEvent({
       phase,
       toolName,
       toolCallId,
       result: evt.data.result,
       isError,
-      ...(resultContentSource === "network" || resultContentSource === "untrusted-memory"
-        ? { resultContentSource }
-        : {}),
     });
     onAgentToolResult?.({
       toolName,
@@ -291,6 +287,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       config: params.config,
       prompt: params.prompt,
       imagePrompt: params.prompt,
+      ...(params.imageScanPrompt !== undefined ? { imageScanPrompt: params.imageScanPrompt } : {}),
       images: params.images,
       imageOrder: params.imageOrder,
       media: params.media,
@@ -344,7 +341,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
-      onToolResultTaint: transcript?.noteToolResultTaint,
       ...toolSurface,
       disableCliLiveSession: true,
       cleanupCliLiveSessionOnRunEnd: true,

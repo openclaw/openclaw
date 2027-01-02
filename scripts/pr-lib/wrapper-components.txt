@@ -31,7 +31,6 @@ packages/agent-core/src/harness/session/transcript-model.ts
 packages/agent-core/src/harness/utils/truncate.ts
 packages/agent-core/src/internal-hooks.ts
 packages/agent-core/src/operator-messages.ts
-packages/agent-core/src/turn-taint.ts
 packages/gateway-client/package.json
 packages/gateway-client/src/timeouts.ts
 packages/gateway-protocol/package.json
@@ -2214,6 +2213,7 @@ src/secrets/target-registry-query.ts
 src/secrets/target-registry.ts
 src/secrets/unsupported-surface-policy.ts
 src/security/config-regex.ts
+src/security/external-content.ts
 src/security/safe-regex.ts
 src/security/scan-paths.ts
 src/sessions/model-selection-error.ts

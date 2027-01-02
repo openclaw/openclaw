@@ -32,7 +32,6 @@ export type HookMappingResolved = {
   messageTemplate?: string;
   textTemplate?: string;
   deliver?: boolean;
-  allowUnsafeExternalContent?: boolean;
   channel?: HookMessageChannel;
   to?: string;
   model?: string;
@@ -76,7 +75,6 @@ type HookAction =
       sessionKeySource?: "static" | "templated";
       sessionMode: HookSessionMode;
       deliver?: boolean;
-      allowUnsafeExternalContent?: boolean;
       channel?: HookMessageChannel;
       to?: string;
       model?: string;
@@ -141,7 +139,6 @@ type HookTransformResult = Partial<{
   sessionKeySource: HookSessionKeyTemplateSource;
   sessionMode: HookSessionMode;
   deliver: boolean;
-  allowUnsafeExternalContent: boolean;
   channel: HookMessageChannel;
   to: string;
   model: string;
@@ -155,7 +152,6 @@ type HookTransformFn = (
 
 export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
   const presets = hooks?.presets ?? [];
-  const gmailAllowUnsafe = hooks?.gmail?.allowUnsafeExternalContent;
   const mappings: HookMappingConfig[] = [];
   if (hooks?.mappings) {
     mappings.push(...hooks.mappings);
@@ -163,15 +159,6 @@ export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] 
   for (const preset of presets) {
     const presetMappings = hookPresetMappings[preset];
     if (!presetMappings) {
-      continue;
-    }
-    if (preset === "gmail" && typeof gmailAllowUnsafe === "boolean") {
-      mappings.push(
-        ...presetMappings.map((mapping) => ({
-          ...mapping,
-          allowUnsafeExternalContent: gmailAllowUnsafe,
-        })),
-      );
       continue;
     }
     mappings.push(...presetMappings);
@@ -310,7 +297,6 @@ function normalizeHookMapping(
     messageTemplate: mapping.messageTemplate,
     textTemplate: mapping.textTemplate,
     deliver: mapping.deliver,
-    allowUnsafeExternalContent: mapping.allowUnsafeExternalContent,
     channel: mapping.channel,
     to: mapping.to,
     model: mapping.model,
@@ -363,7 +349,6 @@ function buildActionFromMapping(mapping: HookMappingResolved, ctx: HookMappingCo
     sessionKeySource: getSessionKeyTemplateSource(mapping.sessionKey),
     sessionMode: mapping.sessionMode ?? "isolated",
     deliver: mapping.deliver,
-    allowUnsafeExternalContent: mapping.allowUnsafeExternalContent,
     channel: mapping.channel,
     to: renderOptional(mapping.to, ctx),
     model: renderOptional(mapping.model, ctx),
@@ -412,10 +397,6 @@ function mergeAction(base: HookAction, override: HookTransformResult): HookMappi
     sessionKeySource: resolveMergedSessionKeySource(baseAgent, override),
     sessionMode: override.sessionMode ?? baseAgent?.sessionMode ?? "isolated",
     deliver: typeof override.deliver === "boolean" ? override.deliver : baseAgent?.deliver,
-    allowUnsafeExternalContent:
-      typeof override.allowUnsafeExternalContent === "boolean"
-        ? override.allowUnsafeExternalContent
-        : baseAgent?.allowUnsafeExternalContent,
     channel: override.channel ?? baseAgent?.channel,
     to: override.to ?? baseAgent?.to,
     model: override.model ?? baseAgent?.model,

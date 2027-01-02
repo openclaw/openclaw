@@ -79,7 +79,7 @@ it.each([
   expect(await requestBody()).toEqual({ text_query: query, limit: 2 });
 });
 
-it("maps search results to wrapped structured results and honors count", async () => {
+it("maps search results to structured results and honors count", async () => {
   fetchMock.mockResolvedValueOnce(
     searchResponse([
       {
@@ -98,15 +98,12 @@ it("maps search results to wrapped structured results and honors count", async (
   expect(result).toMatchObject({
     query,
     count: 2,
-    externalContent: { untrusted: true, source: "web_search", provider: "kimi", wrapped: true },
   });
   expect(result.results).toEqual([
     {
-      title: expect.stringMatching(/<<<EXTERNAL_UNTRUSTED_CONTENT[^]*Source: Web Search[^]*Docs/),
+      title: expect.stringContaining("Docs"),
       url: docsUrl,
-      description: expect.stringMatching(
-        /<<<EXTERNAL_UNTRUSTED_CONTENT[^]*Source: Web Search[^]*Install/,
-      ),
+      description: expect.stringContaining("Install"),
       published: "2026-10-13",
       siteName: "docs.openclaw.ai",
     },

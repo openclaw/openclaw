@@ -37,7 +37,6 @@ import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-a
 import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-import { hasNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import { adoptSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
@@ -284,11 +283,11 @@ describe("late command completion", () => {
     };
   }
 
-  it("retries a chained private report across restart without losing provenance or changing the failure", async () => {
+  it("retries a chained private report across restart without changing the failure", async () => {
     const f = await setup();
     const answer = vi
       .spyOn(output, "readSubagentRunFinalAnswerEvidence")
-      .mockResolvedValue({ text: "Verified command result", turnTainted: true });
+      .mockResolvedValue({ text: "Verified command result" });
     let consumed = false;
     const messages: unknown[] = [];
     const dispatch = vi
@@ -314,7 +313,6 @@ describe("late command completion", () => {
           f.person.id,
         );
         const input = expectDefined(options?.controllerInput, "owned correction input");
-        expect(hasNetworkChildResult(input)).toBe(true);
         messages.push(params);
         adoptSessionControllerSource(input, {
           protocolRunId: String(params.idempotencyKey),
@@ -329,10 +327,7 @@ describe("late command completion", () => {
             target: expectDefined(input.target, "requester target"),
             controllerInput: input,
           },
-          async (operation) => {
-            expect(hasNetworkChildResult(expectDefined(operation, "receiving operation"))).toBe(
-              true,
-            );
+          async () => {
             return {
               status: "ok",
               inputProcessingCompleted: consumed,
@@ -377,7 +372,7 @@ describe("late command completion", () => {
     await f.deliver();
     expect(dispatch).toHaveBeenCalledOnce();
     const frozen = f.persisted().lateExecCompletion;
-    expect(frozen).toMatchObject({ runId: "C3", turnTainted: true });
+    expect(frozen).toMatchObject({ runId: "C3" });
     expect(frozen?.pendingMessage).toContain("Verified command result");
     expect(frozen).not.toHaveProperty("previousRunIds");
     await f.bind("other");
@@ -418,7 +413,6 @@ describe("late command completion", () => {
       const f = await setup();
       vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
         text: "Late successful result",
-        turnTainted: true,
       });
       await f.runContinuation("C1");
       const admission = vi
@@ -460,13 +454,12 @@ describe("late command completion", () => {
       const f = await setup(false);
       vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
         text: "Retained successful C1 result",
-        turnTainted: true,
       });
       const dispatch = successfulDispatch();
       await f.runContinuation("C1");
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
-      expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1", turnTainted: true });
+      expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1" });
       if (expired) {
         const clock = vi
           .spyOn(Date, "now")
@@ -717,7 +710,6 @@ describe("late command completion", () => {
           expect(frozen).toMatchObject({
             runId: "C1",
             pendingMessage: expect.stringContaining(fullReport),
-            turnTainted: true,
           });
           await reopen(restore);
           expect(f.persisted().lateExecCompletion).toEqual(frozen);

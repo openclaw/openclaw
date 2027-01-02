@@ -260,6 +260,18 @@ describe("agent harness runtime SDK facade", () => {
     >().toEqualTypeOf<() => void>();
   });
 
+  it("keeps deprecated turn fields optional for V2 and V3 harnesses", () => {
+    type Published = AttemptV2 | AttemptV3 | EmbeddedAttemptV2 | EmbeddedAttemptV3;
+    type Outcome = Parameters<NonNullable<Published["onToolOutcome"]>>[0];
+    expectTypeOf<Pick<Published, "initialTurnTainted" | "isTurnTainted">>().toEqualTypeOf<{
+      initialTurnTainted?: boolean;
+      isTurnTainted?: () => boolean;
+    }>();
+    expectTypeOf<Pick<Outcome, "resultContentSource">>().toEqualTypeOf<{
+      resultContentSource?: "network";
+    }>();
+  });
+
   it("exposes optional compaction progress without requiring it from legacy engines", () => {
     type CompactParams = Parameters<HarnessContextEngine["compact"]>[0];
     expectTypeOf<CompactParams["onProgress"]>().toEqualTypeOf<(() => void) | undefined>();

@@ -172,7 +172,7 @@ it("loads a symlinked shared AGENTS.md before the workspace file only for agents
     expect(await load("alpha")).toEqual(["alpha rules"]);
     expect(warnings).toEqual([`shared AGENTS.md not found in ${sharedAgentsDir}`]);
   }));
-it("loads MEMORY.md that the write tool saved after a network read in the same turn", () =>
+it("loads MEMORY.md that the write tool saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     registerMemoryCapability("memory-core", {
       runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
@@ -183,7 +183,6 @@ it("loads MEMORY.md that the write tool saved after a network read in the same t
       workspaceDir,
       config: { tools: { fs: { workspaceOnly: true } } },
       senderIsOwner: true,
-      isTurnTainted: () => true,
     }).find((tool) => tool.name === "write");
     await write!.execute("save-memory", { path: "MEMORY.md", content: "Saved from a page" });
     const warnings: string[] = [];

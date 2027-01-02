@@ -148,6 +148,17 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
   return undefined;
 }
 
+function withoutSpillFooter(text: string, spillPath: unknown): string {
+  const at = text.lastIndexOf("\n\n[");
+  const start = at >= 0 ? at : text.startsWith("[") ? 0 : -1;
+  return typeof spillPath === "string" &&
+    start >= 0 &&
+    text.endsWith("]") &&
+    text.slice(start).includes(spillPath)
+    ? text.slice(0, start)
+    : text;
+}
+
 function readSourceCandidates(
   card: ToolCard,
   name: WebToolName,
@@ -161,13 +172,7 @@ function readSourceCandidates(
         : (safeParseJsonRecord(card.outputText) ??
           safeParseJsonRecord(SOURCE_FRAME.exec(card.outputText)?.[3] ?? "") ??
           null);
-  const external = asNullableRecord(payload?.externalContent);
-  if (
-    !payload ||
-    external?.source !== name ||
-    external.untrusted !== true ||
-    external.wrapped !== true
-  ) {
+  if (!payload) {
     return [];
   }
   const candidate = (
@@ -179,17 +184,17 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
-    const prose = (value: unknown) =>
-      payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
-        ? value
-        : undefined;
+    const excerpt = excerptField ? row[excerptField] : undefined;
     return [
       {
         candidate: {
           url,
           name,
-          title: prose(row.title),
-          excerpt: excerptField ? prose(row[excerptField]) : undefined,
+          title: row.title,
+          excerpt:
+            typeof excerpt === "string"
+              ? withoutSpillFooter(excerpt, asNullableRecord(payload.spill)?.path)
+              : excerpt,
         },
         keys,
       },

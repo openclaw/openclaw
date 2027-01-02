@@ -20,7 +20,6 @@ type EmbeddedAgentHookRun = Pick<
   | "memoryAudience"
   | "sandbox"
   | "permissionMode"
-  | "isTurnTainted"
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "admittedRunContext">> &
   Parameters<typeof buildAgentHookContextChannelFields>[0] &
@@ -51,7 +50,6 @@ export function buildEmbeddedAgentHookContext(
       }),
     workspaceDir: run.workspaceDir,
     trigger: run.trigger,
-    ...(run.isTurnTainted ? { turnTainted: run.isTurnTainted() } : {}),
     ...buildAgentHookContextChannelFields(run),
     ...buildAgentHookContextIdentityFields(run),
   };

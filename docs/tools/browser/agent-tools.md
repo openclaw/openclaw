@@ -11,8 +11,7 @@ The agent gets one tool, `browser`. Each call names an `action`. Reuse the `targ
 `tabs` or `open` to stay on the same tab.
 
 <Warning>
-Page text and page errors are untrusted external content. If a site needs a sign-in, use
-`requestLogin`; never ask for passwords or codes in chat.
+If a site needs a sign-in, use `requestLogin`; never ask for passwords or codes in chat.
 </Warning>
 
 ## Actions

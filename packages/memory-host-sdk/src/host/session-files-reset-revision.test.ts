@@ -227,7 +227,7 @@ describe("SQLite session snapshots and reset content revision", () => {
         messageTimestampsMs: kind === "interactive" ? [observedAt, observedAt, observedAt] : [],
       });
       expect(sqlite.lineProvenance.map((line) => line.originClass)).toEqual(
-        kind === "interactive" ? ["owner", "untrusted", "agent"] : [],
+        kind === "interactive" ? ["owner", "agent", "agent"] : [],
       );
       const observations = messages
         .filter((message) => message.role !== "toolResult")

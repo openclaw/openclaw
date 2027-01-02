@@ -169,7 +169,6 @@ export async function buildAgentsApiToolSurface(
           githubPublicationAvailable: params.githubPublicationAvailable,
           abortSignal: signal,
           onToolOutcome: params.onToolOutcome,
-          isTurnTainted: params.isTurnTainted,
           allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
           registerRunCleanup: registerCleanup,
           oneShotCliRun: params.oneShotCliRun,

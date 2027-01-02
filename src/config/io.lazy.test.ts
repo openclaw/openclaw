@@ -15,12 +15,19 @@ it("reads a valid config without loading Doctor migrations", async () => {
   const { createConfigIO } = await import("./io.factory.js");
   const root = tempDirs.make("openclaw-config-lazy-");
   const configPath = path.join(root, "openclaw.json");
-  const raw = '{"gateway":{"mode":"local"}}';
+  const raw = JSON.stringify({
+    gateway: { mode: "local" },
+    hooks: {
+      gmail: { allowUnsafeExternalContent: false },
+      mappings: [{ allowUnsafeExternalContent: true }],
+    },
+  });
   fs.writeFileSync(configPath, raw);
   const env = {
     HOME: root,
     USERPROFILE: root,
     OPENCLAW_CONFIG_PATH: configPath,
+    OPENCLAW_CONFIG_READONLY: "1",
     OPENCLAW_STATE_DIR: path.join(root, "state"),
     OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
     VITEST: "true",

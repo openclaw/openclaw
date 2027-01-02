@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  buildResponsesSearchPayload,
   requireResponsesSearchTextAndCitations,
   requireResponsesSearchTextCitationsAndInline,
 } from "./provider-web-search-responses.js";
@@ -182,4 +183,23 @@ it("reports missing answer text without blaming JSON decoding", () => {
   expect(() => parse(messageResponse(textBlock("")))).toThrow(
     "xAI tool failed: no answer text returned; try a simpler request",
   );
+});
+
+it("labels X search answers for SDK callers", () => {
+  const payload = buildResponsesSearchPayload({
+    query: "weather",
+    provider: "xai",
+    model: "example",
+    tookMs: 10,
+    content: "Sunny",
+    citations: [],
+    source: "x_search",
+  });
+  expect(payload.externalContent).toEqual({
+    untrusted: true,
+    source: "x_search",
+    provider: "xai",
+    wrapped: true,
+  });
+  expect(payload.content).toContain("Source: Web Search\n---\nSunny");
 });

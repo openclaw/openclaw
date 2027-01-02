@@ -455,12 +455,11 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
       );
       const expected = {
         usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [trailing] },
-        turnTainted: false,
       };
-      const options = { includeByteSize: false, includeUsage: true, includeTurnTaint: true };
+      const options = { includeByteSize: false, includeUsage: true };
       const decompressions = vi.spyOn(resolveZstdCodec(), "decompress");
       const parses = vi.spyOn(JSON, "parse");
-      const expectedDecompressions = storage === "compressed" ? 3 : 0;
+      const expectedDecompressions = storage === "compressed" ? 2 : 0;
       const evaluated: number[] = [];
       db.function("observe_accounting_payload", (seq, payload) => {
         evaluated.push(Number(seq));
@@ -477,7 +476,7 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
             expect(result).toEqual(expected);
             expect(decompressions).toHaveBeenCalledTimes(expectedDecompressions);
             expect(parses.mock.calls.filter(([text]) => text.includes('"content":'))).toHaveLength(
-              3,
+              2,
             );
             const navigationQueries = queries.filter(({ columns }) =>
               columns.includes("navigation"),
@@ -515,7 +514,7 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
               expect(readSessionTranscriptAccountingFromProjection(projection, options)).toEqual(
                 expected,
               );
-              expect(evaluated).toEqual([514, 513, 512]);
+              expect(evaluated).toEqual([514, 513]);
               expect(decompressions).toHaveBeenCalledTimes(expectedDecompressions);
             } finally {
               db.exec("DROP VIEW temp.transcript_events");
@@ -537,35 +536,6 @@ it.each(["compressed", "plaintext", "escaped Unicode"])(
     });
   },
 );
-
-it.each([511, 512])("keeps the conservative taint limit at %s candidates", async (count) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const f = fixture(
-      Array.from({ length: count }, (_, index) =>
-        messageEvent(`answer-${index}`, index ? `answer-${index - 1}` : null, {
-          role: "assistant",
-          content: "answer",
-          usage: { input: 200, output: 7 },
-        }),
-      ),
-    );
-    expect(
-      readProjection(f.database, f.scope, (projection) =>
-        readSessionTranscriptAccountingFromProjection(projection, {
-          includeByteSize: false,
-          includeUsage: true,
-          includeTurnTaint: true,
-        }),
-      ),
-    ).toEqual({
-      kind: "value",
-      value: {
-        usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
-        turnTainted: count === 512,
-      },
-    });
-  });
-});
 
 it.each([
   {
@@ -643,10 +613,9 @@ it.each(["older-body", "required-body", "navigation", "older-nul", "required-nul
       const { events, trailing } = accountingEvents(16);
       const f = fixture(events);
       const db = requireNativeSqliteDatabase(f.database.db);
-      const options = { includeByteSize: false, includeUsage: true, includeTurnTaint: true };
+      const options = { includeByteSize: false, includeUsage: true };
       const expected = {
         usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [trailing] },
-        turnTainted: false,
       };
       const corruptSeq = failure === "required-body" || failure === "required-nul" ? 17 : 10;
       const literalNul = failure.endsWith("-nul");
@@ -675,7 +644,7 @@ it.each(["older-body", "required-body", "navigation", "older-nul", "required-nul
         }),
       ).toEqual({
         kind: "value",
-        value: failure === "older-body" ? expected : { turnTainted: true },
+        value: failure === "older-body" ? expected : {},
       });
       expect(db.isTransaction).toBe(false);
       expect(
@@ -699,7 +668,6 @@ it("preserves bounded context and accounting with compact committed receipts", a
           readSessionTranscriptAccountingFromProjection(projection, {
             includeByteSize: true,
             includeUsage: true,
-            includeTurnTaint: true,
           }),
         ),
       );

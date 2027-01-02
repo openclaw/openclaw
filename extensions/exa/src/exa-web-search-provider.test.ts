@@ -68,7 +68,7 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   expect(requestBody().numResults).toBe(1);
   expect(first).toMatchObject({
     count: 1,
-    results: [{ url: "https://a.test", title: expect.stringMatching(/\n---\nFirst\n<<<END/) }],
+    results: [{ url: "https://a.test", title: "First" }],
   });
 });
 
@@ -177,9 +177,7 @@ it("applies scoped auth, endpoint, contents, freshness, and result normalization
   };
   const result = await tool.execute(args);
   expect(
-    (result.results as Array<{ description: string }>).map(
-      ({ description }) => description.split("\n---\n")[1]?.split("\n<<<END")[0],
-    ),
+    (result.results as Array<{ description: string }>).map(({ description }) => description),
   ).toEqual(["first\nsecond", "text fallback"]);
   expect(fetchMock.mock.calls[0]?.[0]).toBe("https://proxy.example/exa/search");
   expect(requestBody(0)).toEqual({

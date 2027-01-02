@@ -301,7 +301,6 @@ describe("event automation durable admission", () => {
       await started.promise;
       expect(executionScopes).toEqual([true]);
       expect(calls[0]?.message).toContain("Summarize the received change.");
-      expect(calls[0]?.message).toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(calls[0]?.message).toContain("original event");
       expect(calls[0]?.message).not.toContain("caller mutation");
       expect(calls[0]?.job.payload.toolsAllow).toEqual(["read"]);

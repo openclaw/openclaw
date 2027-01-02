@@ -566,6 +566,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       pluginHarnessPrompt !== undefined && params.transcriptPrompt === undefined
         ? preparedExecApprovalContinuation.prompt
         : preparedExecApprovalContinuation.transcriptPrompt,
+    ...(params.imageScanPrompt !== undefined ? { imageScanPrompt: params.imageScanPrompt } : {}),
     finalizePromptForResolvedTools:
       pluginHarnessPrompt === undefined ? params.finalizePromptForResolvedTools : undefined,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
@@ -649,7 +650,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     thinkingExplicit: params.thinkingExplicit,
     cyberAccessProgram: attemptAccessProgram,
     onToolOutcome: input.observeToolOutcome,
-    isTurnTainted: input.isTurnTainted,
     allocateToolOutcomeOrdinal: input.allocateToolOutcomeOrdinal,
     onToolStreamBoundary: maybeAnnounceFastModeAutoOff,
     onRunProgress: notifyRunProgress,

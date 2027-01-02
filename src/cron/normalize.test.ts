@@ -375,14 +375,9 @@ it.each<[UnknownRecord, RegExp]>([
   [{ ...AGENT_TURN, toolsAllow: "read" }, /toolsAllow/],
   [{ ...AGENT_TURN, toolsAllow: ["read", 7] }, /toolsAllow/],
   [{ ...AGENT_TURN, fallbacks: ["openai/gpt-5-mini", " "] }, /fallbacks/],
-  [{ ...AGENT_TURN, allowUnsafeExternalContent: "yes" }, /allowUnsafeExternalContent/],
   [{ text: "hi", lightContext: true, model: " " }, /model/],
   [{ text: "hi", lightContext: true, thinking: false }, /thinking/],
   [{ text: "hi", lightContext: true, fallbacks: [7] }, /fallbacks/],
-  [
-    { text: "hi", lightContext: true, allowUnsafeExternalContent: "yes" },
-    /allowUnsafeExternalContent/,
-  ],
   [{ text: " report ", model: " ", thinking: " " }, /model/],
   [{ kind: "systemEvent", text: "hi", tokenBudget: 5_000 }, /tokenBudget/],
   [{ kind: "command", argv: ["true"], tokenBudget: 5_000 }, /tokenBudget/],
@@ -404,6 +399,19 @@ it("allows partial command patches without argv and strips stale argv on non-com
   }
 });
 
+it("drops the retired allowUnsafeExternalContent payload field after inferring the kind", () => {
+  expect(createDefaulted({ text: "hello", allowUnsafeExternalContent: false }).payload).toEqual(
+    AGENT_TURN,
+  );
+  for (const value of [true, "yes"]) {
+    const payload = { ...AGENT_TURN, allowUnsafeExternalContent: value };
+    expect(createDefaulted(payload).payload).not.toHaveProperty("allowUnsafeExternalContent");
+    expect(normalizeCronJobPatch({ payload })?.payload).not.toHaveProperty(
+      "allowUnsafeExternalContent",
+    );
+  }
+});
+
 it("normalizes negative agentTurn timeouts without inventing no-timeout", () => {
   expect(createDefaulted({ ...AGENT_TURN, timeoutSeconds: -5 }).payload).not.toHaveProperty(
     "timeoutSeconds",
@@ -419,7 +427,6 @@ it("promotes implicit text payloads with agentTurn hints to agentTurn create job
     lightContext: true,
     skipIfScratchEmpty: true,
     includeReasoning: false,
-    allowUnsafeExternalContent: true,
   };
   const normalized = createDefaulted({
     text: " summarize the build ",

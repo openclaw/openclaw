@@ -154,7 +154,6 @@ describe("firecrawl tools", () => {
     );
     const failure = await runOperation(operation).catch((error: unknown) => error);
     assert(failure instanceof Error);
-    expect(failure.message).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
     expect(failure.message).not.toContain("<|im_start|>");
     expect(failure.message.length).toBeLessThan(limit);
     if (status === 400) {

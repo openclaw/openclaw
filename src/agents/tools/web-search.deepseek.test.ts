@@ -64,7 +64,6 @@ async function execute(args: Record<string, unknown> = {}, config = searchConfig
 }
 
 const resultHeader = { provider: "deepseek", kind: "results" };
-const stamp = { untrusted: true, source: "web_search", wrapped: true, provider: "deepseek" };
 type SearchResult = Awaited<ReturnType<typeof execute>>;
 function expectResult(result: SearchResult, entry: object, details = {}) {
   expect(result.details).toMatchObject({ ...resultHeader, count: 1, results: [entry], ...details });
@@ -155,7 +154,7 @@ it.each(["explicit", "automatic", "model"])("selects and executes %s", async (mo
       published: "2026-10-17",
       siteName: expect.stringContaining("Example"),
     },
-    { query, externalContent: stamp },
+    { query },
   );
 });
 
@@ -264,8 +263,8 @@ it("bounds and sanitizes result prose, rejects free-form dates, and ignores extr
     result,
     {
       url: "https://example.com/safe",
-      title: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-      snippet: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+      title: expect.stringContaining("[REMOVED_SPECIAL_TOKEN]"),
+      snippet: expect.stringContaining("s"),
     },
     { truncated: true },
   );
@@ -291,7 +290,7 @@ it.each(["", "javascript:alert(1)", "https://example.com/" + "x".repeat(2_050)])
     const result = await execute({ count: 2 });
     expectResult(result, {
       url: "https://example.com/valid",
-      snippet: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+      snippet: expect.stringContaining("Retained paid result"),
     });
     expect(JSON.stringify(result.details)).not.toContain("untrusted malformed source");
   },

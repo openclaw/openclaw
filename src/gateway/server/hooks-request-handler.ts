@@ -5,7 +5,7 @@ import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import { sendHttpRequestRejection } from "../../infra/http-request-lifecycle.js";
 import { SystemEventQueueFullError } from "../../infra/system-events.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveHookExternalContentSource as resolveHookExternalContentSourceFromSession } from "../../security/external-content.js";
+import { resolveHookExternalContentSource as resolveHookExternalContentSourceFromSession } from "../../security/external-content-source.js";
 import { safeEqualSecret } from "../../security/secret-equal.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_HOOK_AUTH,
@@ -623,7 +623,6 @@ export function createHooksRequestHandler(
                   thinking: action.thinking,
                   timeoutSeconds: action.timeoutSeconds,
                   mappingId: action.mappingId,
-                  allowUnsafeExternalContent: action.allowUnsafeExternalContent,
                   ...(mapped.fanout ? { admissionMode: "background" as const } : {}),
                   replayKey,
                   externalContentSource:

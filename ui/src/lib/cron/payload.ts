@@ -83,9 +83,6 @@ export function buildCronPayload(
       : {}),
     ...restrictions,
     ...(cloned?.fallbacks ? { fallbacks: [...cloned.fallbacks] } : {}),
-    ...(cloned?.allowUnsafeExternalContent !== undefined
-      ? { allowUnsafeExternalContent: cloned.allowUnsafeExternalContent }
-      : {}),
     ...(form.payloadIncludeReasoning || original?.includeReasoning !== undefined
       ? { includeReasoning: form.payloadIncludeReasoning }
       : {}),

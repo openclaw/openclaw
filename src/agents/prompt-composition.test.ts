@@ -32,7 +32,6 @@ describe("prompt composition invariants", () => {
 
     expect(turn.bodyPrompt).toContain("Discord channel metadata: ⟦openclaw:ctx⟧");
     expect(turn.bodyPrompt).toContain('"topic":"Deploy coordination"');
-    expect(turn.bodyPrompt).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(countOccurrences(turn.bodyPrompt, inboundBody)).toBe(1);
     expect(turn.systemPrompt).not.toContain(inboundBody);
   });

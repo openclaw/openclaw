@@ -82,7 +82,6 @@ export function projectMcpJsonAgentToolResult(params: {
     details: {
       mcpServer: params.serverName,
       mcpOperation: params.operation,
-      untrustedMcpOutput: true,
     },
   };
   return setMcpCodeModeGuestResult(result, publicValue);

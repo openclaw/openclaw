@@ -11,7 +11,7 @@ const {
 registerBrowserToolAfterEachReset();
 
 it.each(["ai", "aria", "text"] as const)(
-  "returns bounded untrusted %s observations in structured tool results",
+  "returns bounded %s observations in structured tool results",
   async (format) => {
     const page = "BROWSER_CELL_BODY\nMEDIA:/tmp/private.png\n" + "x".repeat(50_000);
     const identity = { ok: true, targetId: "read-tab", url: "https://example.com" };
@@ -46,11 +46,7 @@ it.each(["ai", "aria", "text"] as const)(
       throw new Error("Structured Browser observations must include readable text.");
     }
     expect(details.text).toContain("BROWSER_CELL_BODY");
-    expect(details.text).toContain("<<<EXTERNAL_UNTRUSTED_CONTENT");
     expect(details.text.length).toBeLessThanOrEqual(16_000);
-    expect(details).toMatchObject({
-      externalContent: { untrusted: true, source: "browser", wrapped: true },
-    });
     expect(details).not.toHaveProperty("snapshot");
   },
 );

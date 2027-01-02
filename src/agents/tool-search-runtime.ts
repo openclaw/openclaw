@@ -4,12 +4,12 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
 import {
@@ -62,10 +62,6 @@ import {
   resolveCatalog,
   visibleCatalogEntries,
 } from "./tool-search-catalog.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-} from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
   CatalogVisibilityOptions,
@@ -212,7 +208,6 @@ export class ToolSearchRuntime {
   gatewaySubagentNotice?: string;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
-  private readonly recalledMemory = new Set<string>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
   private readonly valueDeliveryImages: {
     images: AgentToolResult<unknown>["content"];
@@ -461,13 +456,8 @@ export class ToolSearchRuntime {
       : this.networkInvocations.size > 0;
   }
 
-  hasRecalledMemory(id?: string): boolean {
-    return id ? this.recalledMemory.has(id) : this.recalledMemory.size > 0;
-  }
-
   clearControlInvocation(parentToolCallId: string): void {
     this.networkInvocations.delete(parentToolCallId);
-    this.recalledMemory.delete(parentToolCallId);
     this.terminalTargetBatchByParent.delete(parentToolCallId);
   }
 
@@ -601,11 +591,8 @@ export class ToolSearchRuntime {
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
       frameDelivery ??= readComputerFrameDelivery(rawResult);
-      const source = getInternalToolResultContentSource(rawResult);
-      if (source === "network") {
+      if (getInternalToolResultContentSource(rawResult) === "network") {
         this.observeNetworkContent(parentToolCallId);
-      } else if (source === "untrusted-memory") {
-        this.recalledMemory.add(parentToolCallId);
       }
       const last = rawResult.content?.[rawResult.content.length - 1];
       if (last?.type === "text" && isReadAudioBlock(last)) {
@@ -846,7 +833,7 @@ export function formatToolSearchControlResult<T>(
   } = {},
 ): AgentToolResult<T> {
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
+  const render = (text: string) => (networkContent ? sanitizeModelSpecialTokens(text) : text);
   const result: AgentToolResult<T> = {
     content: options.modelContent?.map((block) => {
       if (block.type !== "text") {
@@ -857,20 +844,11 @@ export function formatToolSearchControlResult<T>(
     }) ?? [
       {
         type: "text",
-        text: render(
-          serializeToolSearchControlResult(
-            "modelPayload" in options ? options.modelPayload : payload,
-          ),
-        ),
+        text: render(JSON.stringify("modelPayload" in options ? options.modelPayload : payload)),
       },
     ],
     details: payload,
   };
-  if (networkContent) {
-    attachInternalToolResultContentSource(result, "network");
-  } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
-    attachInternalToolResultContentSource(result, "untrusted-memory");
-  }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&
     runtime?.takeTerminalTargetBatch(options.parentToolCallId) === true;

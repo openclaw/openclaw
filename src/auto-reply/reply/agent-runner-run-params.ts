@@ -16,9 +16,13 @@ import {
 } from "../../config/model-provider-config.js";
 import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
+import { resolveCronImagePrompt } from "../../cron/run-prompt.js";
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
+import { findExternalContentFrames } from "../../security/external-content.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -180,6 +184,40 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
+function readMcpNotice(text: string) {
+  let message = "";
+  let images = "";
+  let offset = 0;
+  for (const { start, bodyStart, bodyEnd, end } of findExternalContentFrames(text)) {
+    const prefix = text.slice(offset, start);
+    images += prefix;
+    message += prefix + text.slice(bodyStart, bodyEnd).trimEnd();
+    offset = end;
+  }
+  const rest = text.slice(offset);
+  return { message: message + rest, images: offset ? images + rest : "" };
+}
+
+function resolveRelayedContentImagePrompt(run: FollowupRun["run"]): string | undefined {
+  const provenance =
+    run.inputProvenance?.kind === "internal_system" ? run.inputProvenance : undefined;
+  if (provenance?.sourceTool === "device") {
+    return "";
+  }
+  const automation = run.scheduledAutomation;
+  if (!automation) {
+    return undefined;
+  }
+  const sessionKey = run.sessionKey ?? "";
+  return resolveCronImagePrompt({
+    job: automation.job,
+    hookExternalContentSource: resolveHookExternalContentSource(
+      parseAgentSessionKey(sessionKey)?.rest ?? sessionKey,
+    ),
+    authorMessage: automation.authorMessage,
+  });
+}
+
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
   const unansweredExecUserReply = hasUnansweredExecRequestUserReply(turn.followupRun.run);
@@ -188,8 +226,12 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     config: turn.followupRun.run.config,
     operation: turn.replyOperation,
   });
-  const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
-    ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
+  const { inputProvenance } = turn.followupRun.run;
+  const completion = isExecCompletionInputProvenance(inputProvenance);
+  const notice =
+    completion && inputProvenance?.mcpTask ? readMcpNotice(turn.commandBody) : undefined;
+  const prompt = completion
+    ? `[OpenClaw exec completion]\n${notice?.message ?? turn.commandBody}\n\n` +
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
       (turn.followupRun.run.internalEventExecution?.replyOnExit
@@ -204,6 +246,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
           `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
     : turn.commandBody;
+  const imageScanPrompt = notice?.images ?? resolveRelayedContentImagePrompt(turn.followupRun.run);
   const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
     config: turn.followupRun.run.config,
     channel:
@@ -230,6 +273,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
     prompt,
+    ...(imageScanPrompt !== undefined ? { imageScanPrompt } : {}),
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
     transcriptPrompt: turn.transcriptCommandBody,
