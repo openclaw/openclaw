@@ -439,6 +439,13 @@ Each `SessionTranscriptMessageEntry` contains:
 
 ## Agent and session namespaces
 
+For a repair based on a prior session inspection, pass `inspectedEntry` to
+`deleteSessionEntry(...)` from `openclaw/plugin-sdk/session-store-runtime`. Use
+that inspection's entry, not a subsequent reread. The session store derives and
+checks both the identity and the update time after any backup. This takes
+precedence over the older explicit `expectedSessionId` and `expectedUpdatedAt`
+options, which remain supported.
+
 <AccordionGroup>
   <Accordion title="api.runtime.agent">
     Agent identity, directories, and session management.

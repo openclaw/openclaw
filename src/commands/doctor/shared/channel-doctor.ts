@@ -208,7 +208,6 @@ export async function runChannelDoctorConfigSequences(
   const infoNotes: string[] = [];
   const warningNotes: string[] = [];
   for (const entry of await listChannelDoctorEntries(params)) {
-    // The updating parent still owns the pending package; don't let its old adapter repair state.
     if (params.shouldRepair && isPluginDoctorMigrationDeferred(entry.id)) {
       continue;
     }

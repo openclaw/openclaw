@@ -319,7 +319,6 @@ async function inspectCanonicalSessionTranscript(params: {
       storePath: params.storePath,
     });
   } catch {
-    // Storage, worker, and hydration failures do not prove that history can be safely removed.
     return { kind: "unverified-session-transcript", sessionKey: params.sessionKey };
   }
   return inspectTranscriptEntries({
@@ -424,12 +423,6 @@ async function inspectFeishuDoctorState(params: { cfg: OpenClawConfig; env?: Nod
           isFeishuSessionEntry(sessionKey, sessionEntry),
       )
       .toSorted((left, right) => left.sessionKey.localeCompare(right.sessionKey))) {
-      sessionEntries.push({
-        key,
-        storePath: target.storePath,
-        agentId: target.agentId,
-        entry,
-      });
       for (const finding of await collectFeishuSessionFindings({
         sessionKey: key,
         storePath: target.storePath,
@@ -440,6 +433,7 @@ async function inspectFeishuDoctorState(params: { cfg: OpenClawConfig; env?: Nod
           unreadableSessions.push(finding.sessionKey);
         } else {
           findings.push(finding);
+          sessionEntries.push({ key, storePath: target.storePath, agentId: target.agentId, entry });
         }
       }
     }
@@ -578,8 +572,7 @@ async function repairFeishuDoctorState(inspection: FeishuDoctorInspection) {
           agentId,
           archiveTranscript: true,
           backupDir: storeBackupDir,
-          expectedSessionId: entry.entry.sessionId ?? null,
-          expectedUpdatedAt: entry.entry.updatedAt,
+          inspectedEntry: entry.entry,
           sessionKey: key,
           storePath,
         });

@@ -399,6 +399,70 @@ describe("Feishu doctor state repair", () => {
     },
   );
 
+  it("preserves a healthy replacement observed by a second agent scanning a shared store", async () => {
+    const target = path.join(stateDir(), "shared.sqlite");
+    const cfg: OpenClawConfig = {
+      ...feishuConfig(),
+      agents: { entries: { main: {}, support: {} } },
+      session: { scope: "global", store: target },
+    };
+    await testState!.writeConfig(cfg);
+    const original = await seedSession("sess-shared-stale", blankUserMessages, {
+      storePath: target,
+    });
+    const inspected = readStoreEntries(target)[original.sessionKey]!;
+    const listSessions = sessionStoreRuntime.listSessionEntriesAsync;
+    let replacement: Awaited<ReturnType<typeof seedSession>> | undefined;
+    let replacementTranscript: Awaited<ReturnType<typeof readTranscript>> | undefined;
+    const list = vi
+      .spyOn(sessionStoreRuntime, "listSessionEntriesAsync")
+      .mockImplementation(async (params) => {
+        if (params.storePath === target && params.agentId === "support") {
+          replacement = await seedSession("sess-shared-healthy", ["preserve shared history"], {
+            storePath: target,
+            entry: { updatedAt: inspected.updatedAt, modelOverride: "fixture-model" },
+          });
+          replacementTranscript = await readTranscript(replacement);
+        }
+        const entries = await listSessions(params);
+        if (params.storePath === target && params.agentId === "support") {
+          expect(entries).toContainEqual({
+            sessionKey: original.sessionKey,
+            entry: expect.objectContaining({
+              sessionId: replacement!.sessionId,
+              updatedAt: inspected.updatedAt,
+            }),
+          });
+        }
+        return entries;
+      });
+    try {
+      const result = await runDoctor(true, cfg);
+      expect(list).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "main", storePath: target }),
+      );
+      expect(list).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "support", storePath: target }),
+      );
+      expect(replacement).toBeDefined();
+      expect(replacementTranscript!.length).toBeGreaterThan(1);
+      expect(readStoreEntries(target)[original.sessionKey]).toMatchObject({
+        sessionId: replacement!.sessionId,
+        updatedAt: inspected.updatedAt,
+        modelOverride: "fixture-model",
+      });
+      await expect(readTranscript(replacement!)).resolves.toEqual(replacementTranscript);
+      expect(result.warningNotes).toEqual([]);
+      expectNotes(
+        result.changeNotes,
+        "Removed 0 Feishu-scoped session entries",
+        "Archived 0 session artifact files",
+      );
+    } finally {
+      list.mockRestore();
+    }
+  });
+
   it("backs up a live custom SQLite store without sidecars before repairing it", async () => {
     const agentId = "support";
     const target = path.join(stateDir(), "custom-sessions", "sessions.json");
