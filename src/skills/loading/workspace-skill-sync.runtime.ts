@@ -218,8 +218,6 @@ export async function retireWorkspaceSkillGenerations(params: {
             defer(error);
             return;
           }
-          // A changed or unavailable host bundle protects its own copy. Independent
-          // receipts must still reach the durable checkpoint in this pass.
           let deferred = false;
           for (const copy of runtime.guestCopies) {
             const { destination, revision, receipt } = copy;
@@ -1155,8 +1153,6 @@ export async function syncWorkspaceSkills(params: {
             } else {
               guestCopies[previous] = copy;
             }
-            // A subsequent verified reply carries no creation receipt. Persist ownership
-            // before checking the guest deadline or selecting another skill.
             await writeCheckpoint({
               ...checkpoint,
               runtime: { generations: [], ...checkpoint.runtime, guestCopies: [...guestCopies] },
