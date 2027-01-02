@@ -29,6 +29,7 @@ type Props = {
   navigationLocked?: boolean;
   onBack: (() => void) | undefined;
   pageTitle: string;
+  pageActionsLabel?: string;
   registerPageActions: ((slot: HTMLElement) => () => void) | undefined;
 };
 
@@ -88,7 +89,16 @@ defineSolidBridge<Props>(
                     when={props.navigationLocked}
                     fallback={
                       <Show when={props.pageTitle} keyed>
-                        {(title) => <span class="topbar-page-title">{title}</span>}
+                        {(title) => (
+                          <span class="topbar-page-title">
+                            {title}
+                            <Show when={props.pageActionsLabel}>
+                              <small class="muted text-ellipsis" aria-hidden="true">
+                                {props.pageActionsLabel}
+                              </small>
+                            </Show>
+                          </span>
+                        )}
                       </Show>
                     }
                   >
@@ -135,6 +145,8 @@ defineSolidBridge<Props>(
               <div
                 ref={elementRef((slot: HTMLElement) => props.registerPageActions?.(slot))}
                 class="topnav-shell__page-actions"
+                role={props.pageActionsLabel ? "group" : undefined}
+                aria-label={props.pageActionsLabel}
               />
             </Show>
             {props.newSessionAction?.()}
@@ -184,6 +196,7 @@ defineSolidBridge<Props>(
       floating: { default: false, attribute: false },
       navigationLocked: { default: false, attribute: false },
       onBack: { default: undefined, attribute: false },
+      pageActionsLabel: { default: undefined, attribute: false },
       pageTitle: { default: "", attribute: false },
       registerPageActions: { default: undefined, attribute: false },
     },

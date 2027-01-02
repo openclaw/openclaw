@@ -361,6 +361,20 @@
       font-size: clamp(15px, 4.6vw, 16px);
       text-overflow: ellipsis;
       white-space: nowrap;
+
+      &:has(small) {
+        font-size: 13px;
+        text-align: center;
+      }
+
+      & small {
+        display: block;
+        font: 500 12px/16px var(--font-body);
+      }
+    }
+
+    & .topnav-shell:has(.topnav-shell__page-actions:empty) .topbar-page-title small {
+      display: none;
     }
 
     & .mobile-header__notices {

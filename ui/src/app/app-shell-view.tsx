@@ -307,6 +307,7 @@ export function ApplicationShell(props: {
             prop:navigationLocked={view().initialGatewayConnection}
             prop:onBack={view().floatingBack}
             prop:pageTitle={view().pageTitle}
+            prop:pageActionsLabel={view().pageActionsLabel}
             prop:registerPageActions={props.host.shellLayout.registerHeaderActions}
             prop:newSessionAction={() => (
               <Show

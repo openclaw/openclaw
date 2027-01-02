@@ -4,6 +4,7 @@ import {
   pluginTabForLocation,
   pluginTabKey,
   pluginTabRefFromSearch,
+  type RouteId,
 } from "../app-route-paths.ts";
 import { APP_ROUTE_IDS } from "../app-routes.ts";
 import type { GatewayStatusProps } from "../components/gateway-status.ts";
@@ -384,15 +385,21 @@ export function readShellView(host: ShellViewHost) {
     onNavigate: host.shellNavigation.navigate,
   };
   const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
+  const selectedRoute = (settingsTakeover && host.routeState.pendingSettingsRouteId) || activeRoute;
+  const pageTitle = (route: RouteId) =>
+    route === "custodian"
+      ? currentThemeBranding().brandName
+      : pageTitleForRoute(route, context.nativeDeviceSettings?.snapshot, registeredPluginTitle);
+  const loadingSettings = floatingHeader && selectedRoute !== activeRoute;
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
     get embeddedPluginTitle() {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
     },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
-    activeRouteId: activeRoute,
+    activeRouteId: selectedRoute,
     pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
     activePluginTab:
-      activeRoute === "plugin"
+      selectedRoute === "plugin"
         ? pluginTabForLocation(
             context.gateway.snapshot.hello?.controlUiTabs,
             host.routeState.location,
@@ -477,13 +484,13 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      return activeRoute === "custodian"
-        ? currentThemeBranding().brandName
-        : pageTitleForRoute(
-            activeRoute,
-            context.nativeDeviceSettings?.snapshot,
-            registeredPluginTitle,
-          );
+      const title = pageTitle(selectedRoute);
+      return loadingSettings ? t("common.loadingPage", { page: title }) : title;
+    },
+    get pageActionsLabel() {
+      return loadingSettings
+        ? t("common.pageActions", { page: pageTitle(activeRoute) })
+        : undefined;
     },
     get navCollapsed() {
       return navCollapsed();

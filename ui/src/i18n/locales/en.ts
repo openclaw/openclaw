@@ -381,6 +381,8 @@ const startupEnglish = {
     no: "No",
     active: "Active",
     loading: "Loading…",
+    loadingPage: "Loading {page}…",
+    pageActions: "{page} actions",
     gatewayStarting: "Gateway starting…",
     refreshing: "Refreshing…",
     offline: "Disconnected",

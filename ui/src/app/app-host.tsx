@@ -324,6 +324,8 @@ export class ShellOwner
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
+        } else if (this.routeState.pendingSettingsRouteId !== next.pendingSettingsRouteId) {
+          this.routeState = next;
         }
       };
       this.cleanups.push(

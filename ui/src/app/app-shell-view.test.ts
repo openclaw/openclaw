@@ -16,11 +16,12 @@ import { createInertViewHost } from "../plugins/control-ui-view.test-support.ts"
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { selectApplicationSession } from "./agent-selection.ts";
 import { equalShellRouteState, selectShellRouteState } from "./app-host-route-state.ts";
 import { readShellView } from "./app-shell-view-state.ts";
 import { mountShell } from "./app-shell-view.test-support.ts";
 import { createSolidControlUiReadiness } from "./control-ui-readiness-solid.ts";
-import { captureGatewayClients } from "./gateway-store.test-support.ts";
+import { captureGatewayClients, GATEWAY_STORE_TEST_HELLO } from "./gateway-store.test-support.ts";
 import { NATIVE_HISTORY_STATE_EVENT } from "./native-web-chrome.ts";
 import { loadSettings } from "./settings.ts";
 
@@ -443,6 +444,171 @@ it("keeps the mobile New Session action live across selection and access changes
   expect(query(".header-new-session")).toBe(action);
   expect(action.getAttribute("href")).toBe("/new?agent=reviewer");
   expect(action.hasAttribute("aria-disabled")).toBe(false);
+});
+
+function holdPage(
+  runtime: Awaited<ReturnType<typeof mountShell>>["runtime"],
+  id: "model-providers" | "about" | "logs",
+) {
+  const route = runtime.router.getRoute(id)!;
+  const load = route.component;
+  const gate = Promise.withResolvers<void>();
+  vi.spyOn(route, "component").mockImplementationOnce(() => gate.promise.then(load));
+  onTestFinished(() => gate.resolve());
+  return gate;
+}
+
+function currentSettingsRows(element: HTMLElement) {
+  return Array.from(
+    element.querySelectorAll('.settings-sidebar__item[aria-current="page"]'),
+    (item) => item.textContent?.trim(),
+  );
+}
+
+it("keeps the displayed route stable when another page is preloaded", async () => {
+  const { owner, runtime } = await mountShell();
+  owner.connect();
+  await runtime.router.navigate("agents", runtime.context);
+  const displayed = owner.routeState;
+  const revision = owner.shellRevision();
+  await runtime.router.preloadRoute("about", runtime.context);
+  expect(owner.routeState).toBe(displayed);
+  expect(owner.shellRevision()).toBe(revision);
+});
+
+it("follows the latest Settings choice while the displayed page stays loaded", async () => {
+  mockPhone();
+  const { owner, runtime, query } = await mountShell();
+  owner.connect();
+  await runtime.router.navigate("agents", runtime.context);
+  const models = holdPage(runtime, "model-providers");
+  const about = holdPage(runtime, "about");
+  const title = () => query(".topbar-page-title")?.firstChild?.textContent;
+  await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Agents"]));
+  const slot = query(".topnav-shell__page-actions")!;
+  const actions = () => slot.getAttribute("aria-label");
+  const visibleOwner = () => query(".topbar-page-title small")?.textContent ?? null;
+  expect(title()).toBe("Agents");
+  expect(visibleOwner()).toBeNull();
+  expect(actions()).toBeNull();
+  const first = runtime.router.navigate("model-providers", runtime.context);
+  expect(owner.routeState.routeId).toBe("agents");
+  await waitForSolid(() => expect(title()).toBe("Loading Models…"));
+  expect(actions()).toBe("Agents actions");
+  expect(visibleOwner()).toBe("Agents actions");
+  expect(slot.getAttribute("role")).toBe("group");
+  expect(currentSettingsRows(owner.element)).toEqual(["Models"]);
+  const second = runtime.router.navigate("about", runtime.context);
+  await waitForSolid(() => expect(title()).toBe("Loading About…"));
+  models.resolve();
+  await first;
+  expect(title()).toBe("Loading About…");
+  expect(query(".topnav-shell__page-actions")).toBe(slot);
+  expect(actions()).toBe("Agents actions");
+  expect(visibleOwner()).toBe("Agents actions");
+  expect(currentSettingsRows(owner.element)).toEqual(["About"]);
+  expect(owner.routeState.routeId).toBe("agents");
+  about.resolve();
+  await second;
+  await waitForSolid(() => expect(title()).toBe("About"));
+  expect(actions()).toBeNull();
+  expect(visibleOwner()).toBeNull();
+  expect(owner.routeState.routeId).toBe("about");
+  await runtime.router.navigate("agents", runtime.context);
+  await waitForSolid(() => expect(title()).toBe("Agents"));
+});
+
+it.each([true, false])(
+  "replaces the Settings plugin selection through a failed Logs load (phone=%s)",
+  async (phone) => {
+    if (phone) {
+      mockPhone();
+    }
+    const { owner, runtime, gateway, query } = await mountShell();
+    owner.connect();
+    const tab = {
+      pluginId: "fixture",
+      id: "apps",
+      label: "Connected apps",
+      placement: "settings" as const,
+    };
+    gateway()({ hello: { ...GATEWAY_STORE_TEST_HELLO, controlUiTabs: [tab] } });
+    await runtime.router.navigate("plugin", runtime.context, undefined, {
+      pathname: pathForRoute("plugin"),
+      search: "?plugin=fixture&id=apps",
+      hash: "",
+    });
+    await waitForSolid(() =>
+      expect(currentSettingsRows(owner.element)).toEqual(["Connected apps"]),
+    );
+    const logs = holdPage(runtime, "logs");
+    const navigation = runtime.router.navigate("logs", runtime.context);
+    await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Logs"]));
+    const title = () => query(".topbar-page-title")?.firstChild?.textContent;
+    expect(title()).toBe(phone ? "Loading Logs…" : undefined);
+    if (phone) {
+      expect(query(".topnav-shell__page-actions")?.getAttribute("aria-label")).toBe(
+        "Connected apps actions",
+      );
+    }
+    logs.reject(new Error("Logs unavailable"));
+    await expect(navigation).rejects.toThrow("Logs unavailable");
+    expect(owner.routeState.routeFailed).toBe(true);
+    await waitForSolid(() => expect(title()).toBe(phone ? "Logs" : undefined));
+    expect(query(".topnav-shell__page-actions")?.hasAttribute("aria-label")).toBeFalsy();
+    expect(currentSettingsRows(owner.element)).toEqual(["Logs"]);
+  },
+);
+
+it.each([
+  { id: "missing", workboard: false },
+  { id: "board", workboard: true },
+])("resolves plugin layout for $id without selecting Settings", async ({ id, workboard }) => {
+  const { owner, gateway } = await mountShell();
+  owner.connect();
+  gateway()({
+    hello: {
+      ...GATEWAY_STORE_TEST_HELLO,
+      controlUiTabs: [
+        { pluginId: "fixture", id: "board", label: "Board", placement: "route:workboard" },
+      ],
+    },
+  });
+  owner.routeState = {
+    routeId: "plugin",
+    location: { pathname: pathForRoute("plugin"), search: `?plugin=fixture&id=${id}`, hash: "" },
+  };
+  expect(readShellView(owner)).toMatchObject({
+    workboardLayout: workboard,
+    settingsTakeover: false,
+  });
+});
+
+it("preserves a pending chat selection while a cold Settings page loads", async () => {
+  const { owner, runtime } = await mountShell();
+  owner.connect();
+  const { gateway } = runtime.context;
+  gateway.setSessionKey("agent:main:chat:first");
+  await runtime.router.navigate("chat", runtime.context, undefined, {
+    pathname: "/chat/main/chat/first",
+    search: "",
+    hash: "",
+  });
+  expect(owner.routeState.committedSessionKey).toBe("agent:main:chat:first");
+  const about = holdPage(runtime, "about");
+  selectApplicationSession({
+    selection: runtime.context.agentSelection,
+    gateway,
+    sessionKey: "agent:research:second",
+  });
+  const navigation = runtime.router.navigate("about", runtime.context);
+  expect(runtime.context.agentSelection.state.selectedId).toBe("research");
+  expect(gateway.snapshot.sessionKey).toBe("agent:research:second");
+  expect(readShellView(owner).activeRoute).toBe("chat");
+  expect(readShellView(owner).pageActionsLabel).toBeUndefined();
+  expect(readShellView(owner).pageTitle).not.toContain("About");
+  about.resolve();
+  await navigation;
 });
 
 it("floats the phone header on pages, with chat's notice carrying connection state", async () => {
