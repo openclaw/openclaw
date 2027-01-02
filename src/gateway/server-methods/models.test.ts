@@ -651,8 +651,8 @@ describe("models.list", () => {
       await request;
       return order;
     };
-    await list(false);
-    expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
+    const afterWarmUp = await list(false).then(() => list(false));
+    expect(afterWarmUp).toEqual(["catalog", "policy", "reply"]);
     expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
   });
 

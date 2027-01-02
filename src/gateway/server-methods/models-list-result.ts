@@ -106,7 +106,9 @@ export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
   const prepared = await prepareModelsListResult(params);
-  await params.yieldToPendingRequests?.();
+  if (params.yieldToPendingRequests) {
+    await params.yieldToPendingRequests();
+  }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
       "Model catalog changed while preparing this result. Retry the request.",
@@ -155,7 +157,9 @@ export async function prepareModelsListResult({
       refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
-    await params.yieldToPendingRequests?.();
+    if (params.yieldToPendingRequests) {
+      await params.yieldToPendingRequests();
+    }
     await withCurrentReadAuthority(authority, () => {});
   }
   const ownerSnapshot =
