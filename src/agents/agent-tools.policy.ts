@@ -19,6 +19,7 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
+import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -484,13 +485,19 @@ export function resolveGroupToolPolicy(params: {
     plugin && !params.accountId?.trim()
       ? resolveChannelDefaultAccountId({ plugin, cfg: params.config })
       : accountId;
-  const policyAccountId = isChannelAccountExplicitlyDisabled({
-    cfg: params.config,
-    channel,
-    accountId: channelDefault,
-  })
-    ? accountId
-    : channelDefault;
+  const policyAccountId =
+    resolveChannelAccountEntry(
+      params.config.channels?.[channel]?.accounts,
+      channelDefault,
+      channel,
+    ) &&
+    !isChannelAccountExplicitlyDisabled({
+      cfg: params.config,
+      channel,
+      accountId: channelDefault,
+    })
+      ? channelDefault
+      : accountId;
   for (const groupId of groupIds) {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
