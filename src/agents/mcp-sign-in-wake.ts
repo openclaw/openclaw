@@ -62,7 +62,8 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
       logDiagnostics: false,
     }).safeServerNamesByServer.get(serverName);
     const { turnSourceChannel: channel, turnSourceTo: to } = caller;
-    const chat = JSON.stringify({ ...target, channel, to });
+    const { turnSourceAccountId: account, turnSourceThreadId: thread } = caller;
+    const chat = JSON.stringify({ ...target, channel, to, account, thread });
     const waiting = waitingChats.get(state);
     if (
       !requester ||

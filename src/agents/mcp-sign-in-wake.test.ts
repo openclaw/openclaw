@@ -40,6 +40,7 @@ async function signIn(
   state: string,
   toolNames: string[] | undefined,
   turnSourceChannel?: string,
+  turnSourceAccountId?: string,
 ) {
   mocks.startLink.mockResolvedValueOnce({
     status: "redirect",
@@ -49,7 +50,7 @@ async function signIn(
     usesPublicOrigin: true,
   });
   const result = await withGatewayToolCallerIdentity(
-    { agentId: "main", sessionKey, turnSourceChannel },
+    { agentId: "main", sessionKey, turnSourceChannel, turnSourceAccountId },
     () =>
       startChatMcpSignIn(
         { cfg, serverName: "my:docs" },
@@ -115,9 +116,12 @@ it.each([
   expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toEqual(answers);
 });
 
-it("keeps the first destination when two channels share a chat", async () => {
-  expect(await signIn("agent:main:main", "both", ["read"], "telegram")).toContain(CONTINUES);
-  expect(await signIn("agent:main:main", "both", ["read"], "webchat")).toContain(NEXT_MESSAGE);
+it("keeps the first destination when channels or accounts share a chat", async () => {
+  const ask = (channel: string, account?: string) =>
+    signIn("agent:main:main", "both", ["read"], channel, account);
+  expect(await ask("telegram", "first-bot")).toContain(CONTINUES);
+  expect(await ask("webchat")).toContain(NEXT_MESSAGE);
+  expect(await ask("telegram", "second-bot")).toContain(NEXT_MESSAGE);
   wakeChatAfterMcpSignIn("both");
   await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
   expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toBeUndefined();
