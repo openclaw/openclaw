@@ -2222,14 +2222,13 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             key(cycle, "stream"),
             sharedStore,
           );
-          if (cycle === 0 && !suspended) {
-            expect(beforeShutdown).not.toHaveProperty("resumeAfterRestart");
-          } else {
-            expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
-              admittedSource: { kind: "gateway" },
-            });
-            expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
-          }
+          expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
+            admittedSource: { kind: "gateway" },
+          });
+          expect(beforeShutdown?.resumeAfterRestart?.sourceRunId).toBe(
+            beforeShutdown?.lifecycleRunId,
+          );
+          expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
