@@ -569,7 +569,12 @@ export function PersonUsageBlock(props: {
   const [attempt, setAttempt] = createSignal(0);
   const [poll, setPoll] = createSignal(0);
   type Report = NonNullable<ReturnType<typeof findPersonUsage>>;
-  let state = { scope: "", key: "", polls: 0, stalled: 0, data: undefined as Report | undefined };
+  let state: { scope: string; key: string; polls: number; stalled: number; data?: Report } = {
+    scope: "",
+    key: "",
+    polls: 0,
+    stalled: 0,
+  };
   const report = createMemo(async () => {
     const initialClient = client();
     const id = personId();
@@ -579,7 +584,7 @@ export function PersonUsageBlock(props: {
       return undefined;
     }
     if (state.scope !== scope) {
-      state = { scope, key: "", polls: 0, stalled: 0, data: undefined };
+      state = { scope, key: "", polls: 0, stalled: 0 };
     }
     let active = true;
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
