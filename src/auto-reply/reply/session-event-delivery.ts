@@ -79,6 +79,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  let reportSent = false;
   const conversation = () => {
     const target = params.target();
     if (
@@ -243,7 +244,12 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      state.delivered ||= result.delivered && !stale;
+      const afterReport = reportSent && !metadata?.beforeFirstInput;
+      reportSent ||= job !== undefined && metadata?.beforeFirstInput === true;
+      if (!afterReport) {
+        state.delivered ||= result.delivered && !stale;
+        state.deliveryAmbiguous ||= result.ambiguous === true;
+      }
       if (answer) {
         state.answerMayArrive ||=
           result.delivered || result.ambiguous === true || result.queueCustody === "held";
@@ -255,7 +261,6 @@ export function createSessionEventReplyDelivery(params: {
           params.onDelivered?.();
         }
       }
-      state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
         state.deliveryError = result.error ?? "Session event delivery failed";
         if (!params.options.scheduledAutomation) {

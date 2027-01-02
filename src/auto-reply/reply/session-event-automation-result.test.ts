@@ -1149,6 +1149,7 @@ it.for<{
   own?: boolean;
   rejected?: Error;
   noId?: boolean;
+  report?: "confirmed" | "rejected";
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1185,6 +1186,20 @@ it.for<{
     sent: ["First answer", "Joined answer"],
   },
   {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a confirmed report as delivered when the joined answer has no message id",
+    report: "confirmed",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a rejected report as not delivered when the joined answer arrives",
+    report: "rejected",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
     ...joined,
     label: "keeps a quiet job done when the chat rejects the joined person's answer",
     rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
@@ -1196,111 +1211,138 @@ it.for<{
     noId: true,
     sent: ["Joined answer"],
   },
-])("$label", ({ text, quiet, reported, late, own, rejected, noId, meta, sent }, { signal }) =>
-  withOpenClawTestState(
-    { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
-      const { sendText, restore } = useTelegram();
-      if (rejected) {
-        sendText.mockRejectedValue(rejected);
-      }
-      if (noId) {
-        sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
-      }
-      model.mockReset().mockImplementation(async (params) => {
-        await admitModelTurn(params);
-        const route = { provider: "telegram", to: "-100001", accountId: "default" };
-        if (quiet) {
-          const operation = expectDefined(params.replyOperation, "job operation");
-          if (reported) {
-            noteReplyOperationSourceReply(operation);
-          }
-          noteReplyOperationJoinedChannelInput(operation);
-          const tool = createCronTool({
-            config: params.config,
-            runId: expectDefined(params.runId, "automation run id"),
-            agentId: params.agentId,
-            agentSessionKey: params.sessionKey,
-            selfRemoveOnlyJobId: "notice-only-job",
-          });
-          await tool.execute("result", { action: "record_result", outcome: "no_change" });
-          await tool.execute("next", { action: "next_check", in: "5m" });
+])(
+  "$label",
+  ({ text, quiet, reported, late, own, rejected, noId, report, meta, sent }, { signal }) =>
+    withOpenClawTestState(
+      { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
+        const { sendText, restore } = useTelegram();
+        if (rejected) {
+          sendText.mockRejectedValue(rejected);
         }
-        return {
-          payloads: [
-            ...(own
-              ? [
-                  setReplyPayloadMetadata(
-                    { text: "Nothing new here" },
-                    { precedingInputAnswer: true, beforeFirstInput: true },
-                  ),
-                  setReplyPayloadMetadata({ text: "First answer" }, { precedingInputAnswer: true }),
-                ]
-              : []),
-            { text: text ?? "Workspace conflict" },
-          ],
-          meta,
-          ...(reported
-            ? {
-                didSendViaMessagingTool: true,
-                messagingToolSentTargets: [{ tool: "message", ...route }],
-              }
-            : {}),
-        };
-      });
-      const job = makeCronJob({
-        ...silentJob("notice-only-job", scope.sessionKey, request),
-        pacing: { min: "1m" },
-        delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
-        ...(late && {
-          schedule: { kind: "every" as const, everyMs: 3_600_000 },
-          state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
-        }),
-      });
-      try {
-        const outcome = await runScheduledEvent(state, signal, job, request);
-        expect(outcome, outcome.error).toMatchObject({
-          status: "ok",
-          ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
-        });
-        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
-          sent.map((line) => expect.stringContaining(line)),
-        );
-        const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
-        expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
-        expect(saved).not.toContain("Nothing new here");
-        if (late) {
-          expect(outcome).toMatchObject({
-            delivered: false,
-            deliveryError: expect.stringContaining("started 240m late"),
+        if (noId) {
+          sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
+        }
+        if (report) {
+          sendText.mockImplementation(async ({ text: line }) => {
+            const isReport = line.includes("Daily report");
+            if (isReport && report === "rejected") {
+              throw new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined });
+            }
+            const messageId = isReport || report === "rejected" ? "sent-1" : "";
+            return { channel: "telegram", messageId };
           });
         }
-        if (rejected || noId) {
-          const delivery =
-            outcome.deliveryState ??
-            resolveDeliveryState({
-              job,
-              runStatus: outcome.status,
-              delivered: outcome.delivered,
-              error: outcome.deliveryError,
-              deliverySuppressionReason: outcome.deliverySuppressionReason,
+        model.mockReset().mockImplementation(async (params) => {
+          await admitModelTurn(params);
+          const route = { provider: "telegram", to: "-100001", accountId: "default" };
+          if (quiet) {
+            const operation = expectDefined(params.replyOperation, "job operation");
+            if (reported) {
+              noteReplyOperationSourceReply(operation);
+            }
+            noteReplyOperationJoinedChannelInput(operation);
+            const tool = createCronTool({
+              config: params.config,
+              runId: expectDefined(params.runId, "automation run id"),
+              agentId: params.agentId,
+              agentSessionKey: params.sessionKey,
+              selfRemoveOnlyJobId: "notice-only-job",
             });
-          expect(delivery.status).toBe(rejected ? "not-delivered" : "unknown");
-          expect(
-            resolveAdmittedCronCompletionStatus(
-              job,
-              outcome.status,
-              delivery.status,
-              delivery.deliverySuppressionReason,
-            ),
-          ).toBe("succeeded");
+            await tool.execute("result", { action: "record_result", outcome: "no_change" });
+            await tool.execute("next", { action: "next_check", in: "5m" });
+          }
+          return {
+            payloads: [
+              ...(own
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Nothing new here" },
+                      { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                    setReplyPayloadMetadata(
+                      { text: "First answer" },
+                      { precedingInputAnswer: true },
+                    ),
+                  ]
+                : []),
+              ...(report
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Daily report" },
+                      { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                  ]
+                : []),
+              { text: text ?? "Workspace conflict" },
+            ],
+            meta,
+            ...(reported
+              ? {
+                  didSendViaMessagingTool: true,
+                  messagingToolSentTargets: [{ tool: "message", ...route }],
+                }
+              : {}),
+          };
+        });
+        const job = makeCronJob({
+          ...silentJob("notice-only-job", scope.sessionKey, request),
+          pacing: { min: "1m" },
+          delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+          ...(late && {
+            schedule: { kind: "every" as const, everyMs: 3_600_000 },
+            state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
+          }),
+        });
+        try {
+          const outcome = await runScheduledEvent(state, signal, job, request);
+          expect(outcome, outcome.error).toMatchObject({
+            status: "ok",
+            ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
+          });
+          expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
+            sent.map((line) => expect.stringContaining(line)),
+          );
+          const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
+          expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
+          expect(saved).not.toContain("Nothing new here");
+          if (late) {
+            expect(outcome).toMatchObject({
+              delivered: false,
+              deliveryError: expect.stringContaining("started 240m late"),
+            });
+          }
+          if (rejected || noId || report) {
+            const delivery =
+              outcome.deliveryState ??
+              resolveDeliveryState({
+                job,
+                runStatus: outcome.status,
+                delivered: outcome.delivered,
+                error: outcome.deliveryError,
+                deliverySuppressionReason: outcome.deliverySuppressionReason,
+              });
+            if (report) {
+              expect(delivery.status).toBe(report === "confirmed" ? "delivered" : "not-delivered");
+              return;
+            }
+            expect(delivery.status).toBe(rejected ? "not-delivered" : "unknown");
+            expect(
+              resolveAdmittedCronCompletionStatus(
+                job,
+                outcome.status,
+                delivery.status,
+                delivery.deliverySuppressionReason,
+              ),
+            ).toBe("succeeded");
+          }
+        } finally {
+          await restore();
         }
-      } finally {
-        await restore();
-      }
-    },
-  ),
+      },
+    ),
 );
 
 it.for([
