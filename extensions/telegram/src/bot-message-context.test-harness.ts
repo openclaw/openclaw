@@ -32,7 +32,7 @@ type BuildTelegramMessageContextForTestParams = {
   replyChain?: BuildTelegramMessageContextParams["replyChain"];
   promptContext?: BuildTelegramMessageContextParams["promptContext"];
   options?: BuildTelegramMessageContextParams["options"];
-  cfg?: Record<string, unknown>;
+  cfg?: BuildTelegramMessageContextParams["cfg"] | Record<string, unknown>;
   accountId?: string;
   buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
   historyLimit?: number;
@@ -41,6 +41,8 @@ type BuildTelegramMessageContextForTestParams = {
   sessionRuntime?: null;
   resolveGroupActivation?: BuildTelegramMessageContextParams["resolveGroupActivation"];
   resolveTelegramGroupConfig?: BuildTelegramMessageContextParams["resolveTelegramGroupConfig"];
+  ackReactionScope?: BuildTelegramMessageContextParams["ackReactionScope"];
+  abortSignal?: AbortSignal;
 };
 
 function resolveSessionStorePathForTest(testName: string | undefined): string {
@@ -128,11 +130,12 @@ export async function buildTelegramMessageContextForTest(
     sessionRuntime,
     account: { accountId: params.accountId ?? "default" } as never,
     historyLimit: params.historyLimit ?? 0,
+    abortSignal: params.abortSignal,
     dmHistoryLimit: 10,
     dmPolicy: "open",
     allowFrom: ["*"],
     groupAllowFrom: [],
-    ackReactionScope: "off",
+    ackReactionScope: params.ackReactionScope ?? "off",
     logger: { info: vi.fn() },
     resolveGroupActivation: params.resolveGroupActivation ?? (() => undefined),
     resolveGroupRequireMention: () => false,

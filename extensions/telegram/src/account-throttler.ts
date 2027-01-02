@@ -16,6 +16,10 @@ import {
   type OwnedGrammyApiThrottler,
 } from "./grammy-api-throttler.js";
 import { isTelegramRateLimitError, readTelegramRetryAfterMs } from "./network-errors.js";
+import {
+  getTelegramRequestAuthority,
+  runWithTelegramRequestAuthority,
+} from "./request-authority.js";
 import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 type ApiThrottlerTransformer = ReturnType<typeof apiThrottler>;
@@ -55,7 +59,6 @@ type TelegramPreviewScope = {
 type TelegramRequestScope = {
   replaceable?: true;
   preview?: TelegramPreviewScope;
-  assertCurrent?: () => void;
 };
 type GroupPreviewRequest = {
   lane: string;
@@ -87,24 +90,9 @@ export function runReplaceableTelegramRequest<T>(
 export function runAuthorizedTelegramRequest<T>(
   assertCurrent: (() => void) | undefined,
   run: () => Promise<T>,
+  options?: { onAmbiguousAttempt?: () => void },
 ): Promise<T> {
-  if (!assertCurrent) {
-    return run();
-  }
-  const outer = requestScopes.getStore();
-  const outerAssert = outer?.assertCurrent;
-  return requestScopes.run(
-    {
-      ...outer,
-      assertCurrent: outerAssert
-        ? () => {
-            outerAssert();
-            assertCurrent();
-          }
-        : assertCurrent,
-    },
-    run,
-  );
+  return runWithTelegramRequestAuthority(assertCurrent, run, options);
 }
 
 const unsentFloodResponses = new WeakSet<object>();
@@ -133,7 +121,7 @@ function admitAtNetwork(
       if (waitMs > 0) {
         return skippedFloodResponse(waitMs, "flood wait active", scope?.replaceable === true);
       }
-      scope?.assertCurrent?.();
+      getTelegramRequestAuthority(undefined)?.();
       return prev(method, payload, signal);
     });
 }

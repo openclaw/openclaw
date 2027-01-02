@@ -61,6 +61,7 @@ type TelegramMessageProcessorDeps = Omit<
   | "allowFrom"
   | "groupAllowFrom"
   | "ackReactionScope"
+  | "abortSignal"
 > & {
   runtime: RuntimeEnv;
   buildContext: typeof buildChannelInboundEventContext;
@@ -154,6 +155,15 @@ export const createTelegramMessageProcessor = (
       telegramCfg: turnTelegramCfg,
       opts,
     });
+    const preflightAbortSignals = [
+      turnContext.spooledReplayParticipant?.abortSignal,
+      turnContext.spooledReplayAbortSignal,
+      getTelegramSpooledReplayLifecycle()?.abortSignal,
+    ].filter((signal): signal is AbortSignal => signal !== undefined);
+    const preflightAbortSignal =
+      preflightAbortSignals.length > 1
+        ? AbortSignal.any(preflightAbortSignals)
+        : preflightAbortSignals[0];
     const context = await buildTelegramMessageContext({
       ...contextOptions,
       resolveDirectAvatar,
@@ -173,8 +183,15 @@ export const createTelegramMessageProcessor = (
       runtime: contextRuntime,
       sessionRuntime,
       upsertPairingRequest: upsertChannelPairingRequest,
+      abortSignal: preflightAbortSignal,
     });
     if (!context) {
+      if (preflightAbortSignal?.aborted) {
+        return abortedProcessingResult(
+          preflightAbortSignal,
+          "telegram message preparation cancelled before dispatch",
+        );
+      }
       return { kind: "skipped" };
     }
     if (

@@ -43,9 +43,11 @@ import {
 } from "./network-config.js";
 import { isSafeToRetrySendError, TelegramRequestNotStartedError } from "./network-errors.js";
 import {
+  assertTelegramRequestAuthority,
   bindTelegramTransportAuthority,
   findTelegramRequestAuthorityError,
   getTelegramRequestAuthority,
+  markTelegramRequestAmbiguousAttempt,
 } from "./request-authority.js";
 
 export { normalizeTelegramApiRoot as resolveTelegramApiBase } from "./api-root.js";
@@ -562,10 +564,8 @@ export function createTelegramTransport(
       !closed &&
       (shouldRetryTelegramTransportFallback(error) || isGetFileReset(error)) &&
       (!freshConnection || isSafeToRetrySendError(error));
-    const requestFetch = bindTelegramTransportAuthority(
-      sourceFetch,
-      getTelegramRequestAuthority(init),
-    );
+    const requestAuthorityAssert = getTelegramRequestAuthority(init);
+    const requestFetch = bindTelegramTransportAuthority(sourceFetch, requestAuthorityAssert);
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const callerProvidedDispatcher = Boolean(
       // SAFETY: This reads Undici's optional dispatcher extension only to see whether the caller set one.
@@ -605,6 +605,23 @@ export function createTelegramTransport(
         .catch(() => {});
     };
 
+    let ambiguousAttemptError: unknown;
+    const recordAmbiguousError = (error: unknown) => {
+      if (
+        ambiguousAttemptError === undefined &&
+        !isSafeToRetrySendError(error) &&
+        !findTelegramRequestAuthorityError(error)
+      ) {
+        ambiguousAttemptError = error;
+        markTelegramRequestAmbiguousAttempt();
+      }
+    };
+    const resolveTerminalError = (error: unknown) =>
+      ambiguousAttemptError !== undefined &&
+      (isSafeToRetrySendError(error) || findTelegramRequestAuthorityError(error) !== undefined)
+        ? ambiguousAttemptError
+        : error;
+
     if (callerProvidedDispatcher) {
       try {
         const response = await requestFetch(input, init);
@@ -613,10 +630,21 @@ export function createTelegramTransport(
         return response;
       } catch (caught) {
         signal?.throwIfAborted();
+        recordAmbiguousError(caught);
         if (!shouldRetryRequest(caught)) {
-          throw caught;
+          throw resolveTerminalError(caught);
         }
-        const response = await requestFetch(input, init ?? {});
+        try {
+          assertTelegramRequestAuthority(requestAuthorityAssert);
+        } catch (authorityError) {
+          throw resolveTerminalError(authorityError);
+        }
+        let response: Response;
+        try {
+          response = await requestFetch(input, init ?? {});
+        } catch (retryCaught) {
+          throw resolveTerminalError(retryCaught);
+        }
         signal?.throwIfAborted();
         return response;
       }
@@ -631,8 +659,15 @@ export function createTelegramTransport(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (attemptIndex > startIndex && !resetFallback) {
-        promoteStickyAttempt(attemptIndex, err);
+      if (attemptIndex > startIndex) {
+        try {
+          assertTelegramRequestAuthority(requestAuthorityAssert);
+        } catch (authorityError) {
+          throw resolveTerminalError(authorityError);
+        }
+        if (!resetFallback) {
+          promoteStickyAttempt(attemptIndex, err);
+        }
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
       if (cooldownError) {
@@ -668,12 +703,14 @@ export function createTelegramTransport(
         return response;
       } catch (caught) {
         signal?.throwIfAborted();
+        if (findTelegramRequestAuthorityError(caught)) {
+          throw resolveTerminalError(caught);
+        }
         if (resetBeforeRequestStart && !requestStarted) {
-          throw new TelegramRequestNotStartedError(
-            "Telegram connection reset before request start",
-            {
+          throw resolveTerminalError(
+            new TelegramRequestNotStartedError("Telegram connection reset before request start", {
               cause: caught,
-            },
+            }),
           );
         }
         const tunnelFailure = describeProxyTunnelFailure(
@@ -681,21 +718,24 @@ export function createTelegramTransport(
           caught,
         );
         if (tunnelFailure) {
-          throw new TelegramRequestNotStartedError(
-            `Telegram proxy tunnel did not open: ${tunnelFailure}`,
-            { cause: caught },
+          throw resolveTerminalError(
+            new TelegramRequestNotStartedError(
+              `Telegram proxy tunnel did not open: ${tunnelFailure}`,
+              { cause: caught },
+            ),
           );
         }
         err = caught;
+        recordAmbiguousError(caught);
         recordAttemptFailure(attemptIndex, err);
         if (!shouldRetryRequest(err)) {
-          throw err;
+          throw resolveTerminalError(err);
         }
         resetFallback ||= isGetFileReset(err);
       }
     }
 
-    throw err;
+    throw resolveTerminalError(err);
   }) as typeof fetch; // SAFETY: The wrapper keeps fetch's (input, init) call and returns the transport Response.
 
   return {

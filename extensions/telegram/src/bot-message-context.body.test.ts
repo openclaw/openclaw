@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import type { Bot } from "grammy";
+import { Api, GrammyError, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import type { OpenClawConfig, TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as conversationRuntime from "openclaw/plugin-sdk/conversation-runtime";
@@ -28,6 +28,7 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { telegramPlugin } from "./channel.js";
+import { asTelegramClientFetch } from "./client-fetch.js";
 
 const transcribe = harness.transcribeFirstAudio;
 
@@ -633,6 +634,1323 @@ it.each<[string, boolean, string, string]>([
     );
   }
 });
+async function runDmVoicePreflightAckTest(params: {
+  messageId: number;
+  messages: OpenClawConfig["messages"];
+  transcript: string;
+  expectedEmoji: string;
+}) {
+  const cfg = audioConfig();
+  cfg.messages = params.messages;
+  const transcriptionStarted = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const ackSent = createDeferred<void>();
+  const message = { ...voiceMessage(false), message_id: params.messageId, message_thread_id: 77 };
+  apiCalls.mockImplementation((method, payload) => {
+    if (
+      method === "setMessageReaction" &&
+      expect.objectContaining({ message_id: message.message_id }).asymmetricMatch(payload)
+    ) {
+      ackSent.resolve();
+    }
+  });
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = receive(await inputBot(cfg, true), message);
+  const waitWithTimeout = async <T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    errorMessage: string,
+  ) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(errorMessage)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+  try {
+    await waitWithTimeout(
+      transcriptionStarted.promise,
+      10_000,
+      "Timed out waiting for DM voice transcription to start",
+    );
+    await waitWithTimeout(
+      ackSent.promise,
+      2_000,
+      "Timed out waiting for DM voice ack before transcription",
+    );
+    expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toEqual([
+      [
+        "setMessageReaction",
+        expect.objectContaining({
+          chat_id: chat.id,
+          message_id: message.message_id,
+          reaction: [{ type: "emoji", emoji: params.expectedEmoji }],
+        }),
+      ],
+    ]);
+  } finally {
+    finishTranscription.resolve(params.transcript);
+    await pending;
+  }
+  return message;
+}
+
+it("sends DM voice ack reaction once before preflight transcription resolves", async () => {
+  const message = await runDmVoicePreflightAckTest({
+    messageId: 910,
+    messages: { ackReaction: "👀", ackReactionScope: "direct" },
+    transcript: "voice note before ack",
+    expectedEmoji: "👀",
+  });
+  expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toHaveLength(1);
+  expectVoiceInput(
+    {
+      OriginatingTo: "telegram:42001",
+      MessageSid: String(message.message_id),
+      ChatType: "direct",
+      MessageThreadId: 77,
+    },
+    '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "voice note before ack"',
+  );
+});
+
+it("sends status-reaction queued fallback for DM voice notes before transcription resolves", async () => {
+  const message = await runDmVoicePreflightAckTest({
+    messageId: 911,
+    messages: {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    },
+    transcript: "status fallback voice note",
+    expectedEmoji: "👀",
+  });
+  expect(
+    apiCalls.mock.calls.filter(
+      ([method, payload]) =>
+        method === "setMessageReaction" &&
+        expect
+          .objectContaining({
+            message_id: message.message_id,
+            reaction: [{ type: "emoji", emoji: "👀" }],
+          })
+          .asymmetricMatch(payload),
+    ),
+  ).toHaveLength(1);
+});
+
+it("does not arm status stall timers during cancelled DM voice preflight transcription", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  vi.useFakeTimers();
+  try {
+    const cfg = audioConfig();
+    cfg.messages = {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    };
+    const transcriptionStarted = createDeferred<void>();
+    const ackSent = createDeferred<void>();
+    const finishTranscription = createDeferred<string>();
+    const setMessageReaction = vi.fn(async () => {
+      ackSent.resolve();
+      return true;
+    });
+    const controller = new AbortController();
+    transcribe.mockImplementation(async () => {
+      transcriptionStarted.resolve();
+      return await finishTranscription.promise;
+    });
+    const pending = buildTelegramMessageContextForTest({
+      message: { ...voiceMessage(false), chat, from, message_id: 914, message_thread_id: 77 },
+      allMedia: [{ kind: "audio", path: "/tmp/cancelled-voice.ogg", contentType: "audio/ogg" }],
+      cfg,
+      botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+      ackReactionScope: "direct",
+      abortSignal: controller.signal,
+    });
+    try {
+      await transcriptionStarted.promise;
+      await ackSent.promise;
+      expect(setMessageReaction).toHaveBeenCalledWith(
+        chat.id,
+        914,
+        [{ type: "emoji", emoji: "👀" }],
+        undefined,
+        controller.signal,
+      );
+      controller.abort(new Error("watchdog cancelled"));
+    } finally {
+      finishTranscription.resolve("cancelled transcript");
+    }
+    const result = await pending;
+    expect(result).toBeNull();
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(setMessageReaction).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cancels a delayed preflight status receipt when aborted before Bot API write", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const getChatStarted = createDeferred<void>();
+  const finishGetChat = createDeferred<Record<string, unknown>>();
+  const finishTranscription = createDeferred<string>();
+  const getChat = vi.fn(async () => {
+    getChatStarted.resolve();
+    return await finishGetChat.promise;
+  });
+  const setMessageReaction = vi.fn(async () => true);
+  const controller = new AbortController();
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 915, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/delayed-getchat-voice.ogg", contentType: "audio/ogg" }],
+    cfg,
+    botApi: { setMessageReaction, getChat },
+    ackReactionScope: "direct",
+    abortSignal: controller.signal,
+  });
+  try {
+    await transcriptionStarted.promise;
+    await getChatStarted.promise;
+    expect(getChat).toHaveBeenCalledWith(chat.id, controller.signal);
+    controller.abort(new Error("watchdog cancelled"));
+  } finally {
+    finishGetChat.resolve({});
+    finishTranscription.resolve("delayed transcript");
+  }
+  const result = await pending;
+  expect(result).toBeNull();
+  expect(setMessageReaction).toHaveBeenCalledTimes(0);
+});
+
+it("falls back to setQueued when the early status receipt fails", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const firstAttemptSettled = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      firstAttemptSettled.resolve();
+      throw new Error("transient 429");
+    })
+    .mockResolvedValue(true);
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 916, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/retry-ack-voice.ogg", contentType: "audio/ogg" }],
+    cfg,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+  });
+  try {
+    await transcriptionStarted.promise;
+    await firstAttemptSettled.promise;
+  } finally {
+    finishTranscription.resolve("retry ack transcript");
+  }
+  const result = await pending;
+  expect(result).not.toBeNull();
+  await vi.waitFor(
+    () => {
+      expect(setMessageReaction).toHaveBeenCalledTimes(2);
+    },
+    { timeout: 2_000 },
+  );
+  expect(setMessageReaction).toHaveBeenNthCalledWith(1, chat.id, 916, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 916, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+  await result?.ackReactionPromise;
+});
+
+it("does not block context creation when an early status receipt is still pending", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👀",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const reactionStarted = createDeferred<void>();
+  const finishReaction = createDeferred<boolean>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi.fn(async () => {
+    reactionStarted.resolve();
+    return await finishReaction.promise;
+  });
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 918, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/slow-ack-voice.ogg", contentType: "audio/ogg" }],
+    cfg,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+  });
+  await transcriptionStarted.promise;
+  await reactionStarted.promise;
+  finishTranscription.resolve("ready before slow ack");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let result: Awaited<typeof pending>;
+  try {
+    result = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Blocked on pending early status ack")), 2_000);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+  expect(result).not.toBeNull();
+  finishReaction.resolve(true);
+  await result?.ackReactionPromise;
+  await result?.statusReactionController?.restoreInitial();
+  expect(setMessageReaction).toHaveBeenCalledTimes(1);
+});
+
+it("skips status reaction lookup when ackReactionScope is off", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "off",
+    statusReactions: { enabled: true },
+  };
+  const getChat = vi.fn(async () => ({}));
+  const setMessageReaction = vi.fn(async () => true);
+  transcribe.mockResolvedValue("no ack transcript");
+  const result = await buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 917, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/no-ack-voice.ogg", contentType: "audio/ogg" }],
+    cfg,
+    botApi: { setMessageReaction, getChat },
+    ackReactionScope: "off",
+  });
+  expect(result).not.toBeNull();
+  expect(getChat).not.toHaveBeenCalled();
+  expect(setMessageReaction).not.toHaveBeenCalled();
+});
+
+it("restores initial status reaction after abortSignal cancels post-context dispatch", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  vi.useFakeTimers();
+  try {
+    const cfg = audioConfig();
+    cfg.messages = {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    };
+    const transcriptionStarted = createDeferred<void>();
+    const ackSent = createDeferred<void>();
+    const thinkingStarted = createDeferred<void>();
+    const finishThinking = createDeferred<boolean>();
+    const finishTranscription = createDeferred<string>();
+    const setMessageReaction = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        ackSent.resolve();
+        return true;
+      })
+      .mockImplementationOnce(async () => {
+        thinkingStarted.resolve();
+        return await finishThinking.promise;
+      })
+      .mockResolvedValue(true);
+    const controller = new AbortController();
+    transcribe.mockImplementation(async () => {
+      transcriptionStarted.resolve();
+      return await finishTranscription.promise;
+    });
+    const pending = buildTelegramMessageContextForTest({
+      message: { ...voiceMessage(false), chat, from, message_id: 919, message_thread_id: 77 },
+      allMedia: [{ kind: "audio", path: "/tmp/restore-voice.ogg", contentType: "audio/ogg" }],
+      cfg,
+      botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+      ackReactionScope: "direct",
+      abortSignal: controller.signal,
+    });
+    await transcriptionStarted.promise;
+    await ackSent.promise;
+    finishTranscription.resolve("ready for dispatch");
+    const result = await pending;
+    expect(result?.statusReactionController).toBeTruthy();
+    void result?.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await thinkingStarted.promise;
+    expect(setMessageReaction).toHaveBeenCalledWith(chat.id, 919, [{ type: "emoji", emoji: "🤔" }]);
+    controller.abort(new Error("cancelled while thinking response in flight"));
+    const restorePromise = result?.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(setMessageReaction).toHaveBeenCalledTimes(2);
+    finishThinking.resolve(true);
+    await restorePromise;
+    expect(setMessageReaction).toHaveBeenCalledTimes(3);
+    expect(setMessageReaction).toHaveBeenLastCalledWith(chat.id, 919, [
+      { type: "emoji", emoji: "👀" },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cancels a pending status fallback without writing after abortSignal fires", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  vi.useFakeTimers();
+  try {
+    const cfg = audioConfig();
+    cfg.messages = {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    };
+    const transcriptionStarted = createDeferred<void>();
+    const reactionStarted = createDeferred<void>();
+    const finishReaction = createDeferred<boolean>();
+    const finishTranscription = createDeferred<string>();
+    const setMessageReaction = vi.fn(async () => {
+      reactionStarted.resolve();
+      return await finishReaction.promise;
+    });
+    const controller = new AbortController();
+    transcribe.mockImplementation(async () => {
+      transcriptionStarted.resolve();
+      return await finishTranscription.promise;
+    });
+    const pending = buildTelegramMessageContextForTest({
+      message: { ...voiceMessage(false), chat, from, message_id: 920, message_thread_id: 77 },
+      allMedia: [
+        { kind: "audio", path: "/tmp/pending-cancel-voice.ogg", contentType: "audio/ogg" },
+      ],
+      cfg,
+      botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+      ackReactionScope: "direct",
+      abortSignal: controller.signal,
+    });
+    await transcriptionStarted.promise;
+    await reactionStarted.promise;
+    finishTranscription.resolve("ready while ack pending");
+    const result = await pending;
+    expect(result?.statusReactionController).toBeTruthy();
+    controller.abort(new Error("watchdog cancelled after context"));
+    finishReaction.reject(new Error("aborted"));
+    await result?.ackReactionPromise;
+    await result?.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(setMessageReaction).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retries plain ack post-body when early preflight ack was refused", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👀",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: false },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const firstAttemptSettled = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      firstAttemptSettled.resolve();
+      throw new Error("429 flood wait exceeded");
+    })
+    .mockResolvedValue(true);
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 921, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/plain-retry-voice.ogg", contentType: "audio/ogg" }],
+    cfg,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+  });
+  await transcriptionStarted.promise;
+  await firstAttemptSettled.promise;
+  finishTranscription.resolve("plain retry transcript");
+  const result = await pending;
+  const ok = await result?.ackReactionPromise;
+  expect(ok).toBe(true);
+  expect(setMessageReaction).toHaveBeenCalledTimes(2);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(1, chat.id, 921, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 921, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+});
+
+it("retries plain ack post-body when pending early preflight ack is refused after context is ready", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👀",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: false },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const firstAttemptStarted = createDeferred<void>();
+  const finishFirstAck = createDeferred<boolean>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      firstAttemptStarted.resolve();
+      return await finishFirstAck.promise;
+    })
+    .mockResolvedValue(true);
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 922, message_thread_id: 77 },
+    allMedia: [
+      { kind: "audio", path: "/tmp/plain-delayed-retry-voice.ogg", contentType: "audio/ogg" },
+    ],
+    cfg,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+  });
+  await transcriptionStarted.promise;
+  await firstAttemptStarted.promise;
+  finishTranscription.resolve("fast plain retry transcript");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let result: Awaited<typeof pending>;
+  try {
+    result = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Blocked on pending early plain ack")), 2_000);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+  expect(result).not.toBeNull();
+  finishFirstAck.reject(new Error("500 temporary refusal"));
+  const ok = await result?.ackReactionPromise;
+  expect(ok).toBe(true);
+  expect(setMessageReaction).toHaveBeenCalledTimes(2);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(1, chat.id, 922, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+  expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 922, [
+    { type: "emoji", emoji: "👀" },
+  ]);
+});
+
+function readReactionEmojisFromPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object" || !("reaction" in payload)) {
+    return [];
+  }
+  const { reaction } = payload;
+  if (!Array.isArray(reaction)) {
+    return [];
+  }
+  return reaction.flatMap((entry) =>
+    entry &&
+    typeof entry === "object" &&
+    "type" in entry &&
+    entry.type === "emoji" &&
+    "emoji" in entry &&
+    typeof entry.emoji === "string"
+      ? [entry.emoji]
+      : [],
+  );
+}
+
+type ReactionSettlementOutcome = { ok: true } | { ok: false; error: unknown };
+
+function createThrottledTelegramApiFixture(params: {
+  token: string;
+  getOrCreateAccountThrottler: typeof import("./account-throttler.js").getOrCreateAccountThrottler;
+  apiRoot?: string;
+  fetchImpl?: NonNullable<ConstructorParameters<typeof Api>[1]>["fetch"];
+  onReactionSettled?: (emojis: string[], outcome: ReactionSettlementOutcome) => void;
+  respond?: (call: {
+    method: string;
+    reactionEmojis: string[];
+    index: number;
+  }) => Response | Promise<Response>;
+}) {
+  const enteredReactionEmojis: string[] = [];
+  const sentReactionEmojis: string[] = [];
+  const sentCalls: Array<{ method: string; reactionEmojis: string[] }> = [];
+  const fetch =
+    params.fetchImpl ??
+    asTelegramClientFetch(async (input: unknown, init?: { body?: unknown }) => {
+      const url = typeof input === "string" ? input : String(input);
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      const rawBody = typeof init?.body === "string" ? init.body : "{}";
+      const parsedBody: unknown = JSON.parse(rawBody);
+      const reactionEmojis =
+        method === "setMessageReaction" ? readReactionEmojisFromPayload(parsedBody) : [];
+      if (method === "setMessageReaction") {
+        sentReactionEmojis.push(...reactionEmojis);
+      }
+      const call = { method, reactionEmojis, index: sentCalls.length };
+      sentCalls.push({ method, reactionEmojis });
+      return await params.respond!(call);
+    });
+  const api = new Api(`123:${params.token}`, {
+    ...(params.apiRoot ? { apiRoot: params.apiRoot } : {}),
+    buildUrl: (root: string, _token: string, method: string) => `${root}/${method}`,
+    fetch,
+  });
+  api.config.use(params.getOrCreateAccountThrottler(params.token).transformer);
+  api.config.use((prev, method, payload, signal) => {
+    if (method === "setMessageReaction") {
+      const emojis = readReactionEmojisFromPayload(payload);
+      enteredReactionEmojis.push(...emojis);
+      return prev(method, payload, signal).then(
+        (result) => {
+          params.onReactionSettled?.(
+            emojis,
+            result.ok ? { ok: true } : { ok: false, error: result },
+          );
+          return result;
+        },
+        (error: unknown) => {
+          params.onReactionSettled?.(emojis, { ok: false, error });
+          throw error;
+        },
+      );
+    }
+    return prev(method, payload, signal);
+  });
+  return {
+    api,
+    botApi: {
+      getChat: api.getChat.bind(api),
+      setMessageReaction: api.setMessageReaction.bind(api),
+    },
+    enteredReactionEmojis,
+    sentReactionEmojis,
+    sentCalls,
+  };
+}
+
+async function setupThrottledVoiceStatusContext(params: {
+  token: string;
+  messageId: number;
+  mediaPath: string;
+  transcript: string;
+  useFakeTimers?: boolean;
+  apiRoot?: string;
+  fetchImpl?: NonNullable<ConstructorParameters<typeof Api>[1]>["fetch"];
+  onReactionSettled?: (emojis: string[], outcome: ReactionSettlementOutcome) => void;
+  respond?: (call: {
+    method: string;
+    reactionEmojis: string[];
+    index: number;
+  }) => Response | Promise<Response>;
+  waitForInitialAck?: () => Promise<void>;
+}) {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const { getOrCreateAccountThrottler, releaseAccountThrottler } =
+    await import("./account-throttler.js");
+  const fixture = createThrottledTelegramApiFixture({
+    token: params.token,
+    getOrCreateAccountThrottler,
+    apiRoot: params.apiRoot,
+    fetchImpl: params.fetchImpl,
+    onReactionSettled: params.onReactionSettled,
+    respond: params.respond,
+  });
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const controller = new AbortController();
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: {
+      ...voiceMessage(false),
+      chat,
+      from,
+      message_id: params.messageId,
+      message_thread_id: 77,
+    },
+    allMedia: [{ kind: "audio", path: params.mediaPath, contentType: "audio/ogg" }],
+    cfg,
+    botApi: fixture.botApi,
+    ackReactionScope: "direct",
+    abortSignal: controller.signal,
+  });
+  let completed = false;
+  try {
+    await transcriptionStarted.promise;
+    if (params.waitForInitialAck) {
+      await params.waitForInitialAck();
+    } else {
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(fixture.sentReactionEmojis).toEqual(["👀"]);
+    }
+    finishTranscription.resolve(params.transcript);
+    const result = await pending;
+    expect(result?.statusReactionController).toBeTruthy();
+    completed = true;
+    return {
+      fixture,
+      controller,
+      result: result!,
+      release: async () => {
+        await releaseAccountThrottler(params.token);
+      },
+    };
+  } finally {
+    if (!completed) {
+      controller.abort(new Error("throttled voice setup failed"));
+      finishTranscription.resolve(params.transcript);
+      await pending.catch(() => undefined);
+      await releaseAccountThrottler(params.token);
+    }
+  }
+}
+
+it("rejects a post-context status write queued in the account throttler after abortSignal fires", async () => {
+  const token = "test-throttler-admission-cancel-235895";
+  vi.useFakeTimers();
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 923,
+      mediaPath: "/tmp/throttler-cancel-voice.ogg",
+      transcript: "ready before flood pause",
+      respond: ({ method }) => {
+        if (method === "sendChatAction") {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error_code: 429,
+              description: "Too Many Requests: retry after 5",
+              parameters: { retry_after: 5 },
+            }),
+          );
+        }
+        if (method === "getChat") {
+          return new Response(
+            JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }),
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      },
+    });
+    release = setup.release;
+
+    const triggerFlood = expect(
+      setup.fixture.api.sendChatAction(chat.id, "typing"),
+    ).rejects.toBeInstanceOf(GrammyError);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await triggerFlood;
+
+    void setup.result.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(setup.fixture.enteredReactionEmojis).toEqual(["👀", "🤔"]);
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀"]);
+
+    setup.controller.abort(new Error("cancelled during flood pause"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(7_000);
+    await restorePromise;
+
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀"]);
+  } finally {
+    vi.useRealTimers();
+    await release?.();
+  }
+});
+
+it("skips restoring initial status reaction when Telegram refuses thinking with 429 and abortSignal cancels during retry wait", async () => {
+  const token = "test-throttler-thinking-429-cancel-235895";
+  vi.useFakeTimers();
+  let release: (() => Promise<void>) | undefined;
+  try {
+    let refusedThinking = false;
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 924,
+      mediaPath: "/tmp/throttler-thinking-429.ogg",
+      transcript: "ready for thinking 429",
+      respond: ({ method, reactionEmojis }) => {
+        if (method === "getChat") {
+          return new Response(
+            JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }),
+          );
+        }
+        if (method === "setMessageReaction" && reactionEmojis[0] === "🤔" && !refusedThinking) {
+          refusedThinking = true;
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error_code: 429,
+              description: "Too Many Requests: retry after 5",
+              parameters: { retry_after: 5 },
+            }),
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      },
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+
+    setup.controller.abort(new Error("cancelled during thinking 429 retry wait"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(7_000);
+    await restorePromise;
+
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+  } finally {
+    vi.useRealTimers();
+    await release?.();
+  }
+});
+
+it("restores initial status reaction when post-context thinking fails with an ambiguous transport error", async () => {
+  const token = "test-throttler-thinking-ambiguous-235895";
+  vi.useFakeTimers();
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 925,
+      mediaPath: "/tmp/throttler-thinking-ambiguous.ogg",
+      transcript: "ready for ambiguous thinking failure",
+      respond: ({ method, reactionEmojis }) => {
+        if (method === "getChat") {
+          return new Response(
+            JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }),
+          );
+        }
+        if (method === "setMessageReaction" && reactionEmojis[0] === "🤔") {
+          throw new Error("socket hang up");
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      },
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+
+    setup.controller.abort(new Error("cancelled after ambiguous thinking error"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await restorePromise;
+
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔", "👀"]);
+  } finally {
+    vi.useRealTimers();
+    await release?.();
+  }
+});
+
+it("skips restoring initial status reaction when post-context thinking fails before connect with ECONNREFUSED", async () => {
+  const token = "test-throttler-thinking-econnrefused-235895";
+  vi.useFakeTimers();
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 926,
+      mediaPath: "/tmp/throttler-thinking-econnrefused.ogg",
+      transcript: "ready for pre-connect thinking failure",
+      respond: ({ method, reactionEmojis }) => {
+        if (method === "getChat") {
+          return new Response(
+            JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }),
+          );
+        }
+        if (method === "setMessageReaction" && reactionEmojis[0] === "🤔") {
+          throw Object.assign(new TypeError("fetch failed"), {
+            cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), {
+              code: "ECONNREFUSED",
+            }),
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      },
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+
+    setup.controller.abort(new Error("cancelled after pre-connect thinking error"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await restorePromise;
+
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+  } finally {
+    vi.useRealTimers();
+    await release?.();
+  }
+});
+
+it("stops transport fallback before sending a cancelled post-context thinking retry while still restoring the initial reaction", async () => {
+  const { createServer } = await import("node:http");
+  const { createTelegramClientFetch } = await import("./client-fetch.js");
+  const { createTelegramTransport } = await import("./fetch-transport.js");
+  const token = "test-throttler-fallback-cancel-235895";
+  const initialAckSent = createDeferred<void>();
+  const thinkingArrived = createDeferred<import("node:http").IncomingMessage>();
+  const serverReactions: string[] = [];
+  let droppedThinking = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      if (method === "getChat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }));
+        return;
+      }
+      if (method === "setMessageReaction") {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const emojis = readReactionEmojisFromPayload(parsed);
+        serverReactions.push(...emojis);
+        if (emojis[0] === "🤔" && !droppedThinking) {
+          droppedThinking = true;
+          thinkingArrived.resolve(req);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: true }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: true }));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("expected loopback tcp address");
+  }
+  const transport = createTelegramTransport(undefined, {
+    network: { autoSelectFamily: true, dnsResultOrder: "ipv4first" },
+  });
+  const clientFetch = createTelegramClientFetch({
+    fetchImpl: asTelegramClientFetch(transport.fetch),
+    transport,
+  });
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 927,
+      mediaPath: "/tmp/throttler-fallback-cancel.ogg",
+      transcript: "ready for fallback cancel",
+      apiRoot: `http://127.0.0.1:${address.port}`,
+      fetchImpl: asTelegramClientFetch(clientFetch),
+      onReactionSettled: (emojis, outcome) => {
+        if (emojis[0] === "👀" && outcome.ok) {
+          initialAckSent.resolve();
+        }
+      },
+      waitForInitialAck: () => initialAckSent.promise,
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    const thinkingReq = await thinkingArrived.promise;
+    setup.controller.abort(new Error("cancelled before thinking fallback"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    thinkingReq.socket.destroy();
+    await restorePromise;
+
+    expect(serverReactions).toEqual(["👀", "🤔", "👀"]);
+  } finally {
+    await release?.();
+    await transport.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});
+
+it("restores initial status reaction when live thinking drops its socket and fallback fails with ECONNREFUSED", async () => {
+  const { createServer } = await import("node:http");
+  const { createTelegramClientFetch } = await import("./client-fetch.js");
+  const { createTelegramTransport } = await import("./fetch-transport.js");
+  const { isSafeToRetrySendError } = await import("./network-errors.js");
+  const token = "test-throttler-mixed-fallback-235895";
+  const initialAckSent = createDeferred<void>();
+  const thinkingArrived = createDeferred<import("node:http").IncomingMessage>();
+  const thinkingSettled = createDeferred<ReactionSettlementOutcome>();
+  const serverReactions: string[] = [];
+  let droppedThinking = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      if (method === "getChat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }));
+        return;
+      }
+      if (method === "setMessageReaction") {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const emojis = readReactionEmojisFromPayload(parsed);
+        serverReactions.push(...emojis);
+        if (emojis[0] === "🤔" && !droppedThinking) {
+          droppedThinking = true;
+          thinkingArrived.resolve(req);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: true }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: true }));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("expected loopback tcp address");
+  }
+  const port = address.port;
+  const transport = createTelegramTransport(undefined, {
+    network: { autoSelectFamily: true, dnsResultOrder: "ipv4first" },
+  });
+  const clientFetch = createTelegramClientFetch({
+    fetchImpl: asTelegramClientFetch(transport.fetch),
+    transport,
+  });
+  let release: (() => Promise<void>) | undefined;
+  let serverClosed = false;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 928,
+      mediaPath: "/tmp/throttler-mixed-fallback.ogg",
+      transcript: "ready for mixed fallback",
+      apiRoot: `http://127.0.0.1:${port}`,
+      fetchImpl: asTelegramClientFetch(clientFetch),
+      onReactionSettled: (emojis, outcome) => {
+        if (emojis[0] === "👀" && outcome.ok) {
+          initialAckSent.resolve();
+        }
+        if (emojis[0] === "🤔") {
+          thinkingSettled.resolve(outcome);
+        }
+      },
+      waitForInitialAck: () => initialAckSent.promise,
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    const thinkingReq = await thinkingArrived.promise;
+    const closedPromise = new Promise<void>((resolve) => {
+      server.close(() => {
+        serverClosed = true;
+        resolve();
+      });
+    });
+    server.closeAllConnections();
+    thinkingReq.socket.destroy();
+    await closedPromise;
+
+    const outcome = await thinkingSettled.promise;
+    expect(setup.controller.signal.aborted).toBe(false);
+    expect(serverClosed).toBe(true);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(isSafeToRetrySendError(outcome.error)).toBe(false);
+    }
+
+    await new Promise<void>((resolve) => {
+      server.listen(port, "127.0.0.1", () => {
+        serverClosed = false;
+        resolve();
+      });
+    });
+    setup.controller.abort(new Error("cancelled after mixed fallback"));
+    await setup.result.statusReactionController?.restoreInitial();
+
+    expect(serverReactions).toEqual(["👀", "🤔", "👀"]);
+  } finally {
+    await release?.();
+    await transport.close();
+    if (!serverClosed) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  }
+});
+
+it("skips restoring initial status reaction when Telegram refuses first-attempt thinking with 400", async () => {
+  const token = "test-throttler-thinking-400-first-235895";
+  vi.useFakeTimers();
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 929,
+      mediaPath: "/tmp/throttler-thinking-400.ogg",
+      transcript: "ready for first-attempt thinking 400",
+      respond: ({ method, reactionEmojis }) => {
+        if (method === "getChat") {
+          return new Response(
+            JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }),
+          );
+        }
+        if (method === "setMessageReaction" && reactionEmojis[0] === "🤔") {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error_code: 400,
+              description: "Bad Request: REACTION_INVALID",
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      },
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+
+    setup.controller.abort(new Error("cancelled after first-attempt 400"));
+    const restorePromise = setup.result.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await restorePromise;
+
+    expect(setup.fixture.sentReactionEmojis).toEqual(["👀", "🤔"]);
+  } finally {
+    vi.useRealTimers();
+    await release?.();
+  }
+});
+
+it("restores initial status reaction when live thinking drops its socket and fallback returns Bot API 400", async () => {
+  const { createServer } = await import("node:http");
+  const { createTelegramClientFetch } = await import("./client-fetch.js");
+  const { createTelegramTransport } = await import("./fetch-transport.js");
+  const token = "test-throttler-mixed-fallback-400-235895";
+  const initialAckSent = createDeferred<void>();
+  const thinkingArrived = createDeferred<import("node:http").IncomingMessage>();
+  const thinkingSettled = createDeferred<ReactionSettlementOutcome>();
+  const serverReactions: string[] = [];
+  let droppedThinking = false;
+  let rejectedFallback = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      if (method === "getChat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }));
+        return;
+      }
+      if (method === "setMessageReaction") {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const emojis = readReactionEmojisFromPayload(parsed);
+        serverReactions.push(...emojis);
+        if (emojis[0] === "🤔" && !droppedThinking) {
+          droppedThinking = true;
+          thinkingArrived.resolve(req);
+          return;
+        }
+        if (emojis[0] === "🤔" && !rejectedFallback) {
+          rejectedFallback = true;
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error_code: 400,
+              description: "Bad Request: message not modified",
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: true }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: true }));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("expected loopback tcp address");
+  }
+  const transport = createTelegramTransport(undefined, {
+    network: { autoSelectFamily: true, dnsResultOrder: "ipv4first" },
+  });
+  const clientFetch = createTelegramClientFetch({
+    fetchImpl: asTelegramClientFetch(transport.fetch),
+    transport,
+  });
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 930,
+      mediaPath: "/tmp/throttler-mixed-fallback-400.ogg",
+      transcript: "ready for mixed fallback 400",
+      apiRoot: `http://127.0.0.1:${address.port}`,
+      fetchImpl: asTelegramClientFetch(clientFetch),
+      onReactionSettled: (emojis, outcome) => {
+        if (emojis[0] === "👀" && outcome.ok) {
+          initialAckSent.resolve();
+        }
+        if (emojis[0] === "🤔") {
+          thinkingSettled.resolve(outcome);
+        }
+      },
+      waitForInitialAck: () => initialAckSent.promise,
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    const thinkingReq = await thinkingArrived.promise;
+    thinkingReq.socket.destroy();
+
+    const outcome = await thinkingSettled.promise;
+    expect(outcome.ok).toBe(false);
+    expect(serverReactions).toEqual(["👀", "🤔", "🤔"]);
+
+    setup.controller.abort(new Error("cancelled after rejected fallback"));
+    await setup.result.statusReactionController?.restoreInitial();
+
+    expect(serverReactions).toEqual(["👀", "🤔", "🤔", "👀"]);
+  } finally {
+    await release?.();
+    await transport.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});
+
+it("does not send group voice ack reaction before or after unmentioned transcription", async () => {
+  const cfg = audioConfig(mentionConfig(["assistant"], config({ requireMention: true })));
+  cfg.messages = {
+    ...cfg.messages,
+    ackReaction: "👀",
+    ackReactionScope: "group-mentions",
+  };
+  transcribe.mockResolvedValue("just chatting without mention");
+  await receive(await inputBot(cfg), { ...voiceMessage(true), message_id: 912 });
+  expect(transcribe).toHaveBeenCalledOnce();
+  expect(apiCalls).not.toHaveBeenCalledWith("setMessageReaction", expect.anything());
+  expect(harness.replySpy).not.toHaveBeenCalled();
+});
+
+it("does not transcribe or react for a disabled DM voice note", async () => {
+  const cfg = audioConfig();
+  cfg.channels!.telegram!.dmPolicy = "disabled";
+  cfg.messages = { ackReaction: "👀", ackReactionScope: "direct" };
+  await receive(await inputBot(cfg), { ...voiceMessage(false), message_id: 913 });
+  expect(transcribe).not.toHaveBeenCalled();
+  expect(apiCalls).not.toHaveBeenCalledWith("setMessageReaction", expect.anything());
+  expect(harness.replySpy).not.toHaveBeenCalled();
+});
+
 it("passes a shared checklist to the agent and preserves it in a reply", async () => {
   const bot = await inputBot();
   const list = mediaMessage(

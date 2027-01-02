@@ -6,6 +6,10 @@ import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramFetch, resolveTelegramTransport } from "./fetch.js";
 import { isSafeToRetrySendError, TelegramRequestNotStartedError } from "./network-errors.js";
+import {
+  findTelegramRequestAuthorityError,
+  runWithTelegramRequestAuthority,
+} from "./request-authority.js";
 
 const setDefaultResultOrder = vi.hoisted(() => vi.fn());
 const getDefaultResultOrder = vi.hoisted(() => vi.fn(() => "ipv4first"));
@@ -811,5 +815,175 @@ describe("resolveTelegramTransport proxy tunnel failures", () => {
     }
     expect(isSafeToRetrySendError(caught)).toBe(retry);
     expect(undiciFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("resolveTelegramTransport request authority before fallback retry", () => {
+  it("preserves an ambiguous UND_ERR_SOCKET error when authority is revoked before fallback", async () => {
+    const failure = buildFetchFallbackError("UND_ERR_SOCKET");
+    let revoked = false;
+    undiciFetch.mockImplementationOnce(async () => {
+      revoked = true;
+      throw failure;
+    });
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          if (revoked) {
+            throw new Error("turn cancelled");
+          }
+        },
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(caught).toBe(failure);
+      expect(findTelegramRequestAuthorityError(caught)).toBeUndefined();
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+      expect(loggerInfo).not.toHaveBeenCalled();
+      expect(loggerWarn).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("rejects with the authority error after a pre-connect failure when authority is revoked before fallback", async () => {
+    const failure = buildFetchFallbackError("EHOSTUNREACH");
+    const revocation = new Error("turn cancelled before retry");
+    let revoked = false;
+    undiciFetch.mockImplementationOnce(async () => {
+      revoked = true;
+      throw failure;
+    });
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          if (revoked) {
+            throw revocation;
+          }
+        },
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(findTelegramRequestAuthorityError(caught)?.originalError).toBe(revocation);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("preserves an ambiguous UND_ERR_SOCKET error when a fallback attempt fails with ECONNREFUSED", async () => {
+    const ambiguousError = buildFetchFallbackError("UND_ERR_SOCKET");
+    const preConnectError = buildFetchFallbackError("ECONNREFUSED");
+    undiciFetch.mockRejectedValueOnce(ambiguousError).mockRejectedValue(preConnectError);
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await transport.fetch("https://api.telegram.org/botx/setMessageReaction").then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(caught).toBe(ambiguousError);
+      expect(isSafeToRetrySendError(caught)).toBe(false);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("composes nested runWithTelegramRequestAuthority checks through one shared scope", async () => {
+    const calls: string[] = [];
+    const outerError = new Error("outer revoked");
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          calls.push("outer");
+          throw outerError;
+        },
+        () =>
+          runWithTelegramRequestAuthority(
+            () => {
+              calls.push("inner");
+            },
+            () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+          ),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(findTelegramRequestAuthorityError(caught)?.originalError).toBe(outerError);
+      expect(calls).toEqual(["outer"]);
+      expect(undiciFetch).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("reports ambiguous attempts only when an earlier transport attempt may have reached Telegram", async () => {
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const http400 = new Response(JSON.stringify({ ok: false, error_code: 400 }), { status: 400 });
+
+      let ambiguousAfterDrop = 0;
+      undiciFetch
+        .mockRejectedValueOnce(buildFetchFallbackError("UND_ERR_SOCKET"))
+        .mockResolvedValueOnce(http400);
+      const resAfterDrop = await runWithTelegramRequestAuthority(
+        undefined,
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+        {
+          onAmbiguousAttempt: () => {
+            ambiguousAfterDrop += 1;
+          },
+        },
+      );
+      expect(resAfterDrop).toBe(http400);
+      expect(ambiguousAfterDrop).toBe(1);
+
+      let ambiguousDirect400 = 0;
+      undiciFetch.mockResolvedValueOnce(http400);
+      const resDirect = await runWithTelegramRequestAuthority(
+        undefined,
+        () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+        {
+          onAmbiguousAttempt: () => {
+            ambiguousDirect400 += 1;
+          },
+        },
+      );
+      expect(resDirect).toBe(http400);
+      expect(ambiguousDirect400).toBe(0);
+
+      let ambiguousPreConnect = 0;
+      const preConnect = buildFetchFallbackError("ECONNREFUSED");
+      undiciFetch.mockRejectedValueOnce(preConnect);
+      await expect(
+        runWithTelegramRequestAuthority(
+          undefined,
+          () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+          {
+            onAmbiguousAttempt: () => {
+              ambiguousPreConnect += 1;
+            },
+          },
+        ),
+      ).rejects.toBe(preConnect);
+      expect(ambiguousPreConnect).toBe(0);
+    } finally {
+      await transport.close();
+    }
   });
 });
