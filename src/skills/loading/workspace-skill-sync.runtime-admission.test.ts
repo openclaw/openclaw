@@ -1166,15 +1166,58 @@ it.each(
   },
 );
 
+type PublishSkill = NonNullable<
+  NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]
+>;
+
+function pythonOnlyRemote(f: Awaited<ReturnType<typeof createFixture>>, publish: PublishSkill) {
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+    const available = String(stdin).includes("for name in python3 python");
+    return {
+      code: available ? 0 : 3,
+      stdout: Buffer.from(available ? "ready" : ""),
+      stderr: Buffer.alloc(0),
+    };
+  });
+  f.selection.backend = {
+    ...guest("managed-guest"),
+    id: "openshell",
+    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish },
+  };
+  return () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+}
+
+it("rechecks a selected remote report after losing its initial confirmation", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const released = await seedReleased(f);
+  const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
+  const sync = pythonOnlyRemote(f, publish);
+  const initial = await sync();
+  expect(initial).toMatchObject([
+    { sourceRevision: released.revision, readPath: released.readPath },
+  ]);
+
+  publish.mockClear().mockRejectedValueOnce(new Error("confirmation lost"));
+  f.pending.mockClear();
+  expect(await sync()).toEqual(initial);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(publish.mock.calls[1]![0]).toEqual(publish.mock.calls[0]![0]);
+  expect(f.pending).not.toHaveBeenCalled();
+
+  publish.mockClear().mockRejectedValue(new Error("guest unavailable"));
+  expect(await sync()).toEqual([]);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(f.pending).toHaveBeenCalled();
+});
+
 it("relocates a released Python report after interrupted guest uploads without reclaiming occupied paths", async () => {
   const f = await createFixture();
   f.admission.mockRestore();
   const released = await seedReleased(f);
   const preserved = new Map<string, string>();
   let restored = false;
-  const publish = vi.fn<
-    NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>
-  >(async ({ destination }) => {
+  const publish = vi.fn<PublishSkill>(async ({ destination }) => {
     if (preserved.has(destination)) {
       return "occupied";
     }
@@ -1184,21 +1227,7 @@ it("relocates a released Python report after interrupted guest uploads without r
     }
     return "verified";
   });
-  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
-    const available = String(stdin).includes("for name in python3 python");
-    return {
-      code: available ? 0 : 3,
-      stdout: Buffer.from(available ? "ready" : ""),
-      stderr: Buffer.alloc(0),
-    };
-  });
-  const backend = {
-    ...guest("managed-guest"),
-    id: "openshell",
-    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish },
-  };
-  const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
-  f.selection.backend = backend;
+  const sync = pythonOnlyRemote(f, publish);
   expect(await sync()).toEqual([]);
   const first = publish.mock.calls[0]![0];
   expect(await sync()).toEqual([]);
