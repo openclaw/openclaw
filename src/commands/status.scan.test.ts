@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -16,6 +17,7 @@ import {
   createStatusSummary,
   loadStatusScanModuleForTest,
 } from "./status.scan.test-helpers.js";
+import { baseStatusGatewaySnapshot } from "./status.test-support.ts";
 import { createTestConfigSnapshot } from "./test-runtime-config-helpers.js";
 
 const mocks = {
@@ -274,6 +276,75 @@ describe("status scans", () => {
     expect(mocks.probeGateway).toHaveBeenCalledOnce();
     expectCall(mocks.getUpdateCheckResult, { fetchGit: false, includeRegistry: false });
   });
+
+  it.each([
+    { scenario: "reports errors for the stopped local Gateway", fullRead: true },
+    { scenario: "skips a reachable Gateway", gatewayReachable: true },
+    { scenario: "leaves the full report to validate", validateOfflineConfig: false },
+    { scenario: "skips an expired budget", expired: true },
+    {
+      scenario: "rejects with the original interrupt reason while the read is pending",
+      interrupt: true,
+    },
+    { scenario: "skips an explicit remote target", override: "wss://gateway.example.com" },
+  ])(
+    "offline channel validation: $scenario",
+    async ({
+      gatewayReachable = false,
+      validateOfflineConfig,
+      expired,
+      override,
+      fullRead,
+      interrupt,
+    }) => {
+      const snapshot = createTestConfigSnapshot(cfg, cfg, "/tmp/openclaw.json");
+      const issues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
+      const work = new AsyncWorkScope();
+      const reason = new Error("status interrupted");
+      let readFinished = false;
+      mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => {
+        if (options?.skipPluginValidation) {
+          return { snapshot };
+        }
+        if (interrupt) {
+          work.beginClose(reason);
+          await nextEventLoopTurn();
+        }
+        readFinished = true;
+        return { snapshot: { ...snapshot, valid: false, issues } };
+      });
+      const params: Parameters<typeof collectStatusScanOverview>[0] = {
+        commandName: "status",
+        opts: createStatusGatewayProbeBudget(expired ? 0 : 1234),
+        showSecrets: false,
+        validateOfflineConfig,
+        gatewaySnapshot: {
+          ...baseStatusGatewaySnapshot,
+          gatewayConnection: {
+            url: override ?? url,
+            urlSource: override ? "env OPENCLAW_GATEWAY_URL" : "local loopback",
+            message: "",
+          },
+          gatewayMode: "local",
+          gatewayProbe: gatewayReachable ? reachableProbe : null,
+          gatewayReachable,
+          gatewaySelf: null,
+        },
+      };
+      if (interrupt) {
+        await expect(work.run(() => collectStatusScanOverview(params))).rejects.toBe(reason);
+        expect(readFinished).toBe(false);
+        return;
+      }
+      const result = await collectStatusScanOverview(params);
+      expect(result.configDiagnostics).toEqual(
+        fullRead ? { path: "/tmp/openclaw.json", issues } : null,
+      );
+      expect(mocks.readConfigFileSnapshotWithPluginMetadata).toHaveBeenCalledTimes(
+        fullRead ? 2 : 1,
+      );
+    },
+  );
 
   it("uses gateway fallback overrides for channels.status when requested", async () => {
     const sourceConfig: OpenClawConfig = { session: { dmScope: "per-peer" } };

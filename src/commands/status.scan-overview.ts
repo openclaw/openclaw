@@ -5,6 +5,7 @@ import type { BestEffortConfigSnapshot } from "../config/io.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
 import { resolveOsSummary } from "../infra/os-summary.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
@@ -13,6 +14,7 @@ import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedStatusSessionStores } from "../status/session-stores.js";
 import type { StatusSummary } from "../status/summary.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { buildChannelsTable as buildChannelsTableFn } from "./status-all/channels.js";
 import type {
   AgentLocalStatusesResult,
@@ -143,6 +145,7 @@ export async function collectStatusScanOverview(params: {
   includeChannelSetupRuntimeFallback?: boolean;
   useGatewayCallOverridesForChannelsStatus?: boolean;
   textOverview?: boolean;
+  validateOfflineConfig?: boolean;
   progress?: {
     setLabel(label: string): void;
     tick(): void;
@@ -180,7 +183,7 @@ export async function collectStatusScanOverview(params: {
   const skipMissingConfig = coldStart && params.allowMissingConfigFastPath === true;
   const sourceConfig = skipMissingConfig ? {} : snapshot.sourceConfig;
   const loadedConfig = skipMissingConfig ? {} : snapshot.runtimeConfig;
-  const configDiagnostics =
+  let configDiagnostics: StatusScanOverviewResult["configDiagnostics"] =
     skipMissingConfig || snapshot.valid ? null : { path: snapshot.path, issues: snapshot.issues };
   const { resolvedConfig: cfg, diagnostics } = skipMissingConfig
     ? { resolvedConfig: loadedConfig, diagnostics: [] }
@@ -271,6 +274,34 @@ export async function collectStatusScanOverview(params: {
   const gatewaySnapshot = await bootstrap.gatewayProbePromise;
   params.progress?.tick();
   const signal = getAsyncWorkSignal();
+  if (
+    params.validateOfflineConfig !== false &&
+    !configDiagnostics &&
+    snapshot.exists &&
+    gatewaySnapshot.gatewayConnection.urlSource === "local loopback" &&
+    !gatewaySnapshot.gatewayReachable
+  ) {
+    const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
+    const validated = await awaitWithinDeadline(
+      () =>
+        measureCliCommandStartup(
+          "status.config-validation",
+          () =>
+            racePromiseWithAbortSignal(
+              () => readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(() => null),
+              signal,
+              (aborted) => aborted.reason,
+            ),
+          { config: cfg, env },
+        ),
+      params.opts.gatewayProbeDeadlineMs,
+      () => performance.now(),
+    );
+    signal?.throwIfAborted();
+    if (validated && validated !== ABSOLUTE_DEADLINE_EXPIRED && !validated.snapshot.valid) {
+      configDiagnostics = { path: validated.snapshot.path, issues: validated.snapshot.issues };
+    }
+  }
   let runtimeDegradation: StatusScanOverviewResult["runtimeDegradation"] = null;
   if (gatewaySnapshot.gatewayReachable) {
     const status =

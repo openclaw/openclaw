@@ -4,6 +4,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import type { GatewayProbeSnapshot } from "./status.scan.shared.js";
 
 const registryLoads = vi.hoisted(() => ({ count: 0 }));
 
@@ -20,7 +21,8 @@ vi.mock("../plugins/plugin-registry-snapshot.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./status.scan.bootstrap-shared.js", () => ({
+vi.mock("./status.scan.bootstrap-shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./status.scan.bootstrap-shared.js")>()),
   createStatusScanCoreBootstrap: async () => ({
     tailscaleMode: "off",
     tailscaleDnsPromise: Promise.resolve(null),
@@ -31,7 +33,19 @@ vi.mock("./status.scan.bootstrap-shared.js", () => ({
       totalSessions: 0,
       bootstrapPendingCount: 0,
     }),
-    gatewayProbePromise: Promise.resolve({ gatewayReachable: false }),
+    gatewayProbePromise: Promise.resolve({
+      gatewayConnection: {
+        url: "ws://127.0.0.1:18789",
+        urlSource: "local loopback",
+        message: "Gateway target: ws://127.0.0.1:18789",
+      },
+      gatewayMode: "local",
+      remoteUrlMissing: false,
+      gatewayProbeAuth: {},
+      gatewayProbe: null,
+      gatewayReachable: false,
+      gatewaySelf: null,
+    } satisfies GatewayProbeSnapshot),
     resolveTailscaleHttpsUrl: async () => null,
     skipColdStartNetworkChecks: false,
   }),

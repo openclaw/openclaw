@@ -3436,7 +3436,6 @@
 ["src/commands/status.memory-presence.worker.test.ts","./status-runtime-shared.ts","e0c5119795986e031e3133c0b908695deb5893a63bf473be01deef9d476b9260",1]
 ["src/commands/status.node-mode.test.ts","../node-host/config.js","8d528c8769ad0903735b153a217d08f52ce23a9b3d8586b987ab1e770a7966b8",1]
 ["src/commands/status.plugin-metadata-snapshot.test.ts","../gateway/call.js","a4b3ab1bb4970c62308f014d536c46b0cdfad5a809b9352d14a25d13cc48cbfe",1]
-["src/commands/status.plugin-metadata-snapshot.test.ts","./status.scan.bootstrap-shared.js","4c1deadaa14a201b96fff1de37d1ec3bda54b1e4d8da8af84f833ae0a3575baf",1]
 ["src/commands/status.scan-failure.test.ts","./node-runtime-diagnostics.js","5491eabb79c62f98fc5ccf52f2c4292387b0563050ea1762580332a7fa81da42",1]
 ["src/commands/status.scan-failure.test.ts","./status.scan.fast-json.js","8ba6d166c2bb74f16a8029e94959c09775860f0c207e9b856b7a697d8e05f172",1]
 ["src/commands/status.scan-failure.test.ts","./status.scan.js","68fdcee379c4cd570d4ca19e55ff86bf5bf03d95b2d7002c88fefc697cabfb8f",1]

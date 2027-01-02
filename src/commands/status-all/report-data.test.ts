@@ -202,6 +202,9 @@ describe("statusAllCommand report data", () => {
       if (sentinel === "error") {
         expect(report.join("\n")).toContain("Reason: restart-unhealthy");
       }
+      expect(mocks.collectStatusScanOverview).toHaveBeenCalledWith(
+        expect.objectContaining({ validateOfflineConfig: false }),
+      );
       expect(mocks.readConfigFileSnapshot).toHaveBeenCalledWith({ observe: false });
     },
   );

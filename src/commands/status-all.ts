@@ -290,6 +290,7 @@ export async function statusAllCommand(
       runtime,
       useGatewayCallOverridesForChannelsStatus: true,
       textOverview: true,
+      validateOfflineConfig: false,
       progress,
       labels: {
         loadingConfig: "Loading config…",
