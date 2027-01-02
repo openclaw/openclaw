@@ -1317,6 +1317,7 @@ struct ChatProTab: View {
                     .foregroundStyle(.primary)
                     .frame(minHeight: 44)
                 }
+                .disabled(viewModel.hasProjectSelection)
                 .accessibilityIdentifier("chat-draft-agent-picker")
             } else {
                 Text(verbatim: self.agentDisplayName)
