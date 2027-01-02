@@ -161,13 +161,20 @@ final class AppearanceChoices {
             return
         }
         guard !Task.isCancelled else { return }
+        let active = self.selection
         self.themes = list.themes.map { entry in
-            let builtin = entry.source == "builtin"
-            return Theme(
-                id: entry.id,
-                name: entry.name,
-                appearance: builtin ? Self.appearance(entry.id) : nil,
-                isLoading: !builtin)
+            if entry.source == "builtin" {
+                return Theme(id: entry.id, name: entry.name, appearance: Self.appearance(entry.id))
+            }
+            var theme = Theme(id: entry.id, name: entry.name, isLoading: true)
+            if active.themeID == entry.id, let cached = active.definition,
+               let tokens = try? JSONSerialization.jsonObject(with: cached) as? [String: Any],
+               OpenClawThemePalette.custom(definition: tokens) != nil
+            {
+                theme.appearance = Self.appearance(entry.id, definition: cached)
+                theme.definition = cached
+            }
+            return theme
         }
         // Without a profile there is nobody to save the choice for.
         let canWrite = !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
@@ -178,17 +185,16 @@ final class AppearanceChoices {
             guard !Task.isCancelled else { return }
             guard let index = self.themes.firstIndex(where: { $0.id == entry.id }) else { continue }
             self.themes[index].isLoading = false
-            let tokens: [String: Any]?
-            if let data {
-                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                tokens = json?["definition"] as? [String: Any]
-            } else {
-                guard self.selection.themeID == entry.id, let cached = self.selection.definition else { continue }
-                tokens = try? JSONSerialization.jsonObject(with: cached) as? [String: Any]
-            }
-            guard let tokens, OpenClawThemePalette.custom(definition: tokens) != nil,
+            guard let data else { continue }
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            guard let tokens = json?["definition"] as? [String: Any],
+                  OpenClawThemePalette.custom(definition: tokens) != nil,
                   let definition = try? JSONSerialization.data(withJSONObject: tokens, options: .sortedKeys)
-            else { continue }
+            else {
+                self.themes[index].appearance = nil
+                self.themes[index].definition = nil
+                continue
+            }
             self.themes[index].appearance = Self.appearance(entry.id, definition: definition)
             self.themes[index].definition = definition
         }

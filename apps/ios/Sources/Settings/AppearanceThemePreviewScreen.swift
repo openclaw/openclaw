@@ -28,18 +28,20 @@ struct AppearanceThemePreview: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 OpenClawSheetCloseItem(identifier: "Appearance.Preview.Close") { self.dismiss() }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        self.apply(self.selectedID)
-                    } label: {
-                        Text("Apply")
-                            .font(OpenClawType.headline)
-                            .foregroundStyle(Color(appearanceRGB: colors.accentFillInk(contrast: 4.5)))
+                if self.choices.access == .full {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button {
+                            self.apply(self.selectedID)
+                        } label: {
+                            Text("Apply")
+                                .font(OpenClawType.headline)
+                                .foregroundStyle(Color(appearanceRGB: colors.accentFillInk(contrast: 4.5)))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(appearanceRGB: colors.accentFill))
+                        .disabled(selected?.isLoading != false)
+                        .accessibilityIdentifier("Appearance.Preview.Apply")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(appearanceRGB: colors.accentFill))
-                    .disabled(selected?.isLoading != false || self.choices.access != .full)
-                    .accessibilityIdentifier("Appearance.Preview.Apply")
                 }
             }
         }
@@ -56,11 +58,13 @@ struct AppearanceThemePreview: View {
                     ProgressView().accessibilityLabel(Text("Loading preview"))
                 } else {
                     Text("Preview unavailable").font(OpenClawType.body)
-                    Text("You can still apply this theme to your profile.")
-                        .font(OpenClawType.subhead)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+                    if self.choices.access == .full {
+                        Text("You can still apply this theme to your profile.")
+                            .font(OpenClawType.subhead)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

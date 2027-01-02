@@ -147,7 +147,6 @@ struct NativeAppearanceSettingsScreen: View {
                 }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
-            .disabled(self.choices.access != .full)
         }
     }
 
