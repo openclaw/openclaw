@@ -839,6 +839,7 @@ extension OpenClawChatViewModel {
             queueMode: draft.queueMode,
             replyToId: draft.replyToID,
             expectedSessionID: draft.isOffline ? draft.sessionID : nil,
+            mentions: draft.outgoingMentions,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
@@ -1169,6 +1170,7 @@ extension OpenClawChatViewModel {
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
                 replyToId: attempt.draft.replyToID,
+                mentions: attempt.draft.outgoingMentions,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,

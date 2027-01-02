@@ -271,6 +271,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     replyToId: target.replyToId,
                     expectedLeafEntryID: target.expectedLeafEntryID,
                     expectedSessionID: acceptsExpectedSession ? target.expectedSessionID : nil,
+                    mentions: target.mentions,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },

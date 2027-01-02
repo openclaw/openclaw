@@ -30,6 +30,13 @@ struct RootTabsPresentationTests {
         var retried = failed
         retried.registrationSubmitted = true
         #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .ready)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSCocoaErrorDomain, code: 3000))
+        let unavailable = NotificationDeliveryState.resolve(choiceOn: true, inputs: retried)
+        #expect(unavailable == .unavailable)
+        #expect(!unavailable.switchOn)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSURLErrorDomain, code: 3000))
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .notReady)
+        #expect(NotificationDeliveryState.notReady.switchOn)
         #expect(NotificationDeliveryState.resolve(choiceOn: false, inputs: failed) == .off)
         #expect(NotificationDeliveryState.resolve(
             choiceOn: true,

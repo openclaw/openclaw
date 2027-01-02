@@ -13,6 +13,11 @@ import androidx.room3.Query
 import androidx.room3.executeSQL
 import androidx.room3.withWriteTransaction
 import androidx.sqlite.SQLiteStatement
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 /** Upper bound of durable outbox rows per gateway; enqueue is refused beyond this. */
@@ -352,6 +357,8 @@ interface ChatCommandOutbox {
   )
 
   suspend fun chatOrigin(sessionKey: String): String?
+
+  fun localChatKeys(candidates: Set<String>): Flow<Set<String>>
 
   suspend fun forgetChatOrigin(sessionKey: String)
 
@@ -697,6 +704,8 @@ class RoomChatCommandOutbox internal constructor(
   private val openDatabase: suspend () -> ClientStateDatabase,
 ) : ChatCommandOutbox {
   internal constructor(database: ClientStateDatabase) : this({ database })
+
+  private val chatOriginsRevision = MutableStateFlow(0L)
 
   internal suspend fun initializeStorage() = openDatabase().withOutboxTransaction {}
 
@@ -1089,6 +1098,7 @@ class RoomChatCommandOutbox internal constructor(
         statement.step()
       }
     }
+    chatOriginsRevision.update { it + 1 }
   }
 
   override suspend fun chatOrigin(sessionKey: String): String? =
@@ -1099,13 +1109,18 @@ class RoomChatCommandOutbox internal constructor(
       }
     }
 
+  override fun localChatKeys(candidates: Set<String>): Flow<Set<String>> = chatOriginsRevision.map { candidates.filter { chatOrigin(it) != null }.toSet() }.distinctUntilChanged()
+
   override suspend fun forgetChatOrigin(sessionKey: String) {
-    openDatabase().withOutboxTransaction {
-      usePrepared("DELETE FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
-        statement.bindText(1, sessionKey)
-        statement.step()
+    val removed =
+      openDatabase().withOutboxTransaction {
+        usePrepared("DELETE FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
+          statement.bindText(1, sessionKey)
+          statement.step()
+        }
+        changedRowsLocked() > 0
       }
-    }
+    if (removed) chatOriginsRevision.update { it + 1 }
   }
 
   override suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int {

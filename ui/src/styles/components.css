@@ -1543,6 +1543,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .lazy-view-state--loading {
+  --hub-out: 20px;
   display: flex;
   flex: 1 1 auto;
   min-width: 0;

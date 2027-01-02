@@ -183,15 +183,15 @@ Saved **Coding** chats remain accessible offline after upgrading. Reconnect for 
 menu offers **New session defaults** (working directory and Local or Worktree),
 **Rename group**, **New group**, and **Delete group**, which moves its sessions to Other. A Worktree needs a repository with at least one commit.
 
-**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
-this, drag it onto **Move to top level** or choose that menu action.
+**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. Undo
+with **Move to top level** by dragging or menu.
 
 To let another chat of the same agent supervise a chat, choose **Hand over to another
 chat…** in its menu. The supervisor then also shows its questions and approvals, and gets
 results of work sent with `sessions_send`, unless it joins a running reply. Work you start
 yourself sends no result. Handing over removes the chat from its group.
-**Take back** makes it independent again. **Archive all (N)** on the supervisor also archives
-chats handed to it.
+**Take back** makes it independent again. Open approvals stay where they first appeared.
+**Archive all (N)** on the supervisor includes its handed-over chats.
 
 Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).

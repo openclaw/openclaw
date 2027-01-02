@@ -70,6 +70,8 @@ internal class ChatComposerTextDraftStore(
 
   operator fun get(owner: ChatComposerOwner): String = draftText(owner).orEmpty()
 
+  fun ownersNewestFirst(): List<ChatComposerOwner> = drafts.asReversed().map { it.first }
+
   fun mentions(owner: ChatComposerOwner): List<ChatHumanMention> = mentions[owner].orEmpty()
 
   /** Puts the chosen person where their name was being typed. Picking never happens by typing alone. */
