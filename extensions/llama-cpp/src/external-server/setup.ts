@@ -241,9 +241,7 @@ function buildExistingProviderConfig(
       providerId: server.id,
       api: "openai-completions",
       baseUrl,
-      catalogModels: setupChatModels(params.discovery).flatMap(({ config: discovered }) => {
-        const { supportedReasoningEfforts: _live, ...compat } = discovered.compat ?? {};
-        const config = { ...discovered, ...(discovered.compat ? { compat } : {}) };
+      catalogModels: setupChatModels(params.discovery).flatMap(({ config }) => {
         if (config.inference?.chatEvidence !== "unlikely") {
           return [config];
         }

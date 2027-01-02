@@ -11,18 +11,13 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "openclaw/plugin-sdk/provider-setup";
-import {
-  asPositiveSafeInteger,
-  normalizeUniqueTrimmedStringList,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 import {
   matchesLlamaServerModelEndpoint,
   normalizeLlamaServerProviderConfig,
   resolveLlamaServerEndpoint,
 } from "./endpoint.js";
-
-const UNDECLARED_REASONING_EFFORTS = ["minimal", "low", "medium", "high"];
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -53,7 +48,7 @@ type LlamaServerModelWire = Record<string, unknown> & {
   };
 };
 
-type LlamaServerPropsWire = Record<string, unknown> & {
+export type LlamaServerPropsWire = Record<string, unknown> & {
   n_ctx?: unknown;
   default_generation_settings?: {
     n_ctx?: unknown;
@@ -169,7 +164,7 @@ function preservesThinkingChoice(statement: string): boolean {
     return false;
   }
   const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
-  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse|[Nn]one)$/u.exec(fallback ?? "")?.[1];
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
   if (!value || extra !== undefined) {
     return false;
   }
@@ -180,51 +175,12 @@ function preservesThinkingChoice(statement: string): boolean {
   return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
 }
 
-type TemplateBlock = "scope" | "other" | "unset" | "on" | "off";
-
-function trackOffValue(
-  statement: string,
-  blocks: TemplateBlock[],
-  offValues: Map<string, string>,
-): boolean {
-  const [, keyword = "", rest = ""] = /^(\w+)\s*(.*)$/su.exec(statement) ?? [];
-  const block = blocks.at(-1);
-  if (keyword === "if") {
-    blocks.push(
-      rest === "enable_thinking" ? "on" : rest === "enable_thinking is none" ? "unset" : "other",
-    );
-    const [, name, value] = /^(\w+)\s*==\s*(["'][^"']*["'])$/u.exec(rest) ?? [];
-    return name !== undefined && !blocks.includes("scope") && offValues.get(name) === value;
-  }
-  if (keyword === "elif") {
-    blocks[blocks.length - 1] = block === "unset" && rest === "enable_thinking" ? "on" : "other";
-  } else if (keyword === "else") {
-    blocks[blocks.length - 1] = block === "on" ? "off" : "other";
-  } else if (keyword.startsWith("end")) {
-    blocks.pop();
-  } else if (/^(?:set|for|macro|with|call|filter|generation)$/u.test(keyword)) {
-    const assigned = keyword === "set" && rest.includes("=");
-    for (const name of (assigned ? rest.slice(0, rest.indexOf("=")) : rest).match(/\w+/gu) ?? []) {
-      offValues.delete(name);
-    }
-    const [, name, value] = /^(\w+)\s*=\s*(["'][^"']*["'])$/u.exec(rest) ?? [];
-    if (!assigned) {
-      blocks.push("scope");
-    } else if (name && value && blocks.length === 1 && block === "off") {
-      offValues.set(name, value);
-    }
-  }
-  return false;
-}
-
-function hasThinkingSwitch(template: unknown, forEfforts = false): boolean {
+function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
   }
   let found = false;
   let raw = false;
-  const blocks: TemplateBlock[] = [];
-  const offValues = new Map<string, string>();
   const tags = /\{([#%{])/gu;
   for (let tag; (tag = tags.exec(template));) {
     const close = tag[1] === "{" ? "}}" : tag[1] + "}";
@@ -247,45 +203,18 @@ function hasThinkingSwitch(template: unknown, forEfforts = false): boolean {
       ) {
         return false;
       }
-      const closesThinking = trackOffValue(statement, blocks, offValues);
-      found ||=
-        forEfforts &&
-        closesThinking &&
-        /^\s*(?:\{\{-?\s*["'][^"'<]*)?<\/think>/u.test(template.slice(tags.lastIndex));
       if (
         /^(?:if|elif)\s+(?:enable_thinking\s+is\s+defined\s+and\s+)?(?:not\s+)?enable_thinking(?:\s+is\s+(?:true|false))?$/u.test(
           statement,
         )
       ) {
-        found ||=
-          !(forEfforts && blocks.includes("scope")) &&
-          /^\s*(?:\{\{-?\s*["'][^"']*)?<(?:\/?think>|\|think\|>)/u.test(
-            template.slice(tags.lastIndex),
-          );
+        found ||= /^\s*(?:\{\{-?\s*["'][^"']*)?<(?:\/?think>|\|think\|>)/u.test(
+          template.slice(tags.lastIndex),
+        );
       }
     }
   }
   return found;
-}
-
-function resolveReasoningEfforts(props: LlamaServerPropsWire | undefined): string[] | undefined {
-  const caps = props?.chat_template_caps;
-  const honored = normalizeUniqueTrimmedStringList(caps?.reasoning_effort_levels);
-  const known = new Set([
-    ...honored,
-    ...normalizeUniqueTrimmedStringList(caps?.reasoning_effort_rejected),
-  ]);
-  const efforts = honored.filter((effort) => effort !== "none");
-  if (
-    efforts.length === 0 ||
-    props?.chat_template_tool_use !== undefined ||
-    !UNDECLARED_REASONING_EFFORTS.every((effort) => known.has(effort))
-  ) {
-    return undefined;
-  }
-  return !known.has("none") && hasThinkingSwitch(props?.chat_template, true)
-    ? ["none", ...efforts]
-    : efforts;
 }
 
 function hasLlamaServerRuntime(row: LlamaServerModelWire) {
@@ -374,12 +303,6 @@ export function mapLlamaServerModel(
     hasThinkingSwitch(props?.chat_template) &&
     (props?.chat_template_tool_use === undefined ||
       hasThinkingSwitch(props.chat_template_tool_use));
-  const reasoningEfforts = compat.supportsReasoningEffort
-    ? resolveReasoningEfforts(props)
-    : undefined;
-  if (reasoningEfforts) {
-    compat.supportedReasoningEfforts = reasoningEfforts;
-  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";

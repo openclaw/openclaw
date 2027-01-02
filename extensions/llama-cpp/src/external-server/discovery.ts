@@ -14,6 +14,7 @@ import {
   mapLlamaServerModel,
   readLlamaServerServingLimit,
 } from "./models.js";
+import { verifyLlamaServerReasoningEfforts } from "./reasoning-efforts.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
@@ -29,6 +30,7 @@ export async function discoverLlamaServer(params: {
   captureServingLimits?: boolean;
   availabilityOnly?: boolean;
   configuredModels?: readonly { id: string }[];
+  verifyReasoningEfforts?: boolean;
 }) {
   const endpoint = resolveLlamaServerEndpoint(params.baseUrl, params.server ?? LLAMA_CPP_SERVER);
   const preset =
@@ -78,6 +80,15 @@ export async function discoverLlamaServer(params: {
       ? { kind: "success" as const, endpoint, models: [] }
       : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
   }
+  const reasoningEfforts = params.verifyReasoningEfforts
+    ? await verifyLlamaServerReasoningEfforts(result.catalogRows, {
+        origin: endpoint.origin,
+        apiKey: params.apiKey,
+        headers: params.headers,
+        allowPrivateNetwork: params.allowPrivateNetwork,
+        signal: params.signal,
+      })
+    : undefined;
   const catalog = buildOpenAICompatibleLiveModels(
     result.catalogRows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },
@@ -110,6 +121,10 @@ export async function discoverLlamaServer(params: {
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];
+      }
+      const supportedReasoningEfforts = reasoningEfforts?.get(model);
+      if (supportedReasoningEfforts) {
+        mapped.config.compat = { ...mapped.config.compat, supportedReasoningEfforts };
       }
       if (result.matchedLocalListener && entry.name) {
         mapped.config.name = entry.name;

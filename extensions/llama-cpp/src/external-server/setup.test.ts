@@ -555,34 +555,6 @@ it.each(["merge", "replace"] as const)(
   },
 );
 
-it("does not save discovered reasoning efforts in replace mode", async () => {
-  const discovery = successfulDiscovery();
-  const compat = { supportsTools: true, supportsReasoningEffort: true };
-  discovery.models[0]!.config.compat = { ...compat, supportedReasoningEfforts: ["low", "high"] };
-  const authored = modelConfig({
-    id: "authored",
-    compat: { supportedReasoningEfforts: ["medium"] },
-  });
-  discoverMock.mockResolvedValue(discovery);
-  const config = {
-    models: {
-      mode: "replace" as const,
-      providers: { "llama-cpp": { baseUrl: LOCAL_BASE_URL, models: [authored] } },
-    },
-  };
-  const guided = await prepare({ config, env: {}, modelRef: MODEL_REF });
-  const ctx = nonInteractiveContext({ customModelId: MODEL_ID });
-  ctx.config = config;
-  const scripted = await configure(ctx);
-  for (const saved of [
-    guided && configuredProvider(guided),
-    scripted?.models?.providers?.["llama-cpp"],
-  ]) {
-    expect(saved?.models?.map((model) => model.compat)).toEqual([authored.compat, compat]);
-  }
-  expect(discovery.models[0]?.config.compat?.supportedReasoningEfforts).toEqual(["low", "high"]);
-});
-
 it.each([undefined, LLAMA_APP_SERVER])(
   "seeds only writable chat rows and the explicit weak match for %j",
   async (server) => {
