@@ -77,7 +77,7 @@ Use a session with its own workspace. You cannot dispatch an ordinary session th
 In `environments`, choose a row with `type: "node"`, `status: "available"`, `sessionHost: true`, and no `issues`. Copy its `id` without the leading `node:`.
 
 ```bash
-openclaw gateway call environments.list --json --params '{"runtimeId":"openclaw"}'
+openclaw gateway call environments.list --json --params '{"runtimeId":"openclaw","includeProfiles":false}'
 ```
 
 Create an empty workspace for the `main` agent. Save the returned `key` and leave the first message until the device is ready.
@@ -108,7 +108,11 @@ Wait for `placement.state` in the dispatch response or `session.placement.state`
 openclaw gateway call sessions.send --params '{"key":"<session-key>","message":"List the files in this workspace."}'
 ```
 
-`started` means the Gateway accepted the message. The reply arrives later.
+`started` means the Gateway accepted the message. The reply arrives later. To read it from the terminal, use the same session key with `chat.history`.
+
+```bash
+openclaw gateway call chat.history --params '{"sessionKey":"<session-key>"}'
+```
 
 ### Tools on hosted turns
 
