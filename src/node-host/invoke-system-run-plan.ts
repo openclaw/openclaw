@@ -1766,12 +1766,15 @@ export function matchSystemRunLaunchers(
   };
 }
 
-export function requiresReviewedFiles(files: {
+export function reviewedFileRequirement(files: {
   reviewedExecutables?: SystemRunApprovalFileOperand[];
   reviewedScript?: SystemRunApprovalFileOperand;
   reviewedDirectory?: boolean;
-}) {
-  return Boolean(files.reviewedExecutables || files.reviewedScript || files.reviewedDirectory);
+}): "identity" | "directory" | undefined {
+  if (files.reviewedExecutables || files.reviewedScript) {
+    return "identity";
+  }
+  return files.reviewedDirectory ? "directory" : undefined;
 }
 
 export async function buildSystemRunApprovalPlan(
@@ -1791,7 +1794,7 @@ export async function buildSystemRunApprovalPlan(
       ok: true;
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
-      requiresReviewedFiles?: boolean;
+      reviewedFileRequirement?: ReturnType<typeof reviewedFileRequirement>;
       receivers?: SystemRunReceiver[];
       boundArgv?: string[];
       delegatedBuiltin?: boolean;
@@ -1895,7 +1898,7 @@ export async function buildSystemRunApprovalPlan(
     ok: true,
     env: preparedEnv.env,
     receivers: mutableFileOperand.receivers,
-    requiresReviewedFiles: bindApproval && requiresReviewedFiles(mutableFileOperand),
+    reviewedFileRequirement: bindApproval ? reviewedFileRequirement(mutableFileOperand) : undefined,
     unguardedLogin: mutableFileOperand.unguardedLogin,
     boundArgv: mutableFileOperand.boundArgv,
     delegatedBuiltin: mutableFileOperand.delegatedBuiltin,

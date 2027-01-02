@@ -110,8 +110,8 @@ import {
   hardenApprovedExecutionPaths,
   type SystemRunReceiver,
   matchSystemRunLaunchers,
-  requiresReviewedFiles,
   resolveSystemRunFiles,
+  reviewedFileRequirement,
   shellIdentitySegments,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
@@ -1180,7 +1180,7 @@ async function executeSystemRunPhase(
       return;
     }
     let reviewedFiles: ExecHostRequest["reviewedFiles"];
-    if (requiresReviewedFiles(files)) {
+    if (reviewedFileRequirement(files)) {
       const stat = phase.approvedCwdSnapshot?.stat;
       if (!stat) {
         await phase.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);

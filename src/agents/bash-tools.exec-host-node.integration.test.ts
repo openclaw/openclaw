@@ -1148,6 +1148,34 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
   expect(calledRpc("exec.approval.request")).toBe(false);
 });
 
+it("requires a Mac companion update for reviewed scripts even with an absolute path", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  const script = path.join(request.workdir, "daily.sh");
+  await fs.writeFile(script, "printf ONE");
+  saveRules([]);
+  using probe = vi
+    .spyOn(jsonlSocket, "requestJsonlSocket")
+    .mockResolvedValue({ ...companionFormats, reviewedFiles: false });
+  const target = await resolveNodeExecutionTarget(request);
+  const prepare = (file: string) => {
+    const argv = ["/bin/sh", file];
+    return prepareNodeSystemRun({
+      request: { ...request, command: formatExecCommand(argv), ask: "always" },
+      target: { ...target, argv },
+    });
+  };
+  for (const file of ["daily.sh", script]) {
+    const result = prepare(file);
+    await expect(result).rejects.toThrow(/update the macOS companion.*retry/i);
+    await expect(result).rejects.not.toThrow(/absolute path/i);
+  }
+  probe.mockResolvedValue(companionFormats);
+  await expect(prepare("daily.sh")).resolves.toMatchObject({ execHost: "app" });
+});
+
 it.each(["timeout", "unreachable", "missing", "supported"])(
   "checks reviewed directory support before Mac approval (%s)",
   async (reply) => {
@@ -1187,7 +1215,7 @@ it.each(["timeout", "unreachable", "missing", "supported"])(
           ? /timed out.*retry/i
           : reply === "unreachable"
             ? openCompanion
-            : "Update the macOS companion",
+            : /Update the macOS companion.*equivalent absolute path/,
       );
       expect(calledRpc("exec.approval.request")).toBe(false);
       expect(invokeCount).toBe(0);

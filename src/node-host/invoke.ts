@@ -743,11 +743,15 @@ export async function handleInvoke(
             ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
             : undefined;
         const probeFailure = macCompanionProbeFailure(formats);
-        if (preferMacAppExecHost && prepared.requiresReviewedFiles && !formats?.reviewedFiles) {
+        if (preferMacAppExecHost && prepared.reviewedFileRequirement && !formats?.reviewedFiles) {
+          const update =
+            "Update the macOS companion app so it can verify the reviewed files, then retry the command.";
           await response.error(
             "UNAVAILABLE",
             probeFailure?.hint ??
-              "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
+              (prepared.reviewedFileRequirement === "directory"
+                ? `${update} If only relative inputs depend on the working directory, you can also use equivalent absolute paths.`
+                : update),
           );
           return;
         }
