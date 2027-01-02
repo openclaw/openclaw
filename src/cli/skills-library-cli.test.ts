@@ -360,14 +360,14 @@ describe("skills library CLI", () => {
   });
 
   it.each([
-    ["create", [directory, "--slug", "checklist"], "skills.library.save"],
+    ["create", () => [directory, "--slug", "checklist"], "skills.library.save"],
     [
       "update",
-      [skillId, path.join(directory, "SKILL.md"), "--expected-revision", revision],
+      () => [skillId, path.join(directory, "SKILL.md"), "--expected-revision", revision],
       "skills.library.save",
     ],
-    ["remove", [skillId, "--expected-revision", revision], "skills.library.mutate"],
-    ["import", [directory, "--slug", "checklist"], "skills.library.save"],
+    ["remove", () => [skillId, "--expected-revision", revision], "skills.library.mutate"],
+    ["import", () => [directory, "--slug", "checklist"], "skills.library.save"],
   ])("rejects malformed receipt replies for %s", async (name, args, method) => {
     for (const reply of [null, {}, { ...receipt, entry: {} }, { ...receipt, state: "failed" }]) {
       for (const json of [false, true]) {
@@ -375,7 +375,7 @@ describe("skills library CLI", () => {
         mocks.call.mockImplementation(async (calledMethod: string) =>
           calledMethod === "skills.library.read" ? read : reply,
         );
-        await parse([name, ...args, ...(json ? ["--json"] : [])]);
+        await parse([name, ...args(), ...(json ? ["--json"] : [])]);
         expect(mocks.call.mock.calls.at(-1)?.[0]).toBe(method);
         expect(mocks.error).toHaveBeenCalledWith(
           expect.stringContaining("did not confirm publication"),
