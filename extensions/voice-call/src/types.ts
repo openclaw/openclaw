@@ -100,6 +100,8 @@ export type WebhookVerificationResult = {
   reason?: string;
   isReplay?: boolean;
   verifiedRequestKey?: string;
+  /** Set when verification covers the POST fields, not only the URL. */
+  bodyVerified?: boolean;
   releaseReplay?: () => void;
 };
 
@@ -164,6 +166,7 @@ export type PlayTtsInput = CallControlInput & {
   tts?: VoiceCallTtsConfig;
   locale?: string;
   listenAfterPlayback?: boolean;
+  hangupAfterPlaybackSec?: number;
   turnToken?: string;
 };
 

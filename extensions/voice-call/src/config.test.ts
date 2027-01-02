@@ -149,7 +149,7 @@ describe("validateProviderConfig", () => {
     "resolves %s config/environment credentials and rejects blank environment values",
     (provider, values, env) => {
       const fromConfig = { ...createBaseConfig(provider), [provider]: values };
-      fromConfig.realtime.enabled = provider !== "plivo";
+      fromConfig.realtime.enabled = true;
       fromConfig.inboundPolicy = "allowlist";
       expect(validateProviderConfig(fromConfig)).toEqual(valid);
       env.forEach((name, index) => vi.stubEnv(name, Object.values(values)[index]));
@@ -238,10 +238,6 @@ describe("validateProviderConfig", () => {
     [
       { realtime: { enabled: true }, streaming: { enabled: true }, inboundPolicy: "allowlist" },
       /cannot both be true/,
-    ],
-    [
-      { provider: "plivo", realtime: { enabled: true }, inboundPolicy: "allowlist" },
-      /provider must.*realtime/,
     ],
     [{ provider: "plivo", streaming: { enabled: true } }, /provider must.*streaming/],
   ] as const)("rejects incompatible modes %j", (input, error) => {
