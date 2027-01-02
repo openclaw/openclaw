@@ -168,12 +168,18 @@ export function projectChatSystemNotice(
     }
   }
   if (raw?.role === "custom" && raw.customType === "openclaw.project-move") {
-    const project = asRecord(raw.details)?.projectName;
+    const details = asRecord(raw.details);
+    const project = details?.projectName;
     if (typeof project === "string") {
       return [
         buildNotice({
           icon: "folder",
-          label: t("chat.systemNotice.movedToProject", { project }),
+          label: t(
+            details?.savedCheckoutExpired === true
+              ? "chat.systemNotice.movedToProjectExpired"
+              : "chat.systemNotice.movedToProject",
+            { project },
+          ),
           sentenceCase: true,
           text: "",
         }),

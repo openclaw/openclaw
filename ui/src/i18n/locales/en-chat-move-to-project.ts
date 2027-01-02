@@ -10,6 +10,8 @@ const catalog = {
         title: "Move to a project",
         project: "Project",
         move: "Move",
+        ignoredFiles: "Switching deletes ignored files that are not saved ({total}): {files}",
+        switchAnyway: "Switch anyway",
         moving: "Moving…",
         noProjects:
           "No projects are available to move into. An admin can register a project from Browse folders.",

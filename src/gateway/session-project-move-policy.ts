@@ -6,12 +6,22 @@ import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-s
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
+import { ADMIN_SCOPE } from "./method-scopes.js";
 import { filterProjectsForRequester, type ProjectRequester } from "./project-access.js";
 
 export function describeProjectMoveSandboxBackend(backend: string): string | undefined {
   return isLocalSandboxWorkspaceBackend(backend)
     ? undefined
     : "Moving a sandboxed conversation to a project requires Docker or Podman.";
+}
+
+/** Switching removes a checkout, which directly is an admin action. */
+export function describeProjectSwitchRequesterBlocker(
+  requester: ProjectRequester,
+): string | undefined {
+  return requester.kind === "internal" || requester.scopes.includes(ADMIN_SCOPE)
+    ? undefined
+    : "Only an admin can switch a conversation between projects.";
 }
 
 export function describeSessionProjectSandboxBlocker(

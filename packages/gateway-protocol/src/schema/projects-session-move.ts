@@ -33,11 +33,13 @@ export const ProjectsMoveSessionParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   projectId: NonEmptyString,
   checkout: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
+  discardIgnoredFiles: Type.Optional(Type.Boolean()),
 });
 export const ProjectsMoveSessionResultSchema = closedObject({
   status: Type.Literal("moved"),
   branch: NonEmptyString,
   projectId: NonEmptyString,
+  savedCheckoutExpired: Type.Optional(Type.Literal(true)),
   carried: Type.Optional(
     closedObject({
       commit: CommitShaSchema,

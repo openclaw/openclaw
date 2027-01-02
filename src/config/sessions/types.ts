@@ -552,6 +552,17 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     fileRoot: string;
     through: { generation: string | null; maxSeq: number | null };
   };
+  /**
+   * Workspaces this conversation switched out of, oldest first. An entry without a worktree is
+   * the workspace it first moved from.
+   */
+  pastCheckouts?: {
+    worktreeId?: string;
+    projectId?: string;
+    sessionId: string;
+    through: { generation: string | null; maxSeq: number | null };
+    githubPullRequest?: NonNullable<SessionEntryCore["worktree"]>["githubPullRequest"];
+  }[];
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };

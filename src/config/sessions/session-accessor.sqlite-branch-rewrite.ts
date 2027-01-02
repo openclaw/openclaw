@@ -31,6 +31,7 @@ import {
   sanitizeTranscriptMessageForStorage,
 } from "./session-accessor.sqlite-transcript-store.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import { hasSessionWorkspaceBoundaries } from "./session-prior-workspace-boundary.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
   assertOwnedTranscriptWriteCommit,
@@ -108,7 +109,8 @@ export function prepareTranscriptRewriteSync(
           throw conflict();
         }
         const priorWorkspace =
-          fresh?.entry?.priorWorkspace &&
+          fresh?.entry &&
+          hasSessionWorkspaceBoundaries(fresh.entry) &&
           preparePriorWorkspaceRewriteInTransaction(current, resolved);
         const copies: { sourceId: string; copyId: string }[] = [];
         const userCopies = new Map<string, SessionMessageEntry>();
