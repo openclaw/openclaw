@@ -186,17 +186,57 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it.each(["branch", "note"])("rejects a recording after a different assistant %s", async (kind) => {
+  await append(message("initial"), { eventId: "original" });
+  const reply =
+    kind === "branch" ? { __openclaw: { runId: "turn" } } : { model: "gateway-injected" };
+  await appendMessage(scope(), {
+    parentId: kind === "branch" ? null : "original",
+    message: { role: "assistant", content: "Other", timestamp: 101, ...reply },
+  });
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await expect(stage("clip", target)).rejects.toThrow("active-leaf-changed");
+});
+
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
   await append(message("initial"), { eventId: "original" });
-  const target = { recordingLeaf: "original" };
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await appendMessage(scope(), {
+    eventId: "answer",
+    message: { role: "assistant", content: "Reply", timestamp: 101, __openclaw: { runId: "turn" } },
+  });
+  await expect(stage("reconnect", { recordingLeaf: "original" })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+  await expect(
+    append(message("other"), { recordingLeaf: { leaf: "original", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const duringReply = await stage("during-reply", target);
+  expect(
+    appendTranscriptEventSync(scope(), {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      id: "complete",
+      parentId: "answer",
+      data: { timestamp: 102 },
+    }),
+  ).toMatchObject({ ok: true, value: true });
+  await expect(
+    stage("different", { recordingLeaf: { leaf: "answer", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const afterReply = await stage("after-reply", {
+    recordingLeaf: { leaf: "answer", runId: "turn" },
+  });
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
-  await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
+  await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
+    appended: false,
+  });
   await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
   const valid = await stage("queued", { recordingLeaf: first.messageId });
-  expect(await pendingInputs()).toMatchObject(pendingPage([valid]));
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, afterReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {
@@ -613,6 +653,52 @@ it("lets a channel redelivery reopen its own cancelled attempt under a fresh run
   await promote(renewed);
   expect(await readPending(first.inputId)).toBeUndefined();
 });
+
+it.each<{ name: string; limits?: { toolsAllow: string[] }; stored?: object; saved: boolean }>([
+  { name: "no tool limit", saved: true },
+  { name: "a limited tool list", limits: { toolsAllow: ["read"] }, saved: false },
+  { name: "an empty tool list", limits: { toolsAllow: [] }, saved: false },
+  { name: "a null tool list", stored: { toolsAllow: null }, saved: false },
+  { name: "delivery to a chat", stored: { deliver: true }, saved: false },
+])(
+  "saves a direct agent command with $name for restart: $saved",
+  async ({ limits, stored, saved }) => {
+    const runId = "agent-command";
+    const source = {
+      kind: "gateway",
+      snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+    } as const;
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      permissionMode: "guarded",
+    });
+    const agentRequest = { idempotencyKey: runId, deliver: false as const, ...limits };
+    const receipt = await stage(runId, { recoverySource: { ...source, agentRequest } });
+    if (stored) {
+      database()
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = ? WHERE input_id = ?")
+        .run(
+          JSON.stringify({ ...source, agentRequest: { ...agentRequest, ...stored } }),
+          receipt.inputId,
+        );
+    }
+    await promote(receipt);
+    await closeOpenClawAgentDatabasesAsync();
+    const marker = loadExactSessionEntry(scope())?.entry.resumeAfterRestart;
+    if (saved) {
+      expect(marker).toMatchObject({
+        sourceRunId: runId,
+        sourcePolicy: { settings: { permissionMode: "guarded" } },
+        route: { channel: "webchat" },
+      });
+      expect(marker?.admittedSource).toEqual(source);
+    } else {
+      expect(marker).toBeUndefined();
+    }
+  },
+);
 
 it.each(["stopped", "dismissed"] as const)(
   "never reopens a source turn the user %s",

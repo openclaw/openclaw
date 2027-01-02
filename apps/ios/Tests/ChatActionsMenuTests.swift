@@ -53,10 +53,11 @@ struct ChatActionsMenuTests {
             hasContextUsage: false,
             offersArchive: true,
             canShare: true,
-            canSideChat: true)
+            canSideChat: true,
+            canCopyLink: true)
         let layout = ChatActionsMenu.railLayout(sections, foldsActions: foldsActions)
         #expect(layout.buttons == (foldsActions ? [] : [.sideChat, .share]))
-        #expect(layout.menu == (foldsActions ? [[.sideChat, .share]] : []) + [
+        #expect(layout.menu == [foldsActions ? [.sideChat, .share, .copyLink] : [.copyLink]] + [
             [.pin, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
@@ -84,7 +85,8 @@ struct ChatActionsMenuTests {
             isSaved: false,
             hasInfoPage: false,
             hasContextUsage: false,
-            offersArchive: true)
+            offersArchive: true,
+            canCopyLink: true)
         #expect(sections == [[.newChat]])
     }
 }

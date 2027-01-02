@@ -82,7 +82,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
-  let reportReady = false;
+  let report: "alone" | "joined" | undefined;
   const conversation = () => {
     const target = params.target();
     if (
@@ -214,9 +214,12 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted ||= !callbackOwned;
-      const afterReport = reportReady && !metadata?.beforeFirstInput;
-      if (!reportReady && job && answer && metadata?.beforeFirstInput) {
-        reportReady = true;
+      const afterReport = report === "joined" && !metadata?.beforeFirstInput;
+      const firstReport = metadata?.beforeFirstInput
+        ? report !== "joined"
+        : !report && !params.joinedReplyOwed?.();
+      if (job && answer && firstReport) {
+        report = metadata?.beforeFirstInput ? "joined" : "alone";
         state.delivered = state.deliveryAmbiguous = false;
         state.deliveryError = undefined;
       }
@@ -312,9 +315,13 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (!result.ok) {
         const error = result.error ?? "Session event delivery failed";
-        state.deliveryError = afterReport ? (state.deliveryError ?? error) : error;
+        if (!afterReport) {
+          state.deliveryError = error;
+        } else if (!state.deliveryAmbiguous) {
+          state.deliveryError ??= error;
+        }
         if (!params.options.scheduledAutomation) {
-          const failure = new Error(state.deliveryError);
+          const failure = new Error(error);
           if (metadata?.precedingInputAnswer) {
             state.precedingDeliveryFailure ??= failure;
             const finalization = Promise.reject(failure);

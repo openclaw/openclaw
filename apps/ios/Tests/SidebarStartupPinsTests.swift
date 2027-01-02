@@ -552,8 +552,13 @@ final class SidebarStartupPinsTests: XCTestCase {
         warm.activeGatewayConnectConfig = config
         warm.selectedAgentId = "main"
         let binding = try XCTUnwrap(warm.sidebarCredentialBinding)
+        let drawing = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        drawing.activeGatewayConnectConfig = config
+        drawing.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        XCTAssertEqual(drawing.mediaCredentialBinding(for: gateway), binding)
         ingressIsCurrent.withLock { $0 = false }
         XCTAssertNil(warm.sidebarCredentialBinding, "An expired ingress cannot select the saved sidebar")
+        XCTAssertNil(drawing.mediaCredentialBinding(for: gateway), "An expired ingress cannot select saved photos")
         ingressIsCurrent.withLock { $0 = true }
         await warm.prepareClientDatabases()
         let store = try XCTUnwrap(warm.makeChatOfflineStore())
@@ -583,6 +588,56 @@ final class SidebarStartupPinsTests: XCTestCase {
         let chat = try XCTUnwrap(cold.chatPresentation.viewModel)
         defer { chat.detachTransport() }
         XCTAssertEqual(chat.transcriptViewerProfileID, "viewer", "Saved messages keep their side while offline")
+    }
+
+    func testPhotoKeyIsReadOncePerConnectionAndFollowsTheSignIn() throws {
+        let gateway = UUID().uuidString
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        app.connectedGatewayID = gateway
+        let device = DeviceIdentityStore.loadOrCreate()
+        func signIn() {
+            DeviceAuthStore.storeToken(
+                deviceId: device.deviceId, role: "operator", token: UUID().uuidString, gatewayID: gateway)
+        }
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        XCTAssertNil(app.mediaCredentialBinding(for: gateway))
+        signIn()
+        let waiting = try XCTUnwrap(app.mediaCredentialBinding(for: gateway))
+        DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway)
+        XCTAssertNil(app.mediaCredentialBinding(for: gateway), "A sign-in rejected while connecting hides saved photos")
+
+        signIn()
+        app.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let first = try XCTUnwrap(app.mediaCredentialBinding(for: gateway))
+        XCTAssertEqual(first, app.sidebarCredentialBinding)
+        XCTAssertNotEqual(first, waiting)
+        signIn()
+        XCTAssertEqual(app.mediaCredentialBinding(for: gateway), first, "Drawing a photo does not read the sign-in")
+        let second = try XCTUnwrap(app.mediaCredentialBinding(for: gateway, fresh: true))
+        XCTAssertEqual(second, app.sidebarCredentialBinding)
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(app.mediaCredentialBinding(for: gateway), second)
+        XCTAssertNil(app.mediaCredentialBinding(for: UUID().uuidString), "Another Gateway has its own key")
+        XCTAssertEqual(app.mediaCredentialBinding(for: gateway), second)
+
+        let instanceID = GatewaySettingsStore.loadStableInstanceID() ?? UUID().uuidString
+        GatewaySettingsStore.saveStableInstanceID(instanceID)
+        defer { GatewaySettingsStore.deleteGatewayCredentials(instanceId: instanceID, stableID: gateway) }
+        XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
+            token: nil,
+            bootstrapToken: nil,
+            password: "edited",
+            gatewayStableID: gateway,
+            suppressStoredDeviceAuth: false,
+            instanceId: instanceID))
+        XCTAssertNotEqual(app.mediaCredentialBinding(for: gateway), second, "A changed password changes the key")
+        XCTAssertEqual(app.mediaCredentialBinding(for: gateway), app.sidebarCredentialBinding)
+
+        app.apply(.dropped, to: .operator, route: nil)
+        DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway)
+        XCTAssertNil(
+            app.mediaCredentialBinding(for: gateway),
+            "A sign-in rejected while reconnecting hides saved photos")
     }
 
     func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {

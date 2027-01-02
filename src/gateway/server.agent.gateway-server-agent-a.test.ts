@@ -17,6 +17,7 @@ import {
   getActiveGatewayRootWorkCount,
 } from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   observeGatewayRunExecution,
@@ -238,6 +239,26 @@ describe("gateway server agent", () => {
     );
     await waitForAgentCommandCall(runId);
     expect(category).toBe(alert);
+  });
+
+  test.each([
+    { name: "no delivery choice", fields: {}, answerInChat: true },
+    { name: "delivery off", fields: { deliver: false }, answerInChat: true },
+    {
+      name: "delivery on",
+      fields: { deliver: true, bestEffortDeliver: true },
+      answerInChat: false,
+    },
+  ])("remembers where the answer belongs with $name", async ({ name, fields, answerInChat }) => {
+    await setTestSessionStore({});
+    const runId = `idem-answer-${name.replaceAll(" ", "-")}`;
+    let remembered: boolean | undefined;
+    agentCommandMock.mockImplementationOnce(async () => {
+      remembered = getRpcSource(runId)?.adapter.answerInChat;
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    await acceptedAgent(runId, { sessionKey: `agent:main:dashboard:${runId}`, ...fields });
+    expect(remembered).toBe(answerInChat);
   });
 
   test("agent rejects an ownerless bare key before session preparation", async () => {

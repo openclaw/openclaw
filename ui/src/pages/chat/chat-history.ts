@@ -1,3 +1,4 @@
+import { hasSessionProjectionAcceptedFinal } from "@openclaw/gateway-client/browser";
 import { sleepWithAbort as sleep } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -8,7 +9,12 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
-import { hydrateChatHistory, type RecoveredChatHistory } from "./chat-history-hydration.ts";
+import {
+  confirmsCompletedTurn,
+  hydrateChatHistory,
+  lastHistoryMessage,
+  type RecoveredChatHistory,
+} from "./chat-history-hydration.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
@@ -23,7 +29,7 @@ import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { pendingReconnectPaint } from "./chat-reconnect-reply.ts";
 import type { ChatRunStartupPhase } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
-import { pendingHistoryReads } from "./history-merge.ts";
+import { getChatRunProjection, pendingHistoryReads } from "./history-merge.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 
 type LoadChatHistoryOptions = {
@@ -156,10 +162,12 @@ export async function loadChatHistory(
       }
       return inFlight.refresh.promise;
     }
-    if (!opts.supersedeInFlight && !opts.fresh && inFlight.key === requestKey) {
+    const shared = !opts.supersedeInFlight && !opts.fresh && inFlight.key === requestKey;
+    const completed = shared && opts.completedRun?.();
+    if (shared && !completed) {
       return inFlight.promise;
     }
-    if (opts.supersedeInFlight !== "append" || requests.acceptedHistory) {
+    if (!shared && (opts.supersedeInFlight !== "append" || requests.acceptedHistory)) {
       requests.historyVersion++;
     }
     const refresh = {
@@ -171,7 +179,8 @@ export async function loadChatHistory(
       version: requests.historyVersion,
       promise: Promise.resolve<ObservedChatHistoryResult | undefined>(undefined),
     };
-    const admit = () => {
+    const final = completed ? getChatRunProjection(state, completed) : undefined;
+    const admit = (result?: ObservedChatHistoryResult) => {
       if (
         !acceptsHistoryResult(state, {
           ...connection,
@@ -180,6 +189,23 @@ export async function loadChatHistory(
         })
       ) {
         return undefined;
+      }
+      if (completed && result && refresh.completedRun) {
+        const page = result.receivedDelta ?? result;
+        const tail = lastHistoryMessage(page.messages, Boolean(result.receivedDelta));
+        if (
+          state.chatRunId ||
+          refresh.completedRun() !== completed ||
+          (state.currentSessionId &&
+            confirmsCompletedTurn(
+              page,
+              state.currentSessionId,
+              completed,
+              hasSessionProjectionAcceptedFinal(final, tail),
+            ))
+        ) {
+          return inFlight.request;
+        }
       }
       if (defer) {
         refresh.completedRun =
@@ -198,7 +224,7 @@ export async function loadChatHistory(
       return pending;
     };
     let started: ReturnType<typeof admit>;
-    refresh.promise = inFlight.request.then(() => started ?? admit());
+    refresh.promise = inFlight.request.then((result) => started ?? admit(result));
     inFlight.refresh = refresh;
     if (defer) {
       pendingHistoryReads.set(state, () => (started ??= admit()));

@@ -233,8 +233,8 @@ export function createChatViewFrame(
     [...inputDisplay.pendingInputs, ...inputDisplay.queuedInputs],
     props.runId,
   );
-  const activeSteers = steers.filter((steer) => steer.steering === true);
-  const queuedSteers = steers.filter((steer) => !steer.steering);
+  const activeSteers = steers.filter((steer) => steer.steering && !steer.paused);
+  const queuedSteers = steers.filter((steer) => !steer.steering || steer.paused);
   const localRows = localQueueRows(inputDisplay.queue, unread);
   const activeLocalSteers = localRows.filter(isActiveLocalSteeringItem);
   const remainingLocalRows = localRows.filter((item) => !isActiveLocalSteeringItem(item));
