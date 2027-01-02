@@ -1,5 +1,6 @@
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { markAuthProfileFailure } from "./auth-profiles/usage.js";
 import {
   buildAssistantFailoverSignal,
@@ -12,6 +13,7 @@ import {
 } from "./isolated-completion-harness-auth.js";
 
 const log = createSubsystemLogger("agents/isolated-completion");
+const FAILURE_SAVE_WAIT_MS = 500;
 
 export function createIsolatedProfileRotation(
   params: Parameters<typeof prepareIsolatedHarnessAuth>[0],
@@ -36,20 +38,18 @@ export function createIsolatedProfileRotation(
     }
     const reason = resolveAuthProfileFailureReason({ failoverReason });
     if (reason) {
-      try {
-        await markAuthProfileFailure({
-          ...buildAssistantFailoverSignal(assistant),
-          store: auth.store,
-          profileId,
-          reason,
-          cfg: params.context.config,
-          agentDir: params.context.agentDir,
-          modelId: model.id,
-        });
-      } catch (error) {
-        params.assertCurrent();
+      const saved = markAuthProfileFailure({
+        ...buildAssistantFailoverSignal(assistant),
+        store: auth.store,
+        profileId,
+        reason,
+        cfg: params.context.config,
+        agentDir: params.context.agentDir,
+        modelId: model.id,
+      }).catch((error: unknown) => {
         log.warn("Could not save an account's provider failure.", { error });
-      }
+      });
+      await settlesWithin(saved, FAILURE_SAVE_WAIT_MS);
     }
     return {
       ...auth,

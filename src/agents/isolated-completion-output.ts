@@ -57,8 +57,7 @@ function resolveRetryableQuotaReason(
   assistant: AssistantMessage,
 ): "rate_limit" | "billing" | undefined {
   const reason = classifyAssistantFailoverReason(assistant);
-  return (reason === "rate_limit" || reason === "billing") &&
-    assistant.content.every((block) => block.type === "text" || block.type === "thinking")
+  return (reason === "rate_limit" || reason === "billing") && isToolFree(assistant)
     ? reason
     : undefined;
 }
@@ -68,5 +67,13 @@ export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): bo
 }
 
 export function isRetryableIsolatedFailure(assistant: AssistantMessage): boolean {
-  return assistant.stopReason === "error" && !isTerminalAssistantError(assistant);
+  return (
+    assistant.stopReason === "error" &&
+    !isTerminalAssistantError(assistant) &&
+    isToolFree(assistant)
+  );
+}
+
+function isToolFree(assistant: AssistantMessage): boolean {
+  return assistant.content.every((block) => block.type === "text" || block.type === "thinking");
 }

@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  isolatedAssistant,
   isolatedErrorReply,
   isolatedReply,
   isolatedRequest,
@@ -46,12 +47,19 @@ let store: ReturnType<typeof prepareQuotaProfiles>;
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
+  hoisted.markAuthProfileFailure.mockResolvedValue(undefined);
   store = prepareQuotaProfiles();
+  store.profiles[third] = { type: "token", provider: "openai", token: third };
   prepareAttempts([first, backup, third]);
   mocks.prepareSimpleCompletionModel.mockImplementation(
     async ({ profileId = first }: { profileId?: string }) => ({
       model: { provider: "openai", id: "gpt-test", api: "openai-responses" },
-      auth: { apiKey: "secret", source: `profile:${profileId}`, mode: "token", profileId },
+      auth: {
+        apiKey: store.profiles[profileId]!.token,
+        source: `profile:${profileId}`,
+        mode: "token",
+        profileId,
+      },
     }),
   );
 });
@@ -119,6 +127,16 @@ it.each([
   expect(limitedProfiles()[1]).toEqual(reason && [backup, reason]);
 });
 
+it("stops when a second account's error carries a tool call", async () => {
+  const toolCall = { type: "toolCall" as const, id: "call-1", name: "update_plan", arguments: {} };
+  hoisted.dispatch.mockResolvedValueOnce(isolatedErrorReply(rateLimit)).mockResolvedValueOnce({
+    assistant: { ...isolatedAssistant([toolCall], "error"), errorMessage: "429 from backup" },
+  });
+  const request = isolatedRequest({ agentHarnessRuntimeOverride: undefined });
+  await expect(runIsolatedCompletion(request)).rejects.toThrow("429 from backup");
+  expect(usedProfiles()).toEqual([first, backup]);
+});
+
 it("records the limit when no other account can be tried", async () => {
   prepareAttempts([first]);
   await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
@@ -126,8 +144,11 @@ it("records the limit when no other account can be tried", async () => {
   expect(limitedProfiles()).toEqual([[first, "rate_limit"]]);
 });
 
-it("tries the next account when the limit cannot be saved", async () => {
-  hoisted.markAuthProfileFailure.mockRejectedValueOnce(new Error("store is read-only"));
+it.each([
+  ["cannot be saved", () => Promise.reject(new Error("store is read-only"))],
+  ["is still being saved", () => new Promise(() => {})],
+])("tries the next account when the limit %s", async (_name, save) => {
+  hoisted.markAuthProfileFailure.mockImplementationOnce(save);
   await expect(complete({ [first]: rateLimit })).resolves.toMatchObject({ text: backup });
 });
 
