@@ -23,7 +23,7 @@ const chat = createChatFixture("prompt-update-lines", {
 });
 
 beforeEach(() => chat.start());
-afterEach(() => chat.stop());
+afterEach(() => chat.close());
 
 const editRules = (...rules: string[]) => {
   const kept = Array.from({ length: 40 }, (_, index) => `KEPT-RULE-${index}: keep it tidy.`);
