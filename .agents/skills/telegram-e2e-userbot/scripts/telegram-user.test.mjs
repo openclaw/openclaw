@@ -1119,6 +1119,13 @@ test("a probe miss returns a bounded diagnostic and closes all subscriptions", a
   assert.equal(client.closed, 1);
 });
 
+function readRecording(record) {
+  return readFileSync(record, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
 for (const source of ["saved", "explicit", "unset"]) {
   test(`observation-only recording captures the selected chat with ${source} attribution`, async (t) => {
     const { run, root, output, emit, save } = deliveryFixture(t, () =>
@@ -1158,10 +1165,7 @@ for (const source of ["saved", "explicit", "unset"]) {
     if (source === "unset") {
       assert.deepEqual(result.sutTotals, {});
     }
-    const events = readFileSync(record, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const events = readRecording(record);
     assert.equal(events.find((event) => event.kind === "message").isSut, source !== "unset");
     assert.doesNotMatch(readFileSync(record, "utf8"), /other chat/u);
     assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), result);
@@ -1223,10 +1227,7 @@ test("record preserves selected-chat updates across authorization, chat resoluti
   const summary = await capturing;
   assert.equal(summary.recordingComplete, true);
   assert.deepEqual(summary.sutRevisionTexts, ["early", "edited", "during selection"]);
-  const rows = readFileSync(record, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+  const rows = readRecording(record);
   assert.deepEqual(
     rows.map((e) => [e.kind, e.messageId, e.isSut]),
     [
@@ -1238,6 +1239,35 @@ test("record preserves selected-chat updates across authorization, chat resoluti
   );
   assert.doesNotMatch(JSON.stringify(rows), /foreign|stale/u);
 });
+
+for (const selector of ["42", "@target"]) {
+  test(`record keeps a quiet target during another chat's startup backlog (${selector})`, async (t) => {
+    const { run, client, root, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
+    const record = join(root, "record");
+    const invoke = client.invoke.bind(client);
+    client.invoke = async (q) => {
+      if (q._ === "getMe") {
+        emit({ _: "updateNewMessage", message: delivered(11, "first") });
+        for (let id = 1; id <= 1025; id++)
+          emit({ _: "updateNewMessage", message: { ...delivered(id, "unrelated"), chat_id: -55 } });
+        emit({ _: "updateNewMessage", message: delivered(12, "last") });
+      }
+      return invoke(q);
+    };
+    const summary = await run(
+      "record",
+      "--chat",
+      selector,
+      "--record",
+      record,
+      "--seconds",
+      "0.03",
+    );
+    assert.equal(summary.recordingComplete, true);
+    assert.deepEqual(summary.sutRevisionTexts, ["first", "last"]);
+    assert.doesNotMatch(readFileSync(record, "utf8"), /unrelated/u);
+  });
+}
 
 test("record fails before readiness or publication on a startup backlog or a wrong tester", async (t) => {
   for (const overflow of [true, false]) {
@@ -1308,15 +1338,7 @@ test("text, photos and timed recording sends work without a configured bot", asy
     assert.deepEqual(result.sentMessageIds, mode === "album" ? [10, 11] : [10]);
     assert.deepEqual(result.revisionTexts, ["reply"]);
     assert.deepEqual(result.sutTotals, {});
-    assert.equal(
-      JSON.parse(
-        readFileSync(record, "utf8")
-          .trim()
-          .split("\n")
-          .find((line) => JSON.parse(line).kind === "message"),
-      ).isSut,
-      false,
-    );
+    assert.equal(readRecording(record).find((event) => event.kind === "message").isSut, false);
   }
 });
 

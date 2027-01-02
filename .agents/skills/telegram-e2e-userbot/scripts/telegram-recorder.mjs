@@ -95,9 +95,13 @@ const recordedUpdates = new Set([
   "updateChatAction",
 ]);
 
+const startupLimit = 1024;
+
 export class TelegramRecorder {
   #client;
   #updates = [];
+  #startup = new Map();
+  #pending = 0;
   #changed;
   #closed;
   #signal;
@@ -111,13 +115,14 @@ export class TelegramRecorder {
 
   events = [];
 
-  constructor({ client, signal, clock = Date.now }) {
+  constructor({ client, signal, clock = Date.now, chatSelector }) {
     // tdl does not replay close to a listener registered after shutdown.
     if (client.isClosed()) {
       throw new Error("TDLib closed before recording began");
     }
     this.#client = client;
     this.#signal = signal;
+    this.#chatId = /^-?\d+$/u.test(chatSelector) ? Number(chatSelector) : undefined;
     this.#clock = clock;
     try {
       client.on("update", this.#capture);
@@ -132,12 +137,52 @@ export class TelegramRecorder {
     if (this.#closed) {
       throw this.#closed.error;
     }
+    if (this.#chatId !== undefined && this.#chatId !== chatId) {
+      throw new Error("Telegram returned a different recording chat");
+    }
+    const pending = this.#startup.get(chatId);
+    if (pending === null) {
+      throw new Error("Too many Telegram updates during chat selection. Retry recording.");
+    }
+    this.#updates = pending ?? [];
+    this.#startup = undefined;
     this.#chatId = chatId;
     this.#sut = sutUserId;
-    this.#updates = this.#updates.filter((entry) => entry.chatId === chatId);
     this.startedAt = this.#clock();
     mkdirSync(dirname(recordPath), { recursive: true });
     this.#fd = openSync(recordPath, "w", 0o600);
+  }
+
+  // Until a username or invite resolves, keep one shared budget. Retire a busy
+  // chat's whole queue on overflow so we never report a partial history as complete.
+  #queueStartup(chatId, entry) {
+    const queue = this.#startup.get(chatId);
+    if (queue === null) {
+      return;
+    }
+    if (!queue && this.#startup.size >= startupLimit) {
+      this.#closed = {
+        at: this.#clock(),
+        error: new Error("Too many active Telegram chats during startup. Retry recording."),
+      };
+      return;
+    }
+    const pending = queue ?? [];
+    if (!queue) {
+      this.#startup.set(chatId, pending);
+    }
+    pending.push(entry);
+    this.#pending++;
+    if (this.#pending > startupLimit) {
+      let busiest = chatId;
+      for (const [id, events] of this.#startup) {
+        if (events && events.length > this.#startup.get(busiest).length) {
+          busiest = id;
+        }
+      }
+      this.#pending -= this.#startup.get(busiest).length;
+      this.#startup.set(busiest, null);
+    }
   }
 
   #capture = (update) => {
@@ -148,16 +193,14 @@ export class TelegramRecorder {
     if (this.#chatId !== undefined && chatId !== this.#chatId) {
       return;
     }
-    if (this.#chatId === undefined && this.#updates.length >= 1024) {
-      this.#closed = {
-        at: this.#clock(),
-        error: new Error("Too many Telegram updates during chat selection. Retry recording."),
-      };
+    const entry = { update, at: this.#clock() };
+    if (this.#startup) {
+      this.#queueStartup(chatId, entry);
       return;
     }
     // Capture the arrival time while the driver is awaiting a confirmation.
     // A timeout must still drain all chat updates received within the window.
-    this.#updates.push({ update, chatId, at: this.#clock() });
+    this.#updates.push(entry);
     this.#changed?.resolve();
   };
 
@@ -191,6 +234,7 @@ export class TelegramRecorder {
     this.#client.off("update", this.#capture);
     this.#client.off("close", this.#finish);
     this.#client = undefined;
+    this.#startup = undefined;
     try {
       if (drainBefore !== undefined) {
         this.#drainReceived(drainBefore);

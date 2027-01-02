@@ -270,6 +270,7 @@ export async function runTelegramUserCommand(
   const client = open({ check, library: localTelegramLibrary(env, user.config) });
   let waiting;
   let recording;
+  const chatSelector = values.chat || user.defaultChat;
   try {
     // A passive wait can receive its reply while TDLib is authorizing or resolving the chat.
     // Queue now and consume only after verifying the leased tester and the target.
@@ -281,7 +282,7 @@ export async function runTelegramUserCommand(
     }
     const stop = signal ? AbortSignal.any([signal, client.signal]) : client.signal;
     if (command === "record") {
-      recording = new TelegramRecorder({ client, signal: stop, clock });
+      recording = new TelegramRecorder({ client, signal: stop, clock, chatSelector });
     }
     if (command === "serve") {
       return await serveTelegramUser({
@@ -338,7 +339,7 @@ export async function runTelegramUserCommand(
         values.chat,
       );
     }
-    const chatId = await resolveTelegramChat(request, values.chat || user.defaultChat);
+    const chatId = await resolveTelegramChat(request, chatSelector);
     if (command === "transcript") {
       const history = await request({
         _: "getChatHistory",
