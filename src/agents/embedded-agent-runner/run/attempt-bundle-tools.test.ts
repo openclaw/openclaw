@@ -673,30 +673,38 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(names).not.toContain("server__read");
   });
 
-  it("names sign-in like the next turn when a shared tool has the same name", async () => {
-    const own = buildRequesterConnectCatalog(["team__crm"], new Map([["team__crm", "team__crm"]]));
+  it.each([
+    ["a shared server", ["team__crm"]],
+    ["another connected personal server", ["team", "team__crm"]],
+  ])("names sign-in like the next turn when %s has that name", async (_case, personal) => {
     const team = buildRequesterConnectCatalog(["team"], new Map([["team", "team"]]));
-    const shared = {
-      ...team,
-      tools: team.tools.map((tool) => ({ ...tool, toolName: "crm__connect" })),
-    };
+    const live = { ...team, tools: [{ ...team.tools[0]!, toolName: "crm__connect" }] };
+    const signIn = buildRequesterConnectCatalog(
+      personal,
+      new Map(personal.map((server) => [server, server])),
+    );
     const next = buildBundleMcpToolsFromCatalog({
       catalog: {
-        ...shared,
-        servers: { ...shared.servers, ...own.servers },
-        tools: [...shared.tools, ...own.tools],
+        ...live,
+        servers: { ...signIn.servers, ...live.servers },
+        tools: [
+          ...live.tools,
+          ...signIn.tools.filter(({ serverName }) => serverName === "team__crm"),
+        ],
       },
     });
     const input = createInput([], []);
-    mockMcp(buildBundleMcpToolsFromCatalog({ catalog: shared }));
+    mockMcp(buildBundleMcpToolsFromCatalog({ catalog: live }));
     mocks.acquireSessionMcpRuntime.mockResolvedValue({
-      runtime: { requesterConnect: { authorizedServerNames: ["team__crm"], catalog: own } },
+      runtime: { requesterConnect: { authorizedServerNames: personal, catalog: signIn } },
       releaseLease: () => {},
     });
     const result = await prepare(input);
     result.settleSessionEventTools(result.uncompactedEffectiveTools);
     expect(toolNames(next)).toEqual(["team__crm__connect", "team__crm__connect-2"]);
-    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(toolNames(next));
+    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(
+      expect.arrayContaining(toolNames(next)),
+    );
   });
 
   it("refreshes retained tools and capability captures from each schema projection", async () => {

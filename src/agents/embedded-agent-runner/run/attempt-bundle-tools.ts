@@ -354,24 +354,20 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     const signInTools = signIn
       ? applyBundlePolicy(
           applyRuntimeAllowlist(
-            buildBundleMcpToolsFromCatalog({
-              catalog: {
-                ...signIn.catalog,
-                tools: signIn.catalog.tools.filter(({ serverName }) =>
-                  signIn.authorizedServerNames.includes(serverName),
-                ),
-              },
-              reservedToolNames: [
-                ...reservedToolNames,
-                ...(bundleMcpRuntime?.tools ?? []).flatMap((tool) =>
-                  signIn.authorizedServerNames.includes(
-                    getPluginToolMeta(tool)?.mcp?.serverName ?? "",
-                  )
-                    ? []
-                    : [tool.name],
-                ),
-              ],
-            }),
+            signIn.authorizedServerNames.flatMap((server) =>
+              buildBundleMcpToolsFromCatalog({
+                catalog: {
+                  ...signIn.catalog,
+                  tools: signIn.catalog.tools.filter(({ serverName }) => serverName === server),
+                },
+                reservedToolNames: [
+                  ...reservedToolNames,
+                  ...(bundleMcpRuntime?.tools ?? [])
+                    .filter((tool) => getPluginToolMeta(tool)?.mcp?.serverName !== server)
+                    .map((tool) => tool.name),
+                ],
+              }),
+            ),
           ),
         )
       : [];
