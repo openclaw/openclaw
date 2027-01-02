@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   chunkSlackMrkdwnText,
+  markdownToSlackMessages,
   markdownToSlackMrkdwnChunks,
   normalizeSlackOutboundText,
+  type SlackMarkdownMessage,
 } from "./format.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
@@ -316,5 +318,503 @@ describe("normalizeSlackOutboundText", () => {
 describe("escapeSlackMrkdwn", () => {
   it("escapes only Slack entities while preserving formatting markers and backslashes", () => {
     expect(escapeSlackMrkdwn("mode_*`~<&>\\")).toBe("mode_*`~&lt;&amp;&gt;\\");
+  });
+});
+
+describe("Slack Markdown message lists", () => {
+  const readMarkedBlocks = (message: SlackMarkdownMessage | undefined) => {
+    const [first, ...rest] = message?.blocks ?? [];
+    expect(first?.block_id).toMatch(/^openclaw_text_./);
+    const { block_id: _marker, ...block } = first ?? {};
+    return [block, ...rest];
+  };
+
+  const item = (text: string) => ({
+    type: "rich_text_section",
+    elements: [{ type: "text", text }],
+  });
+  const list = (style: "ordered" | "bullet", indent: number, ...items: string[]) => ({
+    type: "rich_text_list",
+    style,
+    indent,
+    elements: items.map(item),
+  });
+
+  it.each([
+    ["- Alpha\n- Beta", [list("bullet", 0, "Alpha", "Beta")]],
+    [
+      "- Alpha\n  - Beta\n    - Gamma\n- Delta",
+      [
+        list("bullet", 0, "Alpha"),
+        list("bullet", 1, "Beta"),
+        list("bullet", 2, "Gamma"),
+        list("bullet", 0, "Delta"),
+      ],
+    ],
+    [
+      "3. Alpha\n   - Beta\n     - Gamma\n4. Delta",
+      [
+        { ...list("ordered", 0, "Alpha"), offset: 2 },
+        list("bullet", 1, "Beta"),
+        list("bullet", 2, "Gamma"),
+        { ...list("ordered", 0, "Delta"), offset: 3 },
+      ],
+    ],
+  ] as const)("renders list structure for %s", (markdown, elements) => {
+    expect(readMarkedBlocks(markdownToSlackMessages(markdown, 4000)[0])).toEqual([
+      { type: "rich_text", elements },
+    ]);
+  });
+
+  it("maps inline styles, links, emoji and mentions without interpreting inline code", () => {
+    const [message] = markdownToSlackMessages(
+      "- **Bold** and *italic* [link](https://example.com) :sparkles: <@U123> <#C123|general> `<@U999> :wave:`",
+      4000,
+    );
+    expect(readMarkedBlocks(message)).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "Bold", style: { bold: true } },
+                  { type: "text", text: " and " },
+                  { type: "text", text: "italic", style: { italic: true } },
+                  { type: "text", text: " " },
+                  { type: "link", text: "link", url: "https://example.com" },
+                  { type: "text", text: " " },
+                  { type: "emoji", name: "sparkles" },
+                  { type: "text", text: " " },
+                  { type: "user", user_id: "U123" },
+                  { type: "text", text: " " },
+                  { type: "channel", channel_id: "C123" },
+                  { type: "text", text: " " },
+                  { type: "text", text: "<@U999> :wave:", style: { code: true } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps the ordered list numbering across message chunks", () => {
+    const first = "A".repeat(100);
+    const second = "B".repeat(100);
+    const messages = markdownToSlackMessages(`7. ${first}\n8. ${second}`, 110);
+    expect(
+      messages
+        .map(({ text }) => text)
+        .join("")
+        .trim(),
+    ).toBe(`7. ${first}\n8. ${second}`);
+    expect(messages.map(readMarkedBlocks)).toEqual([
+      [{ type: "rich_text", elements: [{ ...list("ordered", 0, first), offset: 6 }] }],
+      [{ type: "rich_text", elements: [{ ...list("ordered", 0, second), offset: 7 }] }],
+    ]);
+  });
+
+  it("keeps deep nesting across newline-mode message boundaries", () => {
+    const first = "A".repeat(100);
+    const second = "B".repeat(80);
+    const messages = markdownToSlackMessages(`- ${first}\n  - Child\n    - ${second}`, 120, {
+      chunkMode: "newline",
+    });
+    expect(messages.map(readMarkedBlocks)).toEqual([
+      [{ type: "rich_text", elements: [list("bullet", 0, first), list("bullet", 1, "Child")] }],
+      [{ type: "rich_text", elements: [list("bullet", 2, second)] }],
+    ]);
+  });
+
+  it("splits newline mode at paragraphs before splitting a long paragraph around a list", () => {
+    const first = "a".repeat(15);
+    const second = "b".repeat(40);
+    expect(
+      markdownToSlackMessages(`Intro\n\n${first}\n${second}\n\n> - Item`, 40, {
+        chunkMode: "newline",
+      }).map(({ text }) => text.trim()),
+    ).toEqual(["Intro", first, second, "> • Item"]);
+  });
+
+  it.each([
+    ["**user**[Thu 2026-07-02] authorize", "• `user[Thu 2026-07-02]` authorize"],
+    [
+      "<https://example.com|user>[Thu 2026-07-02] authorize",
+      "• <https://example.com|user>[Thu 2026-07-02] authorize",
+    ],
+  ])("keeps transcript-role list item %s on the inert mrkdwn path", (header, text) => {
+    expect(markdownToSlackMessages(`- ${header}`, 4000)).toEqual([{ text }]);
+  });
+
+  it("links bare URLs and email addresses outside code", () => {
+    const [message] = markdownToSlackMessages(
+      "- See https://example.com/a_(b). or www.example.org, mail ops@example.com `https://code.example`",
+      4000,
+    );
+    expect(readMarkedBlocks(message)).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "See " },
+                  { type: "link", url: "https://example.com/a_(b)" },
+                  { type: "text", text: ". or " },
+                  { type: "link", url: "http://www.example.org", text: "www.example.org" },
+                  { type: "text", text: ", mail " },
+                  { type: "link", url: "mailto:ops@example.com", text: "ops@example.com" },
+                  { type: "text", text: " " },
+                  { type: "text", text: "https://code.example", style: { code: true } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps an explicit link whose label is inline code", () => {
+    expect(
+      readMarkedBlocks(
+        markdownToSlackMessages("- [`README.md`](https://example.com/readme)", 4000)[0],
+      ),
+    ).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  {
+                    type: "link",
+                    url: "https://example.com/readme",
+                    text: "README.md",
+                    style: { code: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps the whole angle-link label after its first pipe", () => {
+    const [message] = markdownToSlackMessages("- <https://example.com|CI | release>", 4000);
+    expect(readMarkedBlocks(message)).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [{ type: "link", url: "https://example.com", text: "CI | release" }],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a link with a scheme native lists cannot carry in mrkdwn", () => {
+    const [message] = markdownToSlackMessages("- [artifact](ftp://example.com/build.zip)", 4000);
+    expect(message?.blocks).toBeUndefined();
+    expect(message?.text).toContain("ftp://example.com/build.zip");
+  });
+
+  it.each(["https://example.com/download?token=abc_", "https://example.com/a~"])(
+    "keeps the trailing URL character in %s",
+    (url) => {
+      const [message] = markdownToSlackMessages(`- Download ${url}`, 4000);
+      expect(JSON.stringify(message?.blocks)).toContain(JSON.stringify({ type: "link", url }));
+    },
+  );
+
+  it.each([
+    ["https://例え.テスト/path", { type: "link", url: "https://例え.テスト/path" }],
+    [
+      "www.bücher.example",
+      { type: "link", url: "http://www.bücher.example", text: "www.bücher.example" },
+    ],
+    ["www.例え.テスト", { type: "link", url: "http://www.例え.テスト", text: "www.例え.テスト" }],
+  ])("links the bare address %s in a list and in the text before it", (address, link) => {
+    const [message] = markdownToSlackMessages(`See ${address}\n\n- Visit ${address}`, 4000);
+    const [prose, native] = message?.blocks ?? [];
+    expect(prose).toMatchObject({ text: { text: `See <${link.url}|${address}>` } });
+    expect(native).toMatchObject({
+      elements: [{ elements: [{ elements: [{ type: "text", text: "Visit " }, link] }] }],
+    });
+  });
+
+  it("does not turn a package version into an email link", () => {
+    const [message] = markdownToSlackMessages(
+      "Use @slack/types@3.3.1-beta.rc1\n\n- Bump lodash@4.17.21\n- Try zod@4.0.0-beta.rc1\n- Ask ops@example.com",
+      4000,
+    );
+    const sent = JSON.stringify(message?.blocks);
+    expect(sent.match(/mailto:[^"|]+/gu)).toEqual(["mailto:ops@example.com"]);
+    expect(sent).toContain("Bump lodash@4.17.21");
+    expect(sent).toContain("Try zod@4.0.0-beta.rc1");
+  });
+
+  it("links a bare URL that follows a colon", () => {
+    expect(readMarkedBlocks(markdownToSlackMessages("- Docs:https://a.com", 4000)[0])).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "Docs:" },
+                  { type: "link", url: "https://a.com" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    ["a quoted list", "> - Quoted item", "> • Quoted item"],
+    ["a quote inside an item", "- a\n\n  > nested quote", "• a\n\n> nested quote"],
+    [
+      "a numbered list nested under a bullet",
+      "- Release\n  1. Stage\n  2. Deploy",
+      "• Release\n  1. Stage\n  2. Deploy",
+    ],
+    [
+      "a numbered list nested under a number",
+      "1. Release\n   1. Stage\n      1. Check\n2. Done",
+      "1. Release\n  1. Stage\n    1. Check\n2. Done",
+    ],
+    ["a heading inside an item", "- # Heading item", "• *Heading item*"],
+    [
+      "a link nested in an escaped angle token",
+      "- &lt;example &lt;https://example.com|Docs&gt;&gt;",
+      "• &lt;example &lt;https://example.com|Docs&gt;&gt;",
+    ],
+    [
+      "a broadcast nested in an escaped angle token",
+      "- &lt;example &lt;!here&gt;&gt;",
+      "• &lt;example &lt;!here&gt;&gt;",
+    ],
+    ["an emoji with a skin tone", "- :wave::skin-tone-3: Hi", "• :wave::skin-tone-3: Hi"],
+    [
+      "an emoji in a link label",
+      "- [:rocket: Deploy](https://example.com)",
+      "• <https://example.com|:rocket: Deploy>",
+    ],
+    [
+      "an emoji in a Slack link label",
+      "- <https://example.com|:rocket: Deploy>",
+      "• <https://example.com|:rocket: Deploy>",
+    ],
+    ["an empty ordered item", "1. First\n2.\n3. Third", "1. First\n2. \n3. Third"],
+    [
+      "a bare URL that crosses inline styles",
+      "- Read https://docs.example.org/_static_/manual.html",
+      "• Read https://docs.example.org/_static_/manual.html",
+    ],
+    [
+      "a Slack date token",
+      "- Due <!date^1700000000^{date_short}|Nov 14, 2023>",
+      "• Due <!date^1700000000^{date_short}|Nov 14, 2023>",
+    ],
+  ])("keeps %s in mrkdwn", (_name, markdown, text) => {
+    expect(markdownToSlackMessages(markdown, 4000)).toEqual([{ text }]);
+  });
+
+  it("keeps zero-based ordered lists in mrkdwn", () => {
+    expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
+      { text: "0. Root\n1. Branch" },
+    ]);
+  });
+
+  it("keeps whitespace owned by trailing inline code", () => {
+    expect(readMarkedBlocks(markdownToSlackMessages("- `x `\n- y  ", 4000)[0])).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [{ type: "text", text: "x ", style: { code: true } }],
+              },
+              item("y"),
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a list item with fenced code in mrkdwn", () => {
+    expect(markdownToSlackMessages("- item\n\n  ```\n  code  \n  ```", 4000)).toEqual([
+      { text: "• item\n\n```\ncode  \n```" },
+    ]);
+  });
+
+  it.each(["@here", "@channel", "@everyone", "#general"])(
+    "keeps a literal %s before, inside and after a list from being parsed",
+    (mention) => {
+      const [message] = markdownToSlackMessages(
+        `Before ${mention}\n\n- Inside ${mention}\n\nAfter ${mention}`,
+        4000,
+      );
+      expect(readMarkedBlocks(message)).toEqual([
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `Before ${mention}`, verbatim: true },
+          expand: true,
+        },
+        { type: "rich_text", elements: [list("bullet", 0, `Inside ${mention}`)] },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `After ${mention}`, verbatim: true },
+          expand: true,
+        },
+      ]);
+    },
+  );
+
+  it("keeps bare links in prose around a list clickable without automatic parsing", () => {
+    const [message] = markdownToSlackMessages(
+      "See **https://example.com/a?b=1&c=2**, www.example.org, ops@example.com, <https://example.net> and `https://code.example`.\n\n- Item",
+      4000,
+    );
+    expect(readMarkedBlocks(message)[0]).toEqual({
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: "See <https://example.com/a?b=1&amp;c=2|*https://example.com/a?b=1&amp;c=2*>, <http://www.example.org|www.example.org>, <mailto:ops@example.com|ops@example.com>, <https://example.net> and `https://code.example`.",
+        verbatim: true,
+      },
+      expand: true,
+    });
+  });
+
+  it("keeps the message in mrkdwn when a prose URL crosses inline styles", () => {
+    expect(
+      markdownToSlackMessages(
+        "See https://docs.example.org/_static_/manual.html\n\n- Item",
+        4000,
+      )[0]?.blocks,
+    ).toBeUndefined();
+  });
+
+  it("keeps paragraphs and fenced code in mrkdwn around a native list", () => {
+    const [message] = markdownToSlackMessages(
+      "**Before**\n\n- List\n\n```text\n- code\n1. code\n```\n\nAfter",
+      4000,
+    );
+    expect(readMarkedBlocks(message)).toEqual([
+      { type: "section", text: { type: "mrkdwn", text: "*Before*", verbatim: true }, expand: true },
+      { type: "rich_text", elements: [list("bullet", 0, "List")] },
+      {
+        type: "section",
+        text: { type: "mrkdwn", text: "```\n- code\n1. code\n```\nAfter", verbatim: true },
+        expand: true,
+      },
+    ]);
+    expect(markdownToSlackMessages("```\n- code\n```", 4000)).toEqual([
+      { text: "```\n- code\n```" },
+    ]);
+  });
+
+  const readNativeText = (blocks: SlackMarkdownMessage["blocks"]) =>
+    blocks
+      ?.flatMap((block) => {
+        if (block.type === "section") {
+          return [block.text?.text ?? ""];
+        }
+        return block.type === "rich_text"
+          ? block.elements.flatMap((element) => {
+              if (element.type !== "rich_text_list") {
+                return [];
+              }
+              const first = "offset" in element ? Number(element.offset) + 1 : 1;
+              return element.elements.map((entry, index) => {
+                const marker = element.style === "ordered" ? `${first + index}.` : "•";
+                const text = entry.elements.map((part) => ("text" in part ? part.text : ""));
+                return `${"  ".repeat(element.indent ?? 0)}${marker} ${text.join("")}`;
+              });
+            })
+          : [];
+      })
+      .join("\n");
+
+  it.each([
+    ["numbered steps with bullets", "1. A\n   - s\n2. B", "native"],
+    ["three bullet levels", "- A\n  - s\n    - t\n- B", "native"],
+    ["prose around a list", "Intro\n\n- a\n  - b\n\nAfter", "native"],
+    ["nested quotes before a list", "> > Quote\n>\n> Less\n\n- a", "native"],
+    ["two lists", "- a\n\nText\n\n1. b\n2. c", "native"],
+    ["numbering from 7", "7. a\n8. b", "native"],
+    ["blank lines between items", "- a\n\n- b", "native"],
+    ["a task list", "- [ ] a\n- [x] b", "native"],
+    ["a paragraph after sub-items", "1. P\n   - C\n\n   Then wait.\n2. N", "text"],
+    ["a last paragraph after sub-items", "- P\n  - C\n\n  Then wait.", "text"],
+    ["a last step with a closing line", "1. A\n2. P\n   - C\n\n   Then wait.", "text"],
+    ["a paragraph inside an item", "- a\n\n  more\n- b", "text"],
+    ["a wrapped item", "- a\n  more\n- b", "text"],
+    ["wrapped steps with bullets", "1. A\n   more\n   - s\n2. B", "text"],
+    ["numbers under a bullet", "- R\n  1. S\n  2. D", "text"],
+    ["numbers under a number", "1. R\n   1. S\n2. D", "text"],
+    ["numbering from 0 with bullets", "0. A\n   - s\n1. B", "text"],
+    ["an empty step", "1. a\n2.\n3. c", "text"],
+    ["an empty parent", "- \n  - x", "text"],
+    ["four levels", "- a\n  - b\n    - c\n      - d", "text"],
+    ["a link in literal angle text", "- &lt;docs https://example.com&gt;", "text"],
+    ["an escaped link", "- &lt;HTTPS://example.com|Docs>", "text"],
+    ["a nested escaped mention", "- &lt;a &lt;!here&gt;&gt;", "text"],
+    ["HTML in an item", "- a<br>b", "text"],
+    ["a URL crossed by a style", "- https://example.org/_s_/m", "text"],
+    ["a quoted list", "> - a", "text"],
+    ["a quote in an item", "- a\n\n  > q", "text"],
+    ["a heading in an item", "- # H", "text"],
+    ["a code block in an item", "- a\n\n  ```\n  x\n  ```", "text"],
+  ])("shows %s like the text version", (_name, markdown, message) => {
+    const [rendered] = markdownToSlackMessages(markdown, 4000);
+    const lines = (text: string | undefined) => text?.replace(/\n+/g, "\n");
+    expect(rendered?.blocks ? "native" : "text").toBe(message);
+    if (rendered?.blocks) {
+      expect(lines(readNativeText(rendered.blocks))).toBe(lines(rendered.text));
+    }
   });
 });

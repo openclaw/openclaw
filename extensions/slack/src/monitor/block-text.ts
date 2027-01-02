@@ -4,6 +4,8 @@ import {
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { renderSlackBlockFallbackText } from "../blocks-fallback.js";
+import { readSlackNativeListMarker } from "../markdown-lists.js";
+import { renderSlackRichTextLists } from "../rich-text.js";
 
 type SlackBlocksText = {
   text: string;
@@ -117,10 +119,12 @@ export function resolveSlackMessageText(
   const messageText = options.preserveMessageTextWhitespace
     ? readNonBlankString(message.text)
     : normalizeOptionalString(message.text);
-  let resolved = chooseSlackPrimaryText({
-    messageText,
-    blocksText: resolveSlackBlocksText(message.blocks),
-  });
+  let resolved =
+    resolveSlackNativeListText(message.blocks) ??
+    chooseSlackPrimaryText({
+      messageText,
+      blocksText: resolveSlackBlocksText(message.blocks),
+    });
   if (options.forwardedText) {
     resolved = appendDistinctSlackText(resolved, options.forwardedText);
   }
@@ -128,6 +132,25 @@ export function resolveSlackMessageText(
     resolved = appendDistinctSlackText(resolved, tableText);
   }
   return resolved;
+}
+
+function resolveSlackNativeListText(blocks: unknown[] | undefined): string | undefined {
+  if (!blocks || !readSlackNativeListMarker(blocks)) {
+    return undefined;
+  }
+  const text = blocks
+    .map((raw) => {
+      const block = asOptionalRecord(raw);
+      return block?.type === "rich_text"
+        ? renderSlackRichTextLists(block.elements)
+        : renderSlackBlockFallbackText(raw, {
+            nativeDataFormat: "plain",
+            nativeReferenceFormat: "plain",
+          });
+    })
+    .filter(Boolean)
+    .join("\n\n");
+  return text || undefined;
 }
 
 function chooseSlackPrimaryText(params: {

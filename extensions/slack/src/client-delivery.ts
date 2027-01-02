@@ -22,6 +22,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
 import { buildSlackLiteralText } from "./literal-text.js";
+import { isSameSlackNativeList } from "./markdown-lists.js";
 import {
   buildSlackMessageIdentityPayload,
   hasSlackMessageIdentity,
@@ -310,7 +311,9 @@ export async function postSlackMessageBestEffort(params: {
     }
   })();
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
-  const acceptedText = posted.response.message?.text ?? basePayload.text;
+  const acceptedText = isSameSlackNativeList(params.blocks, posted.response.message?.blocks)
+    ? basePayload.text
+    : (posted.response.message?.text ?? basePayload.text);
   return {
     ...posted,
     comparisonText: slackComparisonText(

@@ -377,6 +377,17 @@ describe("deliverSlackSlashReplies chunking", () => {
     await deliverSlash([{ text }]);
     expect(respond).toHaveBeenCalledExactlyOnceWith({ text, response_type: "ephemeral" });
   });
+  it.each([
+    ["7. **Parent**\n   - Child\n8. Next", "7. *Parent*\n  • Child\n8. Next"],
+    ["- Parent\n  1. Child", "• Parent\n  1. Child"],
+    ["Intro\n\n- First\n- Second", "Intro\n\n• First\n• Second"],
+  ])("sends the list reply %j as formatted text only", async (markdown, text) => {
+    await deliverSlash([{ text: markdown }]);
+    await deliverSlash([{ text: markdown }], { chunkMode: "newline" });
+    for (const message of slashMessages(2)) {
+      expect(message).toEqual({ text, response_type: "ephemeral" });
+    }
+  });
   it("delivers a valid field-rich section in one slash response", async () => {
     const fields = ["Alpha", "Beta", "Gamma"].map((label) => ({
       type: "plain_text",

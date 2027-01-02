@@ -1,6 +1,13 @@
+import type { KnownBlock } from "@slack/types";
 import { eastAsianWidthType } from "get-east-asian-width";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import {
+  chunkByParagraph,
+  chunkMarkdownTextWithMode,
+  type ChunkMode,
+} from "openclaw/plugin-sdk/reply-chunking";
+import { resolveTextChunksWithFallback } from "openclaw/plugin-sdk/reply-payload";
 import {
   chunkTextForOutbound,
   FormatCapabilityProfile,
@@ -9,25 +16,19 @@ import {
   type MarkdownLinkSpan,
   renderMarkdownIRChunksWithinLimit,
   renderMarkdownWithMarkers,
+  sliceMarkdownIR,
 } from "openclaw/plugin-sdk/text-chunking";
+import { isAllowedSlackAngleToken } from "./angle-tokens.js";
+import {
+  isSlackRichTextUrl,
+  markSlackNativeLists,
+  projectSlackNativeListText,
+  renderSlackMarkdownLists,
+} from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 const SLACK_ANGLE_TOKEN_RE = /<[^>\n]+>/g;
 type SlackMentionPolicy = "escape" | "escape-controls";
-
-function isAllowedSlackAngleToken(token: string): boolean {
-  const inner = token.slice(1, -1);
-  return (
-    inner.startsWith("@") ||
-    inner.startsWith("#") ||
-    inner.startsWith("!") ||
-    inner.startsWith("mailto:") ||
-    inner.startsWith("tel:") ||
-    inner.startsWith("http://") ||
-    inner.startsWith("https://") ||
-    inner.startsWith("slack://")
-  );
-}
 
 function escapeSlackMrkdwnContent(text: string, mentions?: SlackMentionPolicy): string {
   if (mentions === "escape") {
@@ -69,7 +70,7 @@ function escapeSlackMrkdwnText(text: string, mentions?: SlackMentionPolicy): str
     .join("\n");
 }
 
-function buildSlackLink(link: MarkdownLinkSpan, text: string) {
+function buildSlackLink(link: MarkdownLinkSpan, text: string, linkBareUrls = false) {
   const href = link.href.trim();
   if (!href || /^[@#!]/u.test(href)) {
     return null;
@@ -78,7 +79,9 @@ function buildSlackLink(link: MarkdownLinkSpan, text: string) {
   const trimmedLabel = label.trim();
   const comparableHref = href.startsWith("mailto:") ? href.slice("mailto:".length) : href;
   const useMarkup =
-    trimmedLabel.length > 0 && trimmedLabel !== href && trimmedLabel !== comparableHref;
+    trimmedLabel.length > 0 &&
+    ((linkBareUrls && isSlackRichTextUrl(href)) ||
+      (trimmedLabel !== href && trimmedLabel !== comparableHref));
   if (!useMarkup) {
     return null;
   }
@@ -395,7 +398,7 @@ function buildSlackRenderOptions({ enclosingStyle, mentions }: SlackMarkdownOpti
       code_block: { open: "```\n", close: "```" },
     },
     escapeText: (text: string) => escapeSlackMrkdwnText(text, mentions),
-    buildLink: buildSlackLink,
+    buildLink: (link: MarkdownLinkSpan, text: string) => buildSlackLink(link, text),
   };
 }
 
@@ -498,23 +501,125 @@ export function markdownToSlackMrkdwnChunks(
   limit: number,
   options: SlackMarkdownOptions = {},
 ): string[] {
-  const ir = prepareSlackMarkdownIR(markdown, options);
+  return renderSlackMarkdownChunks(prepareSlackMarkdownIR(markdown, options), limit, false).map(
+    ({ text }) => text,
+  );
+}
+
+export type SlackMarkdownMessage = { text: string; blocks?: KnownBlock[] };
+
+export function markdownToSlackMessages(
+  markdown: string,
+  limit: number,
+  options: SlackMarkdownOptions & { chunkMode?: ChunkMode } = {},
+): SlackMarkdownMessage[] {
+  const renderSource = (source: string) =>
+    renderSlackMarkdownChunks(prepareSlackMarkdownIR(source, options), limit, true).map(
+      ({ text, blocks }) => (blocks ? { text, blocks: markSlackNativeLists(blocks) } : { text }),
+    );
+  if (options.chunkMode !== "newline") {
+    return renderSource(markdown);
+  }
+  return chunkByParagraph(markdown, limit, { splitLongParagraphs: false }).flatMap((paragraph) =>
+    paragraph.length <= limit || prepareSlackMarkdownIR(paragraph, options).listItems?.length
+      ? renderSource(paragraph)
+      : chunkMarkdownTextWithMode(paragraph, limit, "newline").flatMap(renderSource),
+  );
+}
+
+export function prepareSlackSendTextChunks(
+  text: string,
+  limit: number,
+  options: SlackMarkdownOptions & {
+    literal?: boolean;
+    mrkdwn?: boolean;
+    nativeLists?: false;
+    chunkMode?: ChunkMode;
+  },
+): SlackMarkdownMessage[] {
+  if (!text) {
+    return [];
+  }
+  if (options.literal) {
+    return chunkTextForOutbound(text, limit, { preserveWhitespace: true }).map((chunk) => ({
+      text: chunk,
+    }));
+  }
+  if (options.mrkdwn) {
+    return resolveTextChunksWithFallback(text, chunkSlackMrkdwnText(text, limit)).map((chunk) => ({
+      text: chunk,
+    }));
+  }
+  const messages = markdownToSlackMessages(text, limit, options);
+  if (!messages.length) {
+    return [{ text }];
+  }
+  return options.nativeLists === false
+    ? messages.map((message) => ({ text: message.text }))
+    : messages;
+}
+
+function slackNativeListsNeedRoleProtection(text: string, blocks: readonly KnownBlock[]): boolean {
+  return (
+    text.startsWith(SLACK_ASSISTANT_TRANSCRIPT_PREFIX) ||
+    slackProjectionHasRoleHeader(projectSlackNativeListText(blocks))
+  );
+}
+
+function renderSlackProseMrkdwn(
+  ir: MarkdownIR,
+  start: number,
+  end: number,
+  bareLinks: readonly MarkdownLinkSpan[],
+): string {
+  const prose = sliceMarkdownIR(ir, start, end);
+  prose.links = [
+    ...prose.links,
+    ...bareLinks.map((link) => ({ ...link, start: link.start - start, end: link.end - start })),
+  ].toSorted((a, b) => a.start - b.start);
+  return protectSlackAssistantTranscriptRoleHeaders(
+    renderMarkdownWithMarkers(
+      prose,
+      {
+        ...buildSlackRenderOptions(),
+        buildLink: (link, content) => buildSlackLink(link, content, true),
+      },
+      SLACK_FORMAT_PROFILE,
+    ),
+  );
+}
+
+function renderSlackMarkdownChunks(
+  ir: MarkdownIR,
+  limit: number,
+  nativeLists: boolean,
+): SlackMarkdownMessage[] {
   const renderOptions = buildSlackRenderOptions();
+  const render = (chunk: MarkdownIR) =>
+    renderMarkdownWithMarkers(chunk, renderOptions, SLACK_FORMAT_PROFILE);
   const normalizedLimit =
     limit === Number.POSITIVE_INFINITY ? limit : resolveIntegerOption(limit, 1, { min: 1 });
   return renderMarkdownIRChunksWithinLimit({
     ir,
     limit: normalizedLimit,
     renderChunk: (chunk) => {
-      const rendered = renderMarkdownWithMarkers(chunk, renderOptions, SLACK_FORMAT_PROFILE);
+      const rendered = render(chunk);
       return rendered.length > normalizedLimit
         ? rendered
         : protectSlackAssistantTranscriptRoleHeaders(rendered);
     },
     measureRendered: (rendered) => rendered.length,
-  }).map(({ rendered }) =>
-    rendered.length > normalizedLimit
-      ? protectSlackAssistantTranscriptRoleHeaders(rendered)
-      : rendered,
-  );
+  }).map(({ rendered, source }) => {
+    const text =
+      rendered.length > normalizedLimit
+        ? protectSlackAssistantTranscriptRoleHeaders(rendered)
+        : rendered;
+    const blocks =
+      nativeLists && source.listItems?.length
+        ? renderSlackMarkdownLists(source, renderSlackProseMrkdwn)
+        : undefined;
+    return blocks && !slackNativeListsNeedRoleProtection(text, blocks)
+      ? { text, blocks }
+      : { text };
+  });
 }

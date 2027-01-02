@@ -103,6 +103,23 @@ function rotatingSend() {
 }
 
 describe("createSlackDraftStream", () => {
+  it("keeps an unfinished list as formatted text until the final edit", async () => {
+    const { stream, send, edit } = createDraftStreamHarness();
+    await publish(stream, "- First");
+    await publish(stream, "- First\n- Second");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      "channel:C123",
+      "- First",
+      expect.objectContaining({ nativeLists: false }),
+    );
+    expect(edit).toHaveBeenCalledExactlyOnceWith(
+      "C123",
+      "111.222",
+      "- First\n- Second",
+      expect.objectContaining({ nativeLists: false }),
+    );
+  });
+
   it.each([true, false])(
     "retains only a thread parent during replacement delivery (thread: %s)",
     async (inThread) => {

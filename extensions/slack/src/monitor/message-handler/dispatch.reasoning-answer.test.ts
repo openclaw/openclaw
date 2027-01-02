@@ -43,6 +43,21 @@ const toolStarts = (count: number, pad = "") =>
     toolStart({ command: `pnpm test --filter case-${index}${pad}` }, { itemId: `tool-${index}` }),
   );
 
+it.each(["7. Parent\n   - Child\n8. Next", "- Parent\n  1. Child", "- First\n- Second"])(
+  "streams the list answer %j into the live card as Markdown text only",
+  async (text) => {
+    await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
+
+    expect(deliverRepliesMock).not.toHaveBeenCalled();
+    const answers = collectNativeStreamTimeline().filter(
+      ({ params }) => params.text === `\n${text}`,
+    );
+    expect(answers).toHaveLength(1);
+    const { session: _session, ...sent } = answers[0]?.params ?? {};
+    expect(sent).toEqual({ text: `\n${text}`, chunks: [] });
+  },
+);
+
 it("drains tool rows the compositor admitted past the budget before an error closeout", async () => {
   await dispatchCardsScenario({
     finalPayload: { text: "it broke", isError: true },

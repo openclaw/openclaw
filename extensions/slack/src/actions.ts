@@ -34,8 +34,9 @@ import {
 } from "./conversation-open.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { buildSlackEditTextPayload } from "./edit-text.js";
-import { normalizeSlackOutboundText } from "./format.js";
+import { markdownToSlackMessages, normalizeSlackOutboundText } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import { isSameSlackNativeList, readSlackNativeListMarker } from "./markdown-lists.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./monitor/block-text.js";
 import { resolveSlackMedia } from "./monitor/media.js";
 import type { SlackMediaResult } from "./monitor/media.js";
@@ -73,7 +74,7 @@ export type SlackMessageSummary = {
 };
 
 function renderSlackReadMessageText(message: SlackMessageSummary): SlackMessageSummary {
-  if (!hasSlackMessageTableBlock(message)) {
+  if (!hasSlackMessageTableBlock(message) && !readSlackNativeListMarker(message.blocks)) {
     return message;
   }
   const text = resolveSlackMessageText(message, { preserveMessageTextWhitespace: true });
@@ -409,7 +410,7 @@ export async function editSlackMessage(
   channelId: string,
   messageId: string,
   content: string,
-  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
+  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; nativeLists?: false } = {},
 ) {
   await applySlackMessageEdit(channelId, messageId, content, opts);
 }
@@ -425,11 +426,15 @@ export async function editSlackRenderedMessage(
   channelId: string,
   messageId: string,
   content: string,
-  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
+  opts: SlackActionClientOpts & {
+    blocks?: (Block | KnownBlock)[];
+    nativeListBlocks?: (Block | KnownBlock)[];
+  } = {},
 ) {
   await applySlackMessageEdit(channelId, messageId, content, {
     ...opts,
     preparedEditText: content,
+    nativeLists: false,
   });
 }
 
@@ -437,14 +442,28 @@ export async function applySlackMessageEdit(
   channelId: string,
   messageId: string,
   content: string,
-  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; preparedEditText?: string },
+  opts: SlackActionClientOpts & {
+    blocks?: (Block | KnownBlock)[];
+    nativeListBlocks?: (Block | KnownBlock)[];
+    preparedEditText?: string;
+    nativeLists?: false;
+  },
 ): Promise<string> {
   let renderedContent = opts.preparedEditText;
-  if (renderedContent === undefined) {
+  let nativeListBlocks = opts.blocks == null ? opts.nativeListBlocks : undefined;
+  const derivesNativeLists =
+    opts.blocks == null && nativeListBlocks === undefined && opts.nativeLists !== false;
+  if (renderedContent === undefined || derivesNativeLists) {
     const accountId =
       opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
     const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
-    renderedContent = normalizeSlackOutboundText(content, { tableMode });
+    const message = derivesNativeLists
+      ? markdownToSlackMessages(content, Number.POSITIVE_INFINITY, { tableMode })[0]
+      : undefined;
+    renderedContent ??= message?.text ?? normalizeSlackOutboundText(content, { tableMode });
+    if (message?.blocks && message.text === renderedContent) {
+      nativeListBlocks = message.blocks;
+    }
   }
   const client = await getClient(opts, "write");
   const blocks = opts.blocks == null ? undefined : validateSlackBlocksArray(opts.blocks);
@@ -460,23 +479,38 @@ export async function applySlackMessageEdit(
     countSlackTextUtf8Bytes(nativeFallbackText) <= SLACK_EDIT_TEXT_MAX_BYTES
       ? nativeFallbackText
       : truncateSlackTextByUtf8Bytes(nativeFallbackText, SLACK_EDIT_TEXT_MAX_BYTES);
+  const listBlocks = text === nativeFallbackText ? nativeListBlocks : undefined;
   const update = {
     channel: channelId,
     ts: messageId,
     text,
-    ...(blocks ? { blocks } : {}),
+    ...(blocks ? { blocks } : listBlocks ? { blocks: listBlocks } : {}),
   };
   try {
     const response = await client.chat.update(update);
     return blocks
       ? text
       : slackComparisonText(
-          response.message?.text ?? response.text ?? text,
+          isSameSlackNativeList(listBlocks, response.message?.blocks)
+            ? renderedContent
+            : (response.message?.text ?? response.text ?? text),
           renderedContent,
           content,
         );
   } catch (error) {
-    if (!hasNativeData || !isSlackInvalidBlocksError(error)) {
+    if (!isSlackInvalidBlocksError(error)) {
+      throw error;
+    }
+    if (listBlocks) {
+      logVerbose("slack edit: native list blocks rejected, retrying with text fallback");
+      const retry = await client.chat.update({ ...update, blocks: [] });
+      return slackComparisonText(
+        retry.message?.text ?? retry.text ?? text,
+        renderedContent,
+        content,
+      );
+    }
+    if (!hasNativeData) {
       throw error;
     }
     logVerbose("slack edit: native data block rejected, retrying with text fallback");

@@ -591,6 +591,7 @@ export async function handleSlackAction(
             ...buildActionOpts("write", teamId),
             blocks,
             preparedEditText: context?.preparedEditText,
+            nativeLists: context?.nativeLists,
           },
         );
         return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);

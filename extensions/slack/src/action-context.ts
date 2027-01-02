@@ -36,4 +36,5 @@ export type SlackActionContext = Pick<
   assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
   preparedMessages?: readonly SlackReplyDeliveryMessage[];
   preparedEditText?: string;
+  nativeLists?: false;
 };

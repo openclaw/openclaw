@@ -327,7 +327,7 @@ Limits:
 
 ## Native tables
 
-A `presentation` `table` block renders as Slack's [`data_table` block](https://docs.slack.dev/reference/block-kit/blocks/data-table-block/). Markdown pipe tables stay as text.
+A `presentation` `table` block renders as Slack's [`data_table` block](https://docs.slack.dev/reference/block-kit/blocks/data-table-block/). Markdown pipe tables stay as text. Posts render simple Markdown lists natively.
 
 ```json
 {

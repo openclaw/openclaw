@@ -1,12 +1,27 @@
 import type { Block, KnownBlock, WebClient } from "@slack/web-api";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { editSlackRenderedMessage } from "../../actions.js";
 import { buildSlackBlocksFallbackText, hasSlackNativeDataBlock } from "../../blocks-fallback.js";
 import { buildSlackEditTextPayload } from "../../edit-text.js";
 import { normalizeSlackOutboundText } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
+import { isSameSlackNativeList } from "../../markdown-lists.js";
 import { buildSlackNativeDataDeliveryPlan } from "../../native-data-fallback.js";
 import { truncateSlackTextByUtf8Bytes } from "../../truncate.js";
+
+function isSlackTextOnlyRichText(blocks: unknown[]): boolean {
+  const [block] = blocks;
+  return (
+    blocks.length === 1 &&
+    isRecord(block) &&
+    block.type === "rich_text" &&
+    Array.isArray(block.elements) &&
+    block.elements.every(
+      (element: unknown) => isRecord(element) && element.type !== "rich_text_list",
+    )
+  );
+}
 
 function blocksMatch(expected?: (Block | KnownBlock)[], actual?: unknown[]): boolean {
   if (!expected?.length) {
@@ -54,6 +69,7 @@ export async function finalizeSlackPreviewEdit(params: {
   messageId: string;
   text: string;
   blocks?: (Block | KnownBlock)[];
+  nativeListBlocks?: (Block | KnownBlock)[];
   threadTs?: string;
 }): Promise<void> {
   try {
@@ -62,6 +78,7 @@ export async function finalizeSlackPreviewEdit(params: {
       accountId: params.accountId,
       client: params.client,
       ...(params.blocks?.length ? { blocks: params.blocks } : {}),
+      ...(params.nativeListBlocks ? { nativeListBlocks: params.nativeListBlocks } : {}),
     });
   } catch (err) {
     try {
@@ -106,7 +123,11 @@ export async function finalizeSlackPreviewEdit(params: {
         const actualText = normalizeSlackOutboundText((readback.text ?? "").trim());
         const applied = params.blocks?.length
           ? acceptedTexts.has(actualText) && blocksMatch(params.blocks, readback.blocks)
-          : actualText === expectedText;
+          : isSameSlackNativeList(params.nativeListBlocks, readback.blocks) ||
+            (actualText === expectedText &&
+              (!params.nativeListBlocks ||
+                !readback.blocks?.length ||
+                isSlackTextOnlyRichText(readback.blocks)));
         if (applied) {
           logVerbose(
             `slack: preview final edit response failed but readback matched message ${params.channelId}/${params.messageId}; suppressing duplicate fallback send`,

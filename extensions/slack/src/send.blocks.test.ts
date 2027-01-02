@@ -2,6 +2,8 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as blocksFallback from "./blocks-fallback.js";
 import { createSlackSendTestClient } from "./blocks.test-helpers.js";
+import { postSlackMessageBestEffort } from "./client-delivery.js";
+import { markdownToSlackMessages } from "./format.js";
 import { SLACK_MESSAGE_TEXT_RECOMMENDED_LIMIT } from "./limits.js";
 import {
   clearSlackThreadParticipationCache,
@@ -56,6 +58,73 @@ describe("sendMessageSlack NO_REPLY literal", () => {
     expect(client.chat.postMessage).toHaveBeenCalled();
     expect(result.messageId).toBe("171234.567");
   });
+});
+
+it("sends a nested numbered list as text with its numbers", async () => {
+  await send("- Release\n  1. Stage\n  2. Deploy");
+  expect(posts()).toHaveLength(1);
+  expect(postedMessage()).toMatchObject({ text: "• Release\n  1. Stage\n  2. Deploy" });
+  expect(postedMessage()).not.toHaveProperty("blocks");
+});
+
+it("retries a generated native list with complete mrkdwn and the same delivery options", async () => {
+  client.chat.postMessage.mockImplementationOnce(({ blocks }) => {
+    if (blocks?.length) {
+      throw Object.assign(new Error("Slack rejected blocks"), {
+        data: { error: "invalid_blocks" },
+      });
+    }
+    return { ts: "171234.567" };
+  });
+  await send("Before\n\n- **Parent**\n  - Child\n\nAfter", {
+    threadTs: "171234.001",
+    replyBroadcast: true,
+  });
+  expect(posts()).toHaveLength(2);
+  expect(postedMessage()).toMatchObject({
+    text: "Before\n\n• *Parent*\n  • Child\n\nAfter",
+    blocks: [
+      { type: "section", block_id: expect.stringMatching(/^openclaw_text_./) },
+      {
+        type: "rich_text",
+        elements: [
+          { type: "rich_text_list", style: "bullet", indent: 0 },
+          { type: "rich_text_list", style: "bullet", indent: 1 },
+        ],
+      },
+      { type: "section" },
+    ],
+  });
+  const { blocks, ...fallback } = postedMessage();
+  expect(blocks).toBeDefined();
+  expect(postedMessage(1)).toEqual(fallback);
+});
+
+it("sends a list as text only when native lists are off", async () => {
+  await send("- **First**\n- Second", { nativeLists: false });
+  expect(postedMessage()).toMatchObject({ text: "• *First*\n• Second" });
+  expect(postedMessage()).not.toHaveProperty("blocks");
+});
+
+it("reports the broadcast Markdown although Slack flattens a list message's text", async () => {
+  client.chat.postMessage.mockImplementationOnce(({ text, blocks }) => ({
+    ok: true,
+    ts: "171234.567",
+    message: { text: text.replaceAll("\n", " "), blocks },
+  }));
+  const sourceMarkdown = "1. **Stage**\n2. Deploy";
+  const [message] = markdownToSlackMessages(sourceMarkdown, 4000);
+  await expect(
+    postSlackMessageBestEffort({
+      client,
+      channelId: "C123",
+      threadTs: "171234.001",
+      replyBroadcast: true,
+      sourceMarkdown,
+      text: message?.text ?? "",
+      blocks: message?.blocks,
+    }),
+  ).resolves.toMatchObject({ comparisonText: sourceMarkdown });
 });
 
 describe("sendMessageSlack chunking", () => {
