@@ -68,6 +68,7 @@ const PLANNED_RESTART_TIERS_MS: readonly Readonly<{ untilElapsedMs: number; retr
   { untilElapsedMs: 35_000, retryMs: 500 },
   { untilElapsedMs: PLANNED_RESTART_WINDOW_MS, retryMs: 1_500 },
 ];
+const PLANNED_RESTART_CLOSE_REASONS = new Set(["", "service restart", "gateway-shutdown"]);
 
 export class GatewayProtocolClient<TPlan> {
   #socket: GatewayProtocolSocket | null = null;
@@ -327,7 +328,10 @@ export class GatewayProtocolClient<TPlan> {
             if (context.helloReceived) {
               if (
                 shutdownNotice === "planned-restart" ||
-                (code === 1012 && shutdownNotice !== "stop" && !localCloseInitiated)
+                (code === 1012 &&
+                  shutdownNotice !== "stop" &&
+                  !localCloseInitiated &&
+                  PLANNED_RESTART_CLOSE_REASONS.has(reason.trim().toLowerCase()))
               ) {
                 this.#plannedRestartStartedAtMs = now;
                 this.#plannedRestartWindowUntilMs = now + PLANNED_RESTART_WINDOW_MS;
@@ -658,34 +662,31 @@ export class GatewayProtocolClient<TPlan> {
     this.#clearPlannedRestartWindow();
   }
 
-  #resolvePlannedRestartDelayMs(now: number, retryFloorMs: number): number {
+  #resolvePlannedRestartBaseMs(now: number): number {
     const elapsedMs = Math.max(0, now - (this.#plannedRestartStartedAtMs ?? now));
     const tierMs =
       PLANNED_RESTART_TIERS_MS.find((tier) => elapsedMs < tier.untilElapsedMs)?.retryMs ??
       PLANNED_RESTART_TIERS_MS.at(-1)!.retryMs;
-    const cappedMs =
-      elapsedMs < PLANNED_RESTART_TIERS_MS[0]!.untilElapsedMs
-        ? Math.min(tierMs, this.opts.reconnect.initialMs, this.opts.reconnect.maxMs)
-        : Math.min(tierMs, this.opts.reconnect.maxMs);
-    const base = Math.max(cappedMs, retryFloorMs);
-    const upper = base * 1.2;
-    return Math.ceil(base + Math.random() * (upper - base));
+    return elapsedMs < PLANNED_RESTART_TIERS_MS[0]!.untilElapsedMs
+      ? Math.min(tierMs, this.opts.reconnect.initialMs, this.opts.reconnect.maxMs)
+      : Math.min(tierMs, this.opts.reconnect.maxMs);
   }
 
   #scheduleReconnect(overrideMs?: number, retryFloorMs = 0, plannedRestartNowMs?: number): void {
-    let scheduledOverrideMs = overrideMs;
-    if (plannedRestartNowMs !== undefined && scheduledOverrideMs === undefined) {
-      scheduledOverrideMs = this.#resolvePlannedRestartDelayMs(plannedRestartNowMs, retryFloorMs);
-    }
-    if (scheduledOverrideMs !== undefined) {
-      this.reconnectSupervisor.nextDelayOverrideMs = scheduledOverrideMs;
+    const plannedBaseMs =
+      plannedRestartNowMs !== undefined && overrideMs === undefined
+        ? this.#resolvePlannedRestartBaseMs(plannedRestartNowMs)
+        : undefined;
+    const supervisorOverrideMs = overrideMs ?? plannedBaseMs;
+    if (supervisorOverrideMs !== undefined) {
+      this.reconnectSupervisor.nextDelayOverrideMs = supervisorOverrideMs;
     }
     const retry = this.reconnectSupervisor.next();
     if (!retry) {
       return;
     }
     this.#reconnectSignal = retry.signal;
-    let delayMs = scheduledOverrideMs;
+    let delayMs = overrideMs;
     if (delayMs === undefined) {
       const base = Math.max(retry.delayMs, retryFloorMs);
       const ceiling = Math.max(

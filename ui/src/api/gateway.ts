@@ -484,6 +484,8 @@ export class GatewayBrowserClient {
         this.#opts.onReconnectScheduled?.(delayMs);
       },
       onSocketFactoryError: (error) => {
+        this.#reachabilityProbe?.abort();
+        this.#reachabilityProbe = null;
         this.#retirePendingOwner();
         this.#retireConnectDispatch();
         if (this.#deviceTokenRetry === "pending") {

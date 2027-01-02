@@ -105,9 +105,9 @@ it("reports an opening timeout before retrying even when the HTTP probe cannot f
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it.each([false, true])(
-  "carries a reachability probe across failed fast restart retries and retires it when replacement opens (opened=%s)",
-  async (replacementOpened) => {
+it.each(["failed-dial", "opened", "factory-error"] as const)(
+  "carries a reachability probe across failed fast restart retries and retires it on %s",
+  async (mode) => {
     const pending = createDeferred<Response>();
     fetchProbe.mockReturnValue(pending.promise);
     const client = createClient({ url: gatewayUrl, token: "test-token", onClose });
@@ -129,20 +129,32 @@ it.each([false, true])(
 
     await vi.advanceTimersByTimeAsync(50);
     wsInstances.at(-1)!.emitClose(1006);
+    if (mode === "factory-error") {
+      vi.stubGlobal("WebSocket", function FailingWebSocket() {
+        throw new Error("blocked socket");
+      });
+    }
     await vi.advanceTimersByTimeAsync(200);
-    expect(wsInstances).toHaveLength(3);
     expect(fetchProbe).toHaveBeenCalledOnce();
-    if (replacementOpened) {
+    if (mode === "opened") {
+      expect(wsInstances).toHaveLength(3);
       wsInstances.at(-1)!.emitOpen();
+    } else if (mode === "failed-dial") {
+      expect(wsInstances).toHaveLength(3);
+    } else {
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ willRetry: false }),
+      );
+      onClose.mockClear();
     }
     pending.resolve(Response.json({ ok: true, status: "live" }));
     await vi.advanceTimersByTimeAsync(0);
-    if (replacementOpened) {
-      expect(onClose).not.toHaveBeenCalled();
-    } else {
+    if (mode === "failed-dial") {
       expect(onClose).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ code: 1006, willRetry: true, busy: true }),
       );
+    } else {
+      expect(onClose).not.toHaveBeenCalled();
     }
   },
 );

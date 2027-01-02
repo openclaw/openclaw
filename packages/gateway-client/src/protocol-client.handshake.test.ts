@@ -128,6 +128,14 @@ it("graduates planned-restart polling across 90s and preserves stop, handoff, an
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
 
   await vi.advanceTimersByTimeAsync(1_000);
+  const routeHandoff = connections.at(-1)!;
+  receiveConnectChallenge(routeHandoff);
+  receiveHello(routeHandoff);
+  await vi.advanceTimersByTimeAsync(0);
+  routeHandoff.close(1012, "browser identity route changed");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
+
+  await vi.advanceTimersByTimeAsync(1_000);
   const handoff = connections.at(-1)!;
   receiveConnectChallenge(handoff);
   receiveHello(handoff);
@@ -135,6 +143,18 @@ it("graduates planned-restart polling across 90s and preserves stop, handoff, an
   client.resetReconnectBackoff(250);
   client.closeSocket(1012, "gateway protocol upgraded");
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(250, expect.any(AbortSignal));
+
+  vi.mocked(Math.random).mockReturnValue(0.5);
+  const cappedScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
+  const { connection: capped } = startProtocolHarness({
+    reconnect: { initialMs: 100, multiplier: 2, maxMs: 100 },
+    onReconnectScheduled: cappedScheduled,
+  });
+  receiveConnectChallenge(capped);
+  receiveHello(capped);
+  await vi.advanceTimersByTimeAsync(0);
+  capped.close(1012, "service restart");
+  expect(cappedScheduled).toHaveBeenLastCalledWith(92, expect.any(AbortSignal));
 });
 
 it("keeps admitted retry timing while advancing backoff", async () => {
