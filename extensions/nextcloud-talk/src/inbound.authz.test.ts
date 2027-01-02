@@ -4,6 +4,7 @@ import type { ResolvedNextcloudTalkAccount } from "./accounts.js";
 import {
   createMessage as baseMessage,
   createAccount as baseAccount,
+  createAllowlistedAccount,
   createRuntimeEnv as createTestRuntimeEnv,
   createAttachment,
 } from "./inbound-media.test-fixtures.js";
@@ -140,6 +141,39 @@ describe("nextcloud-talk inbound authz", () => {
     });
     await inbound("revoked");
 
+    expect(core.channel.media.saveRemoteMedia).not.toHaveBeenCalled();
+    expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("rechecks room membership after metadata lookup while the outer list still allows the sender", async () => {
+    const core = createPluginRuntimeMock();
+    setNextcloudTalkRuntime(core);
+    const message = baseMessage({ isGroupChat: true, attachment: TEST_ATTACHMENT });
+    const operators = [message.senderId];
+    const account = createAllowlistedAccount({
+      groupAllowFrom: [message.senderId],
+      rooms: {
+        [message.roomToken]: { requireMention: false, allowFrom: ["accessGroup:operators"] },
+      },
+    });
+    resolveNextcloudTalkAuthenticatedMediaSourceMock.mockImplementationOnce(async () => {
+      operators.length = 0;
+      return authenticatedSource;
+    });
+
+    await handleNextcloudTalkInbound({
+      message,
+      account,
+      config: {
+        channels: { "nextcloud-talk": account.config },
+        accessGroups: {
+          operators: { type: "message.senders", members: { "nextcloud-talk": operators } },
+        },
+      },
+      runtime: createTestRuntimeEnv(),
+    });
+
+    expect(resolveNextcloudTalkAuthenticatedMediaSourceMock).toHaveBeenCalledOnce();
     expect(core.channel.media.saveRemoteMedia).not.toHaveBeenCalled();
     expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
   });
