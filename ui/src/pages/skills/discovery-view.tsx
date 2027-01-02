@@ -382,7 +382,7 @@ export function SkillDiscovery(props: SkillsProps) {
           {props.error}
         </InlineAlert>
       )}
-      {!props.state.connected && (
+      {!props.state.connected && props.offlineStable && (
         <p role="status" class="muted">
           {t("skillsPage.disconnected")}
         </p>

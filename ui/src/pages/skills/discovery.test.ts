@@ -385,6 +385,9 @@ describe("unified skill discovery", () => {
     flush();
     onCategoryChange.mockClear();
     renderDiscovery({ ...props, connected: false, readCategories: () => null }, container);
+    expect(container.textContent).not.toContain("Not connected to the Gateway.");
+    renderDiscovery({ ...props, connected: false, offlineStable: true }, container);
+    expect(container.textContent).toContain("Not connected to the Gateway.");
     expect(shelfText(container)).not.toBe("");
     const categories = [beta, alpha, { slug: "empty", label: "Empty" }];
     renderDiscovery({ ...props, readCategories: () => ({ categories }) }, container);
