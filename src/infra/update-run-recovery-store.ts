@@ -223,17 +223,18 @@ function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortReco
 
 /**
  * Records that pending updates replaced and may put back; undefined when no update is pending. An
- * update of another state directory was copied here with its database and does not count: only
- * that one can settle it. An unreadable journal counts, and settling that update reports it.
+ * update of another state directory was copied here with its database and does not count: it can
+ * only be settled there, even if that directory is gone. An unreadable journal counts, and
+ * settling that update reports it.
  */
 export function readPendingPluginCohortRecords(
   db: EngineConnection,
-  isAnotherStateDir: (stateDir: string) => boolean,
+  isOwnStateDir: (stateDir: string) => boolean,
 ): Array<[pluginId: string, record: PluginInstallRecord]> | undefined {
   const pending = listPluginCohortRecoveries(db).filter(({ runId }) => {
     try {
       const source = readRecovery(db, runId)?.source;
-      return !source || !isAnotherStateDir(source.stateDir);
+      return !source || isOwnStateDir(source.stateDir);
     } catch {
       return true;
     }

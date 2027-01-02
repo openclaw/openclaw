@@ -54,17 +54,23 @@ export function resolvePluginInstallStateRoot(
   };
 }
 
-export function isAnotherStateDir(stateDir: string, databasePath: string): boolean {
+/** Compares the database files, because one state directory can be reached by several paths. */
+export function isOwnStateDir(stateDir: string, databasePath: string): boolean {
   const recordedDatabasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
-  if (!existsSync(recordedDatabasePath)) {
-    return false;
-  }
-  return !(
+  return (
+    existsSync(recordedDatabasePath) &&
     existsSync(databasePath) &&
     sameFileIdentity(
       statSync(recordedDatabasePath, { bigint: true }),
       statSync(databasePath, { bigint: true }),
     )
+  );
+}
+
+function isAnotherStateDir(stateDir: string, databasePath: string): boolean {
+  return (
+    existsSync(resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir })) &&
+    !isOwnStateDir(stateDir, databasePath)
   );
 }
 
@@ -167,11 +173,24 @@ function readConfiguredLoadPaths(root: PluginInstallStateRoot): string[] | undef
   }
 }
 
+function ownsConfiguredLoadPath(
+  install: PluginInstallRecord,
+  root: PluginInstallStateRoot,
+  readLoadPaths = () => readConfiguredLoadPaths(root),
+): boolean {
+  if (install.source !== "npm") {
+    return false;
+  }
+  const paths = readLoadPaths();
+  const config = { plugins: { load: { paths } } };
+  return !paths || configReferencesNpmInstallPath({ config, install, env: root.env });
+}
+
 /**
- * Points copied install records at this state directory's own files. An npm install whose exact
- * folder `plugins.load.paths` lists keeps its recorded folder: updating or uninstalling it changes
- * that entry too, and finds the entry by the folder in the record. Any other entry is the user's
- * own. While the config cannot be read, any npm install may be listed there.
+ * Points copied install records at this state directory's own files. An npm install that
+ * `plugins.load.paths` lists by its exact folder owns that entry and keeps its recorded folder:
+ * updating or uninstalling it changes the entry too, and finds it by the folder in the record.
+ * While the config cannot be read, any npm install may be listed there.
  */
 export function resolveStateInstallRecords(
   records: Record<string, PluginInstallRecord>,
@@ -179,19 +198,32 @@ export function resolveStateInstallRecords(
   readLoadPaths = () => readConfiguredLoadPaths(root),
 ): Record<string, PluginInstallRecord> {
   let configured: { loadPaths: string[] | undefined } | undefined;
-  const isListedByConfig = (install: PluginInstallRecord) => {
-    configured ??= { loadPaths: readLoadPaths() };
-    const paths = configured.loadPaths;
-    const config = { plugins: { load: { paths } } };
-    return !paths || configReferencesNpmInstallPath({ config, install, env: root.env });
-  };
+  const readLoadPathsOnce = () => (configured ??= { loadPaths: readLoadPaths() }).loadPaths;
   const resolved = createPluginInstallRecordMap<PluginInstallRecord>();
   for (const [pluginId, record] of Object.entries(records)) {
     const own = resolveStateInstallRecord(record, root);
-    const keepsRecordedPath = own !== record && record.source === "npm" && isListedByConfig(record);
+    const keepsRecordedPath =
+      own !== record && ownsConfiguredLoadPath(record, root, readLoadPathsOnce);
     setPluginInstallRecordMapEntry(resolved, pluginId, keepsRecordedPath ? record : own);
   }
   return resolved;
+}
+
+/**
+ * Whether a recorded install is in another state directory and does not own the entry in
+ * `plugins.load.paths` that loads it. An update goes to this state directory and leaves that entry
+ * alone, so the recorded files would keep loading.
+ */
+export function isConfiguredFromAnotherState(
+  install: PluginInstallRecord,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    install.installPath !== undefined &&
+    !isLinkedPathInstallRecord(install, env) &&
+    isInstalledInAnotherState(resolveUserPath(install.installPath, env), { env }) &&
+    !ownsConfiguredLoadPath(install, resolvePluginInstallStateRoot({ env }))
+  );
 }
 
 function relocateInstalledPlugin(

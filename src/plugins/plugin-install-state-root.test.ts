@@ -45,16 +45,17 @@ afterEach(async () => {
   cleanupTrackedTempDirs(tempDirs);
 });
 
-function createPlugin(rootDir: string): void {
-  fs.mkdirSync(rootDir, { recursive: true });
+function createPlugin(rootDir: string, entry = "index.js"): void {
+  const source = path.join(rootDir, entry);
+  fs.mkdirSync(path.dirname(source), { recursive: true });
   createInstalledPluginIndexCandidate(rootDir);
-  fs.writeFileSync(path.join(rootDir, "index.js"), "module.exports = {};\n");
+  fs.writeFileSync(source, "module.exports = {};\n");
   fs.writeFileSync(
     path.join(rootDir, "package.json"),
     JSON.stringify({
       name: "demo",
       version: "1.0.0",
-      openclaw: { extensions: ["./index.js"] },
+      openclaw: { extensions: [`./${entry}`] },
     }),
   );
 }
@@ -102,10 +103,12 @@ async function createStates(
   recordedPath = (original: string) => install.resolvePath(original),
   {
     linkedExtensions = false,
+    entry,
     listed,
     indexed = true,
   }: {
     linkedExtensions?: boolean;
+    entry?: string;
     listed?: (installPath: string) => string;
     indexed?: boolean;
   } = {},
@@ -124,7 +127,7 @@ async function createStates(
     fs.mkdirSync(original);
     fs.symlinkSync(path.join(root, "data"), path.join(original, "extensions"), "junction");
   }
-  createPlugin(recorded.installPath!);
+  createPlugin(recorded.installPath!, entry);
   await seedInstalledPluginIndex(
     { demo: recorded },
     { ...params(original), ...(indexed ? {} : { config: {} }) },
@@ -389,27 +392,128 @@ describe("plugin installs in a copied state directory", () => {
     });
   });
 
-  it.each([
-    { entry: "an extension folder", install: marketplaceInstall, listed: itsFolder },
-    {
-      entry: "a file in an npm install",
-      install: npmInstall,
-      listed: (installPath: string) => path.join(installPath, "index.js"),
-    },
-    { entry: "the folder around an npm install", install: npmInstall, listed: path.dirname },
-  ])("leaves $entry the config lists to the user", async ({ install, listed }) => {
-    const states = await createStates(install, undefined, { listed });
-    const { recorded, ownPath, copyParams } = states;
-    const installs = await loadInstalledPluginIndexInstallRecords(copyParams);
-    expect(installs.demo).toEqual({ ...recorded, installPath: ownPath });
+  it.each(
+    [
+      { entry: "an extension folder", install: marketplaceInstall, listed: itsFolder },
+      {
+        entry: "a file in an npm install",
+        install: npmInstall,
+        listed: (installPath: string) => path.join(installPath, "index.js"),
+      },
+      { entry: "the folder around an npm install", install: npmInstall, listed: path.dirname },
+    ].flatMap(({ entry, install, listed }) =>
+      [true, false].map((hasOwnFiles) => ({ entry, install, listed, hasOwnFiles })),
+    ),
+  )(
+    "leaves $entry the config lists to the user (copy has its own files: $hasOwnFiles)",
+    async ({ install, listed, hasOwnFiles }) => {
+      const states = await createStates(install, undefined, { listed });
+      const { recorded, ownPath, copyParams } = states;
+      if (!hasOwnFiles) {
+        fs.rmSync(ownPath, { recursive: true });
+      }
+      const installs = await loadInstalledPluginIndexInstallRecords(copyParams);
+      expect(installs.demo).toEqual(hasOwnFiles ? { ...recorded, installPath: ownPath } : recorded);
 
-    const index = loadInstalledPluginIndex({ ...copyParams, installRecords: installs });
+      const index = loadInstalledPluginIndex({ ...copyParams, installRecords: installs });
+      const update = createInstalledPluginOwnershipResolver(index, copyParams.env).resolveUpdate(
+        "demo",
+      );
+      expect(update).toMatchObject({
+        ok: true,
+        value: {
+          kind: "operator-managed",
+          rootDir: recorded.installPath,
+          shadowedInstallOwner: "demo",
+          ...(hasOwnFiles ? { shadowedInstallRecord: { installPath: ownPath } } : {}),
+        },
+      });
+      expect(update.ok && "shadowedInstallRecord" in update.value).toBe(hasOwnFiles);
+    },
+  );
+
+  it("leaves a whole package to the user when the config lists one of its plugins", async () => {
+    const { recorded, ownPath, copyParams } = await createStates(npmInstall, undefined, {
+      listed: path.dirname,
+    });
+    fs.rmSync(ownPath, { recursive: true });
+    const [demo] = createInstalledPluginIndex().plugins;
+    const child = { ...demo!, pluginId: "pack/child", rootDir: recorded.installPath! };
+    const index = createInstalledPluginIndex({
+      installRecords: { pack: recorded },
+      plugins: [recordInstalledPluginIndexInstallOwner({ ...child, origin: "config" }, "pack")],
+    });
+    const ownership = createInstalledPluginOwnershipResolver(index, copyParams.env);
+    for (const pluginId of ["pack", "pack/child"]) {
+      expect(ownership.resolveUpdate(pluginId)).toMatchObject({
+        ok: true,
+        value: {
+          kind: "operator-managed",
+          pluginIds: ["pack/child"],
+          shadowedInstallOwner: "pack",
+        },
+      });
+    }
+  });
+
+  it.each([
+    {
+      plugin: "linked from another state",
+      install: {
+        ...marketplaceInstall,
+        record: (installPath: string) =>
+          ({ source: "path", sourcePath: installPath, installPath }) as const,
+      },
+      listed: itsFolder,
+    },
+    { plugin: "from another state that no config entry lists", install: npmInstall },
+  ])("still updates a plugin $plugin", async ({ install, listed }) => {
+    const { recorded, ownPath, copyParams } = await createStates(install, undefined, { listed });
+    fs.rmSync(ownPath, { recursive: true });
+    const installRecords = await loadInstalledPluginIndexInstallRecords(copyParams);
+    const index = loadInstalledPluginIndex({ ...copyParams, installRecords });
+    expect(index.plugins).toMatchObject([
+      { origin: listed ? "config" : "global", rootDir: recorded.installPath },
+    ]);
     expect(
       createInstalledPluginOwnershipResolver(index, copyParams.env).resolveUpdate("demo"),
-    ).toMatchObject({
-      ok: true,
-      value: { kind: "operator-managed", rootDir: recorded.installPath },
+    ).toMatchObject({ ok: true, value: { kind: "package" } });
+  });
+
+  it("still updates a plugin when the config lists a file that loads as another plugin", async () => {
+    const entry = "dist/index.js";
+    const { ownPath, copyParams } = await createStates(npmInstall, undefined, {
+      entry,
+      listed: (installPath) => path.join(installPath, entry),
     });
+    fs.rmSync(ownPath, { recursive: true });
+    const installRecords = await loadInstalledPluginIndexInstallRecords(copyParams);
+    const index = loadInstalledPluginIndex({ ...copyParams, installRecords });
+    const ownership = createInstalledPluginOwnershipResolver(index, copyParams.env);
+    for (const pluginId of ["demo", "index"]) {
+      expect(ownership.resolveUpdate(pluginId)).toMatchObject({
+        ok: true,
+        value: { kind: "package", installOwner: "demo", pluginIds: ["index"] },
+      });
+    }
+  });
+
+  it("still updates its own plugin while the config file lists the previous folder", async () => {
+    const { original, recorded, originalParams } = await createStates(npmInstall);
+    const listing = (installPath: string) => ({ plugins: { load: { paths: [installPath] } } });
+    fs.writeFileSync(
+      path.join(original, "openclaw.json"),
+      JSON.stringify(listing(`${recorded.installPath}-previous`)),
+    );
+    const index = loadInstalledPluginIndex({
+      ...originalParams,
+      config: listing(recorded.installPath!),
+      installRecords: { demo: recorded },
+    });
+    expect(index.plugins).toMatchObject([{ origin: "config", rootDir: recorded.installPath }]);
+    expect(
+      createInstalledPluginOwnershipResolver(index, originalParams.env).resolveUpdate("demo"),
+    ).toMatchObject({ ok: true, value: { kind: "package" } });
   });
 
   it("leaves the original state on its own plugin files", async () => {

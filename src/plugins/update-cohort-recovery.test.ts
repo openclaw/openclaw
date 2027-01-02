@@ -11,7 +11,10 @@ import { createUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import * as recoveryStore from "../infra/update-run-recovery-store.js";
 import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
-import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import {
+  deleteConfigMachineState,
+  writeConfigMachineState,
+} from "../state/config-machine-state-write.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import {
   withOpenClawTestState,
@@ -473,30 +476,66 @@ it.each([unparsedIndex, "another update is pending", sameDatabase])(
   },
 );
 
-it("saves a copied state's own paths when the original was being updated", async () => {
-  await withOpenClawTestState(
-    { label: "cohort-copied-journal", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
-    async (state) => {
-      const { stored, current, stateConfig } = await copiedStateFixture(state);
-      const stateDir = path.join(state.root, "original");
-      const configPath = path.join(stateDir, "openclaw.json");
-      beginEarlierVersionRecovery(state, stored.fixture, [], { stateDir, configPath });
+it.each(["still there", "gone"])(
+  "saves a copied state's own paths when it was copied during an update of the original, which is %s",
+  async (original) => {
+    await withOpenClawTestState(
+      { label: "cohort-copied-journal", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        const { stored, current, stateConfig } = await copiedStateFixture(state);
+        const stateDir = path.join(state.root, "original");
+        const configPath = path.join(stateDir, "openclaw.json");
+        beginEarlierVersionRecovery(state, stored.fixture, [], { stateDir, configPath });
+        if (original === "gone") {
+          fs.rmSync(stateDir, { recursive: true });
+        }
 
-      await refreshPersistedInstalledPluginIndexWithReceipt({
-        reason: "source-changed",
-        env: state.env,
-        config: stateConfig,
-      });
-      const row = readPersistedInstalledPluginIndexRowSync({ env: state.env });
-      expect(JSON.parse(row!.value_json).index.installRecords).toEqual(current);
+        await refreshPersistedInstalledPluginIndexWithReceipt({
+          reason: "source-changed",
+          env: state.env,
+          config: stateConfig,
+        });
+        const row = readPersistedInstalledPluginIndexRowSync({ env: state.env });
+        expect(JSON.parse(row!.value_json).index.installRecords).toEqual(current);
 
-      const { pair } = await beginPayloadRecovery(state);
-      expect(pair.cohort.priorArtifacts).toMatchObject([
-        { packageDir: current.fixture.installPath, record: current.fixture },
-      ]);
-    },
-  );
-});
+        const { pair } = await beginPayloadRecovery(state);
+        expect(pair.cohort.priorArtifacts).toMatchObject([
+          { packageDir: current.fixture.installPath, record: current.fixture },
+        ]);
+      },
+    );
+  },
+);
+
+it.each(["is missing", "cannot be read"])(
+  "keeps a copied state's records as saved while the recovery entry of a pending update %s",
+  async (entry) => {
+    await withOpenClawTestState(
+      { label: "cohort-unknown-journal", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        const { stored, stateConfig } = await copiedStateFixture(state);
+        const stateDir = path.join(state.root, "original");
+        const configPath = path.join(stateDir, "openclaw.json");
+        const installation = { stateDir, configPath };
+        const runId = beginEarlierVersionRecovery(state, stored.fixture, [], installation);
+        const key = `update.recovery.${runId}`;
+        if (entry === "is missing") {
+          deleteConfigMachineState(key, { env: state.env });
+        } else {
+          writeConfigMachineState(key, "unreadable", { env: state.env });
+        }
+
+        await refreshPersistedInstalledPluginIndexWithReceipt({
+          reason: "source-changed",
+          env: state.env,
+          config: stateConfig,
+        });
+        const row = readPersistedInstalledPluginIndexRowSync({ env: state.env });
+        expect(JSON.parse(row!.value_json).index.installRecords).toEqual(stored);
+      },
+    );
+  },
+);
 
 it("collects unpublished snapshots without retiring an unrelated saved cohort", async () => {
   await withOpenClawTestState(
