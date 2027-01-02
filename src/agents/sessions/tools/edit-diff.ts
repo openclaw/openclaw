@@ -158,6 +158,9 @@ interface FuzzyNormalizedFile {
 }
 
 const fuzzyGraphemeSegmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
+const NON_ASCII_RE = /[\u0080-\uFFFF]/;
+const TRAILING_LINE_WHITESPACE_ALL_RE = /[^\S\n]+(?=\n|$)/g;
+const TRAILING_LINE_WHITESPACE_INTERNAL_RE = /[^\S\n]+(?=\n)/g;
 
 function foldFuzzyCharacters(text: string): string {
   return text
@@ -168,15 +171,13 @@ function foldFuzzyCharacters(text: string): string {
 }
 
 function normalizeForFuzzyMatch(text: string, trimFinalLine = true): string {
-  return foldFuzzyCharacters(
-    text
-      .normalize("NFKC")
-      .split("\n")
-      .map((line, index, lines) =>
-        trimFinalLine || index < lines.length - 1 ? line.trimEnd() : line,
-      )
-      .join("\n"),
-  );
+  const trimPattern = trimFinalLine
+    ? TRAILING_LINE_WHITESPACE_ALL_RE
+    : TRAILING_LINE_WHITESPACE_INTERNAL_RE;
+  if (!NON_ASCII_RE.test(text)) {
+    return text.replace(trimPattern, "");
+  }
+  return foldFuzzyCharacters(text.normalize("NFKC").replace(trimPattern, ""));
 }
 
 function buildNfkcBoundaries(
@@ -216,65 +217,134 @@ function buildNfkcBoundaries(
   return boundaries;
 }
 
+function collectLineStarts(text: string): number[] {
+  const starts = [0];
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    starts.push(index + 1);
+  }
+  return starts;
+}
+
+function findLineIndex(lineStarts: readonly number[], offset: number): number {
+  let lower = 0;
+  let upper = lineStarts.length - 1;
+  while (lower < upper) {
+    const middle = Math.floor((lower + upper + 1) / 2);
+    if (lineStarts[middle]! <= offset) {
+      lower = middle;
+    } else {
+      upper = middle - 1;
+    }
+  }
+  return lower;
+}
+
+function shiftBoundary(
+  boundary: FuzzyBoundary | undefined,
+  baseOffset: number,
+): FuzzyBoundary | undefined {
+  if (!boundary) {
+    return undefined;
+  }
+  return {
+    ...(boundary.start !== undefined ? { start: baseOffset + boundary.start } : {}),
+    ...(boundary.end !== undefined ? { end: baseOffset + boundary.end } : {}),
+  };
+}
+
+function buildLineBoundaryLookup(
+  sourceLine: string,
+  sourceStart: number,
+  expectedNormalizedLength: number,
+): ((localOffset: number) => FuzzyBoundary | undefined) | null {
+  if (!NON_ASCII_RE.test(sourceLine)) {
+    const keptLength = sourceLine.trimEnd().length;
+    if (keptLength !== expectedNormalizedLength) {
+      return null;
+    }
+    const sourceEnd = sourceStart + sourceLine.length;
+    return (localOffset) => {
+      if (localOffset < 0 || localOffset > keptLength) {
+        return undefined;
+      }
+      if (localOffset === keptLength && keptLength < sourceLine.length) {
+        return { end: sourceStart + keptLength, start: sourceEnd };
+      }
+      return { start: sourceStart + localOffset, end: sourceStart + localOffset };
+    };
+  }
+  const lineNfkc = sourceLine.normalize("NFKC");
+  const keptLength = lineNfkc.trimEnd().length;
+  if (keptLength !== expectedNormalizedLength) {
+    return null;
+  }
+  if (sourceLine.length === 0) {
+    return (localOffset) =>
+      localOffset === 0 ? { start: sourceStart, end: sourceStart } : undefined;
+  }
+  const nfkcBoundaries = buildNfkcBoundaries(sourceLine, lineNfkc);
+  if (!nfkcBoundaries) {
+    return null;
+  }
+  return (localOffset) => {
+    if (localOffset < 0 || localOffset > keptLength) {
+      return undefined;
+    }
+    if (localOffset === keptLength && keptLength < lineNfkc.length) {
+      const beforeTrim = nfkcBoundaries[keptLength];
+      const afterTrim = nfkcBoundaries[lineNfkc.length];
+      return {
+        ...(afterTrim?.start !== undefined ? { start: sourceStart + afterTrim.start } : {}),
+        ...(beforeTrim?.end !== undefined ? { end: sourceStart + beforeTrim.end } : {}),
+      };
+    }
+    return shiftBoundary(nfkcBoundaries[localOffset], sourceStart);
+  };
+}
+
 function buildFuzzyBoundaryLookup(
   text: string,
   normalizedText: string,
 ): FuzzyNormalizedFile["boundaryAt"] {
-  const authoritativeNfkc = text.normalize("NFKC");
-  // Punctuation folding preserves UTF-16 length. With NFKC unchanged, only trimming can shorten it.
-  if (text.length > 0 && authoritativeNfkc === text && normalizedText.length === text.length) {
-    const segments = fuzzyGraphemeSegmenter.segment(text);
+  if (!NON_ASCII_RE.test(text) && normalizedText.length === text.length) {
     return (offset) =>
-      offset === text.length || segments.containing(offset)?.index === offset
-        ? { start: offset, end: offset }
-        : undefined;
+      offset >= 0 && offset <= text.length ? { start: offset, end: offset } : undefined;
   }
-  const nfkcBoundaries = buildNfkcBoundaries(text, authoritativeNfkc);
-  if (!nfkcBoundaries) {
+  const sourceLineStarts = collectLineStarts(text);
+  const normalizedLineStarts = collectLineStarts(normalizedText);
+  if (sourceLineStarts.length !== normalizedLineStarts.length) {
     return undefined;
   }
-
-  const boundaries: Array<FuzzyBoundary | undefined> = [];
-  let sourceLineStart = 0;
-  let normalizedLineStart = 0;
-
-  while (sourceLineStart <= authoritativeNfkc.length) {
-    const newlineIndex = authoritativeNfkc.indexOf("\n", sourceLineStart);
-    const sourceLineEnd = newlineIndex === -1 ? authoritativeNfkc.length : newlineIndex;
-    const line = authoritativeNfkc.slice(sourceLineStart, sourceLineEnd);
-    const keptLineEnd = sourceLineStart + line.trimEnd().length;
-
-    for (let offset = sourceLineStart; offset <= keptLineEnd; offset++) {
-      const boundary = nfkcBoundaries[offset];
-      if (boundary) {
-        boundaries[normalizedLineStart + offset - sourceLineStart] = boundary;
-      }
+  const lineLookups = new Map<
+    number,
+    ((localOffset: number) => FuzzyBoundary | undefined) | null
+  >();
+  return (offset) => {
+    if (offset < 0 || offset > normalizedText.length) {
+      return undefined;
     }
-
-    const normalizedLineEnd = normalizedLineStart + keptLineEnd - sourceLineStart;
-    if (keptLineEnd < sourceLineEnd) {
-      const beforeTrim = nfkcBoundaries[keptLineEnd];
-      const afterTrim = nfkcBoundaries[sourceLineEnd];
-      boundaries[normalizedLineEnd] = {
-        end: beforeTrim?.end,
-        start: afterTrim?.start,
-      };
+    const lineIndex = findLineIndex(normalizedLineStarts, offset);
+    const normStart = normalizedLineStarts[lineIndex]!;
+    const normEnd =
+      lineIndex + 1 < normalizedLineStarts.length
+        ? normalizedLineStarts[lineIndex + 1]! - 1
+        : normalizedText.length;
+    let lookup = lineLookups.get(lineIndex);
+    if (lookup === undefined) {
+      const sourceStart = sourceLineStarts[lineIndex]!;
+      const sourceEnd =
+        lineIndex + 1 < sourceLineStarts.length
+          ? sourceLineStarts[lineIndex + 1]! - 1
+          : text.length;
+      lookup = buildLineBoundaryLookup(
+        text.slice(sourceStart, sourceEnd),
+        sourceStart,
+        normEnd - normStart,
+      );
+      lineLookups.set(lineIndex, lookup);
     }
-
-    if (newlineIndex === -1) {
-      break;
-    }
-
-    const afterNewline = nfkcBoundaries[sourceLineEnd + 1];
-    boundaries[normalizedLineEnd + 1] = afterNewline;
-    normalizedLineStart = normalizedLineEnd + 1;
-    sourceLineStart = sourceLineEnd + 1;
-  }
-
-  if (boundaries.length > normalizedText.length + 1) {
-    return undefined;
-  }
-  return (offset) => boundaries[offset];
+    return lookup ? lookup(offset - normStart) : undefined;
+  };
 }
 
 export interface Edit {

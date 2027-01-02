@@ -211,6 +211,27 @@ describe("fuzzy edit source-span mapping", () => {
     ).toThrow(/ambiguous Unicode-normalization or trimmed-whitespace boundary/);
   });
 
+  it("maps fuzzy spans accurately across mixed trailing whitespace and Unicode lines", () => {
+    const content = [
+      "header   ",
+      "const a = \uFB01; // \u201Cnote\u201D  ",
+      "const target = 1;  ",
+      "const tail = cafe\u0301;",
+    ].join("\n");
+    const result = prepareChangedEdit(content, [
+      { oldText: "const target = 1;", newText: "const target = 2;" },
+      { oldText: "const tail = café;", newText: "const tail = tea;" },
+    ]);
+    expect(result.content).toBe(
+      [
+        "header   ",
+        "const a = \uFB01; // \u201Cnote\u201D  ",
+        "const target = 2;  ",
+        "const tail = tea;",
+      ].join("\n"),
+    );
+  });
+
   it.each(["fuzzy first", "exact first"])(
     "keeps mixed replacements in original coordinates with %s",
     (order) => {
