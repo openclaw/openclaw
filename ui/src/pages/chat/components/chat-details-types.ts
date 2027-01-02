@@ -90,6 +90,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     onRevokeToolGrant?: (identityId: string, tool: string) => void;
     onClearToolGrants?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
     cachedDetails?: ChatDetailsSnapshot;
+    gatewayPhase?: ApplicationGateway["snapshot"]["phase"];
     sessionFactsReady?: boolean;
     onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
     desktopPresentation?: ChatDetailsDesktopPresentation;
