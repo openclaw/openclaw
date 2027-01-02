@@ -1247,6 +1247,7 @@ it("relocates a released Python report after interrupted guest uploads without r
   });
   const sync = pythonOnlyRemote(f, publish);
   expect(await sync()).toEqual([]);
+  expect(publish).toHaveBeenCalledTimes(1);
   const first = publish.mock.calls[0]![0];
   expect(await sync()).toEqual([]);
   expect(preserved.size).toBe(2);

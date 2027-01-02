@@ -1111,13 +1111,13 @@ export async function syncWorkspaceSkills(params: {
     >();
     const publish =
       deliver &&
-      (async (choice: RuntimeChoice) => {
+      (async (choice: RuntimeChoice, phase: "publish" | "confirm" = "publish") => {
         const { usage, generation } = choice;
         const key = JSON.stringify([usage.readPath, generation?.revision ?? usage.sourceRevision]);
         let result = deliveriesByPathAndRevision.get(key);
         if (!result) {
           result = await deliver(choice);
-          if (result !== "failed") {
+          if (phase === "publish" || result !== "failed") {
             deliveriesByPathAndRevision.set(key, result);
           }
         }
@@ -1153,17 +1153,12 @@ export async function syncWorkspaceSkills(params: {
           const { identity } = plan;
           const source = runtimeSources.get(plan.entry);
           const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
-          // A released manifest has only a destination until the first live sync. An explicit
-          // null selection supersedes that destination, even when the old files remain.
           const selection = selections.get(slot);
           const predecessor = preservedLegacyDestinations.get(identity);
-          const destination = selection ? selection.destination : predecessor;
-          if (
-            !source ||
-            !destination ||
-            !plan.destinationPath ||
-            (!selection && manifest?.destinations[identity] !== destination)
-          ) {
+          const initialDestination =
+            manifest?.destinations[identity] === predecessor ? predecessor : undefined;
+          const destination = selection ? selection.destination : initialDestination;
+          if (!source || !destination || !plan.destinationPath) {
             continue;
           }
           const choice =
@@ -1173,7 +1168,7 @@ export async function syncWorkspaceSkills(params: {
           if (
             choice &&
             path.basename(path.dirname(choice.usage.readPath)) === destination &&
-            (!publish || (await publish(choice)) === "verified")
+            (!publish || (await publish(choice, selection ? "confirm" : "publish")) === "verified")
           ) {
             verifiedIncumbents.set(identity, choice);
           }
