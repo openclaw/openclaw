@@ -302,6 +302,22 @@ describe("QuestionManager", () => {
     await expect(tracked).resolves.toEqual({ status: "answered", answers, resolutionId });
   });
 
+  it("keeps ordinary settlement readable through its delivery window, not secret answers", async () => {
+    const ordinary = manager.request({ questions, timeoutMs: 900_000 });
+    const secret = manager.request({
+      questions: questions.map((question) => ({ ...question, isSecret: true })),
+      timeoutMs: 900_000,
+    });
+    manager.resolve(ordinary.id, answers);
+    manager.resolve(secret.id, answers);
+    await manager.drain();
+    await clock.advanceBy(420_000);
+    expect(manager.get(ordinary.id)).toMatchObject({ status: "answered", answers });
+    expect(manager.get(secret.id)).toBeNull();
+    await clock.advanceBy(480_000);
+    expect(manager.get(ordinary.id)).toBeNull();
+  });
+
   it("does not stamp a receipt when the synchronous commit fails", async () => {
     const record = manager.request({ questions, timeoutMs: 10_000 });
     const waiting = manager.waitAnswer(record.id, undefined, true);

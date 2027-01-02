@@ -111,11 +111,13 @@ export function connectWebPushQuestionNotifications(gateway: ApplicationGateway)
       reconcile();
     }
   });
+  const stopRegistration = listen(window, "openclaw:push-registered", () => reconcile());
   handleGateway(gateway.snapshot);
   return () => {
     disposed = true;
     stopGateway();
     stopEvents();
     stopWorker();
+    stopRegistration();
   };
 }

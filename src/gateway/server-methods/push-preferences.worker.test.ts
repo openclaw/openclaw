@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as credentials from "../../infra/client-credential-async.js";
 import * as deviceIdentity from "../../infra/device-identity-async.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
@@ -20,7 +21,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("recovers the preferences identity without waiting for repeated identity work", async () => {
+it("reads preferences without initializing or waiting for the process identity", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -29,8 +30,6 @@ it("recovers the preferences identity without waiting for repeated identity work
     keys: { p256dh: ["synthetic", "p256dh"].join("-"), auth: ["synthetic", "auth"].join("-") },
     binding: { deviceId: "browser-device", userProfileId: profileId },
   });
-  const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
-  const gatewayId = identity.deviceId;
   const native = vi.spyOn(DatabaseSync.prototype, "prepare");
   const order: string[] = [];
   const respond = vi.fn(() => order.push("response"));
@@ -100,40 +99,49 @@ it("recovers the preferences identity without waiting for repeated identity work
       ["operator.read"],
     ),
   };
-  const unavailable = vi
-    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
-    .mockRejectedValueOnce(new Error("Device identity unavailable"));
-  await pushHandlers["push.web.preferences.get"](readOptions);
-  unavailable.mockRestore();
-  expect(respond.mock.calls.at(-1)).toMatchObject([
-    true,
-    { gatewayId: undefined, user: { detailLevel: "detailed" } },
-    undefined,
-  ]);
-  await pushHandlers["push.web.preferences.get"](readOptions);
-  expect(respond.mock.calls.at(-1)).toMatchObject([
-    true,
-    {
-      durableIdentity: true,
-      gatewayId,
-      user: { detailLevel: "detailed" },
-    },
-    undefined,
-  ]);
-  const identityWork = createDeferred<typeof identity | null>();
-  const lookup = vi
-    .spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync")
-    .mockReturnValue(identityWork.promise);
+  expect(deviceIdentity.getProcessDeviceIdentity()).toBeUndefined();
+  const identityWork = createDeferred<never>();
+  const operate = credentials.runClientCredentialOperationAsync;
+  const worker = vi
+    .spyOn(credentials, "runClientCredentialOperationAsync")
+    .mockImplementation((env, operation) =>
+      operation.kind === "identity.create" ? identityWork.promise : operate(env, operation),
+    );
   respond.mockClear();
-  const reading = Promise.resolve(pushHandlers["push.web.preferences.get"](readOptions));
+  const reading = Promise.all([
+    pushHandlers["push.web.preferences.get"](readOptions),
+    pushHandlers["push.web.preferences.get"]({
+      ...readOptions,
+      params: { endpoint: endpoint + "/unbound" },
+    }),
+  ]);
   try {
-    await vi.waitFor(() =>
-      expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ gatewayId }), undefined),
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+    expect(respond.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          true,
+          expect.objectContaining({ gatewayId: undefined, user: { detailLevel: "detailed" } }),
+          undefined,
+        ],
+        [false, undefined, expect.objectContaining({ code: "INVALID_REQUEST" })],
+      ]),
+    );
+    expect(worker.mock.calls.some(([, operation]) => operation.kind === "identity.create")).toBe(
+      false,
     );
   } finally {
-    identityWork.resolve(identity);
+    identityWork.reject(new Error("Identity worker unavailable"));
+    await identityWork.promise.catch(() => {});
     await reading;
-    lookup.mockRestore();
+    worker.mockRestore();
   }
+  const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
+  await pushHandlers["push.web.preferences.get"](readOptions);
+  expect(respond.mock.calls.at(-1)).toMatchObject([
+    true,
+    { gatewayId: identity.deviceId },
+    undefined,
+  ]);
   expect(native).not.toHaveBeenCalled();
 });

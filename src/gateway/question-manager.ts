@@ -638,7 +638,10 @@ export class QuestionManager {
           if (this.entries.get(entry.record.id) === entry) {
             entry.job = this.scheduler.schedule({
               id: `${this.scheduleId}:${entry.record.id}`,
-              delayMs: QUESTION_RESOLVED_ENTRY_GRACE_MS,
+              delayMs: Math.max(
+                QUESTION_RESOLVED_ENTRY_GRACE_MS,
+                entry.ordinary ? entry.record.expiresAtMs - this.scheduler.now() : 0,
+              ),
               run: () => {
                 if (this.entries.get(entry.record.id) === entry) {
                   this.entries.delete(entry.record.id);

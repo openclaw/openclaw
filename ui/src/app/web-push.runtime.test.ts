@@ -102,8 +102,19 @@ it("dismisses resolved and late alerts while preserving pending, inaccessible an
   const notifications = [pending, inaccessible, finished, unmarked];
   installNotifications(notifications);
   const { client, request } = gatewayClient();
+  let registered = false;
   request.mockImplementation(async (method, params?: unknown) => {
+    if (method === "push.web.vapidPublicKey") {
+      return { vapidPublicKey: Buffer.from(vapidBytes).toString("base64url") };
+    }
+    if (method === "push.web.subscribe") {
+      registered = true;
+      return {};
+    }
     if (method === "push.web.preferences.get") {
+      if (!registered) {
+        throw new Error("subscription is not bound to this device");
+      }
       return { gatewayId: "gateway-a" };
     }
     if (!params || typeof params !== "object" || !("id" in params)) {
@@ -123,6 +134,14 @@ it("dismisses resolved and late alerts while preserving pending, inaccessible an
   );
   const stop = connectWebPushQuestionNotifications(gateway);
   try {
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("push.web.preferences.get", {
+        endpoint: existingSubscription().endpoint,
+      }),
+    );
+    expect(questionRequests(request)).toHaveLength(0);
+    grantPermission();
+    await subscribeToWebPush(client, () => {});
     await vi.waitFor(() => expect(questionRequests(request)).toContainEqual({ id }));
     await nextEventLoopTurn();
     expect(pending.close).not.toHaveBeenCalled();
