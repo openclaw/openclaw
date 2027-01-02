@@ -392,10 +392,13 @@ it.each([
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("timeoutSeconds"));
 });
 
-it("shows one message when the provider itself reports the timeout", async () => {
+it.each([
+  ["request timed out", "The model didn't answer before this request's time limit."],
+  ["Request timed out. Rate limit exceeded.", "rate limit"],
+])("shows one message when the provider itself reports %s", async (errorMessage, text) => {
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "error",
-    errorMessage: "request timed out",
+    errorMessage,
     content: [],
   });
   const { result } = await resolveTerminal({
@@ -407,7 +410,7 @@ it("shows one message when the provider itself reports the timeout", async () =>
   });
   expect(result.payloads).toEqual([
     expect.objectContaining({
-      text: expect.stringContaining("The model didn't answer before this request's time limit."),
+      text: expect.stringMatching(new RegExp(text, "i")),
       isError: true,
     }),
   ]);

@@ -56,9 +56,7 @@ export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEX
 
 const SILENT_MODEL_TEXT = "The model didn't answer before this request's time limit.";
 export const silentModelNotice = (toolsRan: boolean) =>
-  toolsRan
-    ? `${SILENT_MODEL_TEXT} The steps it had already finished are saved in this chat. Ask it to continue.`
-    : `${SILENT_MODEL_TEXT} Nothing was lost. Send your message again to retry.`;
+  `${SILENT_MODEL_TEXT} ${toolsRan ? "The steps it had already finished are saved in this chat. Ask it to continue." : "Nothing was lost. Send your message again to retry."}`;
 export const isSilentModelNotice = (text: string) => text.startsWith(SILENT_MODEL_TEXT);
 
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
