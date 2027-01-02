@@ -10,6 +10,7 @@ import {
   setupCronServiceSuite,
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
+import { needsCronTimerMaintenance } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
 import { loadCronJobsStore } from "./store.js";
 import type { CronJob } from "./types.js";
@@ -64,6 +65,21 @@ it.each([12, 14])("realigns a saved %i:17 slot to the host's 13:17", (hour) => {
     { nowMs: local(11), changed: true },
   );
 });
+
+it.each(["pacedNextRunAtMs", "startupCatchupAtMs", "forcePreservedNextRunAtMs"] as const)(
+  "skips maintenance for a host-local deadline matching %s",
+  (marker) => {
+    const nextRunAtMs = now + 30_000;
+    const job = cronTestJob({
+      id: marker,
+      schedule: { kind: "cron", expr: "17 13 * * *" },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "daily" },
+      state: { nextRunAtMs, [marker]: nextRunAtMs },
+    });
+    expect(needsCronTimerMaintenance(job, now)).toBe(false);
+  },
+);
 
 it("preserves a provider reset beyond ordinary backoff on a host-local schedule", () => {
   const local = (minute: number) => new Date(2026, 0, 15, 9, minute).getTime();

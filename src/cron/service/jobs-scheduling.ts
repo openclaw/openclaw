@@ -301,6 +301,9 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
     job.state.restartRetryConsumed ||
     !hasScheduledNextRunAtMs(nextRun) ||
     nowMs >= nextRun ||
+    job.state.startupCatchupAtMs === nextRun ||
+    job.state.pacedNextRunAtMs === nextRun ||
+    job.state.forcePreservedNextRunAtMs === nextRun ||
     typeof job.state.queuedAtMs === "number" ||
     typeof job.state.runningAtMs === "number"
   ) {
@@ -338,7 +341,17 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
     resolveJobLastRunStatus(job) !== "error"
   ) {
     const lastEnd = resolveJobLastRunEndedAtMs(job);
-    return lastEnd === undefined || nextRun !== lastEnd + MIN_REFIRE_GAP_MS;
+    if (lastEnd === undefined) {
+      return true;
+    }
+    if (
+      job.state.lastDurationMs === 0 &&
+      job.updatedAtMs < lastEnd &&
+      nextRun === job.updatedAtMs + MIN_REFIRE_GAP_MS
+    ) {
+      return false;
+    }
+    return nextRun !== lastEnd + MIN_REFIRE_GAP_MS;
   }
   if (nextRun < naturalNext) {
     return job.payload.kind !== "agentTurn";
@@ -748,10 +761,6 @@ export function recomputeSingleJobForMaintenance(
   const startupCatchupAtMs = job.state.startupCatchupAtMs;
   const pacedNextRunAtMs = job.state.pacedNextRunAtMs;
   const nextRunAtMs = job.state.nextRunAtMs;
-  const hasForcePreservedNextRun =
-    isFiniteTimestamp(job.state.forcePreservedNextRunAtMs) &&
-    hasScheduledNextRunAtMs(nextRunAtMs) &&
-    job.state.forcePreservedNextRunAtMs === nextRunAtMs;
   const hasPendingStartupCatchup =
     isFiniteTimestamp(startupCatchupAtMs) &&
     hasScheduledNextRunAtMs(nextRunAtMs) &&
@@ -771,13 +780,7 @@ export function recomputeSingleJobForMaintenance(
 
   if (!hasScheduledNextRunAtMs(job.state.nextRunAtMs)) {
     changed = recomputeJob() || changed;
-  } else if (
-    repairFutureCronNextRunAtMs &&
-    !hasPendingStartupCatchup &&
-    !hasPendingPacedNextRun &&
-    !hasForcePreservedNextRun &&
-    isStaleFutureCronSlot(job, now)
-  ) {
+  } else if (repairFutureCronNextRunAtMs && isStaleFutureCronSlot(job, now)) {
     changed = recomputeJob() || changed;
   } else if (
     recomputeExpired &&
