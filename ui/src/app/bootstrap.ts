@@ -448,11 +448,12 @@ export function bootstrapApplication(
     if (local && bootComposerElement()?.value) {
       return;
     }
+    const panes = shell?.routeOutlet?.renderedElements?.("openclaw-chat-pane");
     const composerWriter =
       local &&
       phase === "connected" &&
       client?.recoveryScopeReady &&
-      document.querySelector<HTMLTextAreaElement>('textarea[name="openclaw-route-composer"]')?.value
+      panes?.some((pane) => pane.ownsRouteComposer && pane.composerElement?.value)
         ? (selfUser?.id ??
           (selfUser === null && client.recoveryScope ? `scope:${client.recoveryScope}` : null))
         : null;
@@ -606,6 +607,10 @@ export function bootstrapApplication(
     gateway,
     connectionBootstrap,
     agents,
+    readWarmScope: () =>
+      warmBoot && gateway.connectionRevision === warmBootConnectionRevision
+        ? bootRecord?.recoveryScope
+        : undefined,
     get offlineSessionDefaults() {
       return warmBoot && gateway.connectionRevision === warmBootConnectionRevision
         ? (bootRecordPersistence?.readSessionDefaults() ?? null)

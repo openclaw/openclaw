@@ -8,6 +8,7 @@ import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
   resolveChatSnapshotKey,
+  setChatHistoryCursor,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import { snapshotStoreGeneration } from "./session-snapshot-invalidation-events.ts";
@@ -16,6 +17,7 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
   protected hydrateStoredChatSnapshot(
     state: NonNullable<ChatPaneSnapshotHydration["state"]>,
     sessionKey: string,
+    prepare = false,
   ): void {
     if (!this.sessionSnapshotStore) {
       return;
@@ -26,7 +28,7 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
     const generation = snapshotStoreGeneration;
     const requests = chatHistoryRequests(state);
     const isCurrent = () =>
-      requests.initialSnapshotHydration === hydration &&
+      (prepare || requests.initialSnapshotHydration === hydration) &&
       generation === snapshotStoreGeneration &&
       this.state === state &&
       this.ownsChatSnapshot(target) &&
@@ -63,8 +65,15 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
       connected: this.context.gateway.snapshot.phase === "connected",
       promise: Promise.resolve(),
     };
-    requests.initialSnapshotHydration = projectChatFields(hydration, ["titlePending"]);
     const ready = this.sessionSnapshotStore.readReady(cacheKey);
+    if (prepare) {
+      if (!state.currentSessionId && ready?.sessionId && ready.deltaCursor && isCurrent()) {
+        const adopt = () => adoptSnapshot({ ...ready, board: undefined });
+        setChatHistoryCursor(state, ready.deltaCursor, { ...ready, adopt });
+      }
+      return;
+    }
+    requests.initialSnapshotHydration = projectChatFields(hydration, ["titlePending"]);
     if (ready) {
       adoptSnapshot(ready);
     }

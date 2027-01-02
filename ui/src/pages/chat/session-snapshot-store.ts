@@ -95,10 +95,11 @@ function readSharedPrewarm(
 export function waitForPrewarmedChatSnapshot(
   cacheKey: string,
   joinDetails = true,
-): Promise<void> | undefined {
+  resolved?: SessionSnapshotStore,
+): Promise<unknown> | undefined {
   const entry = peekPrewarmedChatSnapshot();
   if (entry?.cacheKey !== cacheKey || entry.cancelled) {
-    return undefined;
+    return resolved && raceWithTimeout(resolved.warm(cacheKey), 100, () => null);
   }
   if (entry.prepared?.snapshot !== undefined) {
     return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;

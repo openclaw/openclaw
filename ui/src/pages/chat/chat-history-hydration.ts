@@ -521,6 +521,7 @@ export async function hydrateChatHistory(
       inputRunIds = readChatInputRunIds(state);
     }
     let cursor = readChatHistoryCursor(state);
+    const warm = state.chatHistoryCursor?.snapshot;
     const localReset = requests.windowReset?.isCurrent() ? requests.windowReset : undefined;
     resetOwner = state.chatHistoryCursor ?? localReset;
     const receipt = resetOwner ?? retry;
@@ -578,7 +579,8 @@ export async function hydrateChatHistory(
         }
       }
     }
-    if (isHistoryCursor(response) && response.kind === "reset") {
+    const match = "sessionInfo" in response && response.sessionInfo?.sessionId === warm?.sessionId;
+    if (isHistoryCursor(response) && (response.kind === "reset" || (warm && !match))) {
       delete requests.sendTarget;
       beforeReset ??= beforeCursorRead ?? atRead;
       rememberRead();
@@ -831,6 +833,8 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response)) {
       if (!response.sessionInfo) {
         throw new Error("chat history delta omitted uncached session metadata");
+      } else if (match && warm && cursor === warm.deltaCursor) {
+        warm.adopt();
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
       const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);

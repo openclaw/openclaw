@@ -465,9 +465,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     if (
       snapshot.client &&
       (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
+      (state.connected || !this.context.readWarmScope?.()) &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
+      if (state.connected && snapshot.hello?.auth?.recoveryScope && !state.chatMessages.length) {
+        this.hydrateStoredChatSnapshot(state, state.sessionKey, true);
+      }
       void syncSelectedSessionMessageSubscription(state, {
         force: true,
         initialHistory: true,

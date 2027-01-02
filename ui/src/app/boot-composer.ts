@@ -11,6 +11,7 @@ type BootComposerDraft = {
   scroll: readonly [left: number, top: number];
 };
 
+const BOOT_COMPOSER_ID = "openclaw-boot-composer";
 const ROUTE_COMPOSER_NAME = "openclaw-route-composer";
 
 type StartupTextarea = HTMLTextAreaElement & {
@@ -22,6 +23,8 @@ type StartupTextarea = HTMLTextAreaElement & {
 let element: StartupTextarea | null = null;
 let restoredWriter: unknown;
 let scroll: readonly [left: number, top: number] = [0, 0];
+let stopHistory: (() => void) | undefined;
+let stopReloadGuard: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
@@ -31,66 +34,63 @@ export function finishBootFrame(region?: "sidebar" | "transcript"): void {
 }
 
 export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationStartup>): void {
-  const candidate = document.querySelector<StartupTextarea>("textarea#openclaw-boot-composer");
-  if (!candidate) {
+  const candidate = document.getElementById(BOOT_COMPOSER_ID);
+  if (!(candidate instanceof HTMLTextAreaElement)) {
     return;
   }
-  candidate.releaseGuard?.();
-  if (
-    !initial.startsApplicationRouter ||
-    !document.documentElement.hasAttribute("data-openclaw-boot-chat")
-  ) {
+  const input: StartupTextarea = candidate;
+  input.releaseGuard?.();
+  const applicationRoute = initial.startsApplicationRouter;
+  if (!applicationRoute || !document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
     candidate.remove();
     return;
   }
-  candidate.scope = gatewayCredentialScope(initial.settings.gatewayUrl);
-  const local = candidate.scope === initial.documentGatewayScope;
-  candidate.writer = local && initial.embedded?.preferences?.profileId;
-  restoredWriter = local && !("bootInput" in candidate) && history.state?.composerWriter;
-  if (restoredWriter && (!candidate.writer || candidate.writer === restoredWriter)) {
-    candidate.name = ROUTE_COMPOSER_NAME;
-    candidate.hidden = !candidate.writer;
-  } else if (candidate.hidden) {
-    candidate.value = "";
-    candidate.hidden = false;
+  input.scope = gatewayCredentialScope(initial.settings.gatewayUrl);
+  const local = input.scope === initial.documentGatewayScope;
+  input.writer = local && initial.embedded?.preferences?.profileId;
+  restoredWriter = local && !("bootInput" in input) && history.state?.composerWriter;
+  if (restoredWriter && (!input.writer || input.writer === restoredWriter)) {
+    input.name = ROUTE_COMPOSER_NAME;
+    input.hidden = !input.writer;
+  } else if (input.hidden) {
+    input.value = "";
+    input.hidden = false;
   }
   element = candidate;
   snapshotBootComposerScroll();
-  const trackFocus = () =>
-    candidate.toggleAttribute("data-focused", document.activeElement === candidate);
-  if (document.activeElement === candidate) {
-    trackFocus();
+  const focus = () => input.toggleAttribute("data-focused", document.activeElement === input);
+  if (document.activeElement === input) {
+    focus();
   }
-  listen(candidate, "focus", trackFocus);
-  listen(candidate, "blur", () => setTimeout(() => candidate.isConnected && trackFocus(), 0));
-  const canReload = () => !candidate.value;
-  const releaseGuard = registerControlUiReloadGuard(canReload, () => {
-    if (candidate.hidden || !candidate.isConnected) {
-      if (window.confirm("Discard the startup draft?")) {
+  listen(input, "focus", focus);
+  listen(input, "blur", () => setTimeout(() => input.isConnected && focus(), 0));
+  const releaseGuard = registerControlUiReloadGuard(
+    () => candidate.value.length === 0,
+    () => {
+      if (input.isConnected && !input.hidden) {
+        input.focus({ preventScroll: true });
+      } else if (window.confirm("Discard the startup draft?")) {
         retireBootComposer();
       }
-    } else {
-      candidate.focus({ preventScroll: true });
-    }
-  });
+    },
+  );
   const stopBeforeUnload = listen(window, "beforeunload", (event) => {
-    if (!canReload()) {
-      if (candidate.writer && candidate.bootInput) {
+    if (candidate.value.length > 0) {
+      if (input.writer && input.bootInput) {
         try {
-          history.replaceState({ ...history.state, composerWriter: candidate.writer }, "");
-          candidate.name = ROUTE_COMPOSER_NAME;
+          history.replaceState({ ...history.state, composerWriter: input.writer }, "");
+          input.name = ROUTE_COMPOSER_NAME;
         } catch {}
       }
       event.preventDefault();
       event.returnValue = "";
     }
   });
-  const stopHistory = listen(globalThis, "popstate", retireBootComposer);
-  candidate.releaseGuard = () => {
+  stopReloadGuard = () => {
     releaseGuard();
     stopBeforeUnload();
-    stopHistory();
   };
+  stopHistory = listen(globalThis, "popstate", retireBootComposer);
 }
 
 export function bootComposerElement(): HTMLTextAreaElement | null {
@@ -120,9 +120,8 @@ export function bootCopyHint() {
   return hint?.localName === "small" ? hint : null;
 }
 
-export function hasBootDraft() {
-  return element && !element.hidden && (element.value || "bootInput" in element);
-}
+export const hasBootDraft = () =>
+  element && !element.hidden && (element.value || "bootInput" in element);
 
 export function confirmBootComposer(
   profileId: string | null | undefined,
@@ -150,12 +149,8 @@ export function confirmBootComposer(
   return element;
 }
 
-export function takeBootComposer(
-  profileId: string | null,
-  gatewayUrl: string,
-  recoveryScope?: string,
-): BootComposerDraft | null {
-  const textarea = confirmBootComposer(profileId, gatewayUrl, recoveryScope);
+export function takeBootComposer(profileId: string | null, url: string, scope?: string) {
+  const textarea = confirmBootComposer(profileId, url, scope);
   if (!textarea) {
     return null;
   }
@@ -173,7 +168,10 @@ export function takeBootComposer(
 
 export function retireBootComposer(): void {
   bootCopyHint()?.remove();
-  element?.releaseGuard?.();
+  stopReloadGuard?.();
+  stopReloadGuard = undefined;
+  stopHistory?.();
+  stopHistory = undefined;
   element?.remove();
   element = null;
   scroll = [0, 0];

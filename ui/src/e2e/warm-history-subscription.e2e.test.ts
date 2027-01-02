@@ -188,8 +188,8 @@ suite.define(() => {
         expect(oldSnapshotKey).toBeDefined();
         expect(await storedTranscriptEntries(page, oldSnapshotKey!)).toEqual([true, true]);
 
-        const replaced = change === "compaction" || change === "branch change";
-        const finalMessages = replaced
+        const reset = change === "compaction" || change === "branch change";
+        const finalMessages = reset
           ? [
               message(1, "Replacement question", "replacement-1"),
               message(2, "Replacement answer", "replacement-2"),
@@ -215,7 +215,24 @@ suite.define(() => {
           hasMore: false,
           totalMessages: finalMessages.length,
         };
-        await gateway.setMethodResponse("chat.startup", full);
+        await gateway.setMethodResponse(
+          "chat.startup",
+          reset
+            ? { cases: [{ match: { cursor }, response: { kind: "reset" } }, { response: full }] }
+            : {
+                kind: "delta",
+                sessionInfo: finalSession,
+                deltaCursor: "current-history-cursor",
+                messages:
+                  change === "current"
+                    ? []
+                    : added.map((entry) => ({
+                        message: entry,
+                        messageId: entry["__openclaw"].id,
+                        messageSeq: entry["__openclaw"].seq,
+                      })),
+              },
+        );
         await page.goto(new URL(`/chat/main/${sessionId.slice(0, 8)}`, suite.server.baseUrl).href);
         await gateway.waitForRequest("connect");
         expect(
@@ -234,8 +251,7 @@ suite.define(() => {
         if (!isRecord(warm.params)) {
           throw new Error("Missing warm subscription parameters");
         }
-        expect(warm.params).toHaveProperty("initialHistory.limit", 8);
-        expect(warm.params).not.toHaveProperty("initialHistory.cursor");
+        expect(warm.params).toMatchObject({ initialHistory: { cursor } });
         await expectTranscriptWithheld(page);
         if (change === "scope change" || change === "scope change in WebKit") {
           const hello = await evaluateControlUiContext(
@@ -309,7 +325,19 @@ suite.define(() => {
             "sessions.messages.subscribe",
             {
               key: sessionKey,
-              initialHistory: { ok: true, payload: full },
+              initialHistory: {
+                ok: true,
+                payload: {
+                  kind: "delta",
+                  sessionInfo: session,
+                  deltaCursor: "retired-owner-cursor",
+                  messages: added.map((entry) => ({
+                    message: entry,
+                    messageId: entry["__openclaw"].id,
+                    messageSeq: entry["__openclaw"].seq,
+                  })),
+                },
+              },
             },
             { match: warm.params, exactParams: true },
           );
@@ -378,13 +406,22 @@ suite.define(() => {
         await updateSession(finalSession);
         await gateway.resolveDeferred("sessions.messages.subscribe");
         await expectTranscriptWithheld(page);
+        if (reset) {
+          await gateway.deferNext("chat.startup");
+        }
         await gateway.resolveDeferred("chat.startup");
+        if (reset) {
+          const refill = await gateway.waitForRequest("chat.startup");
+          expect(refill.params).not.toHaveProperty("cursor");
+          await expectTranscriptWithheld(page);
+          await gateway.resolveDeferred("chat.startup");
+        }
         await expectTranscriptReady(page);
         await expectTranscript(
           page,
           finalMessages.map((entry) => entry.content),
         );
-        expect(await gateway.getRequests("chat.startup")).toEqual([]);
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(reset ? 1 : 0);
         expect(await gateway.getRequests("chat.history")).toEqual([]);
       };
       if (change === "scope change in WebKit") {

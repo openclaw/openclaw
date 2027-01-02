@@ -16,9 +16,11 @@ import {
 import { prepareApplicationStartup } from "../../app/bootstrap-connection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { sessionProgressCardsForGateway } from "../../lib/session-progress-cards.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
@@ -547,3 +549,93 @@ it.each([
     }
   },
 );
+
+it("joins pending storage when hello arrives before the literal pane has a cursor", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const disk = createDeferred<unknown>();
+  const delta = createDeferred<unknown>();
+  const history = vi.fn((_method: string, _params: unknown) => delta.promise);
+  const fixture = mountedFixture(
+    "late-snapshot",
+    {},
+    { "chat.startup": history, "chat.history": history },
+  );
+  const { sessionKey, context } = fixture;
+  const { gateway } = context;
+  gateway.connection.gatewayUrl = loadSettings().gatewayUrl;
+  const client = expectDefined(gateway.snapshot.client, "connecting client");
+  const scope = client.recoveryScope;
+  Object.assign(context, { readWarmScope: () => scope });
+  Object.assign(gateway.snapshot, { phase: "connecting", hello: null });
+  using ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+  using identity = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("");
+  using read = vi
+    .spyOn(snapshotDatabase, "readStoredChatSnapshotRecord")
+    .mockReturnValue(disk.promise);
+  onTestFinished(() => {
+    disk.resolve(null);
+    delta.resolve(null);
+    discardPrewarmedChatSnapshot();
+    vi.useRealTimers();
+  });
+  const key = resolveChatSnapshotKey(
+    { settings: gateway.connection, client: { offlineRecoveryScope: scope } },
+    { sessionKey },
+  );
+  const pending = prewarmChatSnapshot(key);
+  const { pane } = fixture.render({
+    active: true,
+    ownsRouteComposer: true,
+    sessionSnapshotStore: new SessionSnapshotStore(),
+  });
+  flush();
+  await vi.advanceTimersByTimeAsync(10);
+  const hello = gatewayHelloForMethods(["chat.startup", "chat.history"]);
+  Object.assign(expectDefined(hello.auth, "live auth"), { recoveryScope: scope });
+  identity.mockRestore();
+  using offline = vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue(scope);
+  fixture.pane.applyGatewaySnapshot({
+    ...gateway.snapshot,
+    phase: "connected",
+    hello,
+    selfUser: { id: "account-a" },
+  });
+  await vi.advanceTimersByTimeAsync(20);
+  flush();
+  expect(history).not.toHaveBeenCalled();
+  const sessionId = "late-snapshot";
+  const progressCard = { sessionKey, markdown: "Review the saved plan", revision: 1, updatedAt: 1 };
+  const progress = () => sessionProgressCardsForGateway(gateway).get({ sessionKey });
+  disk.resolve({
+    projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
+    savedAt: 1,
+    sessionKey: key,
+    sessionId,
+    snapshot: {
+      sessionId,
+      deltaCursor: "admitted-cursor",
+      messages: [{ role: "assistant", content: "Stored conversation" }],
+      pagination: { hasMore: false, completeSnapshot: true },
+      progressCard,
+    },
+  });
+  await pending;
+  await vi.advanceTimersByTimeAsync(0);
+  await waitForSolid(() => expect(history).toHaveBeenCalledOnce());
+  expect(offline).toHaveBeenCalled();
+  expect(history.mock.calls[0]?.[1]).toMatchObject({ sessionKey, cursor: "admitted-cursor" });
+  expect(pane.textContent).not.toContain("Stored conversation");
+  expect(progress()).toBeUndefined();
+  ready.mockRestore();
+  fixture.pane.applyGatewaySnapshot({ ...gateway.snapshot });
+  delta.resolve({
+    kind: "delta",
+    messages: [],
+    deltaCursor: "accepted-cursor",
+    sessionInfo: { key: sessionKey, kind: "direct", sessionId, updatedAt: 2 },
+  });
+  await waitForSolid(() => expect(pane.textContent).toContain("Stored conversation"));
+  expect(progress()).toEqual(progressCard);
+  expect(read).toHaveBeenCalledExactlyOnceWith(key);
+  expect(history).toHaveBeenCalledOnce();
+});

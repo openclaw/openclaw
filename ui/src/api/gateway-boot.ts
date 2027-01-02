@@ -45,6 +45,7 @@ export class EarlyGateway {
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      offlineRecoveryScope: undefined,
       clientName: options.clientName ?? "openclaw-control-ui",
       get chatTimeouts() {
         return currentOptions().chatTimeouts;

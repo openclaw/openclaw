@@ -502,7 +502,6 @@ function prepareWarmSnapshot(
   const initial = prepareApplicationStartup();
   Object.assign(initial.settings, loadSettings(gatewayUrl));
   early = startEarlyApplicationGateway(initial);
-  initial.prewarmChatSnapshot();
   if (!early?.credentials) {
     throw new Error("Expected a warm early Gateway");
   }
@@ -533,7 +532,7 @@ function prepareWarmSnapshot(
   };
 }
 
-async function connectWarmGateway(capabilities?: string[]) {
+async function connectWarmGateway(capabilities?: string[], recoveryScope = "account-a") {
   const socket = getLatestWebSocket();
   socket.emitOpen();
   socket.emitConnectChallenge({ nonce: "warm-early", ts: 1_800_000_000_000 });
@@ -544,7 +543,7 @@ async function connectWarmGateway(capabilities?: string[]) {
       type: "hello-ok",
       protocol: PROTOCOL_VERSION,
       ...(capabilities ? { features: { capabilities } } : {}),
-      auth: { method: "token", role: "operator", scopes: [], recoveryScope: "account-a" },
+      auth: { method: "token", role: "operator", scopes: [], recoveryScope },
     }),
   );
   await vi.dynamicImportSettled();
@@ -586,7 +585,7 @@ it("honors a draft cleared in another tab while the shell loads", async () => {
 });
 
 it.each(["before", "after"])(
-  "requests fresh history without a cached cursor prepared %s hello before mounting the pane",
+  "requests warm cursor history prepared %s hello before mounting the pane",
   async (timing) => {
     const warm = prepareWarmSnapshot();
     if (timing === "before") {
@@ -605,10 +604,11 @@ it.each(["before", "after"])(
         params: expect.objectContaining({
           key: "agent:main:warm",
           initialHistory: {
-            limit: 8,
+            limit: 80,
             maxBytes: 262144,
-            toolResultMaxChars: 512,
-            knownState: {},
+            toolResultMaxChars: 2000,
+            cursor: "warm-cursor",
+            knownState: { commands: "commands-1" },
           },
         }),
       }),
@@ -617,61 +617,39 @@ it.each(["before", "after"])(
   },
 );
 
-it.each(["different route cache", "foreground handoff", "retired recovery scope"])(
-  "does not replace fresh history with cached history after %s",
-  async (change) => {
-    const warm =
-      change === "different route cache"
-        ? prepareWarmSnapshot(
-            "/dashboard/main/mission-control",
-            "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
-          )
-        : prepareWarmSnapshot();
-    const socket = await connectWarmGateway();
-    const sent = () => socket.sent.map((frame) => JSON.parse(frame));
-    const subscription = sent().find((frame) => frame.method === "sessions.messages.subscribe");
-    expect(subscription?.params.initialHistory).toEqual({
-      limit: 8,
-      maxBytes: 262144,
-      toolResultMaxChars: 512,
-      knownState: {},
-    });
-    if (change === "different route cache") {
-      expect(subscription.params.key).not.toBe(
-        "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
-      );
-    }
-    socket.emitMessage(
-      gatewaySuccessFrame(subscription.id, {
-        subscriptionId: subscription.params.subscriptionId,
-        key: subscription.params.key,
-        initialHistory: { ok: true, payload: { sessionId: "fresh-session", messages: [] } },
+it.each([
+  "different route cache",
+  "foreground handoff",
+  "retired recovery scope",
+  "account change",
+])("leaves warm history with the pane after %s", async (change) => {
+  const warm = prepareWarmSnapshot();
+  expect(warm.transport.client.offlineRecoveryScope).toBeUndefined();
+  if (change === "different route cache") {
+    discardPrewarmedChatSnapshot();
+  }
+  const socket = await connectWarmGateway(
+    undefined,
+    change === "account change" ? "account-b" : "account-a",
+  );
+  if (change === "foreground handoff") {
+    expect(
+      warm.transport.adopt({
+        url: warm.initial.settings.gatewayUrl,
+        token: warm.initial.settings.token,
       }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    if (change === "foreground handoff") {
-      expect(
-        warm.transport.adopt({
-          url: warm.initial.settings.gatewayUrl,
-          token: warm.initial.settings.token,
-        }),
-      ).toBe(warm.transport.client);
-      const adopted = await takeEarlyGatewaySubscription(
-        warm.transport.client,
-        "agent:main:warm",
-        {},
-      );
-      expect(adopted).not.toBeNull();
-      expect(adopted?.initialHistory).toBeUndefined();
-    } else if (change === "retired recovery scope") {
-      warm.transport.client.retireOfflineRecoveryScope();
-    }
-    await warm.resolve();
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sent().map((frame) => frame.method)).toEqual(["connect", "sessions.messages.subscribe"]);
-  },
-);
+    ).toBe(warm.transport.client);
+    await expect(
+      takeEarlyGatewaySubscription(warm.transport.client, "agent:main:warm", {}),
+    ).resolves.toBeNull();
+  } else if (change === "retired recovery scope") {
+    warm.transport.client.retireOfflineRecoveryScope();
+  }
+  await warm.resolve();
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(socket.sent.map((frame) => JSON.parse(frame).method)).toEqual(["connect"]);
+});
 
 it.each(["account-a", "account-b"])(
   "captures the composer owner before runtime handoff: %s",

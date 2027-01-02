@@ -15,18 +15,12 @@ export function adoptBootComposer(
   >,
 ): void {
   const state = pane.state;
-  const { selfUser, phase, client } = pane.context.gateway.snapshot;
+  const { gateway } = pane.context;
+  const { selfUser, phase, client } = gateway.snapshot;
+  const ready = phase === "connected" && client?.recoveryScopeReady && selfUser !== undefined;
   const boot =
-    pane.ownsRouteComposer &&
-    state &&
-    phase === "connected" &&
-    client?.recoveryScopeReady &&
-    selfUser !== undefined
-      ? takeBootComposer(
-          selfUser?.id ?? null,
-          pane.context.gateway.connection.gatewayUrl,
-          client.recoveryScope,
-        )
+    pane.ownsRouteComposer && state && ready
+      ? takeBootComposer(selfUser?.id ?? null, gateway.connection.gatewayUrl, client.recoveryScope)
       : null;
   if (!state || !boot) {
     return;

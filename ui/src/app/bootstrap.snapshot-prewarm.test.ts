@@ -1,5 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { MockWebSocket } from "../api/gateway-socket.test-support.ts";
 import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import * as prewarm from "../pages/chat/chat-snapshot-prewarm.ts";
 import { readSidebarBootSnapshot } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -8,6 +9,7 @@ import { createStorageMock } from "../test-helpers/storage.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { makeBootRecord as bootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
+import { startEarlyApplicationGateway } from "./early-gateway.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
@@ -15,6 +17,7 @@ const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 beforeEach(() => {
   const previousUrl = window.location.href;
   onTestFinished(() => window.history.replaceState({}, "", previousUrl));
+  vi.stubGlobal("WebSocket", MockWebSocket);
   vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("sessionStorage", createStorageMock());
 });
@@ -36,13 +39,13 @@ it.each([
   {
     key: "agent:other:conversation",
     url: "/chat",
-    expected: "agent:other:conversation",
+    expected: null,
   },
   { key: "agent:other:conversation", url: "/settings", expected: null },
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
     url: "/dashboard/main/mission-control",
-    expected: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
+    expected: null,
   },
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
@@ -52,14 +55,19 @@ it.each([
   {
     key: "agent:other:dashboard:12345678-90ab-4def-8234-567890abcdef",
     url: "/dashboard/main/mission-control",
-    expected: "agent:main:mission-control",
+    expected: null,
   },
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
     url: "/chat/main/new-topic",
     expected: "agent:main:new-topic",
   },
-  { key: "agent:other:conversation", url: "/chat/main", expected: "agent:main:main" },
+  { key: "agent:other:conversation", url: "/chat/main", expected: null },
+  {
+    key: "agent:main:chat:12345678-90ab-4def-8234-567890abcdef",
+    url: "/chat/main/12345678-90ab-4def-8234-567890abcdef",
+    expected: null,
+  },
   {
     key: "agent:other:conversation",
     url: "/chat/main/new-topic",
@@ -75,37 +83,41 @@ it.each([
     url: "/chat?gatewayUrl=ws%3A%2F%2Fanother.example",
     expected: null,
   },
-])("prewarms $key at $url only on explicit request", async ({ key, url, expected }) => {
-  const settings = configure({ sessionKey: key, lastActiveSessionKey: key });
-  const record = bootRecord(gatewayCredentialScope(settings.gatewayUrl), {
-    recoveryScope: "account-a",
-    profileId: null,
-    agents: makeBootRoster({
-      mainKey: "custom-main",
-      agents: [{ id: "main" }, { id: "other" }],
-    }),
-  });
-  localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
-  window.history.replaceState({}, "", url);
-  const startRead = spyPrewarm();
-  const startup = prepareApplicationStartup();
-  const runtime = bootstrapApplication(startup);
-  onTestFinished(() => runtime.stop());
-  try {
-    expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
-    expect(startRead).not.toHaveBeenCalled();
-    startup.prewarmChatSnapshot();
-    if (expected) {
-      expect(startRead).toHaveBeenCalledExactlyOnceWith(
-        `scope:${JSON.stringify([record.scope, "account-a"])}\u0000${expected}`,
-      );
-    } else {
+])(
+  "prepares only a literal target at $url, independent of saved selection $key",
+  async ({ key, url, expected }) => {
+    const settings = configure({ sessionKey: key, lastActiveSessionKey: key });
+    const record = bootRecord(gatewayCredentialScope(settings.gatewayUrl), {
+      recoveryScope: "account-a",
+      profileId: null,
+      agents: makeBootRoster({
+        mainKey: "custom-main",
+        agents: [{ id: "main" }, { id: "other" }],
+      }),
+    });
+    localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
+    window.history.replaceState({}, "", url);
+    const startRead = spyPrewarm();
+    const startup = prepareApplicationStartup();
+    const runtime = bootstrapApplication(startup);
+    onTestFinished(() => runtime.stop());
+    try {
+      expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
       expect(startRead).not.toHaveBeenCalled();
+      const early = startEarlyApplicationGateway(startup);
+      onTestFinished(() => early?.transport.client.stop());
+      if (expected) {
+        expect(startRead).toHaveBeenCalledExactlyOnceWith(
+          `scope:${JSON.stringify([record.scope, "account-a"])}\u0000${expected}`,
+        );
+      } else {
+        expect(startRead).not.toHaveBeenCalled();
+      }
+    } finally {
+      await readSidebarBootSnapshot(runtime.context.gateway);
     }
-  } finally {
-    await readSidebarBootSnapshot(runtime.context.gateway);
-  }
-});
+  },
+);
 
 it.each([true, false])("prewarms the selected Gateway without a page record (%s)", (reload) => {
   const root = document.documentElement;
@@ -120,7 +132,8 @@ it.each([true, false])("prewarms the selected Gateway without a page record (%s)
   const startup = prepareApplicationStartup();
   expect(startup.bootRecord?.scope).toBe(scope);
   expect(root.hasAttribute("data-openclaw-warm-frame")).toBe(false);
-  startup.prewarmChatSnapshot();
+  const early = startEarlyApplicationGateway(startup);
+  onTestFinished(() => early?.transport.client.stop());
   const key = 'scope:["wss://selected.example.test","account-a"]\u0000agent:main:notes';
   expect(read).toHaveBeenCalledExactlyOnceWith(key);
 });

@@ -443,6 +443,12 @@ function ChatContent(input: {
     getTranscriptElement,
     getScrollToLatestElement,
   });
+  const emptyFailure = () => frame().historyFailed && frame().transcriptEmpty;
+  const loadingHistory = () => (
+    <div class="chat-thread">
+      <LoadingState messagesOnly />
+    </div>
+  );
   const historyMessage = () => {
     const state = frame().historyLoadState;
     return state?.phase === "failed" ? state.message : "";
@@ -658,30 +664,13 @@ function ChatContent(input: {
                         {...input.props}
                         pendingInputError={frame().pendingInputs?.error}
                       />
+                      <Show when={frame().historyFailed && !frame().transcriptEmpty}>
+                        {historyFailure(true)}
+                      </Show>
                     </Show>
                     <Show
-                      when={
-                        frame().historyConfirmed &&
-                        frame().historyFailed &&
-                        !frame().transcriptEmpty
-                      }
-                    >
-                      {historyFailure(true)}
-                    </Show>
-                    <Show
-                      when={
-                        frame().historyConfirmed &&
-                        !(frame().historyFailed && frame().transcriptEmpty)
-                      }
-                      fallback={
-                        frame().historyFailed ? (
-                          historyFailure(false)
-                        ) : (
-                          <div class="chat-thread">
-                            <LoadingState messagesOnly />
-                          </div>
-                        )
-                      }
+                      when={frame().historyConfirmed && !emptyFailure()}
+                      fallback={frame().historyFailed ? historyFailure(false) : loadingHistory()}
                     >
                       <ChatSurface
                         binding={{

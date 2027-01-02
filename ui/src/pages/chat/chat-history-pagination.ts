@@ -51,6 +51,7 @@ export type ChatHistoryPagination =
     };
 
 export type ChatHistoryCursor = {
+  snapshot?: import("./session-message-cache.ts").ChatSessionSnapshot & { adopt(): void };
   cursor: string;
   snapshotKey: string;
   sessionId: string | null;

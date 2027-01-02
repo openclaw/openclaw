@@ -140,17 +140,21 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       runtime.routeFace === "dashboard" ||
       !root.hasAttribute("data-openclaw-boot-chat") ||
       root.hasAttribute("data-openclaw-boot-reload");
+    const scope = !runtime.chatMessagesBySession?.size && runtime.context.readWarmScope?.();
     const pendingSnapshot = waitForPrewarmedChatSnapshot(
       resolveChatSnapshotKey(
         {
           settings: gateway.connection,
-          client: gateway.snapshot.client,
+          client: scope ? { offlineRecoveryScope: scope } : gateway.snapshot.client,
           hello: gateway.snapshot.hello,
           agentsList: runtime.context.agents.state.agentsList,
         },
         { sessionKey: runtime.sessionKey },
       ),
       joinDetails,
+      runtime.ownsRouteComposer && scope && scope === gateway.snapshot.hello?.auth?.recoveryScope
+        ? runtime.sessionSnapshotStore
+        : undefined,
     );
     if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
       setReady(true);

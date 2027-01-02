@@ -376,7 +376,8 @@ export function readChatHistoryState(
   cursor: string | undefined,
 ): ChatHistoryState | undefined {
   if (cursor === undefined || !state.currentSessionId || !state.chatMessagesBySession) {
-    return undefined;
+    const warm = state.chatHistoryCursor?.snapshot;
+    return cursor && warm?.deltaCursor === cursor ? warm.historyState : undefined;
   }
   const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
     sessionKey: state.sessionKey,
@@ -387,12 +388,14 @@ export function readChatHistoryState(
 export function setChatHistoryCursor(
   state: ChatHistoryCursorHost,
   cursor: string | undefined,
+  snapshot?: ChatHistoryCursor["snapshot"],
 ): void {
   state.chatHistoryCursor =
     cursor === undefined
       ? undefined
       : {
           cursor,
+          snapshot,
           snapshotKey: resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
           sessionId: state.currentSessionId ?? null,
         };
