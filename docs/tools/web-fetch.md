@@ -36,19 +36,20 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 
 ## Result
 
-| Field                                | Meaning                                                                                 |
-| ------------------------------------ | --------------------------------------------------------------------------------------- |
-| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.                    |
-| `extractMode`, `extractor`           | How the content was extracted.                                                          |
-| `contentType`, `title`, `warning`    | Included when available.                                                                |
-| `text`                               | The page text.                                                                          |
-| `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation.          |
-| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.              |
-| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                            |
+| Field                                | Meaning                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| `url`, `finalUrl`, `status`          | The request, the final address after redirects, and the HTTP status.           |
+| `extractMode`, `extractor`           | How the content was extracted.                                                 |
+| `contentType`, `title`, `warning`    | Included when available.                                                       |
+| `text`                               | The page text.                                                                 |
+| `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation. |
+| `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.     |
+| `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                   |
 
 Hooks and Code Mode can also read `externalContent.provider` when a provider fetched the page.
 The `wrapped` flag stays true for older apps that use it to show sources.
-OpenClaw omits `externalContent`, `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs` when it sends a complete result to the model. A shortened Code Mode JSON preview can still show these fields.
+Direct results sent to the model omit `externalContent`, `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs`.
+Code Mode can show these fields in a shortened JSON preview or when a later cell returns a saved result.
 `text`, `title`, and `warning` share the `maxChars` limit.
 
 ## How it works
