@@ -518,8 +518,6 @@ export function cachedPrekAvailable(
         encoding: "utf8",
       });
     } catch {
-      // A Windows shim can reject the config path before any process starts.
-      // Only discovery may fall through to another runner.
       return undefined;
     }
   };
@@ -1224,8 +1222,6 @@ function protectedGoCommands(dir: string, { args = [] }: GoHook) {
   return true;
 }
 
-// Prek deserializes the entire InstallInfo before matching a hook. An
-// incomplete record would turn an offline run into a new installation.
 const goInstallDetails = z.object({
   language_version: z
     .string()

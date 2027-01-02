@@ -157,28 +157,26 @@ describe("check-workflows", () => {
       expect(readFileSync(calls, "utf8")).toBe("probe\nprobe\ncheckout\n");
     },
   );
-  it
-    .skipIf(process.platform === "win32" || !hasPrekPackage())
-    .each([
-      { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
-      { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
-      { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
-      { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
-      ...Object.keys(incompletePrekRecords).map((store) => ({
-        store,
-        expected: ["fallback"],
-        status: 0,
-      })),
-      { store: "different-revision", expected: ["fallback"], status: 0 },
-      { store: "missing-hook", expected: ["fallback"], status: 0 },
-      { store: "no-repos", expected: ["fallback"], status: 0 },
-      { store: "missing-checkout-marker", expected: ["fallback"], status: 0 },
-      { store: "partial-checkout-marker", expected: ["fallback"], status: 0 },
-      { store: "wrong-checkout", expected: ["fallback"], status: 0 },
-      { store: "wrong-repository", expected: ["fallback"], status: 0 },
-      { store: "missing-manifest", expected: ["fallback"], status: 0 },
-      { store: "shared", expected: ["fallback"], status: 0 },
-    ])(
+  it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
+    { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
+    { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
+    { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
+    ...Object.keys(incompletePrekRecords).map((store) => ({
+      store,
+      expected: ["fallback"],
+      status: 0,
+    })),
+    { store: "different-revision", expected: ["fallback"], status: 0 },
+    { store: "missing-hook", expected: ["fallback"], status: 0 },
+    { store: "no-repos", expected: ["fallback"], status: 0 },
+    { store: "missing-checkout-marker", expected: ["fallback"], status: 0 },
+    { store: "partial-checkout-marker", expected: ["fallback"], status: 0 },
+    { store: "wrong-checkout", expected: ["fallback"], status: 0 },
+    { store: "wrong-repository", expected: ["fallback"], status: 0 },
+    { store: "missing-manifest", expected: ["fallback"], status: 0 },
+    { store: "shared", expected: ["fallback"], status: 0 },
+  ])(
     "chooses the offline prek runner only with a matching protected hook ($store)",
     ({ store, expected, status }) => {
       const { temp } = workflowFixture();
