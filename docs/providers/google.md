@@ -477,9 +477,11 @@ Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLe
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
 directly to Google. Frames do not pass through the Gateway.
 
-Browser Talk uses session resumption and context compression by default, like
-relay calls. When Google asks for a new connection or closes with a temporary
-service error, Talk tries to resume the same conversation. If Google cannot
+Browser Talk calls using the direct Google Live WebSocket route use session
+resumption and context compression by default, like relay calls. These options
+do not apply to Gemini Live Duplex 1 WebRTC calls. When Google asks for a new
+connection or closes with a temporary service error, Talk tries to resume the
+same conversation. If Google cannot
 resume it, the call ends instead of silently starting a new conversation.
 Recovery does not extend the existing 30-minute browser call authorization.
 Compression can discard the oldest turns in a long conversation.

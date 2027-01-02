@@ -78,6 +78,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   private socketListeners = new AbortController();
   private readonly resumptionEnabled: boolean;
   private resumptionHandle?: string;
+  private resumeRequested = false;
   private readonly pendingMessages: unknown[] = [];
   private setupTimeout: ReturnType<typeof globalThis.setTimeout> | null = null;
   private readonly input = this.ctx.input;
@@ -274,6 +275,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     const handle = this.resumptionHandle;
     this.resumptionHandle = undefined;
+    this.resumeRequested = false;
     this.socketListeners.abort();
     this.socketListeners = new AbortController();
     this.frames.stop();
@@ -449,7 +451,8 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     if (!this.active) {
       return;
     }
-    if (message.goAway && this.resume(ws)) {
+    this.resumeRequested ||= Boolean(message.goAway);
+    if (this.resumeRequested && this.resume(ws)) {
       return;
     }
     const content = message.serverContent;

@@ -232,7 +232,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     transport.stop();
   });
 
-  it.each(["close", "goAway"] as const)(
+  it.each(["close", "goAway", "late handle"] as const)(
     "resumes on %s without repeating an in-flight consult",
     async (event) => {
       const { client, listeners, request } = toolClient();
@@ -252,6 +252,12 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
       if (event === "close") {
         ws.emitError();
         ws.emitClose(1011);
+      } else if (event === "late handle") {
+        ws.emitJson({ sessionResumptionUpdate: { resumable: false } });
+        ws.emitJson({ goAway: { timeLeft: "30s" } });
+        expect(wsInstances).toHaveLength(1);
+        ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "latest" } });
+        ws.emitClose(1008);
       } else {
         ws.emitJson({ goAway: { timeLeft: "30s" } });
       }
@@ -279,6 +285,8 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
       expect(
         request.mock.calls.filter(([method]) => method === "talk.client.toolCall"),
       ).toHaveLength(1);
+      resumed.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "next" } });
+      expect(wsInstances).toHaveLength(2);
       pumpMicrophone(new Float32Array(4096));
       expect(resumed.messages.at(-1)).toMatchObject({
         realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000" } },
@@ -317,13 +325,17 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     ["error then close", 1000, "Realtime connection failed"],
     ["disabled", 1011, "Realtime connection closed"],
     ["invalidated", 1011, "Realtime connection closed"],
+    ["authorization", 1008, "Realtime connection closed"],
   ] as const)("releases media on %s and ignores late frames", async (event, code, detail) => {
     const onStatus = vi.fn();
     const onTranscript = vi.fn();
     const transport = await sessionTransport(
       {
         ...createSession(LIVE4_URL),
-        initialMessage: { setup: event === "invalidated" ? { sessionResumption: {} } : {} },
+        initialMessage: {
+          setup:
+            event === "invalidated" || event === "authorization" ? { sessionResumption: {} } : {},
+        },
       },
       createClient(),
       { onStatus, onTranscript },
@@ -334,7 +346,7 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     if (event === "error then close") {
       ws.emitError();
     }
-    if (code === 1011) {
+    if (code === 1011 || code === 1008) {
       ws.emitJson({ sessionResumptionUpdate: { resumable: true, newHandle: "old" } });
       if (event === "invalidated") {
         ws.emitJson({ sessionResumptionUpdate: { resumable: false } });
