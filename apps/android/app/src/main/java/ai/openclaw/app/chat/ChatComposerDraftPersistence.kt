@@ -113,13 +113,8 @@ internal class PreparedChatComposerDrafts(
 ) {
   fun bind(
     savedState: List<String>?,
-    recoverPendingSends: Boolean = true,
-  ): ChatComposerDraftBinding {
-    val restored = snapshot ?: savedState.orEmpty()
-    val initial =
-      if (recoverPendingSends) restored else restored.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).filter { it.size == CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS && it[0] == CHAT_COMPOSER_DRAFT_RECORD }.flatten()
-    return ChatComposerDraftBinding(persistence, initial, snapshot != null, restoreFailed)
-  }
+    lifetime: Job? = null,
+  ): ChatComposerDraftBinding = persistence.bind(snapshot ?: savedState.orEmpty(), snapshot != null, restoreFailed, lifetime)
 }
 
 internal class ChatComposerDraftBinding(
@@ -127,7 +122,9 @@ internal class ChatComposerDraftBinding(
   val initial: List<String>,
   persisted: Boolean,
   restoreFailed: Boolean,
+  private val lifetime: Job?,
 ) {
+  val isActive: Boolean get() = lifetime?.isActive != false
   private val lock = Any()
   private var committed = if (persisted) initial else emptyList()
   private var latest = initial
@@ -198,8 +195,30 @@ internal class ChatComposerDraftPersistence(
 
   private fun refreshBinding(binding: ChatComposerDraftBinding) {
     val keys = binding.pendingKeys()
-    if (keys.isEmpty()) bindings.remove(binding) else bindings[binding] = keys
+    if (keys.isEmpty() || !binding.isActive) bindings.remove(binding) else bindings[binding] = keys
   }
+
+  fun bind(
+    snapshot: List<String>,
+    persisted: Boolean,
+    restoreFailed: Boolean,
+    lifetime: Job?,
+  ): ChatComposerDraftBinding =
+    synchronized(lock) {
+      val live =
+        bindings
+          .filterKeys { it.isActive }
+          .values
+          .flatten()
+          .toSet()
+      val initial =
+        snapshot
+          .chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS)
+          .filterNot { entry ->
+            entry.size == CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS && entry[0] != CHAT_COMPOSER_DRAFT_RECORD && (entry[2] to entry[6]) in live
+          }.flatten()
+      ChatComposerDraftBinding(this, initial, persisted, restoreFailed, lifetime).also(::refreshBinding)
+    }
 
   fun save(
     binding: ChatComposerDraftBinding,
@@ -246,7 +265,7 @@ internal class ChatComposerDraftPersistence(
     val (previous, checkpoint) =
       synchronized(lock) {
         val key = id?.let { gatewayId.trim() to it }
-        val binding = key?.let { requested -> bindings.entries.firstOrNull { requested in it.value }?.key }
+        val binding = key?.let { requested -> bindings.entries.firstOrNull { it.key.isActive && requested in it.value }?.key }
         val snapshot = if (id != null) binding?.captureAdmission(id) else null
         val prepared = if (binding != null && snapshot != null) binding to snapshot else null
         lastWrite.also { lastWrite = completion } to prepared

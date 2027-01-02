@@ -19,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -49,7 +48,6 @@ class NodeApp : Application() {
 
   // System share senders can create overlapping Activity tasks; keep one bounded process queue.
   internal val chatShareDraftSeq = AtomicLong()
-  internal val composerSendsRestored = AtomicBoolean()
   internal val chatShareDraftQueue = ChatShareDraftQueue()
   internal val conversationNotificationLaunchStore = ConversationNotificationLaunchStore()
   internal val permissionRequester by lazy { PermissionRequester(this) }

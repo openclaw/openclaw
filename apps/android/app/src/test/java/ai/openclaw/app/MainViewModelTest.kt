@@ -62,7 +62,7 @@ class MainViewModelTest {
         models.clear()
         val replacement = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("replacement", it) }
         assertEquals("Committed text from the first Activity", replacement.chatComposerState.textDrafts[parked])
-        assertTrue(replacement.chatComposerState.recoveredSends().isEmpty())
+        assertTrue(waitUntil { replacement.chatComposerState.textDrafts[owner] == "Sending from the first Activity" })
         assertNull(app.peekRuntime())
       } finally {
         models.clear()

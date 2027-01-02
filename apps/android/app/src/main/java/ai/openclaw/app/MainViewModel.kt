@@ -439,7 +439,7 @@ class MainViewModel internal constructor(
   private val durableDrafts =
     draftCheckpoint?.bind(
       savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY],
-      recoverPendingSends = nodeApp.composerSendsRestored.compareAndSet(false, true),
+      lifetime = viewModelScope.coroutineContext[Job],
     )
   internal val chatComposerState =
     ChatComposerStateStore(
