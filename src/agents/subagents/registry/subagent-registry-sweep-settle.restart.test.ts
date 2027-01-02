@@ -17,6 +17,7 @@ import {
 } from "./subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import {
   settleRestartInterruptedSubagentRun,
@@ -29,6 +30,98 @@ const SUBAGENT_RESTART_INTERRUPTED_ERROR =
   "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
 const PROCESS_STARTED_AT = 1_800_000_000_000;
 const NOW = PROCESS_STARTED_AT + 60_000;
+
+it.each([
+  [false, false, true],
+  [true, false, true],
+  [true, true, false],
+  [true, true, true],
+] as const)(
+  "settles restored follow-ups without losing live descendants (restart=%s, descendant=%s, newest-first=%s)",
+  (restarted, liveDescendant, newestFirst) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      const child = {
+        childSessionKey: "agent:main:subagent:paused-followup",
+        childAgentId: "main",
+        childSessionIdentity: { sessionId: "paused-followup", lifecycleRevision: "rev-1" },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: child.childSessionKey },
+        { ...child.childSessionIdentity, updatedAt: NOW },
+      );
+      const runs = ["waiting", "followup", "latest"].map((runId, index) =>
+        restoredRunningRow({ ...child, runId, generation: index + 1 }),
+      );
+      for (const run of runs) {
+        markSubagentRunPausedAfterYield({ entry: run, endedAt: PROCESS_STARTED_AT - 5_000 });
+        run.execution.lifecycleGeneration = restarted
+          ? "previous-gateway"
+          : getAgentEventLifecycleGeneration();
+      }
+      if (liveDescendant) {
+        restoredRunningRow({
+          runId: "descendant",
+          childSessionKey: "agent:main:subagent:live-descendant",
+          childAgentId: "main",
+          requesterSessionKey: child.childSessionKey,
+          requesterAgentId: "main",
+          requesterTurnRunId: "waiting",
+          execution: { status: "running", startedAt: PROCESS_STARTED_AT - 4_000 },
+          requesterSettleWake: {
+            status: "pending",
+            attemptCount: 0,
+            requesterYieldBatch: true,
+            requesterRunId: "waiting",
+          },
+        });
+        expect(resolveSubagentYieldWaitSource(runs[0]!)).toBe("waiting");
+        expect(resolveSubagentYieldWaitSource(runs[2]!)).toBeUndefined();
+      }
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async (request) => {
+          const current = subagentRuns.get(request.runId)!;
+          subagentRuns.set(request.runId, {
+            ...current,
+            pauseReason: undefined,
+            execution: { ...current.execution, outcome: request.outcome },
+          });
+        },
+      );
+      const detachRequester = vi.fn(async () => {});
+      for (const run of newestFirst ? runs.toReversed() : runs) {
+        await settleUnreachableYieldedSubagentRun({
+          runId: run.runId,
+          entry: subagentRuns.get(run.runId)!,
+          complete,
+          detachRequester,
+          processStartedAt: PROCESS_STARTED_AT,
+        });
+      }
+      expect(
+        complete.mock.calls.map(([request]) => [
+          request.runId,
+          request.outcome.status,
+          request.sendFarewell,
+        ]),
+      ).toEqual(
+        restarted
+          ? [
+              ...(!liveDescendant ? [["waiting", "ok", false]] : []),
+              ["followup", "ok", false],
+              ["latest", "error", true],
+            ]
+          : [],
+      );
+      expect(detachRequester).toHaveBeenCalledTimes(restarted ? (liveDescendant ? 1 : 2) : 0);
+      if (liveDescendant) {
+        expect(subagentRuns.get("waiting")).toMatchObject({
+          pauseReason: "sessions_yield",
+          expectsCompletionMessage: true,
+        });
+      }
+    }),
+);
 
 function restoredRunningRow(overrides: Partial<SubagentRunRecord> = {}) {
   const entry = createSubagentRunRecord({
