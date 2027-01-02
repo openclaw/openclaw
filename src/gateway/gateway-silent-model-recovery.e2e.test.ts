@@ -708,7 +708,7 @@ it.each([
       toolStaysInBackground,
     });
     expect(outcome.effects).toEqual(["ran"]);
-    expect(outcome.models).toHaveLength(5);
+    expect(outcome.models).toEqual(Array(5).fill(PRIMARY));
     expect(outcome.status).toBe("ok");
     expect(outcome.replies).toHaveLength(1);
     expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
