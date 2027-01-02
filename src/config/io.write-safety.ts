@@ -224,7 +224,11 @@ export function createConfigFileWriteGuard(
   publication?: {
     publicationIdentity?: ConfigFileWriteIdentity | null;
     snapshot: Pick<ConfigFileSnapshot, "path" | "exists" | "raw" | "readError">;
-    includeGraph: { hashes: Record<string, string>; targets: Record<string, string> };
+    includeGraph: {
+      rootPath?: string;
+      hashes: Record<string, string>;
+      targets: Record<string, string>;
+    };
     onRootRemoved?: () => void;
     onRootPublished?: () => void;
     preserveDirectoryMode?: boolean;
@@ -376,7 +380,11 @@ export function assertBaseSnapshotStillCurrent(
   snapshot: Pick<ConfigFileSnapshot, "path" | "exists" | "raw" | "readError">,
   configPath: string,
   ioFs: typeof fs,
-  includeGraph?: { hashes: Record<string, string>; targets: Record<string, string> },
+  includeGraph?: {
+    rootPath?: string;
+    hashes: Record<string, string>;
+    targets: Record<string, string>;
+  },
   includePathProofs?: ReadonlyMap<string, ReturnType<typeof captureConfigFileWritePathProof>>,
   validateUtf8 = false,
 ): void {
@@ -389,6 +397,7 @@ export function assertBaseSnapshotStillCurrent(
       retryable: false,
     });
   }
+  let contentConflict: ConfigMutationConflictError | undefined;
   for (const [includePath, expectedHash] of Object.entries(includeGraph?.hashes ?? {})) {
     try {
       const expectedTarget = includeGraph?.targets[includePath];
@@ -408,16 +417,30 @@ export function assertBaseSnapshotStillCurrent(
         continue;
       }
       if (hashConfigIncludeRaw(readSource(expectedTarget)) !== expectedHash) {
-        throw new ConfigMutationConflictError("included config changed since last load");
+        contentConflict ??= new ConfigMutationConflictError(
+          "included config changed since last load",
+        );
       }
     } catch (error) {
       if (!isMissingPathError(error)) {
         throw error;
       }
-      throw new ConfigMutationConflictError("included config disappeared since last load");
+      const disappeared = new ConfigMutationConflictError(
+        "included config disappeared since last load",
+        {
+          retryable: includePath === includeGraph?.rootPath,
+        },
+      );
+      if (!disappeared.retryable) {
+        throw disappeared;
+      }
+      contentConflict ??= disappeared;
     }
   }
   if (snapshot.readError) {
+    if (contentConflict) {
+      throw contentConflict;
+    }
     return;
   }
   const expectedHash = snapshot.raw === null ? null : hashConfigRaw(snapshot.raw);
@@ -437,7 +460,16 @@ export function assertBaseSnapshotStillCurrent(
     currentExists !== snapshot.exists ||
     (currentExists && expectedHash !== null && currentHash !== expectedHash)
   ) {
-    throw new ConfigMutationConflictError("config changed since last load");
+    const rootConflict = new ConfigMutationConflictError("config changed since last load", {
+      retryable: currentExists || !Object.values(includeGraph?.targets ?? {}).includes(configPath),
+    });
+    if (!rootConflict.retryable) {
+      throw rootConflict;
+    }
+    contentConflict ??= rootConflict;
+  }
+  if (contentConflict) {
+    throw contentConflict;
   }
 }
 

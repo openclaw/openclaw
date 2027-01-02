@@ -929,12 +929,137 @@ describe("config mutate helpers", () => {
     },
   );
 
+  it.each(
+    (["snapshot", "preflight", "publication"] as const).flatMap((phase) =>
+      (["gateway.json", "logging.json"] as const).flatMap((changedFile) =>
+        (["disappeared", "content", "mixed"] as const).map((change) => ({
+          phase,
+          changedFile,
+          change,
+        })),
+      ),
+    ),
+  )(
+    "classifies $change of $changedFile at $phase before include publication",
+    async ({ phase, changedFile, change }) => {
+      const { file, raws, configPath, configIO, snapshot, writeOptions } = await configFixture(
+        `include-${phase}-${changedFile}-${change}`,
+        {
+          "openclaw.json": {
+            gateway: { $include: "./gateway.json" },
+            logging: { $include: "./logging.json" },
+          },
+          "gateway.json": { mode: "local", port: 19001 },
+          "logging.json": { level: "info" },
+        },
+      );
+      const editedFile =
+        change === "mixed"
+          ? changedFile === "gateway.json"
+            ? "logging.json"
+            : "gateway.json"
+          : changedFile;
+      const concurrentRaw = json(
+        editedFile === "gateway.json" ? { mode: "local", port: 19003 } : { level: "debug" },
+      );
+      const alterInclude = async () => {
+        if (change !== "content") {
+          await fs.unlink(file(changedFile));
+        }
+        if (change !== "disappeared") {
+          await fs.writeFile(file(editedFile), concurrentRaw);
+        }
+      };
+      if (phase === "snapshot") {
+        await alterInclude();
+      }
+      const write = replaceConfigFile({
+        io: configIO,
+        snapshot,
+        baseHash: snapshot.hash,
+        nextConfig: { ...snapshot.sourceConfig, gateway: { mode: "local", port: 19002 } },
+        writeOptions: {
+          ...writeOptions,
+          ...(phase === "preflight" ? { preCommitRuntimePreflight: alterInclude } : {}),
+          ...(phase === "publication" ? { beforeCommit: alterInclude } : {}),
+        },
+      });
+      await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+      await expect(write).rejects.toHaveProperty("retryable", change === "content");
+      await expect(write).rejects.not.toHaveProperty("details");
+      expect(await fs.readFile(configPath, "utf8")).toBe(raws["openclaw.json"]);
+      for (const name of ["gateway.json", "logging.json"] as const) {
+        if (name === changedFile && change !== "content") {
+          await expect(fs.stat(file(name))).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          expect(await fs.readFile(file(name), "utf8")).toBe(
+            name === editedFile && change !== "disappeared" ? concurrentRaw : raws[name],
+          );
+        }
+      }
+    },
+  );
+
+  it.each(
+    (["preflight", "publication"] as const).flatMap((phase) =>
+      [false, true].map((missingInclude) => ({ phase, missingInclude })),
+    ),
+  )(
+    "keeps main-root loss retryable at $phase unless a reviewed include is also missing ($missingInclude)",
+    async ({ phase, missingInclude }) => {
+      const { file, raws, configIO, snapshot, writeOptions } = await configFixture(
+        "missing-main-root",
+        {
+          "openclaw.json": {
+            gateway: { $include: "./gateway.json" },
+            logging: { $include: "./logging.json" },
+          },
+          "gateway.json": { mode: "local", port: 19001 },
+          "logging.json": { level: "info" },
+        },
+      );
+      const remove = async () => {
+        await fs.unlink(file("openclaw.json"));
+        if (missingInclude) {
+          await fs.unlink(file("logging.json"));
+        }
+      };
+      const write = replaceConfigFile({
+        io: configIO,
+        snapshot,
+        baseHash: snapshot.hash,
+        nextConfig: { ...snapshot.sourceConfig, gateway: { mode: "local", port: 19002 } },
+        writeOptions: {
+          ...writeOptions,
+          ...(phase === "preflight"
+            ? { preCommitRuntimePreflight: remove }
+            : { beforeCommit: remove }),
+        },
+      });
+      await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+      await expect(write).rejects.toHaveProperty("retryable", !missingInclude);
+      await expect(fs.stat(file("openclaw.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(file("gateway.json"), "utf8")).toBe(raws["gateway.json"]);
+      if (missingInclude) {
+        await expect(fs.stat(file("logging.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(await fs.readFile(file("logging.json"), "utf8")).toBe(raws["logging.json"]);
+      }
+    },
+  );
+
   it.each([
     {
       name: "repairs a malformed single-file top-level include",
       kind: "malformed",
       existing: "{ malformed",
       failure: "parse",
+    },
+    {
+      name: "repairs an include already missing from the reviewed snapshot",
+      kind: "missing",
+      existing: null,
+      failure: "read",
     },
     {
       name: "repairs a missing include whose parent directory is also missing",

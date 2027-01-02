@@ -3,6 +3,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import "../../lib/toast-host.tsx";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { getRenderedModalDialog, installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -118,7 +119,10 @@ it("reloads a conflicting config without replaying the confirmed deletion", asyn
   h.request.mockImplementation(async (method) => {
     if (method === "config.patch") {
       changed = true;
-      throw new Error("config changed since last load; re-run config.get and retry");
+      throw gatewayRequestError(
+        "INVALID_REQUEST",
+        "config changed since last load; re-run config.get and retry",
+      );
     }
     if (method === "config.get" && changed) {
       return { config: { models: { providers: { replacement: {} } } }, valid: true, hash: "newer" };

@@ -422,7 +422,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
   const allowedRoots: readonly string[] = [];
   const expectedIncludeTarget = params.writeOptions?.includeFileTargetsForWrite?.[includePath];
   if (!expectedIncludeTarget) {
-    throw new ConfigMutationConflictError("included config target changed since last load");
+    throw new ConfigMutationConflictError("included config target changed since last load", {
+      retryable: false,
+    });
   }
   const assertConfigPathForWrite = params.writeOptions?.assertConfigPathForWrite;
   if (!assertConfigPathForWrite) {
@@ -455,10 +457,25 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           const previousIncludeRaw = await readRootBoundFileRawIfExists(includeTarget);
           assertScopedOwner();
           const previousIncludeHash = hashConfigIncludeRaw(previousIncludeRaw);
+          const assertIncludeGraphForWrite = (includeHash = previousIncludeHash) =>
+            assertIncludeGraphStillMatchesSnapshot({
+              snapshot: params.snapshot,
+              writeOptions: params.writeOptions,
+              includePath,
+              includeHash,
+            });
           const expectedIncludeHash = params.writeOptions?.includeFileHashesForWrite?.[includePath];
           if (expectedIncludeHash !== undefined && expectedIncludeHash !== previousIncludeHash) {
-            throw new ConfigMutationConflictError("included config changed since last load");
+            if (previousIncludeRaw !== null) {
+              await assertIncludeGraphForWrite();
+              throw new ConfigMutationConflictError("included config changed since last load");
+            }
+            throw new ConfigMutationConflictError("included config disappeared since last load", {
+              retryable: false,
+            });
           }
+          await assertIncludeGraphForWrite();
+          assertScopedOwner();
           const envForRestore =
             resolveWriteEnvSnapshotForPath({
               actualConfigPath: params.snapshot.path,
@@ -475,7 +492,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             previousIncludeRaw === null &&
             (!snapshotHasBrokenInclude || expectedIncludeHash === undefined)
           ) {
-            throw new ConfigMutationConflictError("included config changed since last load");
+            throw new ConfigMutationConflictError("included config disappeared since last load", {
+              retryable: false,
+            });
           }
           const includedValueToWrite = getConfigValueAtPath(nextConfig, boundaryPath);
           if (previousIncludeRaw !== null) {
@@ -566,13 +585,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           const committedIncludeRaw = formatJsonFileValue(includedValueToWrite);
           const committedIncludeHash = hashConfigIncludeRaw(committedIncludeRaw);
           const callerPreCommit = params.writeOptions?.preCommitRuntimePreflight;
-          const assertIncludeGraphForWrite = (includeHash = previousIncludeHash) =>
-            assertIncludeGraphStillMatchesSnapshot({
-              snapshot: params.snapshot,
-              writeOptions: params.writeOptions,
-              includePath,
-              includeHash,
-            });
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
             databaseAccess: params.writeOptions?.databaseAccess,
@@ -585,6 +597,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             value: includedValueToWrite,
             expectedRaw: previousIncludeRaw,
             includeGraph: {
+              rootPath: params.snapshot.path,
               hashes: {
                 ...params.writeOptions?.includeFileHashesForWrite,
                 [params.snapshot.path]: hashConfigIncludeRaw(params.snapshot.raw),

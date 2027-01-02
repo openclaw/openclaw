@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { configSecretFields } from "./config-secret-fields.ts";
 import {
   expectFeedback,
   configServerTransport,
@@ -65,6 +66,29 @@ it("keeps a field flush's validation rejection in Settings feedback", async () =
   expectFeedback(state, "rejected", expect.stringContaining("count: Expected number"));
   expect(state.configForm).toEqual({ count: "invalid" });
 });
+
+it.each([
+  ["legacy conflict", "config changed since last load; re-run config.get and retry", {}],
+  ["validation rejection", rejectionMessage, { issues }],
+] as const)(
+  "keeps an accepted write with contradictory %s details in outcome recovery",
+  async (_label, message, details) => {
+    const { runtimeConfig, state } = await validationEditor(() =>
+      validationError({
+        code: "INVALID_REQUEST",
+        message,
+        details: { ...details, mutationAccepted: true },
+      }),
+    );
+    const report = vi.fn(() => true);
+    runtimeConfig.patchForm(["count"], 2);
+    await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
+    expect(report).toHaveBeenCalledExactlyOnceWith("unconfirmed");
+    expect(state.configAutoSaveStatus).toBe("unconfirmed");
+    expect(state.configForm).toEqual({ count: 2 });
+    expect(state.configFormDirty).toBe(true);
+  },
+);
 
 it.each(["save", "apply", "patch"] as const)(
   "%s retains rejected settings and accepts a correction on the unchanged revision",
@@ -175,6 +199,35 @@ it.each(["unchanged", "saved"] as const)(
 it.each([
   ["permission", "FORBIDDEN", "permission denied", { issues }, "error"],
   ["conflict", "INVALID_REQUEST", "config changed since last load", { issues }, "conflict"],
+
+  [
+    "unrelated diagnostic",
+    "UNAVAILABLE",
+    "cannot check: config changed since last load",
+    undefined,
+    "error",
+  ],
+  [
+    "typed non-conflict",
+    "INVALID_REQUEST",
+    "config changed since last load",
+    { code: "OTHER_FAILURE" },
+    "error",
+  ],
+  [
+    "legacy include conflict",
+    "INVALID_REQUEST",
+    "included config changed since last load; re-run config.get and retry",
+    undefined,
+    "conflict",
+  ],
+  [
+    "terminal conflict",
+    "INVALID_REQUEST",
+    "included config target changed since last load",
+    undefined,
+    "error",
+  ],
   ["request shape", "INVALID_REQUEST", "raw required", undefined, "error"],
   ["malformed issues", "INVALID_REQUEST", "invalid config", { issues: [{}] }, "error"],
   ["transport", "UNAVAILABLE", "connection closed", { issues }, "error"],
@@ -206,6 +259,19 @@ it.each([
   },
 );
 
+function secretFields(
+  runtimeConfig: Awaited<ReturnType<typeof validationEditor>>["runtimeConfig"],
+) {
+  return configSecretFields({
+    runtimeConfig,
+    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+    router: {
+      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
+      subscribe: () => () => undefined,
+    },
+  } as unknown as Parameters<typeof configSecretFields>[0]);
+}
+
 it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
   "replaces a validation notice when a later %s fails",
   async (operation) => {
@@ -225,5 +291,55 @@ it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
     failedRead = true;
     await runtimeConfig[operation]();
     expectFeedback(state, "error", "connection closed");
+  },
+);
+
+it.each([
+  ["INVALID_REQUEST", "Token format is invalid"],
+  ["FORBIDDEN", "Administrator access required"],
+])("preserves credential refusal guidance for %s", async (code, message) => {
+  const { runtimeConfig } = await validationEditor(
+    () => validationError({ code, message }),
+    undefined,
+    ["config.patch"],
+  );
+  const fields = secretFields(runtimeConfig);
+  await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toEqual({
+    ok: false,
+    error: message,
+  });
+});
+
+it.each([
+  ["terminal target", "included config target changed since last load", false],
+  ["early stale revision", "config changed since last load", true],
+  [
+    "root preparation",
+    "config changed while preparing include write; re-run config.get and retry",
+    true,
+  ],
+] as const)(
+  "does not resubmit a secret after a %s conflict",
+  async (_label, message, retryable) => {
+    let patches = 0;
+    const { runtimeConfig } = await validationEditor(
+      () => {
+        patches++;
+        return validationError({
+          code: "INVALID_REQUEST",
+          message,
+        });
+      },
+      undefined,
+      ["config.patch"],
+    );
+    const fields = secretFields(runtimeConfig);
+    await expect(
+      fields.save(["gateway", "auth", "token"], "synthetic-token"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining(retryable ? "configForm.secretSaveReview" : message),
+    });
+    expect(patches).toBe(1);
   },
 );

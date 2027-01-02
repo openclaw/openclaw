@@ -93,12 +93,16 @@ export async function resolveExpectedRootBoundIncludeFile(params: {
       (error instanceof Error &&
         error.message.startsWith("Config include write path has no approved existing root:"))
     ) {
-      throw new ConfigMutationConflictError("included config target changed since last load");
+      throw new ConfigMutationConflictError("included config target changed since last load", {
+        retryable: false,
+      });
     }
     throw error;
   }
   if (path.normalize(target.absolutePath) !== path.normalize(params.expectedAbsolutePath)) {
-    throw new ConfigMutationConflictError("included config target changed since last load");
+    throw new ConfigMutationConflictError("included config target changed since last load", {
+      retryable: false,
+    });
   }
   return target;
 }
@@ -138,13 +142,15 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
   includePath: string;
   includeHash: string;
 }): Promise<void> {
-  await assertRootConfigStillMatchesSnapshot(params.snapshot);
+  let contentChanged = false;
   for (const [includePath, capturedHash] of Object.entries(
     params.writeOptions?.includeFileHashesForWrite ?? {},
   )) {
     const expectedTarget = params.writeOptions?.includeFileTargetsForWrite?.[includePath];
     if (!expectedTarget) {
-      throw new ConfigMutationConflictError("included config target changed since last load");
+      throw new ConfigMutationConflictError("included config target changed since last load", {
+        retryable: false,
+      });
     }
     const target = await resolveExpectedRootBoundIncludeFile({
       configPath: params.snapshot.path,
@@ -153,9 +159,19 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
       expectedAbsolutePath: expectedTarget,
     });
     const expectedHash = includePath === params.includePath ? params.includeHash : capturedHash;
-    if (hashConfigIncludeRaw(await readRootBoundFileRawIfExists(target)) !== expectedHash) {
-      throw new ConfigMutationConflictError("included config changed while preparing write");
+    const currentRaw = await readRootBoundFileRawIfExists(target);
+    if (hashConfigIncludeRaw(currentRaw) !== expectedHash) {
+      if (currentRaw === null) {
+        throw new ConfigMutationConflictError("included config disappeared since last load", {
+          retryable: false,
+        });
+      }
+      contentChanged = true;
     }
+  }
+  await assertRootConfigStillMatchesSnapshot(params.snapshot);
+  if (contentChanged) {
+    throw new ConfigMutationConflictError("included config changed while preparing write");
   }
 }
 
@@ -206,7 +222,11 @@ export async function writeRootBoundJsonFile(params: {
   expectedTargetPath: string;
   value: unknown;
   expectedRaw: string | null;
-  includeGraph: { hashes: Record<string, string>; targets: Record<string, string> };
+  includeGraph: {
+    rootPath?: string;
+    hashes: Record<string, string>;
+    targets: Record<string, string>;
+  };
   assertIncludeGraphForWrite: (committedHash?: string) => Promise<void>;
   assertConfigPathForWrite: () => void;
   assertOwnerForRollback: () => void;
@@ -232,7 +252,9 @@ export async function writeRootBoundJsonFile(params: {
   params.assertConfigPathForWrite();
   const currentHash = hashConfigIncludeRaw(currentRaw);
   if (currentHash !== hashConfigIncludeRaw(params.expectedRaw)) {
-    throw new ConfigMutationConflictError("included config changed while preparing write");
+    throw new ConfigMutationConflictError("included config changed while preparing write", {
+      retryable: currentRaw !== null,
+    });
   }
   const pathProof = captureConfigFileWritePathProof(
     params.includePath,

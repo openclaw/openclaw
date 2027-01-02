@@ -162,6 +162,22 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each(["config.set", "config.patch", "config.apply"] as const)(
+  "%s rejects a stale revision without extending the public error shape",
+  async (method) => {
+    const { harness, operation } = startConfigWrite(method, {
+      raw: { hooks: { enabled: true } },
+      baseHash: "stale-revision",
+    });
+    await operation;
+    expect(harness.respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+      code: "INVALID_REQUEST",
+      message: "config changed since last load; re-run config.get and retry",
+    });
+    expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  },
+);
+
 it("does not report plugin defaults discovered after the write snapshot", async () => {
   const pluginId = "defaulted-plugin";
   modelNormalizationPluginMetadata = createPluginMetadataSnapshotFixture();
@@ -498,6 +514,10 @@ describe("config.patch hash-free ui.prefs LWW", () => {
         ? expect.stringContaining("config changed since last load")
         : "config path owned by another writer",
     );
+    expect(respond).toHaveBeenCalledWith(false, undefined, {
+      code: "INVALID_REQUEST",
+      message: expect.any(String),
+    });
     if (retryable) {
       expect(storedConfig.ui?.prefs).toEqual({ locale: "de" });
     }

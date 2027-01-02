@@ -30,7 +30,10 @@ describe("config write coordinator", () => {
           const submission = params as { raw: string; baseHash: string };
           submissions.push(submission);
           if (changed && submission.baseHash !== hash) {
-            throw new Error("config changed since last load; re-run config.get and retry");
+            throw gatewayRequestError(
+              "INVALID_REQUEST",
+              "config changed since last load; re-run config.get and retry",
+            );
           }
           return { config: JSON.parse(submission.raw), hash: "opaque-next" };
         },

@@ -108,7 +108,10 @@ import {
   resolveGatewayConfigRestartWriteResult,
   shouldAwaitGatewayConfigApplication,
 } from "./config-write-flow.js";
-import { readConfigWriteSnapshotOrRespond } from "./config-write-snapshot.js";
+import {
+  readConfigWriteSnapshotOrRespond,
+  respondConfigMutationConflict,
+} from "./config-write-snapshot.js";
 import {
   execOpenPath,
   formatOpenPathError,
@@ -734,19 +737,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
     if (!(error instanceof ConfigMutationConflictError)) {
       throw error;
     }
-    if (error.retryable) {
-      invalidateConfigGetResponseCache();
-    }
-    params.respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        redactToolDetail(
-          error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
-        ),
-      ),
-    );
+    respondConfigMutationConflict(params.respond, error);
     return null;
   }
 }

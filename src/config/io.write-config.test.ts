@@ -1005,6 +1005,63 @@ for (const phase of ["read", "write", "retry"] as const) {
   });
 }
 
+it.each(
+  (["preflight", "publication"] as const).flatMap((phase) =>
+    (["disappeared", "content", "mixed"] as const).map((change) => ({ phase, change })),
+  ),
+)(
+  "classifies $change include at $phase before root publication",
+  inHome(async (home, { phase, change }) => {
+    const before = formatConfig({ level: "info" });
+    const concurrentRaw = formatConfig({ level: "debug" });
+    const { configPath, raw } = await seedRaw(
+      home,
+      formatConfig({
+        gateway: { mode: "local", port: 19001 },
+        logging: { $include: "./logging.json" },
+        hooks: { $include: "./hooks.json" },
+      }),
+      { "logging.json": before, "hooks.json": "{}" },
+    );
+    const includePath = homePath(home, change === "mixed" ? "hooks.json" : "logging.json");
+    const io = fastIO(home);
+    const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
+    const alterInclude = async () => {
+      if (change !== "content") {
+        await fs.unlink(includePath);
+      }
+      if (change !== "disappeared") {
+        await fs.writeFile(homePath(home, "logging.json"), concurrentRaw);
+      }
+    };
+    const write = io.writeConfigFile(
+      {
+        ...snapshot.sourceConfig,
+        gateway: { mode: "local", port: 19002 },
+      },
+      {
+        ...writeOptions,
+        baseSnapshot: snapshot,
+        ...(phase === "preflight" ? { preCommitRuntimePreflight: alterInclude } : {}),
+        ...(phase === "publication" ? { beforeCommit: alterInclude } : {}),
+      },
+    );
+    await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+    await expect(write).rejects.toHaveProperty("retryable", change === "content");
+    await expect(write).rejects.not.toHaveProperty("details");
+    await expectRaw(configPath, raw);
+    if (change !== "content") {
+      await expect(fs.stat(includePath)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    if (change !== "disappeared") {
+      await expectRaw(homePath(home, "logging.json"), concurrentRaw);
+    }
+    if (change !== "mixed") {
+      await expectRaw(homePath(home, "hooks.json"), "{}");
+    }
+  }),
+);
+
 itWithHome("does not redirect writes to expectedConfigPath", async (home) => {
   const expectedConfigPath = homePath(home, "expected.json");
   const activeConfigPath = homePath(home, "active.json");

@@ -657,6 +657,8 @@ const enSettings = {
     removeEntryKey: "Remove entry: {key}",
     renameRejected: "Rename not applied. The original key was kept. {reason}",
     secretSaved: "Saved",
+    secretSaveReview:
+      "The credential was not saved. Refresh Settings, reopen this setting, and review it before saving again.",
     secretUnsavedOnLeave: "{field} has unsaved changes",
     secretDroppedOnConnectionChange:
       "OpenClaw cleared your draft for {field} because the connection changed. Check the Gateway before entering it again.",

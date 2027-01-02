@@ -113,16 +113,16 @@ describe("configSecretFields", () => {
     expect(fields.read(rulePath)).toBe("abc");
   });
 
-  it("retries once against the latest config after a conflict", async () => {
+  it("refreshes after a conflict without automatically replaying the secret", async () => {
     const { context, fields, runExternalMutation } = fixture();
     runExternalMutation.mockResolvedValueOnce({
       ok: false,
       reason: "conflict",
       error: "Config changed",
     } as never);
-    await expect(fields.save(path, "abc")).resolves.toEqual({ ok: true });
+    await expect(fields.save(path, "abc")).resolves.toMatchObject({ ok: false });
     expect(context.runtimeConfig.refresh).toHaveBeenCalledTimes(1);
-    expect(runExternalMutation).toHaveBeenCalledTimes(2);
+    expect(runExternalMutation).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry a secret on another Gateway after a held conflict refresh", async () => {
