@@ -1,4 +1,6 @@
 #if os(iOS)
+import CoreGraphics
+import OpenClawKit
 import Photos
 import SwiftUI
 import UIKit
@@ -154,6 +156,90 @@ struct OpenClawRecentPhotoPick {
             preparation: self.preparation)
     }
 
+    enum PreparedImage: Sendable {
+        case ready(data: Data, previewPixels: CGImage?, fileName: String)
+        case empty(fileName: String)
+        case tooLarge(fileName: String)
+        case unsupported(fileName: String)
+        case processFailed(fileName: String, error: Error)
+        case loadFailed
+    }
+
+    var isVideo: Bool {
+        self.asset.mediaType == .video
+    }
+
+    nonisolated static func prepareImage(asset: PHAsset, baseName: String) async -> PreparedImage {
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        options.version = .current
+        let (data, typeIdentifier) = await withCheckedContinuation { continuation in
+            typealias Handler = @Sendable (Data?, String?, CGImagePropertyOrientation, [AnyHashable: Any]?) -> Void
+            let done: Handler = { data, typeIdentifier, _, _ in
+                continuation.resume(returning: (data, typeIdentifier))
+            }
+            PHImageManager.default().requestImageDataAndOrientation(
+                for: asset,
+                options: options,
+                resultHandler: done)
+        }
+        guard let data else { return .loadFailed }
+        let type = typeIdentifier.flatMap(UTType.init) ?? .jpeg
+        let metadata = OpenClawChatPickerAttachmentMetadata.resolve(contentType: type)
+        let fileName = "\(baseName).\(metadata.fileExtension)"
+        guard !data.isEmpty else { return .empty(fileName: fileName) }
+        if data.count > OpenClawChatViewModel.maxImageSourceBytes { return .tooLarge(fileName: fileName) }
+        let uti = UTType(mimeType: metadata.mimeType) ?? .data
+        guard uti.conforms(to: .image) else { return .unsupported(fileName: fileName) }
+        do {
+            let result = try ChatImageProcessor.processForUploadWithImage(data: data)
+            let previewPixels = ChatMediaImageDecoder.composerPreviewPixels(from: result.image)
+            return .ready(data: result.data, previewPixels: previewPixels, fileName: fileName)
+        } catch {
+            return .processFailed(fileName: fileName, error: error)
+        }
+    }
+
+    func commitPreparedImage(
+        _ prepared: PreparedImage,
+        limits: GatewayAttachmentLimits,
+        owner: OpenClawChatAttachmentCaptureOwner)
+    {
+        guard owner.viewModel.isCurrentSession(owner.session),
+              !owner.viewModel.isAttachmentPreparationRemoved(self.preparation)
+        else { return }
+        switch prepared {
+        case let .ready(data, previewPixels, fileName):
+            owner.viewModel.commitPreparedImageAttachment(
+                data: data,
+                previewPixels: previewPixels,
+                fileName: fileName,
+                limits: limits,
+                for: owner.session,
+                preparation: self.preparation)
+        case let .empty(fileName):
+            owner.viewModel.reportAttachmentFailure(
+                OpenClawChatViewModel.couldNotAttachMessage(fileName, preparation: self.preparation),
+                preparation: self.preparation,
+                transient: true)
+        case let .tooLarge(fileName):
+            owner.viewModel.reportAttachmentFailure(
+                OpenClawChatViewModel.tooLargeMessage(fileName, preparation: self.preparation),
+                preparation: self.preparation)
+        case let .unsupported(fileName):
+            owner.viewModel.reportAttachmentFailure(
+                OpenClawChatViewModel.unsupportedImageMessage(fileName),
+                preparation: self.preparation)
+        case let .processFailed(fileName, error):
+            owner.viewModel.reportAttachmentFailure(
+                OpenClawChatViewModel.imageProcessingMessage(error, fileName: fileName),
+                preparation: self.preparation)
+        case .loadFailed:
+            self.reportLoadFailure(owner)
+        }
+    }
+
     private func reportLoadFailure(_ owner: OpenClawChatAttachmentCaptureOwner) {
         guard owner.viewModel.isCurrentSession(owner.session) else { return }
         owner.viewModel.reportAttachmentFailure(
@@ -178,10 +264,75 @@ extension OpenClawChatViewModel {
             return pick
         }
         self.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            for pick in picks {
-                guard self.isCurrentSession(owner.session) else { break }
-                guard !self.isAttachmentPreparationRemoved(pick.preparation) else { continue }
-                await pick.load(owner: owner)
+            if picks.count <= 1 {
+                for pick in picks {
+                    guard self.isCurrentSession(owner.session) else { break }
+                    guard !self.isAttachmentPreparationRemoved(pick.preparation) else { continue }
+                    await pick.load(owner: owner)
+                }
+                return
+            }
+            let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+            let maxConcurrent = min(picks.count, Self.maxConcurrentAttachmentPreparations)
+            await withTaskGroup(of: (Int, OpenClawRecentPhotoPick.PreparedImage?).self) { group in
+                var nextToLaunch = 0
+                var nextToCommit = 0
+                var ready: [Int: OpenClawRecentPhotoPick.PreparedImage?] = [:]
+
+                @MainActor func enqueueNext() {
+                    while nextToLaunch < picks.count {
+                        let index = nextToLaunch
+                        nextToLaunch += 1
+                        let pick = picks[index]
+                        if pick.isVideo || self.isAttachmentPreparationRemoved(pick.preparation) {
+                            ready[index] = nil
+                            continue
+                        }
+                        let asset = pick.asset
+                        let baseName = pick.baseName
+                        group.addTask(priority: .userInitiated) {
+                            let prepared = await OpenClawRecentPhotoPick.prepareImage(asset: asset, baseName: baseName)
+                            return (index, prepared)
+                        }
+                        return
+                    }
+                }
+
+                @MainActor func drainReady() async -> Bool {
+                    while let entry = ready.removeValue(forKey: nextToCommit) {
+                        let index = nextToCommit
+                        nextToCommit += 1
+                        guard self.isCurrentSession(owner.session) else { return false }
+                        let pick = picks[index]
+                        guard !self.isAttachmentPreparationRemoved(pick.preparation) else { continue }
+                        if pick.isVideo {
+                            await pick.load(owner: owner)
+                        } else if let prepared = entry {
+                            pick.commitPreparedImage(prepared, limits: limits, owner: owner)
+                        }
+                    }
+                    return self.isCurrentSession(owner.session)
+                }
+
+                for _ in 0..<maxConcurrent {
+                    enqueueNext()
+                }
+                if await !drainReady() {
+                    group.cancelAll()
+                    return
+                }
+                for await (index, prepared) in group {
+                    ready[index] = prepared
+                    if await !drainReady() {
+                        group.cancelAll()
+                        return
+                    }
+                    enqueueNext()
+                    if await !drainReady() {
+                        group.cancelAll()
+                        return
+                    }
+                }
             }
         }
     }

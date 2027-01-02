@@ -36,6 +36,33 @@ enum ChatMediaImageDecoder {
         return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
+    static func composerPreviewPixels(from image: CGImage) -> CGImage? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        let shortSide = min(width, height)
+        guard shortSide > self.composerPreviewShortSidePixels else { return image }
+        let targetShort = self.composerPreviewShortSidePixels
+        let targetWidth = width <= height
+            ? targetShort
+            : max(1, (width * targetShort + height / 2) / height)
+        let targetHeight = height <= width
+            ? targetShort
+            : max(1, (height * targetShort + width / 2) / width)
+        guard let context = CGContext(
+            data: nil,
+            width: targetWidth,
+            height: targetHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return image }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        return context.makeImage() ?? image
+    }
+
     static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -46,7 +73,7 @@ enum ChatMediaImageDecoder {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    private static func platformImage(_ cgImage: CGImage) -> OpenClawPlatformImage {
+    static func platformImage(_ cgImage: CGImage) -> OpenClawPlatformImage {
         #if canImport(AppKit)
         return NSImage(cgImage: cgImage, size: .zero)
         #elseif canImport(UIKit)

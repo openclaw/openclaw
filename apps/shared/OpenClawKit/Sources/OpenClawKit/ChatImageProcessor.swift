@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
@@ -63,13 +64,17 @@ public enum ChatImageProcessor {
     #endif
 
     public static func processForUpload(data: Data) throws -> Data {
+        try self.processForUploadWithImage(data: data).data
+    }
+
+    public static func processForUploadWithImage(data: Data) throws -> (data: Data, image: CGImage) {
         do {
-            let result = try JPEGTranscoder.transcodeToJPEG(
+            let result = try JPEGTranscoder.transcodeToJPEGWithImage(
                 imageData: data,
                 maxLongEdgePx: self.maxLongEdgePx,
                 quality: self.jpegQuality,
                 maxBytes: self.maxPayloadBytes)
-            return result.data
+            return (result.data, result.image)
         } catch JPEGTranscodeError.decodeFailed {
             throw ProcessError.notAnImage
         } catch JPEGTranscodeError.propertiesMissing {

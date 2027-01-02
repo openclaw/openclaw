@@ -973,4 +973,34 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(audio.runId, "voice-run")
         XCTAssertEqual(audio.preview?.title, "Voice transcript")
     }
+
+    @MainActor
+    func testBatchURLAttachmentsPreserveOrderAndCumulativeBudget() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpeg = try makeChatAttachmentJPEG(width: 1200, height: 900)
+        let processed = try ChatImageProcessor.processForUpload(data: jpeg)
+        let urls = try (0..<6).map { index -> URL in
+            let url = dir.appendingPathComponent("batch-\(index).jpg")
+            try jpeg.write(to: url)
+            return url
+        }
+
+        var transport = AttachmentProcessingTransport()
+        transport.limits = GatewayAttachmentLimits(
+            maxBytes: processed.count * 4 + processed.count / 2,
+            maxImageBytes: processed.count * 2)
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { viewModel.detachTransport() }
+
+        await viewModel.loadAttachments(urls: urls)
+
+        XCTAssertEqual(
+            viewModel.attachments.map(\.fileName),
+            ["batch-0.jpg", "batch-1.jpg", "batch-2.jpg", "batch-3.jpg"])
+        XCTAssertTrue(viewModel.attachments.allSatisfy { $0.preview != nil && $0.data == processed })
+        XCTAssertTrue(viewModel.errorText?.contains("batch-4.jpg") == true)
+    }
 }
