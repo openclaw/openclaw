@@ -282,13 +282,14 @@ function applyPageGatewayEvent(
             history &&
             history.deferredReply?.runId === matchingRunId &&
             history.sessionId === state.currentSessionId;
-          let supersedeInFlight = Boolean(recoverMissing || completedRunId);
+          const pendingReload = hasPendingSessionMessageReload(state, payload);
+          let supersedeInFlight = Boolean(recoverMissing || (pendingReload && completedRunId));
           if (deferred) {
             supersedeInFlight ||=
               history.deferredReply?.version === chatHistoryRequests(state).historyVersion;
             delete history.deferredReply;
           }
-          if (deferred || recoverMissing || hasPendingSessionMessageReload(state, payload)) {
+          if (deferred || recoverMissing || pendingReload) {
             state.pendingSessionMessageReloadSessionKey = null;
             const deferBranches = !isPresented();
             const { currentSessionId, chatRunLifecycleGeneration } = state;

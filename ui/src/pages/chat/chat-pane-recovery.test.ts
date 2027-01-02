@@ -158,6 +158,32 @@ it.each(["final", "refresh", "quiet"])(
   },
 );
 
+it("accepts a pending Refresh that covers the final before downloading history again", async () => {
+  const { state, row, request, runId, prompt, reply } = await sendAndObserve(15);
+  emitGatewayEvent(state, "sessions.changed", { sessionKey: row.key, reason: "send" });
+  const response = createDeferred<unknown>();
+  request.mockReturnValueOnce(response.promise);
+  const refresh = state.refreshCurrentChat?.({ awaitHistory: true });
+  await vi.dynamicImportSettled();
+  expectRequestCounts(request, { "chat.history": 2 });
+  const saved = {
+    sessionId: row.sessionId,
+    sessionInfo: { ...row, lastRunId: runId, activeLeafEntryId: "reply" },
+    messages: [prompt, reply],
+    deltaCursor: "through-reply",
+  };
+  emitGatewayEvent(state, "chat", { sessionKey: row.key, runId, state: "final", message: reply });
+  response.resolve(saved);
+  expect(await refresh).toBe("refreshed");
+  await vi.dynamicImportSettled();
+  expectRequestCounts(request, { "chat.history": 2 });
+  expect(state.chatDisplayedLeafEntryId).toBe("reply");
+  expect(renderedTranscript(state)).toEqual([
+    { role: "user", text: "Say hello" },
+    { role: "assistant", text: "Hello!" },
+  ]);
+});
+
 it("keeps a send notice newer than the history read that finishes during the reply", async () => {
   let older: Promise<unknown> | undefined;
   const { state, row, request, runId, messages, prompt, reply } = await sendAndObserve(
