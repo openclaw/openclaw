@@ -237,7 +237,7 @@ it("preserves the transcript rejection when only an incompatible CLI backup rema
   getAgentRunContext(runId)!.transcriptContinuation = { unsettledTail: false };
   const dispatched: string[] = [];
   const error = new FailoverError("primary unavailable", { reason: "rate_limit" });
-  let committed = false;
+  const committed = false;
   const run = runEmbeddedAgentEntry({
     selection: {
       cfg,

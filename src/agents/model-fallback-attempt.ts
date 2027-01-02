@@ -41,7 +41,6 @@ import {
   type ModelFallbackChainStopReason,
   type ModelFallbackStepFields,
 } from "./model-fallback-observation.js";
-import type { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-error.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -147,13 +146,6 @@ export type ModelFallbackClassifiedResult<T> = ModelCandidate & { result: T };
 export type ModelFallbackRunResult<T> = ModelFallbackClassifiedResult<T> & {
   outcome: "completed" | "exhausted";
   attempts: FallbackAttempt[];
-  /**
-   * A typed transcript rejection the chain captured but did not rethrow
-   * because the exhaustion result carried a provider-refusal code. The
-   * attempts array stringifies errors, so this typed handle is the only
-   * way the caller can render the rejection verbatim at the terminal.
-   */
-  transcriptRejection?: TranscriptContinuationUnsupportedError;
 };
 
 export type ModelFallbackExhaustionResult<T> = ModelFallbackClassifiedResult<T> & {

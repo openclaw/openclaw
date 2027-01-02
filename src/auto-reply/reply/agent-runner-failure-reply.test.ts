@@ -933,7 +933,7 @@ it("renders the typed transcript rejection when rate-limited attempts drained th
   const summary = resolveReplyFailureSummary({
     error: typed,
     message: typed.message,
-    facts: { ...failoverFacts, transcriptRejectionMessage: typed.message },
+    facts: failoverFacts,
     attempts: [
       { reason: "rate_limit", provider: "muse", model: "muse-5", code: "rate_limit" },
     ] as unknown as NonNullable<Parameters<typeof resolveReplyFailureSummary>[0]["attempts"]>,

@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { releaseRunEntryTurnState } from "../agents/embedded-agent-runner/run-entry-turn-state.js";
 import { assertModelFallbackTranscriptContinuable } from "../agents/model-fallback-transcript-continuation.js";
@@ -91,8 +92,7 @@ it("keeps a claim-created handoff across a delegated-authority rebind", () => {
     instanceId: "candidate-1",
     runId: "created-run",
   });
-  const created = getAgentRunContext("created-run");
-  expect(created).toBeDefined();
+  const created = expectDefined(getAgentRunContext("created-run"));
   created.transcriptContinuation = handoff;
   const second = claimAgentRunDelegatedAuthority({
     instanceId: "candidate-2",

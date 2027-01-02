@@ -758,19 +758,6 @@ async function runCommandAttempts(
       if (fallbackResult.attempts.length > 0 && result.meta.agentMeta) {
         result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
       }
-      // The runner drops a typed transcript rejection when the exhaustion result
-      // is a provider refusal; it returns the typed handle on the run result
-      // (attempts stringify errors), and we keep it on attempt state so the
-      // terminal error renders the rejection verbatim instead of generic
-      // shared failure copy.
-      const settledTranscriptRejection =
-        fallbackResult.transcriptRejection ??
-        [...fallbackResult.attempts]
-          .toReversed()
-          .find((attempt) => isTranscriptContinuationUnsupportedError(attempt.error))?.error;
-      if (isTranscriptContinuationUnsupportedError(settledTranscriptRejection)) {
-        attemptLifecycleState.transcriptRejection = settledTranscriptRejection;
-      }
       if (!fallbackExhausted) {
         lifecycle.emitFinishing(terminal);
       }
@@ -778,10 +765,6 @@ async function runCommandAttempts(
     } catch (caught) {
       let err =
         deadline && params.opts.abortSignal?.aborted ? params.opts.abortSignal.reason : caught;
-      const caughtRejection = resolveTranscriptRejectionDeep(err);
-      if (caughtRejection) {
-        attemptLifecycleState.transcriptRejection = caughtRejection;
-      }
       if (!executionStarted && shouldReportPreStartFailure(params, err)) {
         const message = err instanceof Error ? err.message : "Agent run failed";
         try {

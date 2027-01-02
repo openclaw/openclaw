@@ -134,10 +134,7 @@ export function resolveReplyFailureSummary(params: {
   const facts = params.facts;
   const code = facts.code;
   const text =
-    // A typed transcript-continuation rejection wins over attempts-derived
-    // rate-limit copy: the chain drained, but the turn cannot continue.
-    facts.transcriptRejectionMessage ??
-    (kind === "rate_limit" && !attempts?.length && facts.requestFailureText
+    kind === "rate_limit" && !attempts?.length && facts.requestFailureText
       ? facts.requestFailureText
       : kind === "billing"
         ? renderBillingReplyCopy({
@@ -165,7 +162,7 @@ export function resolveReplyFailureSummary(params: {
               locale: params.config?.ui?.prefs?.locale,
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
-            }));
+            });
   return { kind, text };
 }
 

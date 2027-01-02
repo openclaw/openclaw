@@ -719,7 +719,6 @@ async function runWithModelFallbackInternal<T>(
       provider: selected.provider,
       model: selected.model,
       attempts,
-      ...(transcriptRejection ? { transcriptRejection: transcriptRejection.error } : {}),
     };
   }
 

@@ -97,13 +97,9 @@ export function createAgentCommandLifecycle(params: {
             (payload) => payload.isError === true && typeof payload.text === "string",
           )?.text
         : undefined);
-    const transcriptRejectionError = isTranscriptContinuationUnsupportedError(
-      params.state.transcriptRejection,
-    )
-      ? params.state.transcriptRejection
-      : isTranscriptContinuationUnsupportedError(runResult.meta.error)
-        ? runResult.meta.error
-        : undefined;
+    const transcriptRejectionError = isTranscriptContinuationUnsupportedError(runResult.meta.error)
+      ? runResult.meta.error
+      : undefined;
     return (
       resolveCompactionRecoveryError(runResult) ??
       // A typed transcript rejection keeps its verbatim message as the terminal
