@@ -1,4 +1,8 @@
-import { rewriteUpdateFlagArgv } from "./cli-root-options.mjs";
+import {
+  consumeKnownOptionToken,
+  consumeRootCommandOptionToken,
+  rewriteUpdateFlagArgv,
+} from "./cli-root-options.mjs";
 
 // Zero-dependency runtime version contract shared by source and packaged entry points.
 export const MINIMUM_BUN_VERSION = { major: 1, minor: 4, patch: 4 };
@@ -150,30 +154,26 @@ export function emitNodeSecurityWarning(
   }
 }
 
-const ROOT_BOOLEAN_OPTIONS = ["--dev", "--no-color"];
-const ROOT_VALUE_OPTIONS = ["--profile", "--log-level", "--container"];
-
-function consumeOption(args, index, booleanOptions, valueOptions) {
-  const arg = args[index];
-  if (booleanOptions.includes(arg)) {
-    return 1;
+function skipRootOptions(args) {
+  let index = 0;
+  while (index < args.length) {
+    const consumed = consumeRootCommandOptionToken(args, index);
+    if (!consumed) {
+      break;
+    }
+    index += consumed;
   }
-  const equals = arg.indexOf("=");
-  if (valueOptions.includes(equals < 0 ? arg : arg.slice(0, equals))) {
-    return equals >= 0 ? 1 : args[index + 1] === undefined ? 0 : 2;
-  }
-  return 0;
+  return index;
 }
 
 function diagnosticOptions(args, booleanOptions, valueOptions = []) {
+  const booleanFlags = new Set(booleanOptions);
+  const valueFlags = new Set(valueOptions);
   const flags = new Set();
   for (let index = 0; index < args.length;) {
-    const consumed = consumeOption(
-      args,
-      index,
-      [...ROOT_BOOLEAN_OPTIONS, ...booleanOptions],
-      [...ROOT_VALUE_OPTIONS, ...valueOptions],
-    );
+    const consumed =
+      consumeRootCommandOptionToken(args, index) ||
+      consumeKnownOptionToken(args, index, booleanFlags, valueFlags, "command-path");
     if (!consumed) {
       return null;
     }
@@ -189,28 +189,14 @@ export function classifyUnsupportedNodeCommand(argv) {
   // OpenClaw database writable and never starts a Gateway or a repair agent.
   // Private-copy recovery is allowed; artifact-preserving readers never write the live file.
   const args = rewriteUpdateFlagArgv(argv).slice(2);
-  let index = 0;
-  while (index < args.length) {
-    const consumed = consumeOption(args, index, ROOT_BOOLEAN_OPTIONS, ROOT_VALUE_OPTIONS);
-    if (!consumed) {
-      break;
-    }
-    index += consumed;
-  }
-  const command = args[index++];
-  const tail = args.slice(index);
+  const commandIndex = skipRootOptions(args);
+  const command = args[commandIndex];
+  const tail = args.slice(commandIndex + 1);
   if (["--version", "-V", "-v", "--help", "-h"].includes(command)) {
     return diagnosticOptions(tail, []) ? "diagnostic" : null;
   }
   if (command === "gateway") {
-    while (index < args.length) {
-      const consumed = consumeOption(args, index, ROOT_BOOLEAN_OPTIONS, ROOT_VALUE_OPTIONS);
-      if (!consumed) {
-        break;
-      }
-      index += consumed;
-    }
-    return args[index] === "status" ? "diagnostic" : null;
+    return tail[skipRootOptions(tail)] === "status" ? "diagnostic" : null;
   }
   if (command === "doctor") {
     return diagnosticOptions(
@@ -230,15 +216,9 @@ export function classifyUnsupportedNodeCommand(argv) {
     return flags && (flags.has("--json") || flags.has("--non-interactive")) ? "diagnostic" : null;
   }
   if (command === "update") {
-    while (index < args.length) {
-      const consumed = consumeOption(args, index, ROOT_BOOLEAN_OPTIONS, ROOT_VALUE_OPTIONS);
-      if (!consumed) {
-        break;
-      }
-      index += consumed;
-    }
-    if (args[index] === "status") {
-      return diagnosticOptions(args.slice(index + 1), ["--json"], ["--timeout"])
+    const index = skipRootOptions(tail);
+    if (tail[index] === "status") {
+      return diagnosticOptions(tail.slice(index + 1), ["--json"], ["--timeout"])
         ? "diagnostic"
         : null;
     }

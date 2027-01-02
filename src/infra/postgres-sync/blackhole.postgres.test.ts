@@ -5,6 +5,7 @@ import { MessagePort, Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
+import { queryBackendWorking } from "./backend-activity.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
 import type { BridgeRequest } from "./protocol.js";
@@ -12,6 +13,22 @@ import type { BridgeRequest } from "./protocol.js";
 const harness = usePostgresTestHarness("blackhole");
 
 describe.skipIf(!harness.connection)("PostgreSQL silent transport loss", () => {
+  it("names an idle probe even when the target backend is gone", async () => {
+    const probe = harness.client;
+    await probe.query("BEGIN");
+    try {
+      for (const name of ["", "ops-maint"]) {
+        await probe.query("SELECT set_config('application_name', $1, true)", [name]);
+        expect(await queryBackendWorking(probe, 0, "agent")).toBe(false);
+        expect((await probe.query("SHOW application_name")).rows).toEqual([
+          { application_name: name || `openclaw:agent:${process.pid}` },
+        ]);
+      }
+    } finally {
+      await probe.query("ROLLBACK");
+    }
+  });
+
   it.each([
     { mode: "commit", label: "commit connection" },
     { mode: "stalled", label: "commit connection behind a stalled status check" },

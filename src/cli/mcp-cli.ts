@@ -129,7 +129,13 @@ function selectMcpServers(
   name: string | undefined,
   opts?: { json?: boolean },
 ) {
-  return name ? { [name]: requireMcpServer(loaded, name, opts) } : loaded.mcpServers;
+  if (name === undefined) {
+    return loaded.mcpServers;
+  }
+  if (name === "") {
+    fail("MCP server name must not be empty. Omit the name to select all servers.", opts?.json);
+  }
+  return { [name]: requireMcpServer(loaded, name, opts) };
 }
 
 type McpStatusAuthStatusJson = McpOAuthPrincipalStatus & {

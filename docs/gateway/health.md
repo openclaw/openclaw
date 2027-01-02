@@ -118,7 +118,7 @@ A Gateway that runs as a service restarts itself once if the new Node works. Oth
 
 ### CPU pressure and event-loop delay
 
-Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself.
+Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself. `degraded` is `true` after one pause of a second or longer, under sustained load, or when shorter pauses of at least 250 ms keep repeating: 12 or more one-second samples with such a pause within a minute. `openclaw health` shows the same state.
 
 | Field                                | Meaning                                                               |
 | ------------------------------------ | --------------------------------------------------------------------- |
@@ -134,7 +134,7 @@ A missing field means that the value is not available, not zero. The **Gateway C
 
 The log line `main-thread stall` means that one operation blocked the Gateway for at least 250 ms. `task` names the operation when it is known, and `composition` lists the tasks that took the most time. A `main-thread stall profile` line can follow with stack samples.
 
-`task="plugin:<id>"` names the plugin whose call led to the work. `task="plugin:<id>:native-spawn"` means the plugin started a program with `node:child_process`. That blocks the Gateway longer the more memory it uses. Plugins should start programs through [`api.runtime.system.runCommandWithTimeout`](/plugins/sdk-runtime/state-and-system) instead, which uses a small helper process on Linux.
+`task="plugin:<id>"` names the plugin whose call led to the work. `task="plugin:<id>:native-spawn"` means the plugin tried to start a program with `node:child_process`. This can block a Gateway that uses a lot of memory. Plugins should start programs through [`api.runtime.system.runCommandWithTimeout`](/plugins/sdk-runtime/state-and-system) instead. On Linux, it uses a small helper process when one is available.
 
 Occasional stalls are normal under load. If they repeat, run `openclaw gateway diagnostics export` and attach the file to a bug report. On Linux, the `kernel` field shows what the process waited for:
 

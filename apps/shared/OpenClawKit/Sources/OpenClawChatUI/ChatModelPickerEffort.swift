@@ -160,7 +160,6 @@ private struct ChatModelLevelSlider: UIViewRepresentable {
 
     func makeUIView(context _: Context) -> LevelSlider {
         let slider = LevelSlider()
-        slider.minimumTrackTintColor = OpenClawIOSBrand.accent
         slider.maximumTrackTintColor = .clear
         slider.accessibilityIdentifier = "chat-effort-bar-slider"
         slider.accessibilityLabel = String(localized: "Effort")
@@ -172,6 +171,7 @@ private struct ChatModelLevelSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: LevelSlider, context: Context) {
         slider.control = self
+        slider.minimumTrackTintColor = OpenClawIOSBrand.accent
         slider.isEnabled = context.environment.isEnabled
         if !slider.isTracking {
             slider.value = Float(self.index ?? 0) / Float(self.count - 1)

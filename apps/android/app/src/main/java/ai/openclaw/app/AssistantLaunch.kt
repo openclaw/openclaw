@@ -41,9 +41,19 @@ data class AssistantLaunchRequest(
 data class ShareLaunchRequest(
   val text: String?,
   val attachments: List<SharedAttachment>,
-  val droppedAttachmentCount: Int,
-  val unsupportedAttachmentCount: Int = 0,
-  val unreadableMetadataCount: Int = 0,
+  val skipped: List<SkippedAttachment> = emptyList(),
+)
+
+enum class SkippedAttachmentReason {
+  UnsupportedType,
+  TooLarge,
+  TooMany,
+  AccessEnded,
+}
+
+data class SkippedAttachment(
+  val displayName: String?,
+  val reason: SkippedAttachmentReason,
 )
 
 enum class SharedAttachmentKind {
@@ -55,7 +65,7 @@ enum class SharedAttachmentKind {
 
 data class SharedAttachment(
   val uri: Uri,
-  val kind: SharedAttachmentKind,
+  val kind: SharedAttachmentKind?,
   val mimeType: String,
 )
 
@@ -142,10 +152,20 @@ internal fun parseShareLaunchIntent(
       .filter { uri -> uri.scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) }
       .distinct()
   val resolved = mutableListOf<SharedAttachment>()
-  var unsupportedAttachmentCount = 0
-  var unreadableMetadataCount = 0
+  val skipped = mutableListOf<SkippedAttachment>()
+
+  fun skip(
+    uri: Uri,
+    reason: SkippedAttachmentReason,
+  ) {
+    val name = if (skipped.size < MAX_NAMED_SKIPPED_ATTACHMENTS) sharedAttachmentNameOrNull(uri, resolveDisplayName) else null
+    skipped += SkippedAttachment(name, reason)
+  }
   for (uri in validUris) {
-    if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) break
+    if (resolved.size >= MAX_SHARED_ATTACHMENT_COUNT) {
+      skip(uri, SkippedAttachmentReason.TooMany)
+      continue
+    }
     val providerMimeType =
       try {
         resolveMimeType(uri)
@@ -157,13 +177,18 @@ internal fun parseShareLaunchIntent(
     val mimeType =
       try {
         sharedAttachmentMimeTypeForAdmission(providerMimeType, intent.type) { resolveDisplayName(uri) }
-      } catch (_: AttachmentMetadataReadException) {
-        unreadableMetadataCount += 1
+      } catch (error: AttachmentMetadataReadException) {
+        if (error.cause == null) {
+          skip(uri, SkippedAttachmentReason.UnsupportedType)
+        } else {
+          val declaredType = canonicalSharedAttachmentMimeType(intent.type) ?: canonicalSharedAttachmentMimeType(providerMimeType)
+          resolved += SharedAttachment(uri = uri, kind = null, mimeType = declaredType ?: "*/*")
+        }
         continue
       }
     val kind = sharedAttachmentKindForMimeType(mimeType)
     if (kind == null) {
-      unsupportedAttachmentCount += 1
+      skip(uri, SkippedAttachmentReason.UnsupportedType)
       continue
     }
     resolved += SharedAttachment(uri = uri, kind = kind, mimeType = requireNotNull(mimeType))
@@ -172,11 +197,28 @@ internal fun parseShareLaunchIntent(
   return ShareLaunchRequest(
     text = text,
     attachments = resolved,
-    droppedAttachmentCount = validUris.size - resolved.size,
-    unsupportedAttachmentCount = unsupportedAttachmentCount,
-    unreadableMetadataCount = unreadableMetadataCount,
+    skipped = skipped,
   )
 }
+
+internal fun sharedAttachmentNameOrNull(
+  uri: Uri,
+  resolveDisplayName: (Uri) -> String?,
+): String? =
+  try {
+    resolveDisplayName(uri)?.let(::cleanSharedAttachmentName)
+  } catch (error: CancellationException) {
+    throw error
+  } catch (_: Exception) {
+    null
+  }
+
+internal fun cleanSharedAttachmentName(raw: String): String? =
+  raw
+    .replace(Regex("[\\p{Cc}/\\\\]"), "_")
+    .trim()
+    .takeUtf16Safe(128)
+    .ifEmpty { null }
 
 internal class AttachmentMetadataReadException(
   cause: Exception? = null,
@@ -265,3 +307,4 @@ private val ALLOWLISTED_DOCUMENT_EXTENSIONS =
   )
 
 private const val MAX_SHARED_ATTACHMENT_COUNT = 8
+private const val MAX_NAMED_SKIPPED_ATTACHMENTS = 8

@@ -360,8 +360,8 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
-            // started, is blocked or was reviewed.
+            // Launches, permission refusals and refused reviews stay beside the answers: a reader must see what
+            // started or was blocked.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {

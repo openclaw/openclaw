@@ -23,6 +23,17 @@ export {
 export const DEFAULT_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_WEBHOOK_BODY_TIMEOUT_MS = 30_000;
 
+export async function prepareBlobRequestBody(body: Blob, headersInit?: HeadersInit) {
+  const headers = new Headers(headersInit);
+  if (!headers.has("content-length")) {
+    headers.set("content-length", String(body.size));
+  }
+  if (!headers.has("content-type") && body.type) {
+    headers.set("content-type", body.type);
+  }
+  return { headers, bytes: await body.bytes() };
+}
+
 export type RequestBodyLimitErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "REQUEST_BODY_TIMEOUT"

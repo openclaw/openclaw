@@ -12,6 +12,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import type { Model } from "../../../llm/types.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -59,6 +60,7 @@ import {
   resolveExplicitSettingsTransport,
   resolvePreparedExtraParams,
 } from "../extra-params.js";
+import { resolveManagedGoogleCacheRetention } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import type { PromptCacheRequestObservation } from "../prompt-cache-request-observer.js";
@@ -691,17 +693,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ),
     ...(sessionFork
       ? {
-          finalizePayload: (payload: Record<string, unknown>) =>
+          finalizePayload: (payload: Record<string, unknown>, payloadModel: Model) =>
             applySessionForkRequest(payload, sessionFork, {
-              api: attempt.model.api,
+              api: payloadModel.api,
               allowedTools: attempt.toolExecutionAllow ?? [],
               nativeWebSearchAllowedByToolPolicy: forkSearchAdmitted,
             }),
         }
       : settledRequest
         ? {
-            finalizePayload: (payload: Record<string, unknown>) =>
-              applySettledTurnRequest(payload, settledRequest, attempt.model.api),
+            finalizePayload: (payload: Record<string, unknown>, payloadModel: Model) =>
+              applySettledTurnRequest(payload, settledRequest, payloadModel.api),
           }
         : {}),
   });
@@ -775,6 +777,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
+  const cachePreference = attempt.runtimePlan?.transport?.resolveCachePreference?.({
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    model: policyModel,
+  });
   const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -791,11 +798,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       {
         resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
-        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-          model: policyModel,
-        }),
+        cachePreference,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,
@@ -828,14 +831,21 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : {}),
         }
       : undefined;
-  const effectivePromptCacheRetention = resolveCacheRetention(
-    effectiveExtraParams,
-    attempt.provider,
-    attempt.model.api,
-    attempt.modelId,
-    promptCacheCompat,
-    attempt.model.baseUrl,
-  );
+  const effectivePromptCacheRetention =
+    resolveCacheRetention(
+      effectiveExtraParams,
+      attempt.provider,
+      attempt.model.api,
+      attempt.modelId,
+      promptCacheCompat,
+      attempt.model.baseUrl,
+    ) ??
+    resolveManagedGoogleCacheRetention(
+      effectiveExtraParams,
+      attempt.model.api,
+      attempt.modelId,
+      cachePreference,
+    );
   const agentTransportOverride = resolveAgentTransportOverride({
     settingsManager: input.settingsManager,
     effectiveExtraParams,

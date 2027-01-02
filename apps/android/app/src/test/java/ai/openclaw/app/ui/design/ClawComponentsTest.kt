@@ -678,7 +678,7 @@ class ClawComponentsTest {
   }
 
   @Test
-  fun securityLabelsWrapInsideTheirSegmentsWithoutRegrouping() {
+  fun largeTextStacksSegmentsSoLabelsNeverBreakInsideWords() {
     val options = listOf("Non chiffré", "Sécurisé (TLS)")
     val selected = mutableStateOf(options.first())
     composeRule.setContent {
@@ -695,7 +695,7 @@ class ClawComponentsTest {
     for (label in options) composeRule.onNodeWithText(label, useUnmergedTree = true).assertCompleteText(label)
     val first = composeRule.onNodeWithText(options.first()).fetchSemanticsNode().boundsInRoot
     val second = composeRule.onNodeWithText(options.last()).fetchSemanticsNode().boundsInRoot
-    assertTrue("Segments stay beside one another; their labels gain height", first.right <= second.left && first.top == second.top)
+    assertTrue("Large text gives every segment its own full-width row", first.bottom <= second.top && first.width == second.width)
     composeRule.onNodeWithText(options.first()).assertIsSelected()
     composeRule.onNodeWithText(options.last()).performClick().assertIsSelected()
     composeRule.onNodeWithText(options.first()).assertIsNotSelected()

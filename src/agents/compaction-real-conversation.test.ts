@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  createRealConversationClassifier,
-  isRealConversationMessage,
-} from "./compaction-real-conversation.js";
+import { createRealConversationClassifier } from "./compaction-real-conversation.js";
 import type { AgentMessage } from "./runtime/index.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
@@ -32,13 +29,15 @@ describe("compaction real conversation classification", () => {
     "counts literal assistant text %s as conversation",
     (text) => {
       const message = makeAgentAssistantMessage({ content: [{ type: "text", text }] });
-      expect(isRealConversationMessage(message, [message], 0)).toBe(true);
+      const classify = createRealConversationClassifier();
+      expect(classify(message)).toBe(true);
     },
   );
 
   it("counts user NO_REPLY as conversation", () => {
     const message: AgentMessage = { role: "user", content: "NO_REPLY", timestamp: 1 };
-    expect(isRealConversationMessage(message, [message], 0)).toBe(true);
+    const classify = createRealConversationClassifier();
+    expect(classify(message)).toBe(true);
   });
 
   it.each<SummaryRole>(["compactionSummary"])(
@@ -46,10 +45,10 @@ describe("compaction real conversation classification", () => {
     (role) => {
       const summary = summaryMessage(role, "The user asked for a repository audit.");
       const toolResult = textToolResult("call-1", "exec", "audit output") as AgentMessage;
-      const messages = [summary, toolResult];
+      const classify = createRealConversationClassifier();
 
-      expect(isRealConversationMessage(summary, messages, 0)).toBe(true);
-      expect(isRealConversationMessage(toolResult, messages, 1)).toBe(true);
+      expect(classify(summary)).toBe(true);
+      expect(classify(toolResult)).toBe(true);
     },
   );
 
@@ -68,10 +67,10 @@ describe("compaction real conversation classification", () => {
         timestamp: 1,
       } satisfies AgentMessage;
       const toolResult = textToolResult("call-1", "exec", "audit output") as AgentMessage;
-      const messages = [custom, toolResult];
+      const classify = createRealConversationClassifier();
 
-      expect(isRealConversationMessage(custom, messages, 0)).toBe(expected);
-      expect(isRealConversationMessage(toolResult, messages, 1)).toBe(expected);
+      expect(classify(custom)).toBe(expected);
+      expect(classify(toolResult)).toBe(expected);
     },
   );
 
@@ -80,7 +79,8 @@ describe("compaction real conversation classification", () => {
     (_name, content) => {
       const message = { role: "assistant", content } as AgentMessage;
 
-      expect(isRealConversationMessage(message, [message], 0)).toBe(false);
+      const classify = createRealConversationClassifier();
+      expect(classify(message)).toBe(false);
     },
   );
 
@@ -94,6 +94,6 @@ describe("compaction real conversation classification", () => {
     const toolResult = textToolResult("call-1", "exec", "checked") as AgentMessage;
     const messages = [...preceding, toolResult] as AgentMessage[];
 
-    expect(isRealConversationMessage(toolResult, messages, preceding.length)).toBe(expected);
+    expect(messages.map(createRealConversationClassifier()).at(-1)).toBe(expected);
   });
 });

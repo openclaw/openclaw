@@ -168,7 +168,9 @@ describe("ModelRegistry", () => {
         ),
         expect.objectContaining({ type: "DeprecationWarning" }),
       );
-      expect(warning.mock.calls[0]?.[0]).toContain("first January 2027 stable release");
+      expect(warning.mock.calls[0]?.[0]).toContain(
+        "removal is pending until published plugins have migrated",
+      );
       expect(oauthIds(registry.authStorage)).not.toContain("warning-fixture");
     } finally {
       warning.mockRestore();

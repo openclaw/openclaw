@@ -31,7 +31,7 @@ const uninstall = (...args: string[]) => cli.runPluginCli("uninstall", ...args);
 function setPluginSnapshot(
   ...plugins: Array<
     Pick<PluginRecord, "id" | "name"> &
-      Partial<Pick<PluginRecord, "source" | "status" | "channelIds">>
+      Partial<Pick<PluginRecord, "origin" | "source" | "status" | "channelIds">>
   >
 ) {
   cli.buildPluginSnapshotReportMock.mockReturnValue({ plugins, diagnostics: [] });
@@ -112,6 +112,23 @@ beforeEach(async () => {
 
 afterEach(() => {
   originalEnv.restore();
+});
+
+it("points to disable when uninstall cannot remove a bundled plugin", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  cli.pluginCliConfigMock.mockReturnValue({
+    plugins: { entries: { "sample plugin": { enabled: true } } },
+  });
+  cli.setInstalledPluginIndexInstallRecords({});
+  setPluginSnapshot({ id: "sample plugin", name: "Alpha", origin: "bundled" });
+
+  await expect(uninstall("sample plugin", "--dry-run")).rejects.toThrow("__exit__:1");
+
+  expect(cli.runtimeErrors.at(-1)).toBe(
+    `Plugin "sample plugin" ships with OpenClaw, so it can't be uninstalled. To turn it off, run openclaw --profile work plugins disable 'sample plugin'`,
+  );
+  expectNoCalls(cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
 });
 
 it("shows uninstall dry-run preview without mutating config or acquiring write mode", async () => {

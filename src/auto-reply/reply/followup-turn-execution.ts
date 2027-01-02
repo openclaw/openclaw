@@ -3,7 +3,7 @@ import {
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { appendCurrentInboundContext } from "../../agents/internal-runtime-context.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
@@ -168,8 +168,11 @@ export async function executeFollowupTurn(params: {
   let visibleReplyDelivered = false;
   const pendingTaskFailures: { progress?: unknown; tool?: unknown } = {};
   const pendingWorkTasks = new Set<Promise<void>>();
-  const trackPendingWork = (task: Promise<void>, kind: "progress" | "tool") => {
-    const releaseExecution = turn.operation.retainExecution();
+  const trackPendingWork = (
+    task: Promise<void>,
+    kind: "progress" | "tool",
+    releaseExecution = turn.operation.retainExecution(),
+  ) => {
     const observedTask = task.catch((error: unknown) => {
       pendingTaskFailures[kind] ??= error;
       throw error;
@@ -182,9 +185,13 @@ export async function executeFollowupTurn(params: {
     pendingWorkTasks.add(watcher);
   };
   const enqueueProgress = (deliver: () => Promise<void> | void): Promise<void> => {
+    const releaseExecution = turn.operation.tryRetainExecution();
+    if (!releaseExecution) {
+      return Promise.resolve();
+    }
     const deliveryTask = progressChain.then(deliver);
     progressChain = deliveryTask.catch(() => undefined);
-    trackPendingWork(deliveryTask, "progress");
+    trackPendingWork(deliveryTask, "progress", releaseExecution);
     return progressChain;
   };
   const enqueueProgressResult = async (
@@ -502,7 +509,11 @@ export async function executeFollowupTurn(params: {
         !run.scheduledAutomation &&
         !run.inputProvenance &&
         !run.suppressNextUserMessagePersistence
-          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
+          ? turn.queued.readmitCronAuthority?.(
+              turn.runId,
+              turn.queued.operatorAuthority,
+              turn.session.current(),
+            )
           : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);

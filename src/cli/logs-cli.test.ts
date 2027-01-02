@@ -506,6 +506,22 @@ it("retries loopback close errors in --follow mode instead of tailing fallback f
   expect(stdout).not.toContain("local fallback line");
 });
 
+it("resumes --follow from the last cursor when a poll is rejected during restart", async () => {
+  const restart = Object.assign(new Error("logs.tail unavailable during gateway restart"), {
+    details: { reason: "gateway-restarting" },
+  });
+  callGatewayFromCli
+    .mockResolvedValueOnce(logPage(["before restart"], 10))
+    .mockRejectedValueOnce(restart)
+    .mockResolvedValueOnce(logPage([recoveredLine], 20))
+    .mockRejectedValueOnce(new Error("stop after recovery"));
+
+  const { stdout, stderr } = await runFailure(follow);
+  expectGatewayPoll(3, 10);
+  expect(stdout).toContain(recoveredLine);
+  expectText(stderr, ["gateway reconnected", "stop after recovery"]);
+});
+
 it("reuses one Gateway connection for --follow polls and keeps the --timeout deadline", async () => {
   const untilAborted = (signal: AbortSignal) => {
     const pending = Promise.withResolvers<never>();

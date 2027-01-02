@@ -263,7 +263,7 @@ async function readBoundCatalog(params: Parameters<typeof loadCodexNativeToolCat
   const { binding, client, appServer, agentDir, assertCurrent } = params;
   assertCurrent();
   const runtimeIdentity = client.getRuntimeIdentity();
-  const home = resolveCodexAppServerVerifiedLocalHomeDir(
+  const home = await resolveCodexAppServerVerifiedLocalHomeDir(
     appServer,
     agentDir,
     runtimeIdentity?.codexHome,

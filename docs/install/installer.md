@@ -83,30 +83,31 @@ Recommended for most interactive installs on macOS/Linux/WSL.
   <Step title="Install a supported Node.js runtime">
     <a id="ensure-a-supported-nodejs-runtime" />
     <a id="ensure-a-supported-node-js-runtime" />
-    Uses your Node if it qualifies. Otherwise it installs Node 26 with Homebrew on macOS, or Node 24 LTS from NodeSource on Linux.
+    Keeps supported Node versions. Otherwise installs Node 26 via Homebrew on macOS or Node 24 LTS via NodeSource on Linux.
 
-    On Alpine, it uses `apk`. If Alpine's SQLite is not safe, the installer stops. Use the `node:26.15.1-alpine` container or a glibc-based host instead.
+    On openSUSE with `zypper`, it installs Node under `~/.openclaw/tools/node` instead.
+
+    Alpine uses `apk`. Unsafe SQLite stops installation. Use the `node:26.15.1-alpine` container or a glibc-based host instead.
 
   </Step>
   <Step title="Install Git if missing">
     <a id="ensure-git" />
-    Uses your package manager, or Homebrew on macOS.
+    Uses your package manager (`zypper` on openSUSE, Homebrew on macOS).
   </Step>
   <Step title="Install OpenClaw">
-    - `npm` (default): installs the global npm package.
+    - `npm` (default): installs globally. If missing build tools cause npm to fail on openSUSE, the installer can install them with `zypper` and retry.
     - `git`: clones the repository, builds it, and creates `~/.local/bin/openclaw`.
 
   </Step>
   <Step title="Set up or refresh">
-    - New install: starts onboarding. With `--no-onboard` or without a terminal, it prints the command to run later.
-    - Existing install: refreshes the Gateway service and runs Doctor. A Doctor failure stops the installer. A plugin update failure is only a warning.
+    - New install: starts onboarding. With `--no-onboard` or no terminal, prints the command instead.
+    - Existing install: refreshes the Gateway service and runs Doctor. Doctor failures stop installation. Plugin update failures trigger warnings.
     - If `openclaw` is not on your `PATH`, prints the line to add to your shell profile. For zsh, that is `${ZDOTDIR:-$HOME}/.zshrc`.
 
   </Step>
 </Steps>
 
-If a download or connection stalls, the installer waits up to five minutes before it
-gives up.
+Stalled downloads or connections fail within five minutes.
 
 ### Bun runtime
 
@@ -239,7 +240,7 @@ When the Gateway runs the requested version, run the installer again.
 | Variable                                          | Description                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------ |
 | `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                     |
-| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
+| `OPENCLAW_VERSION=latest\|beta\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
 | `OPENCLAW_RUNTIME=node\|bun`                      | Runtime (default: `node`)                                          |
 | `OPENCLAW_BUN_PATH=<absolute path>`               | Existing OpenClaw Bun fork executable                              |
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |

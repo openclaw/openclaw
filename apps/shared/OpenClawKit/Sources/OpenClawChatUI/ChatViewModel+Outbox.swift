@@ -462,6 +462,7 @@ extension OpenClawChatViewModel {
     func invalidateOutboxBranchReconciliation() {
         self.outboxBranchConnectionGeneration &+= 1
         self.reconciledOutboxBranchScopes.removeAll()
+        self.answeredOutboxCommandIDs.removeAll()
         self.cancelOutboxReconciliation()
     }
 
@@ -624,7 +625,12 @@ extension OpenClawChatViewModel {
 
     /// A refusal from the Gateway won't change on retry; a dropped request might.
     static func queuedDeleteFailure(_ error: Error) -> String {
-        if let response = error as? GatewayResponseError, response.code != "UNAVAILABLE", response.retryable != true {
+        guard let response = error as? GatewayResponseError else {
+            return (error as? GatewayNodeSessionRequestError) == .routeChangedBeforeDispatch
+                ? String(localized: "Couldn’t delete the message. Try again.")
+                : String(localized: "Couldn’t confirm removal.")
+        }
+        if response.code != "UNAVAILABLE", response.retryable != true {
             return String(
                 localized: "This message can’t be deleted from the queue. It will be sent when its turn comes.")
         }
@@ -1352,6 +1358,7 @@ extension OpenClawChatViewModel {
             // A later page comes from another connection.
             if wasHealthy { self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID }
             self.heldOutboxScopes.removeAll()
+            self.answeredOutboxCommandIDs.removeAll()
             self.startingChatChecks.removeAll()
             self.cancelOutboxReconciliation()
             self.resetSessionReactions()
@@ -1456,10 +1463,16 @@ extension OpenClawChatViewModel {
         if initialCommands.contains(where: { $0.status != .failed && self.needsScopeReconciliation($0) }) {
             self.reconcilePendingOutboxBranchScopes()
         }
+        let rechecksOpenChat = self.rechecksOpenChatCommands
+        self.rechecksOpenChatCommands = false
+        self.answeredOutboxCommandIDs.formIntersection(initialCommands.lazy.filter {
+            $0.status == .failed && !(rechecksOpenChat && self.commandMatchesTarget($0, session: visibleSession))
+        }.map(\.id))
         // Do not capability-gate ordinary live chat when no durable work
         // needs a replay lease (notably against older gateways).
         let sendable = initialCommands.filter {
-            $0.status == .failed || self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
+            $0.status == .failed ? !self.answeredOutboxCommandIDs.contains($0.id) :
+                self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
         }
         let sending = sendable.contains(where: Self.canDispatchOutboxCommand)
         guard sending || sendable.contains(where: { Self.needsOutboxDeliveryReconciliation($0) }) else { return }
@@ -1494,13 +1507,16 @@ extension OpenClawChatViewModel {
         {
             confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
         }
-        for (target, ids) in await self.sendQueuedCommands(outbox: outbox, routeLease: routeLease) {
+        for (target, ids) in await self.sendQueuedCommands(
+            initialCommands, outbox: outbox, routeLease: routeLease)
+        {
             confirmationTargets[target, default: []].formUnion(ids)
         }
         self.scheduleOutboxConfirmation(targets: confirmationTargets, routeLease: routeLease)
     }
 
     private func sendQueuedCommands(
+        _ commands: [OpenClawChatOutboxCommand],
         outbox: any OpenClawChatCommandOutbox,
         routeLease: OpenClawChatTransportRouteLease) async -> [OutboxDeliveryTarget: Set<String>]
     {
@@ -1508,8 +1524,11 @@ extension OpenClawChatViewModel {
         await withTaskGroup(of: (OpenClawChatOutboxCommand, OutboxFlushDisposition)?.self) { group in
             var isStopped = false
             var sending = 0
+            var contract = routeLease.sessionRoutingContract
+            var unchecked = commands
             defer { self.wakeActiveOutboxFlush = nil }
             repeat {
+                let hasNewWork = self.isOutboxFlushRequestedWhileActive
                 self.isOutboxFlushRequestedWhileActive = false
                 if self.wakeActiveOutboxFlush == nil {
                     let (wake, signal) = AsyncStream<Void>.makeStream()
@@ -1519,8 +1538,19 @@ extension OpenClawChatViewModel {
                         return nil
                     }
                 }
+                if hasNewWork, contract == nil { unchecked = await outbox.loadCommandsIfAvailable() ?? [] }
+                if contract == nil, self.needsRoutingContract(toSend: unchecked) {
+                    contract = await GatewayChannelActor.$preparingChatSend.withValue(true) {
+                        await routeLease.loadSessionRoutingContract?()
+                    }
+                    if contract == nil {
+                        self.applyTransportHealth(false)
+                        isStopped = true
+                    }
+                }
+                unchecked = []
                 while !isStopped, self.healthOK,
-                      let next = await self.claimDeliverableCommand(from: outbox, lease: routeLease)
+                      let next = await self.claimDeliverableCommand(from: outbox, contract: contract)
                 {
                     sending += 1
                     group.addTask {
@@ -1563,7 +1593,7 @@ extension OpenClawChatViewModel {
 
     private func claimDeliverableCommand(
         from outbox: any OpenClawChatCommandOutbox,
-        lease: OpenClawChatTransportRouteLease) async -> OpenClawChatOutboxCommand?
+        contract: String?) async -> OpenClawChatOutboxCommand?
     {
         while self.healthOK {
             let scopes = self.reconciledOutboxBranchScopes.subtracting(self.heldOutboxScopes.keys)
@@ -1585,9 +1615,18 @@ extension OpenClawChatViewModel {
                 guard update != .unavailable else { return nil }
                 continue
             }
-            if self.transport.outboxRequiresSessionRoutingContract,
-               next.routingContract != lease.sessionRoutingContract
-            {
+            guard self.transport.outboxRequiresSessionRoutingContract else { return next }
+            if contract == nil, Self.writesBeforeSending(next) {
+                self.isOutboxFlushRequestedWhileActive = true
+                self.wakeActiveOutboxFlush?()
+                _ = await outbox.markCommandQueued(
+                    id: next.id,
+                    attemptVersion: next.attemptVersion,
+                    retryCount: next.retryCount,
+                    lastError: next.lastError)
+                return nil
+            }
+            if let contract, next.routingContract != contract {
                 guard await self.parkOutboxCommand(
                     next, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
                 else { return nil }
@@ -1596,6 +1635,16 @@ extension OpenClawChatViewModel {
             return next
         }
         return nil
+    }
+
+    private func needsRoutingContract(toSend commands: [OpenClawChatOutboxCommand]) -> Bool {
+        self.transport.outboxRequiresSessionRoutingContract &&
+            commands.contains { $0.status == .queued && Self.writesBeforeSending($0) }
+    }
+
+    private static func writesBeforeSending(_ command: OpenClawChatOutboxCommand) -> Bool {
+        command.newChatSettings.map { $0 != OpenClawChatSessionSettingsPatch() } == true ||
+            command.attachments.contains { $0.mimeType.hasPrefix("video/") }
     }
 
     private func scheduleOutboxConfirmation(
@@ -1626,6 +1675,7 @@ extension OpenClawChatViewModel {
         for command in commands
             where command.newChatSettings != nil && Self.needsOutboxDeliveryReconciliation(command)
         {
+            guard command.status != .failed || !self.answeredOutboxCommandIDs.contains(command.id) else { continue }
             let scope = Self.outboxBranchScope(for: command)
             guard self.heldOutboxScopes[scope] == nil else { continue }
             self.startingChatChecks[scope, default: 0] += 0
@@ -1716,7 +1766,7 @@ extension OpenClawChatViewModel {
             {
                 let history = try await routeLease.requestHistory(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
-                let rows = await Self.decodeMessages(history.messages ?? [])
+                let rows = await Self.decodeMessages(from: history)
                 let key = Self.outboxUserIdempotencyKey(command.id)
                 let cancelled = history.cancelledInputs.filter { $0.key == command.id }
                 if !cancelled.isEmpty || rows.contains(where: { $0.idempotencyKey == key }) {
@@ -1770,9 +1820,7 @@ extension OpenClawChatViewModel {
     {
         guard let settings = command.newChatSettings, settings != OpenClawChatSessionSettingsPatch() else { return nil }
         do {
-            guard let lease = await self.transport.acquireSessionSettingsRouteLease()
-            else { throw OpenClawChatTransportSendError.notDispatched }
-            _ = try await lease.patchSessionSettings(command.deliverySessionKey, command.agentID, settings)
+            try await self.applyInitialSettings(settings, key: command.deliverySessionKey, agentID: command.agentID)
             return nil
         } catch where error is OpenClawChatTransportSendError || error is GatewayRequestSocketLost ||
             error is CancellationError || Self.isRetryableAdmissionRejection(error)
@@ -1791,7 +1839,7 @@ extension OpenClawChatViewModel {
         } catch {
             outboxLogger.error("new chat settings failed: \(error.localizedDescription, privacy: .public)")
             return await self.outboxRejectionDisposition(
-                command, outbox: outbox, reason: String(localized: "Couldn’t apply this chat’s settings."))
+                command, outbox: outbox, reason: settings.startFailure)
         }
     }
 

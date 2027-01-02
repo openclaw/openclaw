@@ -5,6 +5,7 @@ import ai.openclaw.app.GatewayControlPage
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -31,6 +32,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -81,6 +83,8 @@ class ControlUiWebViewTest {
   @Test
   @Config(sdk = [31])
   fun desktopResizeRetainsTheViewerButTargetAndAuthenticationReplacementDoNot() {
+    // Robolectric never paints the page, so its loading indicator would keep the main looper busy.
+    Settings.Global.putFloat(RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     var page by mutableStateOf(GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) }))
     var source by mutableStateOf("desktop-proof")
@@ -92,7 +96,6 @@ class ControlUiWebViewTest {
         Box(Modifier.height(height)) {
           ControlUiScreenFrame(
             title = "Desktop",
-            icon = SettingsRoute.Desktop.icon,
             onBack = {},
             compact = height < 240.dp,
           ) {
