@@ -141,7 +141,11 @@ export async function captureTargetDatabaseSchemaContext(
     if (!isConfigValidationFailedError(error)) {
       throw error;
     }
-    throw createUpdateConfigFailure({ ...snapshot, issues: error.issues });
+    throw createUpdateConfigFailure(
+      { ...snapshot, issues: error.issues },
+      undefined,
+      inspectionEnv,
+    );
   }
   if (
     ((!snapshot.valid || validateConfigForAdmission) &&
@@ -150,7 +154,7 @@ export async function captureTargetDatabaseSchemaContext(
       configValidation !== "candidate") ||
     snapshot.readError
   ) {
-    throw createUpdateConfigFailure(snapshot);
+    throw createUpdateConfigFailure(snapshot, undefined, inspectionEnv);
   }
   return {
     env: inspectionEnv,
@@ -171,6 +175,7 @@ export async function captureTargetDatabaseSchemaContext(
 export async function checkTargetDatabaseSchemasForContexts(
   supportedVersions: OpenClawSchemaVersions | undefined,
   contexts: readonly TargetDatabaseSchemaContext[],
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>,
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   if (!supportedVersions) {
     return { incompatible: [], indeterminate: [] };
@@ -200,6 +205,7 @@ export async function checkTargetDatabaseSchemasForContexts(
   );
   return preflightOpenClawDatabaseSchemaContexts({
     contexts: inspectionContexts,
+    onAgentDatabaseChecked,
     supportedVersions,
     preserveSourceArtifacts: isArtifactPreservingStateRead(),
   });

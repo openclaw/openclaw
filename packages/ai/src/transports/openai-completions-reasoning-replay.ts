@@ -117,7 +117,6 @@ export function findRejectedReasoningField(
     return undefined;
   }
   const named = fields.filter((field) => {
-    // Providers may spell the separate reasoning_effort option as "reasoning effort".
     const at = `(?<![\\w.-])(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}(?![\\w-]|\\.[\\w[]|\\s+efforts?\\b)['"\`]?`;
     return typeof param === "string"
       ? new RegExp(UNSUPPORTED, "i").test(`${message} ${String(code)}`) &&

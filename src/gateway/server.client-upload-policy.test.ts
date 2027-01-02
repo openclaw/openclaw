@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getMediaDir } from "../media/store.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { claimChatImage, pruneChatImageUploads } from "./chat-image-upload.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { agentRunHandler } from "./server-methods/agent-run-handler.js";
@@ -17,6 +20,7 @@ import {
   installAgentAuthorityProofFixture,
   PNG,
 } from "./server.agent-runtime-authority-proof.test-support.js";
+import { gatewayProfile } from "./server/client-fixtures.test-support.js";
 import {
   agentCommandMock,
   dispatchInboundMessageMock,
@@ -104,6 +108,137 @@ async function invoke(options: ReturnType<typeof request>, req = options.req) {
   await handleGatewayRequest({ ...options, req, respond });
   return respond;
 }
+
+it("binds resumable photo bytes to their sender and chat until expiry", async () => {
+  await using f = await prepare();
+  const image = Buffer.from(PNG, "base64");
+  const manifest = {
+    sessionKey: f.sessionKey,
+    agentId: "main",
+    idempotencyKey: f.runId,
+    mimeType: "image/png",
+    sizeBytes: image.length,
+    sha256: sha256Hex(image),
+  };
+  const uploadRequest = async (params: Record<string, unknown>, user = "first") => {
+    const options = request(f, "chat.imageUpload", { ...manifest, ...params }, true);
+    const profile = await ensureCanonicalUserProfileForEmail(`${user}@example.test`);
+    options.client.authenticatedUserId = profile.id;
+    options.client.authenticatedUserProfile = gatewayProfile(profile.id);
+    options.client.recoveryScope = "paired-device:photo";
+    return options;
+  };
+  const upload = async (params: Record<string, unknown>, user = "first") => {
+    const response = await invoke(await uploadRequest(params, user));
+    return response.mock.calls.at(-1)!;
+  };
+  const first = await upload({});
+  expect(first[2]).toBeUndefined();
+  expect(first[0]).toBe(true);
+  const result = first[1];
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("uploadId" in result) ||
+    typeof result.uploadId !== "string"
+  ) {
+    throw new Error("Missing image upload receipt");
+  }
+  const { uploadId } = result;
+  const part = image.subarray(0, 12);
+  const append = {
+    uploadId,
+    offset: 0,
+    content: part.toString("base64"),
+    partSha256: sha256Hex(part),
+  };
+  expect((await upload({ ...append, offset: 3 }))[2]).toMatchObject({
+    details: { code: "PHOTO_OFFSET_CHANGED" },
+  });
+  expect((await upload({ ...append, partSha256: "0".repeat(64) }))[0]).toBe(false);
+  expect((await upload(append))[1]).toEqual({ uploadId, offset: 12 });
+  expect((await upload({ uploadId }, "second"))[0]).toBe(false);
+  expect((await upload({ uploadId, sessionKey: f.sessionKey + "-other" }))[0]).toBe(false);
+  expect((await upload({ uploadId, idempotencyKey: randomUUID() }))[0]).toBe(false);
+  expect((await upload({ uploadId }))[1]).toEqual({ uploadId, offset: 12 });
+  const folder = path.join(getMediaDir(), "chat-image-parts");
+  const [file] = await fs.readdir(folder);
+  const startPhoto = async () => {
+    const idempotencyKey = randomUUID();
+    const [, receipt] = await upload({ idempotencyKey });
+    if (!receipt || typeof receipt !== "object" || !("uploadId" in receipt)) {
+      throw new Error("Missing photo reservation");
+    }
+    return upload({ ...append, idempotencyKey, uploadId: receipt.uploadId });
+  };
+  for (let n = 1; n < 8; n++) {
+    expect((await startPhoto())[0]).toBe(true);
+  }
+  expect((await startPhoto())[2]).toMatchObject({
+    retryable: true,
+    details: { code: "PHOTO_UPLOAD_LIMIT" },
+  });
+  await fs.utimes(path.join(folder, file!), 1, 1);
+  expect((await startPhoto())[0]).toBe(true);
+  const active = await fs.readdir(folder);
+  expect(active).toHaveLength(8);
+  expect(active).not.toContain(file);
+  await Promise.all(active.map((name) => fs.utimes(path.join(folder, name), 1, 1)));
+  await pruneChatImageUploads();
+  expect(await fs.readdir(folder)).toEqual([]);
+  expect((await upload({}))[1]).toEqual({ uploadId, offset: 0 });
+  const full = { ...append, content: PNG, partSha256: manifest.sha256 };
+  expect((await upload(full))[0]).toBe(true);
+  const { client } = await uploadRequest({});
+  const claim = await claimChatImage(
+    client,
+    manifest,
+    { type: "image", imageUploadId: uploadId, ...manifest },
+    f.context.getRuntimeConfig(),
+    () => {},
+    f.sessionId,
+  );
+  expect(claim.attachment.content).toBe(PNG);
+  expect((await upload({}))[1]).toEqual({ uploadId, offset: image.length });
+  const mixed = await invoke(
+    request(f, "chat.send", {
+      agentId: manifest.agentId,
+      sessionKey: manifest.sessionKey,
+      idempotencyKey: manifest.idempotencyKey,
+      message: "Photo",
+      attachments: [{ ...attachment(), imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(mixed.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send the uploaded image as a single attachment without inline data.",
+  });
+  const create = await invoke(
+    request(f, "sessions.create", {
+      agentId: "main",
+      key: `${f.sessionKey}-new`,
+      attachments: [{ type: "image", imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(create.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send a new chat's first photo inline.",
+  });
+  const implicit = await invoke(
+    request(f, "sessions.send", {
+      key: "agent:main:main",
+      message: "New chat",
+      idempotencyKey: randomUUID(),
+      attachments: [{ type: "image", imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(implicit.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send a new chat's first photo inline.",
+  });
+  await claim.release();
+  expect(await fs.readdir(folder)).toEqual([]);
+});
 
 it.each(["chat.send", "sessions.send", "sessions.steer", "sessions.create"] as const)(
   "replays accepted %s uploads after disable without admitting fresh bytes",

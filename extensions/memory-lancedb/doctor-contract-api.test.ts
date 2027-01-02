@@ -19,6 +19,7 @@ import {
   stateMigrations,
 } from "./doctor-contract-api.js";
 import memoryPlugin from "./index.js";
+import { isStoredReplyRetry } from "./lancedb-schema.js";
 import { MemoryDB } from "./lancedb-store.js";
 import { installTmpDirHarness } from "./test-helpers.js";
 
@@ -221,6 +222,56 @@ describe("MemoryDB agent isolation", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  test("saved-memory import skips only reply retries", async () => {
+    const retries = [
+      '[System] Your previous reply was not delivered to the conversation because you did not call message(action=send). Your reply text was:\n\n"I\'ll remember that.\n\nAnything else?"\n\nPlease deliver this reply now by calling message(action=send). Do not add any extra commentary; just deliver the original reply.',
+      '[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "I\'ll remember that.". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.',
+    ];
+    const own = [
+      "[System] Remember that my gym locker is number 42.",
+      "[System] Your previous reply was not delivered because the VPN was down. Remember to check it.",
+    ];
+    for (const text of [...retries, ...own]) {
+      await db.store("alpha", entry(text));
+    }
+    const page = await readMemoryImportPage({
+      ...migrationParams(),
+      resolvePath: resolveUserPath,
+      agentId: "alpha",
+    });
+    expect(page).toHaveProperty("entries.length", own.length);
+    expect(page).toEqual({
+      entries: expect.arrayContaining(own.map((text) => expect.objectContaining({ text }))),
+    });
+    await expect(db.list("alpha")).resolves.toHaveLength(4);
+  });
+
+  test("the search filter agrees with isStoredReplyRetry", async () => {
+    const older = (reply: string) =>
+      `[System] Your previous reply was not delivered to the conversation because you did not call message(action=send). Your reply text was:\n\n"${reply}"\n\nPlease deliver this reply now by calling message(action=send). Do not add any extra commentary; just deliver the original reply.`;
+    const newer = (reply: string) =>
+      `[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${reply}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`;
+    const retries = [
+      older("I'll remember.\n\nOk?"),
+      newer("I'll remember."),
+      newer("100% \\ a_b '"),
+    ];
+    const kept = [
+      newer("I'll remember.").replace("NO_REPLY.", "NO-REPLY."),
+      newer("I'll remember.").replace("[System]", "[system]"),
+      `${newer("I'll remember.")} `,
+      ` ${newer("I'll remember.")}`,
+      older("I'll remember.").replaceAll("\n\n", "\n"),
+      "[System] Remember that my gym locker is number 42.",
+    ];
+    for (const text of [...retries, ...kept]) {
+      await db.store("alpha", entry(text));
+    }
+    const found = await db.search("alpha", [1, 0], 20, 0, { omitReplyRetries: true });
+    expect(found.map((result) => result.entry.text).toSorted()).toEqual(kept.toSorted());
+    expect([...retries, ...kept].filter((text) => !isStoredReplyRetry(text))).toEqual(kept);
   });
 
   test("scopes store, search, list, query, delete, and restart reads", async () => {

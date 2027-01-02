@@ -9,8 +9,12 @@ import {
 } from "../../commands/migrate.js";
 import { defaultRuntime } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { inheritOptionFromParent } from "../command-options.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import { getSelectedCliProfile } from "../profile.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { collectOption } from "./helpers.js";
 
 function readMigrationOption<T>(command: Command | undefined, name: string, value: T): T {
@@ -60,6 +64,14 @@ function addMigrationOptions(command: Command): Command {
 }
 
 function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Command) {
+  const readSelection = (name: "skill" | "plugin" | "item") => {
+    const raw = readMigrationOption(command, name, opts[name]);
+    const selected = normalizeOptionalTrimmedStringList(raw);
+    if (raw !== undefined && !selected) {
+      throwExpectedCliError(`--${name} must not be blank`);
+    }
+    return selected;
+  };
   const agent = readMigrationOption(command, "agent", opts.agent);
   return {
     source: readMigrationOption(command, "from", opts.from as string | undefined),
@@ -74,21 +86,24 @@ function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Com
       opts.authCredentials as boolean | undefined,
     ),
     overwrite: Boolean(readMigrationOption(command, "overwrite", opts.overwrite)),
-    skills: normalizeOptionalTrimmedStringList(readMigrationOption(command, "skill", opts.skill)),
-    plugins: normalizeOptionalTrimmedStringList(
-      readMigrationOption(command, "plugin", opts.plugin),
-    ),
-    itemIds: normalizeOptionalTrimmedStringList(readMigrationOption(command, "item", opts.item)),
+    skills: readSelection("skill"),
+    plugins: readSelection("plugin"),
+    itemIds: readSelection("item"),
     verifyPluginApps:
       readMigrationOption(command, "verifyPluginApps", opts.verifyPluginApps) === true,
     json: Boolean(readMigrationOption(command, "json", opts.json)),
   };
 }
 
-function rejectUnsupportedApplyDryRun(command: Command): void {
+function rejectUnsupportedApplyDryRun(command: Command, provider: string): void {
   if (inheritOptionFromParent<boolean>(command, "dryRun") === true) {
+    const migrate = formatRecoveryCommand("openclaw migrate", {
+      OPENCLAW_PROFILE: getSelectedCliProfile(),
+      OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+    });
+    const source = quoteCliArg(provider);
     throw new Error(
-      "--dry-run is not supported for `openclaw migrate apply`. Run `openclaw migrate plan <provider>` or `openclaw migrate <provider> --dry-run` instead.",
+      `--dry-run is not supported for \`openclaw migrate apply\`. Run \`${migrate} plan ${source}\` or \`${migrate} ${source} --dry-run\` instead.`,
     );
   }
 }
@@ -173,7 +188,7 @@ export function registerMigrateCommand(program: Command) {
     .option("--force", "Allow dangerous options such as --no-backup", false)
     .action(async (provider, opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        rejectUnsupportedApplyDryRun(command);
+        rejectUnsupportedApplyDryRun(command, provider);
         await migrateApplyCommand(defaultRuntime, {
           provider: provider as string,
           ...readSharedMigrationOptions(opts, command),

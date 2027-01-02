@@ -247,7 +247,7 @@ export function isSharedMainAuthProfileAgentDir(agentDir?: string): boolean {
   return resolveAgentAuthPath(effectiveAgentDir) === mainPath;
 }
 
-/** @deprecated Use findPersistedAuthProfileCredentialAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use findPersistedAuthProfileCredentialAsync. Removal is pending until published plugins have migrated. */
 export function findPersistedAuthProfileCredential(params: {
   agentDir?: string;
   profileId: string;
@@ -287,7 +287,7 @@ export function findPersistedAuthProfileCredential(params: {
 
 /**
  * Resolve which agent dir owns a persisted profile, accounting for inherited OAuth.
- * @deprecated Use resolvePersistedAuthProfileOwnerAgentDirAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use resolvePersistedAuthProfileOwnerAgentDirAsync. Removal is pending until published plugins have migrated.
  */
 export function resolvePersistedAuthProfileOwnerAgentDir(params: {
   agentDir?: string;
@@ -1073,11 +1073,11 @@ export function createAuthProfileStoreRuntime(
         if (
           requestedCredential ||
           !reads.effectiveAgentDir ||
-          requestedPath === (await reads.sharedPath())
+          requestedPath === (await reads.inheritedPath())
         ) {
           return requestedCredential;
         }
-        return readCredential(reads.runInCapturedScope(() => resolveRuntimeAuthProfileAgentDir()));
+        return readCredential(reads.options.inheritedAuthDir);
       },
     );
   }
@@ -1117,14 +1117,8 @@ export function createAuthProfileStoreRuntime(
             reads.env,
             params.profileId,
           );
-        } else if (reads.effectiveAgentDir) {
-          const inheritedAgentDir = reads.options.inheritedAuthDir;
-          const inheritedPath = inheritedAgentDir
-            ? resolveAgentAuthPath(inheritedAgentDir)
-            : await reads.sharedPath();
-          if (requestedPath !== inheritedPath) {
-            inherited = await prepare(inheritedAgentDir);
-          }
+        } else if (reads.effectiveAgentDir && requestedPath !== (await reads.inheritedPath())) {
+          inherited = await prepare(reads.options.inheritedAuthDir);
         }
         const readCurrent = () => requested() ?? inherited?.();
         for (;;) {
@@ -1155,7 +1149,6 @@ export function createAuthProfileStoreRuntime(
     if (!agentDir) {
       return undefined;
     }
-    const mainAgentDir = resolveRuntimeAuthProfileAgentDir();
     return withPreparedAuthProfileStoreReads(
       agentDir,
       { readOnly: true, profileId: params.profileId },
@@ -1171,13 +1164,10 @@ export function createAuthProfileStoreRuntime(
           return credential;
         };
         const requestedProfile = await readCredential(agentDir);
-        const mainPath = mainAgentDir
-          ? resolveAgentAuthPath(mainAgentDir)
-          : await reads.sharedPath();
-        if (resolveAgentAuthPath(agentDir) === mainPath) {
+        if (resolveAgentAuthPath(agentDir) === (await reads.inheritedPath())) {
           return undefined;
         }
-        const mainProfile = await readCredential(mainAgentDir);
+        const mainProfile = await readCredential(reads.options.inheritedAuthDir);
         if (!requestedProfile) {
           return mainProfile ? undefined : agentDir;
         }
@@ -1319,7 +1309,7 @@ export function createAuthProfileStoreRuntime(
 
   /**
    * @deprecated Await loadAuthProfileStoreForRuntimeAsync from openclaw/plugin-sdk/agent-runtime
-   * with readOnly: true and allowKeychainPrompt: false. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * with readOnly: true and allowKeychainPrompt: false. Removal is pending until published plugins have migrated.
    */
   function loadAuthProfileStoreForSecretsRuntime(
     agentDir?: string,
@@ -1450,7 +1440,11 @@ export function createAuthProfileStoreRuntime(
         ? listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner, publication)
         : [];
       if (credentialsChanged || stateChanged) {
-        noteRuntimeAuthProfileStorePersistedMutation(persistenceAgentDir, publication, owner);
+        noteRuntimeAuthProfileStorePersistedMutation(
+          persistenceAgentDir,
+          { ...publication, oauthRenewal: undefined },
+          owner,
+        );
       }
       try {
         assertAuthProfileMigrationStateAtDatabasePath(savedAuthPath);
@@ -1522,7 +1516,7 @@ export function createAuthProfileStoreRuntime(
 
   /**
    * @deprecated Use updateAuthProfileStoreWithLock from openclaw/plugin-sdk/provider-auth.
-   * Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * Removal is pending until published plugins have migrated.
    */
   function saveAuthProfileStore(
     store: AuthProfileStore,

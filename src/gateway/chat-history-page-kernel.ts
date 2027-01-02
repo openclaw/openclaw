@@ -2,9 +2,13 @@ import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
 } from "../config/sessions/session-history-types.js";
+import { withRawTranscriptPreviewPending } from "../config/sessions/session-transcript-raw-cursor.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../config/sessions/transcript-tree.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
-import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
+import {
+  augmentChatHistoryWithCanvasBlocks,
+  isChatCanvasPreviewPending,
+} from "./chat-display-projection.canvas.js";
 import {
   projectChatDisplayMessagesWithState,
   createChatHistoryRecoveryProjection,
@@ -23,6 +27,7 @@ import {
   readChatHistoryMessageId,
   readChatHistoryRecoveryContext,
   readChatHistoryMessageSeq,
+  readChatHistorySilentReply,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
 import type {
@@ -94,6 +99,7 @@ export async function readChatHistoryPageKernel(
     const direction = pageCursor?.direction;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
+      historical: pageCursor?.historical,
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
       direction,
       allowResetArchiveFallback: true,
@@ -102,7 +108,13 @@ export async function readChatHistoryPageKernel(
     const source = readPage.displaySource
       ? createTranscriptDisplaySource([readPage.displaySource])
       : undefined;
-    if (pageCursor && (!readPage.found || readPage.windowReset || source !== pageCursor.source)) {
+    if (
+      pageCursor &&
+      (!readPage.found ||
+        readPage.windowReset ||
+        source !== pageCursor.source ||
+        (pageCursor.historical && !readPage.historical))
+    ) {
       return { messages: [], windowReset: true };
     }
     if (!readPage.found) {
@@ -152,7 +164,7 @@ export async function readChatHistoryPageKernel(
     );
     const project = (
       messages: unknown[],
-      keepActivityFor?: ChatDisplayProjectionOptions["keepActivityFor"],
+      recovered?: Pick<ChatDisplayProjectionOptions, "keepActivityFor" | "sessionSendRuns">,
     ) =>
       projectChatDisplayMessagesWithState(messages, {
         includePluginSteering: params.includePluginSteering,
@@ -166,7 +178,8 @@ export async function readChatHistoryPageKernel(
           ? {}
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
         turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
-        keepActivityFor,
+        keepActivityFor: recovered?.keepActivityFor,
+        sessionSendRuns: recovered?.sessionSendRuns,
       });
     const projection = project(localMessages);
     let projected = projection.messages;
@@ -188,14 +201,19 @@ export async function readChatHistoryPageKernel(
         readScope,
         readers: options.readers,
         displaySource: readPage.displaySource,
+        historical: readPage.historical,
         maxBytes: maxHistoryBytes,
         readOnly: options.readOnly,
         sessionStartedAt: entry?.sessionStartedAt,
       });
-      if (recoveryContext.newer.length > 0 || recoveryContext.keepActivityFor) {
+      if (
+        recoveryContext.newer.length > 0 ||
+        recoveryContext.keepActivityFor ||
+        recoveryContext.sessionSendRuns
+      ) {
         projected = project(
           [...localMessages, ...recoveryContext.newer],
-          recoveryContext.keepActivityFor,
+          recoveryContext,
         ).messages.filter((message) => (readSequence(message) ?? Infinity) <= newestPageSeq);
       }
     }
@@ -212,6 +230,7 @@ export async function readChatHistoryPageKernel(
             anchor: {
               sessionId,
               source,
+              ...(readPage.historical ? { historical: true } : {}),
               direction,
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,
@@ -228,6 +247,7 @@ export async function readChatHistoryPageKernel(
     readScope,
     effectiveMaxChars,
     max,
+    maxRows: offset === undefined ? max * 2 - 1 : max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
     includeCommentaryLineRanges: params.includeCommentaryLineRanges,
@@ -247,14 +267,24 @@ export async function readChatHistoryPageKernel(
   const source = readPage.displaySource
     ? createTranscriptDisplaySource([readPage.displaySource])
     : undefined;
+  const silentReply =
+    params.includeSilentReply && activeLeafEntryId
+      ? readChatHistorySilentReply(incrementalTail)
+      : undefined;
   return {
     ...(incrementalTail.windowReset ? { windowReset: true } : {}),
     ...(includeActiveLeaf ? { activeLeafEntryId } : {}),
+    ...(silentReply ? { silentReply } : {}),
     ...(includeActiveLeaf &&
     readPage.transcriptSource === "active" &&
     readPage.deltaCursor &&
     !incrementalTail.projection.assistantErrorPending
-      ? { deltaCursor: readPage.deltaCursor }
+      ? {
+          deltaCursor: withRawTranscriptPreviewPending(
+            readPage.deltaCursor,
+            isChatCanvasPreviewPending(incrementalTail.projected),
+          ),
+        }
       : {}),
     messages: await attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length

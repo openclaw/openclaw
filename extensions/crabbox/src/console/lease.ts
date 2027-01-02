@@ -6,7 +6,7 @@ function text(...values: unknown[]) {
   }
   return "";
 }
-function instant(...values: unknown[]) {
+export function instant(...values: unknown[]) {
   for (const value of values) {
     if (typeof value !== "number" && typeof value !== "string") {
       continue;

@@ -310,6 +310,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Novita video generation response missing task_id");
       }
+      deadline.label = `Novita video generation task ${taskId}`;
       const pollUrl = new URL(`${baseUrl}/v3/async/task-result`);
       pollUrl.searchParams.set("task_id", taskId);
       const completed = await pollProviderOperationJson<Record<string, unknown>>({
@@ -337,6 +338,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,
         provider: "novita",
+        taskId,
         label: "Novita generated video download",
         requestFailedMessage: "Novita generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

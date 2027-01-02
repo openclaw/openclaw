@@ -103,7 +103,7 @@ The exact release, revision, and checksums are pinned in
 `scripts/lib/openclaw-bun.json`. Use this fork for the Bun development path:
 its runtime and built-in formatter and linter are the versions validated against
 this repository. These defaults do not change an installed Gateway's runtime;
-see [Bun compatibility](https://docs.openclaw.ai/install/bun-compatibility).
+see [Bun](https://docs.openclaw.ai/install/bun).
 
 `scripts/lib/pinned-bun.mts` owns resolution for tests, `pnpm dev`, formatting,
 and linting. On first use it downloads the pinned release through
@@ -226,7 +226,7 @@ automatic fork staging supports macOS and Linux.
 Metadata queries and commands that write fixes or output files do not run parity.
 
 On macOS, Bun test runs select SQLite like a standalone Bun install and refuse
-Apple's system library; see [SQLite library selection](https://docs.openclaw.ai/install/bun-compatibility#sqlite-library-selection).
+Apple's system library; see [SQLite library selection](https://docs.openclaw.ai/install/bun#sqlite-library-selection).
 For an x64 Bun under Rosetta, build the pinned library with
 `scripts/build-mac-sqlite.sh universal <dir>` and set
 `OPENCLAW_SQLITE_LIBRARY=<dir>/lib/libsqlite3.dylib`.
@@ -493,11 +493,10 @@ Other check stages still run normally.
 
 If an explicitly requested full local run fails, isolate the failed tests with
 `pnpm test <path/to/test>` and investigate the owner; a passing replay does not
-prove a repair. For a PR CI failure, read its published classification, fix new
-failures, run `pnpm test:ci-failed <pr> --run` until those pass locally, then push
-once. Pre-existing failures follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
-Never rerun CI just to chase green. For memory-constrained hosts explicitly
+prove a repair. For failed PR checks, follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+to select a permitted host and rerun affected tests.
+
+For memory-constrained hosts explicitly
 running the full local suite:
 
 - `OPENCLAW_VITEST_MAX_WORKERS=1 pnpm test`

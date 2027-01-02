@@ -21,7 +21,7 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
   expect(provider.capabilities).toStrictEqual({
     sources: ["memory"],
     pagination: true,
-    candidates: ["trigger", "project"],
+    candidates: ["trigger"],
     projectFilter: false,
   });
   const literal = await provider.search({ query: "Orchid" });
@@ -250,7 +250,7 @@ it("index failure is not empty success and late backend results are fenced", asy
   await expect(provider.search({ query: "Orchid" })).rejects.toThrow(/revoked/);
 });
 
-it("queued result release revalidates authority, cancellation and service incarnation", async () => {
+it("service startup preserves health reads while revocation, cancellation and stop retire them", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Orchid note");
   const { provider } = await f.open();
@@ -264,12 +264,23 @@ it("queued result release revalidates authority, cancellation and service incarn
   controller.abort();
   await expect(lease.health()).rejects.toThrow();
   await lease.close();
-  const old = (await g.open()).provider;
+  const statusContext = {
+    ...g.context,
+    authority: { kind: "operator", connId: "status-reader", scopes: ["operator.read"] },
+  };
+  const old = (await g.open(statusContext, "main", "status")).provider;
   const lifecycle = g.services.find((s: any) => s.id === "knowledge:live-state");
+  afterTest(() => lifecycle.stop());
+  const health = old.health();
+  await lifecycle.start();
+  expect((await health).status).toBe("ready");
   lifecycle.stop();
   lifecycle.start();
-  afterTest(() => lifecycle.stop());
   await expect(old.health()).rejects.toThrow(/reloaded/);
+  await old.close();
+  const fresh = (await g.open(statusContext, "main", "status")).provider;
+  expect((await fresh.health()).status).toBe("ready");
+  await fresh.close();
 });
 
 it("cursor preserves query/scope/snapshot and revision fences reject stale reads", async () => {
@@ -357,7 +368,7 @@ it("unsupported corpus/project filters are explicit, mixed corpus is partial", a
   expect(mixed.coverage).toBe("partial");
   expect(mixed.warning).toMatch(/not searched/);
   expect(provider.refresh).toBe(undefined);
-  await expect(provider.candidates({ kind: "project", activeProjectKeys: ["x"] })).rejects.toThrow(
+  await expect(provider.candidates({ kind: "trigger", activeProjectKeys: ["x"] })).rejects.toThrow(
     /project-key/,
   );
   for (const n of [0, -1, 51, Number.NaN]) {
@@ -447,31 +458,42 @@ it("knowledge_recall rejects non-owner authority, unavailable writes and invalid
   ).rejects.toThrow(/writes are disabled/);
 });
 
-it("automatic candidates select by kind, inject summary only and order deterministically", async () => {
+it("automatic candidates need a trigger, inject summary only and order deterministically", async () => {
   const f = await memoryFixture(tempDirs);
   const both = await f.save("Both candidate", "SECRET BODY BOTH");
   const project = await f.save("Project candidate", "SECRET BODY PROJECT");
   const trigger = await f.save("Trigger candidate", "SECRET BODY TRIGGER");
+  const peer = await f.save("Peer candidate", "SECRET BODY PEER");
   await f.recall(both, {
     summary: "Approved both summary",
     triggers: ["both phrase", "second phrase"],
     importance: 9,
     projects: ["project-a"],
   });
-  await f.recall(project, {
+  const projectOnly = {
     summary: "Approved project summary",
-    triggers: ["project phrase"],
-    importance: 5,
+    importance: 10,
     projects: ["project-b"],
-  });
+  };
+  await expect(f.recall(project, projectOnly)).rejects.toThrow(/Add at least one trigger/);
+  await f.recall(project, { ...projectOnly, triggers: ["project phrase"] });
+  const stored = await f.current(project.id, { view: "raw" });
+  const withoutTrigger = stored.raw!.replace(/ +triggers:\n +- project phrase\n/, "");
+  expect(withoutTrigger).not.toBe(stored.raw);
+  await writeFile(path.join(f.root, "private", stored.path), withoutTrigger);
   await f.recall(trigger, {
     summary: "Approved trigger summary",
     triggers: ["trigger phrase"],
     importance: 5,
   });
+  await f.recall(peer, {
+    summary: "Approved peer summary",
+    triggers: ["peer phrase"],
+    importance: 5,
+  });
   const { provider } = await f.open();
   const triggers = await provider.candidates({ kind: "trigger" });
-  const tied = [project.id, trigger.id].toSorted(defaultOrder);
+  const tied = [peer.id, trigger.id].toSorted(defaultOrder);
   expect(triggers.hits.map((hit: any) => hit.reference.id)).toStrictEqual([both.id, ...tied]);
   expect(triggers.hits[0].automaticRecall).toStrictEqual({
     eligible: true,
@@ -483,8 +505,9 @@ it("automatic candidates select by kind, inject summary only and order determini
   expect(triggers.hits[0].citations[0].reference.id).toBe(both.id);
   expect(triggers.hits[0].citations[0].label).toBe(`knowledge:${both.id}`);
   expect(JSON.stringify(triggers)).not.toMatch(/SECRET BODY/);
-  const projects = await provider.candidates({ kind: "project", limit: 1 });
-  expect(projects.hits.map((hit: any) => hit.reference.id)).toStrictEqual([both.id]);
+  const limited = await provider.candidates({ kind: "trigger", limit: 1 });
+  expect(limited.hits.map((hit: any) => hit.reference.id)).toStrictEqual([both.id]);
+  await expect(provider.candidates({ kind: "project" })).rejects.toThrow(/candidates/);
   const search = await provider.search({ query: "SECRET" });
   expect(search.hits.every((hit: any) => hit.automaticRecall.eligible === false)).toBeTruthy();
   for (const limit of [0, -1, 201, Number.NaN]) {
@@ -571,4 +594,154 @@ it("retirement drains the shared lane, rollback resumes, close-all fences retain
   await runtime.closeAllMemorySearchManagers();
   await expect(provider.health()).rejects.toThrow(/closed/);
   expect((await (await f.open()).provider.health()).status).toBe("ready");
+});
+
+it("advertises storeFields and enforces host excerpt verification and contradiction checks", async () => {
+  const f = await memoryFixture(tempDirs);
+  const allowedQuotes = new Set(["I prefer concise replies.", "The pump is not running."]);
+  const verifiedContext = {
+    authority: {
+      kind: "session" as const,
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private" as const, agentId: "main" },
+      resolveUserMessageExcerpt: (quote: string) => (allowedQuotes.has(quote) ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(verifiedContext);
+  expect(provider.capabilities.store).toBe(true);
+  expect(provider.capabilities.storeFields).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "excerpt", required: true }),
+      expect.objectContaining({ field: "kind", required: true }),
+    ]),
+  );
+
+  await expect(
+    provider.store!({ text: "Prefer concise replies", kind: "preference" }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("excerpt"),
+  });
+  await expect(
+    provider.store!({
+      text: "Prefer concise replies",
+      excerpt: "I prefer concise replies.",
+      kind: "invalid-kind",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("kind"),
+  });
+  await expect(
+    provider.store!({
+      text: "Fabricated preference",
+      excerpt: "User never said this.",
+      kind: "preference",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
+  await expect(
+    provider.store!({
+      text: "The pump is running.",
+      excerpt: "The pump is not running.",
+      kind: "fact",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
+
+  const stored = await provider.store!({
+    text: "Prefer concise replies",
+    excerpt: "I prefer concise replies.",
+    kind: "preference",
+    attribution: "user in session",
+  });
+  expect(stored).toMatchObject({
+    status: "stored",
+    reference: { providerId: "knowledge", id: expect.any(String) },
+  });
+  const search = await provider.search({ query: "concise replies" });
+  expect(
+    search.hits.some((hit: { excerpt: string }) => hit.excerpt.includes("Prefer concise replies")),
+  ).toBe(true);
+});
+
+it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
+  const f = await memoryFixture(tempDirs);
+  const adminAction = {
+    source: "session-action" as const,
+    api: f.api,
+    action: {
+      pluginId: "knowledge",
+      actionId: "stores_grant",
+      client: {
+        connId: "admin-conn",
+        scopes: ["operator.read", "operator.write", "operator.admin"],
+        assertCurrent() {},
+      },
+    },
+  };
+  const sessionKey = f.conversation.sessionKey;
+  const quote = "Keep the deploy window at 2am.";
+  const snap1 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read-write", expectedRevision: snap1.grants.revision },
+    adminAction,
+  );
+  const ctx = {
+    authority: {
+      kind: "session" as const,
+      sessionKey,
+      sessionId: f.conversation.sessionId,
+      sandboxed: false,
+      audience: f.conversation,
+      resolveUserMessageExcerpt: (text: string) => (text === quote ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(ctx);
+  expect(provider.capabilities.store).toBe(true);
+  const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read", expectedRevision: snap2.grants.revision },
+    adminAction,
+  );
+  await expect(
+    provider.store!({
+      text: "Deploy window is 2am.",
+      excerpt: quote,
+      kind: "decision",
+    }),
+  ).rejects.toThrow(/read-only|permission to save/i);
+  expect((await provider.search({ query: "Deploy window" })).hits).toHaveLength(0);
+});
+
+it("omits store capability when writesEnabled is false or no excerpt verifier is supplied", async () => {
+  const readOnly = await memoryFixture(tempDirs, {}, { writesEnabled: false });
+  const { provider: ro } = await readOnly.open({
+    authority: {
+      kind: "session",
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private", agentId: "main" },
+      resolveUserMessageExcerpt: (q: string) => q,
+    },
+    assertCurrent() {},
+  });
+  expect(ro.capabilities.store).toBeUndefined();
+  expect(ro.capabilities.storeFields).toBeUndefined();
+  expect(ro.store).toBeUndefined();
+
+  const noVerifier = await memoryFixture(tempDirs);
+  const { provider: nv } = await noVerifier.open();
+  expect(nv.capabilities.store).toBeUndefined();
+  expect(nv.capabilities.storeFields).toBeUndefined();
+  expect(nv.store).toBeUndefined();
 });

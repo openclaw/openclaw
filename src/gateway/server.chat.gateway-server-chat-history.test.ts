@@ -1,11 +1,25 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  settleNotifyOnExit,
+} from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-write-admission.test-support.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { openWs } from "./server.auth.test-helpers.js";
@@ -89,6 +103,73 @@ describe("gateway server chat", () => {
       { sessionKey: "main" },
     );
   };
+
+  test.each([
+    ["reset by a person", "reset", false, false],
+    ["started anew by a person", "new", false, false],
+    ["reset with its tail kept", "reset", true, true],
+    ["expired overnight", "daily", true, true],
+    ["expired while idle", "idle", true, true],
+    ["expired without a tail", "daily", false, true],
+  ])(
+    "decides on offline messages after the chat was %s",
+    async (_label, reason, kept, admitted) => {
+      await withMainSessionStore(async () => {
+        await writeMainChatSessionTranscript([
+          { type: "message", id: "seed", message: { role: "user", content: "original" } },
+          {
+            type: "reset",
+            id: "boundary",
+            parentId: "seed",
+            timestamp: new Date(0).toISOString(),
+            reason,
+            ...(kept ? { firstKeptEntryId: "seed" } : {}),
+          },
+        ]);
+        dispatchInboundMessageMock.mockResolvedValue({});
+        const send = (key: string, fields: Record<string, unknown> = {}) =>
+          sendChat(key, {
+            sessionId: "sess-main",
+            expectedLeafEntryId: "seed",
+            queueMode: "followup",
+            ...fields,
+          });
+        const offline = { expectedSessionId: "sess-main" };
+        for (const key of ["offline-first", "offline-second"]) {
+          expect(await send(key, offline)).toMatchObject(
+            admitted
+              ? { ok: true }
+              : { ok: false, error: { details: { reason: "active-leaf-changed" } } },
+          );
+        }
+        expect(await send("online")).toMatchObject({ ok: true });
+        expect(
+          await send("offline-reviewed", { ...offline, expectedLeafEntryId: "boundary" }),
+        ).toMatchObject({ ok: true });
+      });
+    },
+  );
+
+  test("recognizes an offline message sent again after a lost reply and a reset", async () => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      dispatchInboundMessageMock.mockResolvedValue({});
+      const send = () =>
+        sendChat("offline-once", {
+          sessionId: "sess-main",
+          expectedSessionId: "sess-main",
+          expectedLeafEntryId: "seed",
+          queueMode: "followup",
+        });
+      expect(await send()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(dispatchInboundMessageMock).toHaveBeenCalledOnce());
+      expect((await rpcReq(ws, "sessions.reset", { key: "main" })).ok).toBe(true);
+      expect(await send()).toMatchObject({ ok: true });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+    });
+  });
 
   test("admits only one competing idle send and retries the other from its original leaf", async ({
     signal,
@@ -198,6 +279,42 @@ describe("gateway server chat", () => {
         release.resolve();
         second.close();
       }
+    });
+  });
+
+  test("refuses an idle-only send while the agent waits for a command it yielded for", async () => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      const command = createProcessSessionFixture({ id: "awaited-command", backgrounded: true });
+      Object.assign(command, {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        scopeKey: "agent:main:main",
+      });
+      addSession(command);
+      onTestFinished(() => deleteSession(command.id));
+      const send = (key: string) =>
+        sendChat(key, {
+          sessionId: "sess-main",
+          expectedSessionId: "sess-main",
+          expectedLeafEntryId: "seed",
+          requireIdle: true,
+        });
+      void markProcessAwaitedByYield(command, "yielded-run");
+      expect(await send("while-waiting")).toMatchObject({
+        ok: false,
+        error: { retryable: true, details: { reason: "chat-session-busy" } },
+      });
+      markExited(command, 0, null, "completed");
+      settleNotifyOnExit(command);
+      dispatchInboundMessageMock.mockResolvedValueOnce({});
+      expect(await send("after-the-result")).toMatchObject({
+        ok: true,
+        payload: { status: "started" },
+      });
+      await waitForAgentRunDrained("after-the-result");
     });
   });
 
@@ -406,6 +523,92 @@ describe("gateway server chat", () => {
       ]);
     });
   });
+
+  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix", "NUL-ID"])(
+    "chat.history preserves imported inheritance after %s legacy rows",
+    async (kind) => {
+      await withMainSessionStore(async (dir) => {
+        const sessionId = "sess-main";
+        const copiedId = kind === "NUL-ID" ? "legacy\0answer" : "legacy-answer";
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: path.join(dir, "sessions.json"),
+        };
+        const invalidHeader = { type: "session", inheritedThrough: ["local-answer"] };
+        const prefix =
+          kind === "type-only"
+            ? [invalidHeader]
+            : kind === "type-only-after-prefix"
+              ? [null, invalidHeader]
+              : [null];
+        await seedUnindexedTranscriptForTest({
+          ...scope,
+          entry: { sessionId, updatedAt: Date.now() },
+          events: [
+            ...prefix,
+            {
+              type: "session",
+              version: 3,
+              id: sessionId,
+              inheritedThrough: [copiedId],
+            },
+            {
+              type: "message",
+              id: copiedId,
+              parentId: null,
+              message: assistantContent("Readable imported history", 1),
+            },
+            {
+              type: "message",
+              id: "local-answer",
+              parentId: copiedId,
+              message: assistantContent("Local answer", 2),
+            },
+          ].map((event, seq) => ({
+            session_id: sessionId,
+            seq,
+            event_json: JSON.stringify(event),
+            created_at: seq,
+          })),
+        });
+        if (kind === "NUL" || kind === "overdepth" || kind === "NUL-ID") {
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              db.prepare(
+                "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+              ).run(
+                kind === "overdepth" ? "[".repeat(1001) + "0" + "]".repeat(1001) : "null\0",
+                sessionId,
+              );
+            },
+            toDatabaseOptions(resolveSqliteScope(scope)),
+          );
+        }
+
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+        });
+        expect(history.ok, JSON.stringify(history.error)).toBe(true);
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "Readable imported history",
+          "Local answer",
+        ]);
+        expect(history.payload?.messages).toMatchObject([
+          {
+            __openclaw: {
+              id: copiedId,
+              transcriptPosition: { rawSeq: prefix.length + 1, inherited: true },
+            },
+          },
+          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: prefix.length + 2 } } },
+        ]);
+        expect(history.payload?.messages[1]).not.toHaveProperty(
+          "__openclaw.transcriptPosition.inherited",
+        );
+      });
+    },
+  );
 
   const contextOverflowCopy =
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";

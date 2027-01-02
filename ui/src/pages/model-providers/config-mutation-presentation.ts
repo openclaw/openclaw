@@ -65,6 +65,7 @@ export function createModelProviderMutationPresentation(deps: {
     kind: "apiKey" | ModelDefaultsSaveField,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    presented: Promise<void>,
   ) {
     if (isCurrent(view, retired)) {
       if (kind === "apiKey") {
@@ -73,7 +74,7 @@ export function createModelProviderMutationPresentation(deps: {
         affects(configObject);
       }
     }
-    yield Promise.race([pending, retired]);
+    yield Promise.race([pending, retired, presented]);
     if (isCurrent(view, retired)) {
       yield refresh(kind === "apiKey" ? authStatus : configObject);
     }
@@ -122,23 +123,24 @@ export function createModelProviderMutationPresentation(deps: {
     },
     async run<T>(
       kind: "apiKey" | ModelDefaultsSaveField,
-      operation: (onAdmitted: () => void) => Promise<T>,
+      operation: (onAdmitted: () => void, onPresented: () => void) => Promise<T>,
       reportError: (error: unknown) => void,
     ): Promise<T | undefined> {
       const view = presentation();
       const retired = lifetime.promise;
       const defaultsSave = kind === "apiKey" ? null : { field: kind, retired };
+      const presented = Promise.withResolvers<void>();
       try {
         const pending = operation(() => {
           if (defaultsSave && isCurrent(view, retired)) {
             view.setDefaultsSaving(defaultsSave);
             view.setDefaultsSaved(false);
           }
-        });
+        }, presented.resolve);
         await new Promise<void>((resolve) => {
           onSettled(resolve);
         });
-        await present(view, kind, pending, retired);
+        await present(view, kind, pending, retired, presented.promise);
         const result = await pending;
         if (defaultsSave && isCurrent(view, retired) && view.defaultsSaving() === defaultsSave) {
           view.setDefaultsSaved(result === true);

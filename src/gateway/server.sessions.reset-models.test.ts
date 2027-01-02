@@ -8,6 +8,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createSessionMutationTestClient } from "./server-methods/sessions-mutations.owner.test-support.js";
 import { testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -58,19 +59,12 @@ test("sessions.reset stamps the creator's required sandbox only when materializi
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const { writeConfigFile } = await import("../config/config.js");
   await writeConfigFile({
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            sessions: { others: "none" },
-            agents: ["main"],
-            scopes: ["operator.read", "operator.write"],
-            sandbox: "required",
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      sessions: { others: "none" },
+      agents: ["main"],
+      scopes: ["operator.read", "operator.write"],
+      sandbox: "required",
+    }),
   });
 
   try {

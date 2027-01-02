@@ -109,7 +109,7 @@ async function runCli(args: string[]) {
   }
 }
 
-async function add(args: string[] = [], source?: string) {
+async function add(args: string[], source?: string) {
   await runCli(["templates", "add", source ?? (await writeManifest()), ...args]);
   return args.includes("--json") ? output() : undefined;
 }
@@ -157,6 +157,57 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["inspect", ""],
+    ["add", "  ", "--dry-run"],
+    ["validate", ""],
+    ["dev", ".", "--workspace", ""],
+    ["add", ".", "--dry-run", "--workspace", "  "],
+  ])("rejects blank Template paths: %s %s", async (...args) => {
+    await expect(runCli(["templates", ...args, "--json"])).rejects.toThrow(/must not be blank/);
+  });
+
+  it("does not announce an added agent when the workspace appears after planning", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const { applyTemplateAddPlanStateless } = await vi.importActual<
+      typeof import("../templates/add-stateless.js")
+    >("../templates/add-stateless.js");
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
+      await mkdir(workspace);
+      return applyTemplateAddPlanStateless(plan, options);
+    });
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("created after planning"),
+    );
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
+  it.for([
+    { configCommitted: true, hint: "Check agent demo-agent" },
+    { configCommitted: false, hint: "Check workspace" },
+  ])("reports incomplete rollback: $hint", async ({ configCommitted, hint }) => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const expectedPath = await cliTestHelpers.canonicalFuturePath(workspace);
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agent: plan.agent,
+      workspaceCreated: true,
+      configCommitted,
+      error: { code: "add_rollback_incomplete", message: "Cleanup failed" },
+    }));
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith("Cleanup failed");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(`${hint}: ${expectedPath}`);
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
   it("blocks local Add while Templates is off", async () => {
     mocks.loadConfig.mockReturnValue(disabledTemplatesConfig);
     mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);
@@ -165,6 +216,48 @@ describe("templates cli", () => {
       error: { code: "templates_labs_disabled" },
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+  });
+
+  it("keeps a partial Add result when deferred workspace setup fails", async () => {
+    const workspace = await import("../agents/workspace-preparation.js");
+    const seed = vi.spyOn(workspace, "seedDeferredWorkspaceDefaults");
+    onTestFinished(() => seed.mockRestore());
+    seed.mockRejectedValueOnce(new Error("disk full"));
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agentRetained: true,
+      agent: plan.agent,
+      error: { code: "bootstrap_failed", message: "Bootstrap failed." },
+    }));
+
+    expect(await add(["--json"])).toMatchObject({
+      status: "partial",
+      agentRetained: true,
+      agent: { finalId: expect.any(String) },
+      error: {
+        code: "bootstrap_failed",
+        message: expect.stringMatching(/Bootstrap failed.*disk full/),
+      },
+    });
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it.each([true, false])("reports MCP config read failures (json=%s)", async (json) => {
+    const error = "Config file is invalid; fix it before using MCP config commands.";
+    mocks.listConfiguredMcpServers.mockResolvedValueOnce({ ok: false, path: "cfg", error });
+    const out = await add(json ? ["--dry-run", "--json"] : ["--dry-run"]);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    if (json) {
+      expect(out).toEqual({
+        schemaVersion: "openclaw.templateAddPlan.v1",
+        stability: "experimental",
+        ok: false,
+        error: { code: "config_unavailable", message: error },
+      });
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.runtime.error).toHaveBeenCalledWith(error);
+    }
   });
 
   it("resolves a registry name to verified artifact bytes for dry-run and scoped Add", async () => {
@@ -407,7 +500,6 @@ describe("templates cli", () => {
     await add(["--acknowledge-clawhub-risk", "--json"], root);
     expect(mocks.applyTemplateAddPlanStateless).toHaveBeenCalledOnce();
     const consent = mocks.applyTemplateAddPlanStateless.mock.calls[0]?.[1]?.skillConsent;
-    expect(consent).toBeDefined();
     const reviewed = { ref: "@acme/demo-skill", version: "1.0.0", integrity, riskWarning: warning };
     expect(() => consent.assertApproved(reviewed)).not.toThrow();
     expect(() => consent.assertApproved({ ...reviewed, riskWarning: "changed" })).toThrow(

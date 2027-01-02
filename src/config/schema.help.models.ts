@@ -165,7 +165,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "agents.defaults.workspace":
     "Default agent workspace for bootstrap and memory files. Also used as the working directory when agents.defaults.cwd is unset. Set this explicitly when running from wrappers so path resolution stays consistent.",
   "agents.defaults.workspaceFileMode":
-    "Legacy memory file mode retained for compatibility. The bundled writer retired with Dreaming. New session imports are private (0600); existing permissions are unchanged.",
+    "Legacy memory file mode. New session imports are private (0600). Existing permissions are unchanged.",
   "agents.entries.*.workspaceFileMode":
     "Legacy per-agent memory file mode. Bundled memory no longer uses this setting. New session imports are private (0600).",
   "agents.defaults.cwd":
@@ -186,6 +186,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Global opt-in for experimental assistance from the owning agent’s configured Decision model (default: false; requires explicit true). The effective decisionModel can be inherited from global defaults or selected per agent; an empty per-agent value disables assistance. Supported uses may send selected data to that provider and incur provider charges. See the Decision assistance documentation for supported uses, setup, and data handling. This setting does not gate explicit decision_evaluate calls, select providers, or grant actions.",
   "agents.defaults.experimental.usageRankedToolIndex":
     "Opt in to usage-ranked Code Mode, Tool Search, and MCP tool directory prompt indexes in the embedded OpenClaw runtime (default: false). Stores only tool IDs, decayed scores, and timestamps in operator-owned agent storage for 90 days; excludes incognito sessions. Rankings stay frozen until a prompt-prefix boundary. Does not change tool permissions or Codex. Inspect, import past usage, or reset with openclaw tools usage.",
+  "agents.defaults.experimental.skillWorkshopDecay":
+    "Opt in to usage-calibrated reversible Skill Workshop archiving (default: false). Only affects learned skills stored under workshop-skills/; never modifies repository, workspace, .agents/skills, or ClawHub skills. Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns for never-used skills), capped at 30 days, while keeping archived recovery copies restorable.",
   "agents.defaults.experimental.localModelLean":
     "Advanced troubleshooting override that restricts optional tools such as browser, automations, and message. Off by default; supported local runtimes use automatic Tool Search without this restriction. Explicit tool allows and required delivery tools are preserved.",
   "agents.defaults.startupContext":

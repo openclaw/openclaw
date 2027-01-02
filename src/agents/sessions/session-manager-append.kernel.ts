@@ -1,3 +1,6 @@
+import { readSessionEntryRow } from "../../config/sessions/session-accessor.sqlite-entry-read.js";
+import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-write.js";
+import { resolveSqliteTranscriptScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { requireTranscriptEventAppendSnapshot } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import type { TranscriptAppendCursor } from "../../config/sessions/session-accessor.sqlite-transcript-append.types.js";
 import type { PreparedTranscriptMessageAppend } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
@@ -147,6 +150,18 @@ export function applySessionMetadataAppendInTransaction(
       initialModelParentId: initialModel.result.effectiveParentId,
       projectionNeedsReconcile,
     };
+  }
+  if (input.idleSummary && snapshot.ok) {
+    const { sessionKey } = resolveSqliteTranscriptScope(input.scope);
+    const previous = readSessionEntryRow(database, sessionKey)?.entry;
+    if (previous) {
+      writeSessionEntry(
+        database,
+        sessionKey,
+        { ...previous, idleSummary: input.idleSummary },
+        { previousEntry: previous, canonicalPreviousEntry: previous },
+      );
+    }
   }
   return { snapshot, projectionNeedsReconcile };
 }

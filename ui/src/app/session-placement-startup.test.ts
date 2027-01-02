@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
 import { sessionPlacementRecoveryExactStorageKey } from "../lib/sessions/session-placement-recovery-storage-key.ts";
@@ -17,6 +16,7 @@ import { applyChatPendingInputs, getChatPendingInputs } from "../pages/chat/chat
 import { finishChatDeliveryAdmission } from "../pages/chat/chat-send-queue-state.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "../pages/chat/history-merge.ts";
 import { useChatSendBrowserFixture } from "../pages/chat/outbox-browser.test-support.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
 import {
   createPlacementStartupHarness,
@@ -227,7 +227,11 @@ describe("application session placement startup", () => {
     await flushStartupMicrotasks();
 
     expect(loader).toHaveBeenCalledOnce();
-    expect(factory).toHaveBeenCalledWith(expect.anything(), expect.any(Function));
+    expect(factory).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Function),
+      expect.any(Function),
+    );
     expect(fake.runtime.start).toHaveBeenCalledWith(expect.objectContaining(input));
     startup.dispose();
   });
@@ -539,9 +543,7 @@ describe("application session placement startup", () => {
             return retryDispatch.promise;
           }
           return Promise.reject(
-            new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "cloud profile was removed",
+            gatewayRequestError("INVALID_REQUEST", "cloud profile was removed", {
               retryable: false,
             }),
           );
@@ -916,7 +918,7 @@ describe("stored initial-turn outbox guards", () => {
       const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored placement outbox");
       const item = expectDefined(outbox.queue[0], "stored queued input");
       expect(outbox.sessionKey).toBe(first.toLowerCase());
-      expect(finishChatDeliveryAdmission(host, item, "durable")).toBe("pending");
+      expect(finishChatDeliveryAdmission(host, item)).toBe("pending");
       Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
       expect(startup.hasPendingStoredTurn(second)).toBe(false);
       startup.dispose();

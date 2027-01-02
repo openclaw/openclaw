@@ -3,6 +3,7 @@ import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
 import { LruCache } from "../../infra/lru-cache.js";
@@ -23,6 +24,7 @@ import { createModelContextPairing } from "./session-model-context-pairing.js";
 import {
   collectSessionModelContextRequests,
   collectSessionPendingBackgroundResultRequests,
+  isModelContextSource,
 } from "./session-model-context-read.js";
 import type { ContextEntry, ModelContextRequest } from "./session-model-context-window.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
@@ -181,7 +183,9 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
         "label",
         "session_info",
       ].includes(entry.type) ||
-      (entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
+      (entry.type === "custom" &&
+        (entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE ||
+          entry.customType === IMAGE_OMISSION_CUSTOM_TYPE)) ||
       (entry.type === "custom" &&
         entry.customType === "openclaw.system-prompt" &&
         typeof entry.data === "object" &&
@@ -204,12 +208,7 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
     return false;
   }
   for (const [index, entry] of entries.entries()) {
-    if (
-      entry.type === "model_change" ||
-      (entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        !isPendingBackgroundResultMessage(entry.message))
-    ) {
+    if (isModelContextSource(entry)) {
       snapshot.model = entry;
     }
     if (entry.type === "thinking_level_change") {
@@ -271,6 +270,7 @@ export function readModelContextNavigationPages(params: {
     | {
         rows: Map<number, ModelContextNavigationRow>;
         entries: ContextEntry[];
+        appendParentId?: string | null;
         observedSeqs: number[];
       }
     | undefined;
@@ -415,7 +415,7 @@ export function readModelContextNavigationPages(params: {
   if (compacted) {
     entries = compacted.entries;
     leafId = entries.at(-1)?.id ?? null;
-    appendParentId = leafId;
+    appendParentId = compacted.appendParentId === undefined ? leafId : compacted.appendParentId;
     anchorFound = true;
   } else {
     for (const row of readRows(-1, through)) {
@@ -460,13 +460,7 @@ export function readModelContextNavigationPages(params: {
       prefixCount: 0,
       prefixBytes: 0,
       prefixHasUser: false,
-      model: entries.findLast(
-        (entry) =>
-          entry.type === "model_change" ||
-          (entry.type === "message" &&
-            entry.message.role === "assistant" &&
-            !isPendingBackgroundResultMessage(entry.message)),
-      ),
+      model: entries.findLast(isModelContextSource),
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };

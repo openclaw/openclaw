@@ -2,6 +2,7 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 
 const model: Model = {
@@ -40,6 +41,64 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it.each(["gemini-4-neon", "gemini-4-hydrogen"])(
+    "sends catalog xhigh on the %s subscription route",
+    async (id) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
+      vi.stubGlobal("fetch", fetch);
+      const row = GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(id);
+      assert(row);
+      const requestModel = { ...model, id, thinkingLevelMap: row.thinkingLevelMap };
+      const streamFn = select(requestModel);
+      assert(streamFn);
+      await (
+        await streamFn(requestModel, context, {
+          apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+          reasoning: "xhigh",
+        })
+      ).result();
+      const [url, init] = fetch.mock.calls[0] ?? [];
+      expect(url).toContain("/interactions:createPerUserQuota");
+      assert(typeof init?.body === "string");
+      expect(JSON.parse(init.body)).toMatchObject({
+        generation_config: { thinking_level: "xhigh" },
+      });
+    },
+  );
+
+  it("keeps the header timeout code when a request fails before streaming", async () => {
+    const message = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
+    const timeout = Object.assign(new Error(message), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const fetchMock = vi.fn().mockRejectedValue(timeout);
+    vi.stubGlobal("fetch", fetchMock);
+    const selected = select(model);
+    assert(selected, "Google must own the Interactions stream");
+    const result = await (await selected(model, context, { apiKey: "synthetic-key" })).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "openclaw.provider_headers_timeout",
+      errorMessage: message,
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry a temporary failure inside an attempt with a configured budget", async () => {
+    const request = vi.fn(async () =>
+      Response.json(
+        { error: { code: 503, status: "UNAVAILABLE", message: "Service unavailable" } },
+        { status: 503 },
+      ),
+    );
+    vi.stubGlobal("fetch", request);
+    const selected = select(model);
+    assert(selected);
+    const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+    expect((await (await selected(model, context, options)).result()).stopReason).toBe("error");
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };
@@ -162,13 +221,19 @@ describe("Google Interactions provider parity", () => {
   it.each([
     { id: "gemini-4-neon", plan: true, streams: true },
     { id: "gemini-4-carbon", plan: true, streams: true },
-    { id: "gemini-4-hydrogen", plan: true, streams: false },
+    { id: "gemini-4-hydrogen", plan: true, streams: true },
+    { id: "gemini-3.5-flash-lite", plan: true, streams: true },
+    { id: "gemini-flash-lite-latest", plan: true, streams: false },
     { id: "gemini-helium", plan: true, streams: true },
-    { id: "gemini-4-neon", plan: false, streams: false },
-  ])("streams tool arguments for $id when plan=$plan: $streams", async ({ id, plan, streams }) => {
+    { id: "gemini-4-neon", plan: false, streams: true },
+    { id: "gemini-4-carbon", plan: false, streams: true },
+    { id: "gemini-flash-lite-latest", plan: false, streams: false },
+    { id: "gemini-4-neon", plan: false, streams: false, baseUrl: "https://proxy.example/v1beta" },
+  ])("streams tool arguments for $id when plan=$plan: $streams", async (route) => {
+    const { id, plan, streams, baseUrl } = route;
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
-    const requestModel = { ...model, id };
+    const requestModel = { ...model, id, baseUrl: baseUrl ?? model.baseUrl };
     const streamFn = select(requestModel);
     assert(streamFn);
     await (

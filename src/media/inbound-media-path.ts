@@ -38,7 +38,8 @@ export function buildInboundMediaUriFromPath(source: string): string | undefined
     return undefined;
   }
   try {
-    const parsed = parseInboundMediaUri(`media://inbound/${relativePath}`);
+    const encoded = relativePath.replace(/[%#?]/g, encodeURIComponent);
+    const parsed = parseInboundMediaUri(`media://inbound/${encoded}`);
     return parsed?.normalizedSource;
   } catch {
     return undefined;

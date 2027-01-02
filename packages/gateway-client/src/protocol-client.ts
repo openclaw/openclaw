@@ -149,10 +149,13 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
+    if (this.#connectFailure) {
+      return Promise.reject(this.#connectFailure.error);
+    }
     let defer: boolean | "cursor" = this.#handshake !== Handshake.Ready;
     if (
       this.#handshake === Handshake.ConnectSent &&
-      !this.#connectFailure &&
+      this.#requests.helloAt === undefined &&
       method === "sessions.messages.subscribe" &&
       this.#challenge?.capabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
       typeof asRecord(asRecord(params).initialHistory).cursor === "string"
@@ -269,7 +272,7 @@ export class GatewayProtocolClient<TPlan> {
             return;
           }
           this.#socket = null;
-          this.#connectionAbort?.abort();
+          const closing = this.#connectionAbort;
           this.#clearHandshakeTimer();
           const context: GatewayProtocolCloseContext = {
             ...this.#closeContext(),
@@ -285,6 +288,8 @@ export class GatewayProtocolClient<TPlan> {
               new Error(`gateway closed (${code}): ${reason}`),
           );
           this.#invoke("close", () => this.opts.onClose?.(context, decision));
+          closing?.abort();
+          // A close callback can reconnect synchronously and already own the next socket or retry.
           if (decision.retry && !this.#stopped && !this.#socket && !this.#reconnectSignal) {
             const error = decision.pendingError ?? context.connectFailure?.error;
             const retryAfterMs =
@@ -411,16 +416,16 @@ export class GatewayProtocolClient<TPlan> {
         },
       })
       .then(async (hello) => {
+        // Closing transports remain current until their close callback runs;
+        // a late response must not publish readiness or reset reconnect backoff.
         if (!isCurrent()) {
           return;
         }
         this.#handshake = Handshake.Hello;
-        this.#requests.settleCursor?.();
         this.#requests.maxPayloadBytes = hello.policy?.maxPayload;
         this.#requests.setSuspensionPhase(hello.snapshot?.suspension?.phase);
         this.#clearHandshakeTimer();
         this.#connectFailure = undefined;
-        this.reconnectSupervisor.reset();
         this.recordTiming("hello", generation, plan);
         const accepted = this.opts.onConnectHello?.(hello, context);
         if (accepted instanceof Promise) {
@@ -429,7 +434,9 @@ export class GatewayProtocolClient<TPlan> {
         if (!isCurrent()) {
           return;
         }
+        this.reconnectSupervisor.reset();
         this.#invoke("hello", () => this.opts.onHello?.(hello));
+        // Keep reentrant hello/onSent requests behind earlier held work.
         this.#requests.releaseHeldRequests(isCurrent);
         if (isCurrent()) {
           this.#handshake = Handshake.Ready;
@@ -457,6 +464,9 @@ export class GatewayProtocolClient<TPlan> {
         if (decision.keepOpen) {
           this.#clearHandshakeTimer();
           this.#requests.settleCursor?.(requestError);
+          if (this.#isActive(socket, generation)) {
+            this.#requests.flush(requestError);
+          }
           return;
         }
         if (decision.stop) {
@@ -478,6 +488,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!this.#canDeliver(socket, generation)) {
       return;
     }
+    const receivedAt = this.#requests.deadlineNow();
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -538,8 +549,14 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
+    if (this.#requests.helloAt === undefined && socket.isOpen()) {
+      this.#requests.receiveHello(parsed, receivedAt);
+      if (!this.#canDeliver(socket, generation)) {
+        return;
+      }
+    }
     this.opts.onActivity?.(parsed.id);
-    this.#requests.handleResponse(parsed);
+    this.#requests.handleResponse(parsed, receivedAt);
   }
 
   #dispatchEvent(socket: GatewayProtocolSocket, generation: number, event: EventFrame): void {

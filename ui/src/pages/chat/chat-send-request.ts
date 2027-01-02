@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type {
@@ -5,6 +6,8 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayRequestError, toGatewayErrorInfo } from "../../api/gateway-connect-errors.ts";
+import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -16,6 +19,7 @@ import {
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { projectedPrompts, submittedChatLeaves } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -23,11 +27,37 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+export function prepareChatSendSettings(
+  state: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  sessionId: string | undefined,
+  row = chatProviderReviewRow(state, sessionKey, agentId),
+) {
+  return row &&
+    !row.providerReview &&
+    (!sessionId || row.sessionId === sessionId) &&
+    visibleSessionMatches(state, sessionKey, agentId)
+    ? reconcileChatAccessProgram(state, row, sessionKey)
+    : undefined;
+}
+
+export class PendingChatAdmission extends GatewayRequestError {
+  constructor(
+    error: GatewayRequestError,
+    readonly expectedLeafEntryId: string | null | undefined,
+  ) {
+    super(toGatewayErrorInfo(error));
+  }
+}
+
 export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
     detachedCommand?: true;
+    resentOnReconnect?: true;
+    recordingRunId?: string;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -36,14 +66,15 @@ export async function requestChatSend(
     sessionKey?: string;
     agentId?: string;
     queueMode?: QueueMode;
+    replacesQueued?: string;
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
-    requireIdle?: true;
-    retryAbortedAttempt?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    settingsPrepared?: boolean;
+    reviewIsCurrent?: () => boolean;
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
@@ -79,26 +110,40 @@ export async function requestChatSend(
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
   );
-  const request = chatOutboxOwner(state).admissions.beginRequest(
+  const owner = chatOutboxOwner(state);
+  const request = owner.admissions.beginRequest(
     state,
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
+  const head = canReuseCurrentSessionId && state.chatQueue[0];
+  let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
+  let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
   try {
-    if (
-      row &&
-      (!sessionId || row.sessionId === sessionId) &&
-      visibleSessionMatches(state, sessionKey, selectedAgentId)
-    ) {
-      const repair = reconcileChatAccessProgram(state, row, sessionKey);
+    if (!params.settingsPrepared && row) {
+      const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
       if (repair) {
         if (!(await repair)) {
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
+        if (params.reviewIsCurrent?.() === false) {
+          throw new Error(t("chat.sendErrors.activeLeafChanged"));
+        }
       }
+    }
+    const dispatch = pendingReconnectDispatch(client);
+    const notify = state.onChatSendDispatched;
+    const onSent =
+      dispatch?.runId === params.runId
+        ? dispatch.sent
+        : notify && !params.detachedCommand && !params.intent
+          ? () => notify(client, params.runId)
+          : undefined;
+    if (sent) {
+      submittedChatLeaves.set(sent, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
     }
     payload = await client.request(
       "chat.send",
@@ -108,12 +153,9 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(params.requireIdle ? { requireIdle: true } : {}),
-        ...(params.requireIdle && params.retryAbortedAttempt
-          ? { retryAbortedAttempt: params.retryAbortedAttempt }
-          : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+        ...(params.recordingRunId ? { __controlUiRecordingRunId: params.recordingRunId } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
@@ -123,21 +165,41 @@ export async function requestChatSend(
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.replacesQueued ? { replacesQueued: params.replacesQueued } : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
-        ...(params.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: params.expectedLeafEntryId }
-          : {}),
+        ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
         attachments,
       },
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
-        ...(params.detachedCommand ? { detachedCommand: true } : {}),
+        ...(onSent ? { onSent } : {}),
+        ...(params.detachedCommand
+          ? { detachedCommand: true }
+          : params.resentOnReconnect
+            ? { resentOnReconnect: true }
+            : {}),
         retainSentResultOnAbort: true,
       },
     );
+  } catch (err) {
+    sent = err instanceof GatewayProtocolRequestTimeoutError && err.requestSent && sent;
+    if (
+      err instanceof GatewayRequestError &&
+      err.gatewayCode === "UNAVAILABLE" &&
+      err.retryable &&
+      err.message === "Chat input is being admitted; retry the same request."
+    ) {
+      throw new PendingChatAdmission(err, expectedLeafEntryId);
+    }
+    throw err;
   } finally {
+    const hit = sent && projectedPrompts.get(sent);
+    if (hit && !["error", "timeout"].includes(normalizeChatSendAck(payload, params.runId).status)) {
+      owner.savedInputs.set(hit.item.id, hit);
+    }
+    expectedLeafEntryId = undefined;
     request.release();
   }
   if (controlUiReconnectResume) {

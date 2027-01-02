@@ -230,6 +230,12 @@ it.each(["scripts/pr", "test/scripts/pr-workflow-successor.test-support.ts"])(
         const targets = [
           "test/scripts/pr-workflow-successor.test.ts",
           "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+          "test/scripts/pr-workflow-successor.incoming.test.ts",
+          "test/scripts/pr-workflow-successor.ready.test.ts",
+          "test/scripts/pr-workflow-successor.correction.test.ts",
+          "test/scripts/pr-workflow-successor.proof-authority.test.ts",
+          "test/scripts/pr-workflow-successor.proof-landing.test.ts",
+          "test/scripts/pr-workflow-successor.proof-recovery.test.ts",
         ];
         const rows = createChangedNodeTestShardsWithSmoke([file], {
           runnerBackend: "github",
@@ -702,6 +708,12 @@ describe("CI changed Node test plan", () => {
           "test/scripts/pr-current-workflow-recovery.test.ts",
           "test/scripts/pr-workflow-successor.test.ts",
           "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+          "test/scripts/pr-workflow-successor.incoming.test.ts",
+          "test/scripts/pr-workflow-successor.ready.test.ts",
+          "test/scripts/pr-workflow-successor.correction.test.ts",
+          "test/scripts/pr-workflow-successor.proof-authority.test.ts",
+          "test/scripts/pr-workflow-successor.proof-landing.test.ts",
+          "test/scripts/pr-workflow-successor.proof-recovery.test.ts",
         ],
       },
     ].flatMap((fixture) =>
@@ -1306,7 +1318,6 @@ describe("CI changed Node test plan", () => {
           ) ?? [];
         for (const group of embeddedGroups) {
           const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
-          expect(group.env).toEqual(owner.env);
           expect(group.env?.OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS).toBe("660000");
           for (const target of group.includePatterns ?? []) {
             expect(group.configs).toEqual([buildVitestRunPlans([target])[0]?.config]);
@@ -1400,11 +1411,11 @@ describe("CI changed Node test plan", () => {
           for (const group of job.groups) {
             const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
             expectSameFields(group, owner, [
-              "env",
               "fallbackMaxWorkers",
               "minTotalMemoryBytes",
               "pretestBuildMode",
             ]);
+            // Selection can move a job's worker cap onto its groups. Compare the child environments.
             expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
             expect(job.runner).toBe(ownerJob.runner);
             expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
@@ -1546,6 +1557,21 @@ describe("CI changed Node test plan", () => {
       );
     },
   );
+
+  it("retains workflow checks when only the hook pins change", () => {
+    const shards = createChangedNodeTestShardsWithSmoke([".pre-commit-config.yaml"], {
+      selectionMode: "aggressive",
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+    });
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/check-workflows.test.ts",
+        "test/scripts/ci-security-fast-workflow.test.ts",
+        "test/scripts/ci-workflow-guards.test.ts",
+      ]),
+    );
+  });
 
   it("retains every checkout fixture consumer in aggressive plans", () => {
     const shards = createChangedNodeTestShardsWithSmoke(

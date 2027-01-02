@@ -45,11 +45,7 @@ import {
   sanitizeTsdownBuildOutputRoots,
 } from "../../scripts/tsdown-build.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { withinTest } from "../helpers/promise.js";
 import { createSourcePluginDependenciesFixture } from "./source-plugin-dependencies-fixture.js";
@@ -66,17 +62,11 @@ const { createTempDir } = fixture;
 afterEach(() => fixture.cleanup());
 const runTsdownBuildInvocation = (...args: Parameters<typeof runTsdownBuildInvocationImpl>) =>
   fixture.track(runTsdownBuildInvocationImpl(...args));
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function receiptFixtureScript(lines: string[]) {
   return [
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
     ...lines,
   ].join("\n");
@@ -90,7 +80,7 @@ async function fixtureEventBeforeSettlement(
 ) {
   await withinTest(
     Promise.race([
-      receipts.waitFor(record, text),
+      getReceipts().waitFor(record, text),
       operation.then(() => {
         if (
           !fs.existsSync(record) ||
@@ -1551,6 +1541,7 @@ describe("resolveTsdownBuildInvocation", () => {
         const sourceDependencies = await createSourcePluginDependenciesFixture(rootDir);
         sourceDependencies.assertResolution();
         const retainedFiles = [
+          "dist/assets/sandbox-node/node-v24.24.0-linux.tar.zst",
           "dist/control-ui/index.html",
           "dist/control-ui/assets/nested/styles-AbCd1234.css",
           `dist/control-ui.build-${process.pid}-fixture/assets/lazy.js`,
@@ -1567,6 +1558,8 @@ describe("resolveTsdownBuildInvocation", () => {
         ];
         const metadataFile = "dist/cli-startup-metadata.json";
         const staleFiles = [
+          "dist/assets/sandbox-node/node-v0.0.0-linux.tar.zst",
+          "dist/assets/sandbox-node/skills.json",
           "dist/entry.js",
           "dist/stale-AbCd1234.js",
           "dist/plugin-sdk/core.js",

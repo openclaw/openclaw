@@ -11,6 +11,7 @@ import {
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -98,15 +99,13 @@ async function createReviewHost(
   await sessions.refresh({ agentId: "main", force: true });
   const host = reviewHost(request, initialRow, { client, sessions, chatMessage });
   const publish = (row: Partial<GatewaySessionRow>, clearReview = false) =>
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
         sessionKey: paused.key,
         agentId: "main",
         session: clearReview ? { ...row, providerReview: null } : row,
-      },
-    });
+      }),
+    );
   return { host, publish };
 }
 
@@ -433,7 +432,7 @@ it.each([
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored provider-review outbox");
     const item = expectDefined(outbox.queue[0], "stored queued input");
     expect(outbox.sessionKey).toBe(second.toLowerCase());
-    expect(finishChatDeliveryAdmission(host, item, "durable")).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item)).toBe("pending");
   },
 );
 
@@ -493,7 +492,7 @@ it.each([
     if (entry === "drain") {
       await flushChatQueueForEvent(host);
     } else {
-      expect(finishChatDeliveryAdmission(host, legacy, "durable")).toBe("pending");
+      expect(finishChatDeliveryAdmission(host, legacy)).toBe("pending");
     }
 
     const after = expectDefined(listStoredChatOutboxes(host)[0], "retained mixed outbox").queue;

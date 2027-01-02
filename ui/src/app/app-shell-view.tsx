@@ -8,7 +8,7 @@ import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-s
 import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
-import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
+import { ConnectingSplash, LoadingSidebar } from "../components/solid/loading-skeleton.tsx";
 import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
@@ -35,7 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
-import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
+import { isNativeMacWebChromeHost, nativeEmbedHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
   beginNativeWindowDragFromTopInset,
@@ -198,7 +198,7 @@ export function ApplicationShell(props: {
   );
   function NavigationFallback() {
     return (
-      <Show when={footerStatus()}>
+      <Show when={!view().settingsTakeover && footerStatus()} fallback={<LoadingSidebar />}>
         <aside class="sidebar">
           <div class="sidebar-shell">
             <div class="sidebar-shell__content" />
@@ -265,6 +265,7 @@ export function ApplicationShell(props: {
             "shell--nav-drawer-open": view().navDrawerOpen,
             "shell--onboarding": view().onboarding,
             "shell--embed": view().nativeEmbed,
+            "shell--host-titled": nativeEmbedHost()?.platform === "android",
             "shell--embed-settings": view().embedSettings,
             "shell--settings": view().settingsTakeover,
             "shell--home-control":
@@ -483,6 +484,7 @@ export function ApplicationShell(props: {
               "content--new-session": view().activeRoute === "new-session",
               "content--connecting": view().initialGatewayConnection,
               "content--systems": view().activeRoute === "systems",
+              "content--cron": view().activeRoute === "cron",
               "content--custodian": view().activeRoute === "custodian",
               "content--workboard": view().workboardLayout,
               "content--refresh-notice": view().floatingUpdateCard.refreshRequired,
@@ -596,11 +598,14 @@ export function ApplicationShell(props: {
           prop:custodianSuppressed={view().activeRoute === "custodian"}
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
-          prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
+          prop:onNavigate={props.host.shellNavigation.navigate}
+          prop:onSheetOpen={props.host.openAssistantSheet}
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}
           prop:pageRouteFailed={
-            (props.host.shellRevision(), props.host.routeState.routeFailed === true)
+            (props.host.shellRevision(),
+            props.host.routeState.routeFailed === true ||
+              props.host.routeState.renderedSessionKey === null)
           }
           prop:minimizeRequestId={
             (props.host.shellRevision(), props.host.custodianMinimizeRequestId)
@@ -625,20 +630,25 @@ export function ApplicationShell(props: {
               errors: view().overlaySnapshot.approvalErrors,
               nodeNames: view().overlaySnapshot.approvalNodeNames,
               sessions: sessionRows().read(),
+              describeSourceSession: (key) =>
+                view()
+                  .context.sessions.describe({ key, includeDerivedTitles: true })
+                  .then(({ session }) => session),
               currentSessionKey: view().sessionRoute ? props.host.activeSessionKey : undefined,
               onDecision: (
                 approvalId: string,
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-                note?: string,
-              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
+              ) => view().context.overlays.decideApproval(decision, approvalId),
             }}
           />
         </ShellRequestedComponent>
         <DevicePairSetup
           props={{
             open: view().overlaySnapshot.devicePairSetupOpen,
+            disconnected: !view().gatewayConnected,
+            sshConfig: view().activeRoute === "devices" ? view().context.runtimeConfig : undefined,
             lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
             nowMs: view().nowMs,
             pendingCount: view().overlaySnapshot.devicePairPendingCount,

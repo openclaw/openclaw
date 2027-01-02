@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -180,13 +180,19 @@ export function createAgentDatabaseDeletionClassifier(params: {
         (artifactDirectories !== undefined ||
           (isPersistentOpenClawAgentDatabasePath(target.path, params.env) &&
             (configuredTargets().includes(target) ||
-              isPathInside(
-                fs.realpathSync.native(resolveStateDir(params.env)),
-                fs.realpathSync.native(target.path),
-              )))),
+              isExistingPathInsideStateDir(resolveStateDir(params.env), target.path)))),
     );
     return !surviving ? deletion : unknown;
   };
+}
+
+function isExistingPathInsideStateDir(stateDir: string, targetPath: string): boolean {
+  try {
+    return isPathInside(fs.realpathSync.native(stateDir), fs.realpathSync.native(targetPath));
+  } catch (error) {
+    ignoreMissingPath(error);
+    return false;
+  }
 }
 
 export function createRetainedAgentDatabaseMatcher(

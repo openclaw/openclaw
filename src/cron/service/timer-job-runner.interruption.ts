@@ -10,6 +10,7 @@ export type CronCoreRunOutcome = Awaited<ReturnType<typeof executeJobCore>> & {
   remainingTimeoutMs?: number;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
   executionSettlement?: Promise<CronExecutionSettlement | void>;
+  effectReported?: Promise<void>;
 };
 export function settledRestartSessionId(
   result: CronCoreRunOutcome,
@@ -24,6 +25,7 @@ export function settledRestartSessionId(
 }
 
 export type CronRunProgress = {
+  deliveryMayHaveStarted?: true;
   completedCoreResult?: CronCoreRunOutcome;
   webhookDelivery?: CronWebhookDeliveryOutcome;
   settledDeliveryResult?: CronCoreRunOutcome;

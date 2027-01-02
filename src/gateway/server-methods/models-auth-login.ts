@@ -17,11 +17,13 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   formatProviderLoginChoiceRef,
+  groupedApiKeyChoices,
   isProviderCliLoginChoiceStartable,
   isProviderLoginChoiceStartable,
 } from "../../plugins/provider-login-options.js";
 import { createNonExitingRuntime } from "../../runtime.js";
 import { ProviderCredentialsSavedError } from "../../shared/provider-auth-result.js";
+import { askForSavedFreeStart } from "../../system-agent/saved-free-start.js";
 import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js";
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
@@ -75,18 +77,25 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         }
       }
       const resolveChoice = () => {
-        const matches = resolveManifestDeclaredProviderAuthChoices({
+        const choices = resolveManifestDeclaredProviderAuthChoices({
           config: context.getRuntimeConfig(),
           includeUntrustedWorkspacePlugins: false,
           includeWorkspacePlugins: false,
-        }).filter((entry) => formatProviderLoginChoiceRef(entry) === params.authChoice);
-        return matches.length === 1 ? matches[0] : undefined;
+        });
+        const matches = choices.filter(
+          (entry) => formatProviderLoginChoiceRef(entry) === params.authChoice,
+        );
+        const entry = matches.length === 1 ? matches[0] : undefined;
+        if (!entry) {
+          return undefined;
+        }
+        const startable = params.expectedOwnerId
+          ? isProviderCliLoginChoiceStartable(entry)
+          : isProviderLoginChoiceStartable(entry) || groupedApiKeyChoices(choices).has(entry);
+        return startable ? entry : undefined;
       };
-      const isStartable = params.expectedOwnerId
-        ? isProviderCliLoginChoiceStartable
-        : isProviderLoginChoiceStartable;
       const choice = resolveChoice();
-      if (!choice || !isStartable(choice)) {
+      if (!choice) {
         respond(
           false,
           undefined,
@@ -102,7 +111,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const current = resolveChoice();
         if (
           !current ||
-          !isStartable(current) ||
           current.pluginId !== choice.pluginId ||
           current.providerId !== choice.providerId ||
           current.methodId !== choice.methodId
@@ -159,7 +167,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           : undefined;
       };
       const ownerKey = resolveSystemAgentSessionOwnerKey({ client });
-      if (choice.appGuidedAuth && choice.credentialOnly !== true) {
+      if (choice.appGuidedAuth && choice.credentialOnly !== true && !choice.onboardingFree) {
         await startSetupActivationWizard({
           request: options,
           sessionId: params.sessionId,
@@ -193,6 +201,28 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runner) => {
+              if (!params.expectedOwnerId && choice.appGuidedSecret && !choice.credentialOnly) {
+                const apiKey = await prompter.text({
+                  message: choice.choiceLabel,
+                  sensitive: true,
+                });
+                assertCurrent();
+                await runSetupActivation({
+                  activation: {
+                    kind: "api-key",
+                    authChoice: choice.choiceId,
+                    apiKey,
+                    agentId: params.agentId,
+                    selectModel: params.selectModel === true,
+                    requireUnconfiguredPrimary: params.selectModel,
+                  },
+                  prompter,
+                  signal,
+                  runnerSession: runner,
+                  assertCurrent,
+                });
+                return;
+              }
               const runtime = createNonExitingRuntime();
               const openUrl = async (url: string) => {
                 assertFlowCurrent();
@@ -219,6 +249,37 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              if (choice.onboardingFree) {
+                // Setup keeps this account apart from existing ones and remembers its free model.
+                try {
+                  const savedKind = await askForSavedFreeStart({
+                    choice,
+                    config: context.getRuntimeConfig(),
+                    agentId: params.agentId,
+                    prompter,
+                  });
+                  await runSetupActivation({
+                    activation: {
+                      ...(savedKind
+                        ? { kind: savedKind }
+                        : { kind: "provider-auth", authChoice: choice.choiceId }),
+                      agentId: params.agentId,
+                      // Only the free model makes this start free, so it is always selected.
+                      selectModel: true,
+                      requireUnconfiguredPrimary: true,
+                    },
+                    isLocalClient: client.internal?.isLocalClient === true,
+                    browser,
+                    prompter,
+                    signal,
+                    runnerSession: runner,
+                    assertCurrent,
+                  });
+                } finally {
+                  browser?.close();
+                }
+                return;
+              }
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
                 result = await runModelsAuthLoginFlowForGateway(

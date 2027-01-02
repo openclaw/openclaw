@@ -146,6 +146,44 @@ describe("skill commands", () => {
     ).toContain("is not available for this agent");
   });
 
+  it("expands positional bundle arguments once and preserves the original argument string", () => {
+    const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
+    for (const [args, expected] of [
+      ["old.md new.md", "Compare old.md against new.md."],
+      ["C:\\ D:\\", "Compare C:\\ against D:\\."],
+      [
+        String.raw`C:\docs\old.md D:\docs\new.md`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+      [
+        String.raw`"C:\docs\old.md" "D:\docs\new.md"`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+    ]) {
+      for (const invocation of ["/diffdocs", "/skill diffdocs"]) {
+        for (const template of [
+          "Compare $ARGUMENTS[0] against $ARGUMENTS[1].",
+          "Compare $0 against $1.",
+        ]) {
+          const promptTemplate = `${template}\n$ARGUMENTS`;
+          expect(expand(`${invocation} ${args}`, [{ ...command, promptTemplate }]).body).toBe(
+            `${expected}\n${args}`,
+          );
+        }
+      }
+    }
+    const args = '"old $1.md" new\\ file.md "" #123';
+    expect(
+      expand(`/skill diffdocs ${args}`, [
+        { ...command, promptTemplate: "$0 / $1 / $2 / $3 / $4\n$ARGUMENTS" },
+      ]).body,
+    ).toBe(`old $1.md / new file.md /  / #123 / $4\n${args}`);
+    const escaped = String.raw`Cost: \$1.00. Path: \\$1. Input: $ARGUMENTS`;
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate: escaped }]).body).toBe(
+      String.raw`Cost: $1.00. Path: \\new.md. Input: old.md new.md`,
+    );
+  });
+
   it("leaves unknown leading slash commands byte-identical", () => {
     const text = "/compact with $demo_skill";
     expect(expand(text, [makeCommand("demo_skill", "demo-skill")])).toEqual({
@@ -221,14 +259,24 @@ describe("skill commands", () => {
 
   it("skips agents with missing workspaces gracefully", async () => {
     const validWorkspace = await workspace("research");
+    const cfg = agentConfig({
+      valid: { workspace: validWorkspace },
+      broken: { workspace: path.join(validWorkspace, "nonexistent") },
+    });
     const commands = listSkillCommandsForAgents({
-      cfg: agentConfig({
-        valid: { workspace: validWorkspace },
-        broken: { workspace: path.join(validWorkspace, "nonexistent") },
-      }),
+      cfg,
       agentIds: ["valid", "broken"],
     });
     expect(commands.map((entry) => entry.skillName)).toContain("demo-skill");
+    resolveNodeExecEligibilityMock.mockClear();
+    expect(
+      listSkillCommandsForAgents({
+        cfg,
+        agentIds: ["broken"],
+        sessionEntry: { skillLibrarySelections: [] },
+      }),
+    ).toEqual([]);
+    expect(resolveNodeExecEligibilityMock).not.toHaveBeenCalled();
   });
   it("inherits defaults while preserving session context and the admitted plugin generation", async () => {
     const sharedWorkspace = await workspace("shared-defaults");
@@ -262,6 +310,29 @@ describe("skill commands", () => {
         execOverrides: { security: "allowlist" },
       }),
     );
+  });
+
+  it("keeps a named skill distinct from a numbered command with the same folded spelling", () => {
+    const dashboard = makeCommand("dashboard_2", "dashboard");
+    const numbered = makeCommand("dashboard_2_2", "dashboard-2");
+    for (const skillCommands of [
+      [dashboard, numbered],
+      [numbered, dashboard],
+    ]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard-2",
+          skillCommands,
+        })?.command,
+      ).toBe(numbered);
+      expect(expand("use $dashboard-2", skillCommands).skills).toEqual([numbered]);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill dashboard_2",
+          skillCommands,
+        })?.command,
+      ).toBe(dashboard);
+    }
   });
 
   it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {

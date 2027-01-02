@@ -24,6 +24,7 @@ import {
 } from "./runtime-execution-facts.js";
 import {
   buildActiveSubagentRuntimeContext,
+  PENDING_RESULTS_HEADING,
   SUBAGENT_SNAPSHOT_HEADINGS,
 } from "./subagents/registry/subagent-active-context.js";
 import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
@@ -39,7 +40,10 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
     return undefined;
   }
   const { capabilityToolNames: tools, bashElevated: elevated } = params;
-  if (!tools.has("exec") || !tools.has("process") || isSecretEgressProxyActive()) {
+  const prefix = ["", "gateway_", "sandbox_"].find(
+    (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
+  );
+  if (prefix === undefined || isSecretEgressProxyActive()) {
     return undefined;
   }
   const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
@@ -53,9 +57,13 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
-    ? "A Gateway update restart is pending. For this turn only: for unattended non-PTY `exec` work over 2 minutes that needs no input and may keep running if this request is stopped, use `background: true` with `timeoutSeconds` so it survives the restart."
+    ? `A Gateway update restart is pending. For this turn only: for unattended non-PTY \`${prefix}exec\` work over 2 minutes that needs no input and may keep running if this request is stopped, use \`background: true\` with \`timeoutSeconds\` so it survives the restart.`
     : undefined;
 }
+
+const REMINDER_OFFERS_HEADING = "## Reminder offers";
+export const REMINDER_OFFERS_OFF = `${REMINDER_OFFERS_HEADING}\nOff: don't make the one-time reminder offer now. Reminders the user asks for and offers to automate repeated requests are unaffected.`;
+export const REMINDER_OFFERS_ON = `${REMINDER_OFFERS_HEADING}\nOn: when the user's own trip, deadline or price goal comes up, offer reminders once in one multiSelect \`ask_user\`, unless the user doesn't want them; save only those chosen.`;
 
 type Snapshot = {
   kind: RuntimeContextFragment["kind"];
@@ -67,6 +75,7 @@ const SNAPSHOTS: readonly Snapshot[] = [
   data(APPROVED_EXECUTABLES_HEADING),
   data(EXEC_SESSIONS_HEADING),
   data(...SUBAGENT_SNAPSHOT_HEADINGS),
+  data(PENDING_RESULTS_HEADING),
   data(MEDIA_TASKS_HEADING),
   data(TEMPORAL_CONTEXT_HEADING),
   data(WATCHED_SESSIONS_HEADING),
@@ -76,6 +85,7 @@ const SNAPSHOTS: readonly Snapshot[] = [
     absent: NO_RUN_GRANTED_TOOLS,
   },
   { kind: "runtime-instruction", headings: [TURN_ENVIRONMENT_HEADING] },
+  { kind: "runtime-instruction", headings: [REMINDER_OFFERS_HEADING], absent: REMINDER_OFFERS_OFF },
 ];
 
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
@@ -135,11 +145,15 @@ export async function buildRuntimeFactsContext(
     runId: params.runId,
     includeSpawnContext: canSpawn,
   });
-  if (subagentContext || canSpawn) {
-    facts.push({
-      kind: "conversation-data",
-      text: subagentContext ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\nnone`,
-    });
+  const { lists, results } = subagentContext ?? {};
+  if (lists || results || canSpawn) {
+    const noLists = canSpawn
+      ? "none"
+      : "Not checked this turn; an earlier list may be out of date.";
+    facts.push(
+      { kind: "conversation-data", text: lists ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\n${noLists}` },
+      { kind: "conversation-data", text: results ?? `${PENDING_RESULTS_HEADING}\nnone` },
+    );
   }
   const media = await buildMediaTaskRuntimeContext({ ...params, includeEmptySnapshots: true });
   if (media) {

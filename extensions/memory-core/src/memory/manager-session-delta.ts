@@ -1,7 +1,7 @@
 import type { MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { memoryChunkRowId } from "./manager-chunk-row-id.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
-import { memoryChunkRowId } from "./manager-source-index-kernel.js";
 import type { MemoryIndexWorkItem, MemorySyncProviderGeneration } from "./manager-sync-base.js";
 
 export type PreparedMemoryIndexEntry = {

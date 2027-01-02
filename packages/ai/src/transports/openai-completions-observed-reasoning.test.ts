@@ -7,6 +7,7 @@ import {
   readRequestText,
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import type { AssistantMessage, Context } from "../types.js";
+import { createZeroUsage } from "../usage.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { makeCompletionsModel } from "./openai-completions.test-support.js";
 
@@ -115,29 +116,30 @@ async function turn(
   return stream.result();
 }
 
+type ReasoningField = "reasoning" | "reasoning_content";
+
 function recorded(
-  content: AssistantMessage["content"],
-  route: Pick<AssistantMessage, "api" | "provider" | "model"> = {
-    api: "openai-completions",
-    provider: "local-vllm",
-    model: "qwen-local",
-  },
+  thinkingSignature: ReasoningField,
+  thinking = "plan",
+  text = "one",
 ): AssistantMessage {
   return {
     role: "assistant",
-    content,
-    ...route,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    content: [
+      { type: "thinking", thinking, thinkingSignature },
+      { type: "text", text },
+    ],
+    api: "openai-completions",
+    provider: "local-vllm",
+    model: "qwen-local",
+    usage: createZeroUsage(),
     stopReason: "stop",
     timestamp: 1,
   };
+}
+
+function rejection(error: string, param?: string): Reply {
+  return { status: 400, error, ...(param === undefined ? {} : { param }), text: "" };
 }
 
 function withAssistant(...assistants: AssistantMessage[]): Context["messages"] {
@@ -149,19 +151,48 @@ function withAssistant(...assistants: AssistantMessage[]): Context["messages"] {
     .concat({ role: "user", content: "next", timestamp: 99 });
 }
 
+function replay(field: ReasoningField, sessionId: string) {
+  return turn(customModel("unset"), withAssistant(recorded(field)), sessionId);
+}
+
+function mixedHistory() {
+  return withAssistant(
+    recorded("reasoning", "old plan"),
+    recorded("reasoning_content", "new plan", "two"),
+  );
+}
+
+function firstPrompt() {
+  return { role: "user" as const, content: "first", timestamp: 1 };
+}
+
+function followUp(first: AssistantMessage): Context["messages"] {
+  return [firstPrompt(), first, { role: "user", content: "second", timestamp: 2 }];
+}
+
+function otherModel() {
+  return makeCompletionsModel({
+    id: "glm-local",
+    provider: "other-vllm",
+    baseUrl,
+    reasoning: true,
+  });
+}
+
 function assistantMessages(body = '{"messages":[]}'): Record<string, unknown>[] {
   const parsed = JSON.parse(body) as { messages: Record<string, unknown>[] };
   return parsed.messages.filter((message) => message.role === "assistant");
 }
 
 async function twoTurns(model: ReturnType<typeof customModel>) {
-  const first = await turn(model, [{ role: "user", content: "first", timestamp: 1 }]);
-  await turn(model, [
-    { role: "user", content: "first", timestamp: 1 },
-    first,
-    { role: "user", content: "second", timestamp: 2 },
-  ]);
+  const first = await turn(model, [firstPrompt()]);
+  await turn(model, followUp(first));
   return first;
+}
+
+function replayDeltas(deltas: NonNullable<Reply["deltas"]>) {
+  replies = [{ deltas, text: "one" }, { text: "two" }];
+  return twoTurns(customModel("unset"));
 }
 
 it.each(["reasoning", "reasoning_content"])(
@@ -209,16 +240,12 @@ it("resends once without the echoed field when a 400 names it, then stops echoin
   const model = customModel("unset");
   replies = [
     { reasoning: ["reasoning", "plan"], text: "one" },
-    { status: 400, error: "property 'reasoning' is unsupported", text: "" },
+    rejection("property 'reasoning' is unsupported"),
     { text: "two" },
     { text: "three" },
   ];
-  const first = await turn(model, [{ role: "user", content: "first", timestamp: 1 }], "session-b");
-  const history: Context["messages"] = [
-    { role: "user", content: "first", timestamp: 1 },
-    first,
-    { role: "user", content: "second", timestamp: 2 },
-  ];
+  const first = await turn(model, [firstPrompt()], "session-b");
+  const history = followUp(first);
   const second = await turn(model, history, "session-b");
   await turn(
     model,
@@ -237,52 +264,28 @@ it("does not resend on a 400 that does not name the echoed field", async () => {
   const model = customModel("unset");
   replies = [
     { reasoning: ["reasoning", "plan"], text: "one" },
-    { status: 400, error: "unsupported parameter: reasoning_effort", text: "" },
+    rejection("unsupported parameter: reasoning_effort"),
   ];
-  const first = await turn(model, [{ role: "user", content: "first", timestamp: 1 }], "session-c");
-  const second = await turn(
-    model,
-    [
-      { role: "user", content: "first", timestamp: 1 },
-      first,
-      { role: "user", content: "second", timestamp: 2 },
-    ],
-    "session-c",
-  );
+  const first = await turn(model, [firstPrompt()], "session-c");
+  const second = await turn(model, followUp(first), "session-c");
 
   expect(second.stopReason).toBe("error");
   expect(bodies).toHaveLength(2);
 });
 
 it("does not resend when a 400 says the echoed field is required", async () => {
-  replies = [
-    { status: 400, error: "reasoning_content is required on assistant messages", text: "" },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-required",
-  );
+  replies = [rejection("reasoning_content is required on assistant messages")];
+  const result = await replay("reasoning_content", "session-required");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
 });
 
 it("keeps echoing when the resend without the field also fails", async () => {
-  const history = withAssistant(
-    recorded([
-      { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-      { type: "text", text: "one" },
-    ]),
-  );
+  const history = withAssistant(recorded("reasoning"));
   replies = [
-    { status: 400, error: "unknown field: reasoning", text: "" },
-    { status: 400, error: "context length exceeded", text: "" },
+    rejection("unknown field: reasoning"),
+    rejection("context length exceeded"),
     { text: "two" },
   ];
   const failed = await turn(customModel("unset"), history, "session-failed-resend");
@@ -294,24 +297,8 @@ it("keeps echoing when the resend without the field also fails", async () => {
 });
 
 it("drops only the rejected field when history mixes reasoning field names", async () => {
-  replies = [
-    { status: 400, error: "unrecognized property 'reasoning_content'", text: "" },
-    { text: "two" },
-  ];
-  await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "old plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-      recorded([
-        { type: "thinking", thinking: "new plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "two" },
-      ]),
-    ),
-    "session-mixed",
-  );
+  replies = [rejection("unrecognized property 'reasoning_content'"), { text: "two" }];
+  await turn(customModel("unset"), mixedHistory(), "session-mixed");
 
   expect(bodies).toHaveLength(2);
   const [older, newer] = assistantMessages(bodies[1]);
@@ -321,9 +308,7 @@ it("drops only the rejected field when history mixes reasoning field names", asy
 
 it("signs reasoning that follows a usage-only reasoning chunk", async () => {
   replies = [{ usageFirst: true, reasoning: ["reasoning_content", "plan"], text: "one" }];
-  const first = await turn(customModel("unset"), [
-    { role: "user", content: "first", timestamp: 1 },
-  ]);
+  const first = await turn(customModel("unset"), [firstPrompt()]);
 
   expect(first.content).toContainEqual({
     type: "thinking",
@@ -333,40 +318,16 @@ it("signs reasoning that follows a usage-only reasoning chunk", async () => {
 });
 
 it("does not resend when the same 400 also says a reasoning field is required", async () => {
-  replies = [
-    { status: 400, error: "reasoning is required; reasoning_content is unsupported", text: "" },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "old plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-      recorded([
-        { type: "thinking", thinking: "new plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "two" },
-      ]),
-    ),
-    "session-clauses",
-  );
+  replies = [rejection("reasoning is required; reasoning_content is unsupported")];
+  const result = await turn(customModel("unset"), mixedHistory(), "session-clauses");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
 });
 
 it("does not resend when the 400 rejects a different dotted parameter", async () => {
-  replies = [{ status: 400, error: "unsupported parameter: reasoning.effort", text: "" }];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-dotted",
-  );
+  replies = [rejection("unsupported parameter: reasoning.effort")];
+  const result = await replay("reasoning", "session-dotted");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
@@ -391,42 +352,21 @@ it("keeps each streamed field separate within one assistant turn", async () => {
 
 it("does not resend when a structured parameter error says the field is required", async () => {
   replies = [
-    {
-      status: 400,
-      error: "reasoning_content is required for this model",
-      param: "messages.1.reasoning_content",
-      text: "",
-    },
+    rejection("reasoning_content is required for this model", "messages.1.reasoning_content"),
   ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-param-required",
-  );
+  const result = await replay("reasoning_content", "session-param-required");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
 });
 
 it("keeps plain reasoning streamed alongside structured details in one chunk", async () => {
-  replies = [
+  await replayDeltas([
     {
-      deltas: [
-        {
-          reasoning_content: "plain plan",
-          reasoning_details: [{ type: "reasoning.text", text: "plain plan" }],
-        },
-      ],
-      text: "one",
+      reasoning_content: "plain plan",
+      reasoning_details: [{ type: "reasoning.text", text: "plain plan" }],
     },
-    { text: "two" },
-  ];
-  await twoTurns(customModel("unset"));
+  ]);
 
   expect(assistantMessages(bodies[1])[0]).toHaveProperty("reasoning_content", "plain plan");
 });
@@ -437,28 +377,17 @@ it("does not capture structured reasoning details for a model without a reasonin
       text: "one",
     },
   ];
-  const first = await turn(customModel("unset"), [
-    { role: "user", content: "first", timestamp: 1 },
-  ]);
+  const first = await turn(customModel("unset"), [firstPrompt()]);
 
   expect(JSON.stringify(first.content)).not.toContain("secret");
 });
 it("converts captured reasoning to text on a model switch exactly like explicit reasoning", async () => {
-  const other = makeCompletionsModel({
-    id: "glm-local",
-    provider: "other-vllm",
-    baseUrl,
-    reasoning: true,
-  });
+  const other = otherModel();
   const switchedRequest = async (source: ReturnType<typeof customModel>) => {
     replies = [{ reasoning: ["reasoning", "plan A"], text: "one" }, { text: "two" }];
     bodies = [];
-    const first = await turn(source, [{ role: "user", content: "first", timestamp: 1 }]);
-    await turn(other, [
-      { role: "user", content: "first", timestamp: 1 },
-      first,
-      { role: "user", content: "second", timestamp: 2 },
-    ]);
+    const first = await turn(source, [firstPrompt()]);
+    await turn(other, followUp(first));
     return bodies[1];
   };
   const fromUnset = await switchedRequest(customModel("unset"));
@@ -472,23 +401,14 @@ it("converts captured reasoning to text on a model switch exactly like explicit 
 
 it("echoes only its own reasoning after switching back to the unset model", async () => {
   const unset = customModel("unset");
-  const other = makeCompletionsModel({
-    id: "glm-local",
-    provider: "other-vllm",
-    baseUrl,
-    reasoning: true,
-  });
+  const other = otherModel();
   replies = [
     { reasoning: ["reasoning_content", "plan A"], text: "one" },
     { reasoning: ["reasoning", "plan B"], text: "two" },
     { text: "three" },
   ];
-  const first = await turn(unset, [{ role: "user", content: "first", timestamp: 1 }]);
-  const history: Context["messages"] = [
-    { role: "user", content: "first", timestamp: 1 },
-    first,
-    { role: "user", content: "second", timestamp: 2 },
-  ];
+  const first = await turn(unset, [firstPrompt()]);
+  const history = followUp(first);
   const second = await turn(other, history);
   await turn(unset, [...history, second, { role: "user", content: "third", timestamp: 3 }]);
 
@@ -516,7 +436,7 @@ it("keeps configured visible details streamed alongside plain reasoning", async 
       text: "",
     },
   ];
-  const first = await turn(model, [{ role: "user", content: "first", timestamp: 1 }]);
+  const first = await turn(model, [firstPrompt()]);
 
   expect(first.content).toContainEqual({ type: "text", text: "visible answer" });
   expect(first.content).toContainEqual({
@@ -528,24 +448,13 @@ it("keeps configured visible details streamed alongside plain reasoning", async 
 
 it("resends once when a 400 names the echoed field by message path", async () => {
   replies = [
-    {
-      status: 400,
-      error: "Unsupported parameter: messages.1.reasoning_content",
-      param: "messages.1.reasoning_content",
-      text: "",
-    },
+    rejection(
+      "Unsupported parameter: messages.1.reasoning_content",
+      "messages.1.reasoning_content",
+    ),
     { text: "two" },
   ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-param-path",
-  );
+  const result = await replay("reasoning_content", "session-param-path");
 
   expect(result.stopReason).toBe("stop");
   expect(bodies).toHaveLength(2);
@@ -568,11 +477,7 @@ it("reports structured-only reasoning with no answer exactly like reasoning fals
 });
 
 it("keeps two reasoning fields delivered in the same delta", async () => {
-  replies = [
-    { deltas: [{ reasoning_content: "first", reasoning: "second" }], text: "one" },
-    { text: "two" },
-  ];
-  await twoTurns(customModel("unset"));
+  await replayDeltas([{ reasoning_content: "first", reasoning: "second" }]);
 
   expect(assistantMessages(bodies[1])[0]).toMatchObject({
     reasoning_content: "first",
@@ -581,58 +486,27 @@ it("keeps two reasoning fields delivered in the same delta", async () => {
 });
 
 it("ignores an unsupported-parameter 400 whose structured param is unrelated", async () => {
-  replies = [
-    {
-      status: 400,
-      error: "Unsupported parameter: temperature for reasoning models",
-      param: "temperature",
-      text: "",
-    },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-unrelated-param",
-  );
+  replies = [rejection("Unsupported parameter: temperature for reasoning models", "temperature")];
+  const result = await replay("reasoning", "session-unrelated-param");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
 });
 
 it("resends when only the structured param names the echoed field", async () => {
-  replies = [
-    { status: 400, error: "Unsupported parameter", param: "messages.1.reasoning", text: "" },
-    { text: "two" },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-param-only",
-  );
+  replies = [rejection("Unsupported parameter", "messages.1.reasoning"), { text: "two" }];
+  const result = await replay("reasoning", "session-param-only");
 
   expect(result.stopReason).toBe("stop");
   expect(bodies).toHaveLength(2);
 });
 
 it("reassembles alternating field fragments in wire order without separators", async () => {
-  replies = [
-    {
-      deltas: [{ reasoning_content: "hel" }, { reasoning: "x" }, { reasoning_content: "lo" }],
-      text: "one",
-    },
-    { text: "two" },
-  ];
-  await twoTurns(customModel("unset"));
+  await replayDeltas([
+    { reasoning_content: "hel" },
+    { reasoning: "x" },
+    { reasoning_content: "lo" },
+  ]);
 
   expect(assistantMessages(bodies[1])[0]).toMatchObject({
     reasoning_content: "hello",
@@ -641,38 +515,17 @@ it("reassembles alternating field fragments in wire order without separators", a
 });
 
 it("ignores a 400 for a tool schema property that shares the field name", async () => {
-  replies = [
-    {
-      status: 400,
-      error: "Unsupported property",
-      param: "tools.0.function.parameters.properties.reasoning",
-      text: "",
-    },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-tool-schema",
-  );
+  replies = [rejection("Unsupported property", "tools.0.function.parameters.properties.reasoning")];
+  const result = await replay("reasoning", "session-tool-schema");
 
   expect(result.stopReason).toBe("error");
   expect(bodies).toHaveLength(1);
 });
 
 it("keeps echoing when the resend is accepted but its stream breaks", async () => {
-  const history = withAssistant(
-    recorded([
-      { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-      { type: "text", text: "one" },
-    ]),
-  );
+  const history = withAssistant(recorded("reasoning"));
   replies = [
-    { status: 400, error: "unknown field: reasoning", text: "" },
+    rejection("unknown field: reasoning"),
     { cut: true, text: "partial" },
     { text: "two" },
   ];
@@ -684,20 +537,13 @@ it("keeps echoing when the resend is accepted but its stream breaks", async () =
 });
 
 it("keeps whitespace fragments when field names alternate", async () => {
-  replies = [
-    {
-      deltas: [
-        { reasoning_content: "hello" },
-        { reasoning: "a" },
-        { reasoning_content: " " },
-        { reasoning: "b" },
-        { reasoning_content: "world" },
-      ],
-      text: "one",
-    },
-    { text: "two" },
-  ];
-  await twoTurns(customModel("unset"));
+  await replayDeltas([
+    { reasoning_content: "hello" },
+    { reasoning: "a" },
+    { reasoning_content: " " },
+    { reasoning: "b" },
+    { reasoning_content: "world" },
+  ]);
 
   expect(assistantMessages(bodies[1])[0]).toMatchObject({
     reasoning_content: "hello world",
@@ -706,38 +552,17 @@ it("keeps whitespace fragments when field names alternate", async () => {
 });
 
 it("resends when the rejection message ends with a period after the field", async () => {
-  replies = [
-    { status: 400, error: "Unknown field: reasoning_content.", text: "" },
-    { text: "two" },
-  ];
-  const result = await turn(
-    customModel("unset"),
-    withAssistant(
-      recorded([
-        { type: "thinking", thinking: "plan", thinkingSignature: "reasoning_content" },
-        { type: "text", text: "one" },
-      ]),
-    ),
-    "session-period",
-  );
+  replies = [rejection("Unknown field: reasoning_content."), { text: "two" }];
+  const result = await replay("reasoning_content", "session-period");
 
   expect(result.stopReason).toBe("stop");
   expect(bodies).toHaveLength(2);
 });
 
 it("ignores an unstructured 400 that names reasoning only as context for another parameter", async () => {
-  const history = withAssistant(
-    recorded([
-      { type: "thinking", thinking: "plan", thinkingSignature: "reasoning" },
-      { type: "text", text: "one" },
-    ]),
-  );
+  const history = withAssistant(recorded("reasoning"));
   replies = [
-    {
-      status: 400,
-      error: "Unsupported parameter: temperature when reasoning is enabled",
-      text: "",
-    },
+    rejection("Unsupported parameter: temperature when reasoning is enabled"),
     { text: "two" },
   ];
   const failed = await turn(customModel("unset"), history, "session-temperature");
@@ -749,18 +574,11 @@ it("ignores an unstructured 400 that names reasoning only as context for another
 });
 
 it("keeps each field under its own name when the stream also carries reasoning_opaque", async () => {
-  replies = [
-    {
-      deltas: [
-        { reasoning_content: "first" },
-        { reasoning: "second" },
-        { reasoning_opaque: "blob" },
-      ],
-      text: "one",
-    },
-    { text: "two" },
-  ];
-  await twoTurns(customModel("unset"));
+  await replayDeltas([
+    { reasoning_content: "first" },
+    { reasoning: "second" },
+    { reasoning_opaque: "blob" },
+  ]);
 
   expect(assistantMessages(bodies[1])[0]).toMatchObject({
     reasoning_content: "first",
@@ -771,20 +589,10 @@ it("keeps each field under its own name when the stream also carries reasoning_o
 
 it("keeps the original error when a structured 400 limits the echoed field's value", async () => {
   replies = [
-    {
-      status: 400,
-      error: "String exceeds maximum length",
-      param: "messages.1.reasoning_content",
-      text: "",
-    },
+    rejection("String exceeds maximum length", "messages.1.reasoning_content"),
     { text: "two" },
   ];
-  const history = withAssistant(
-    recorded([
-      { type: "thinking", thinking: "plan", thinkingSignature: "reasoning_content" },
-      { type: "text", text: "one" },
-    ]),
-  );
+  const history = withAssistant(recorded("reasoning_content"));
   const failed = await turn(customModel("unset"), history, "session-param-length");
   await turn(customModel("unset"), history, "session-param-length");
 

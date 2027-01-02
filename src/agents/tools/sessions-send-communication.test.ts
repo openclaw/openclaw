@@ -418,7 +418,7 @@ describe("sessions_send communication boundary", () => {
       }
       const input = () => operation(run, endpoint("peer"));
       if (kind === "linked source") {
-        await denied(input(), "lineage changed");
+        await denied(input(), "deleted or replaced");
       } else {
         await delivered(input());
         state.config.session = { communication: { send: "never" } };
@@ -445,28 +445,33 @@ describe("sessions_send communication boundary", () => {
     expect(state.approve).not.toHaveBeenCalled();
   });
 
-  it("retains durable delivery identity for peer input", async () => {
-    const input = operation(endpoint("source"), endpoint("target"));
-    const inputProvenance = {
-      kind: "inter_session" as const,
-      sourceTool: "sessions_send",
-      sourceSessionKey: input.source.sessionKey,
-    };
-    input.callGateway.mockImplementation(async () => {
-      const admitted = readSessionSendDeliveryAdmission({
-        agentId: "main",
-        sessionKey: input.target.sessionKey,
-        sessionId: "target",
-        runId: "saved-peer",
+  it.each([true, false])(
+    "retains durable delivery identity for peer input: one way %s",
+    async (oneWay) => {
+      const input = operation(endpoint("source"), endpoint("target"));
+      const inputProvenance = {
+        kind: "inter_session" as const,
+        sourceTool: "sessions_send",
+        sourceSessionKey: input.source.sessionKey,
+      };
+      input.callGateway.mockImplementation(async () => {
+        const admitted = readSessionSendDeliveryAdmission({
+          agentId: "main",
+          sessionKey: input.target.sessionKey,
+          sessionId: "target",
+          runId: "saved-peer",
+        });
+        expect(admitted?.delivery.oneWay).toBe(oneWay);
+        expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
+        expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
       });
-      expect(admitted).toBeDefined();
-      expect(admitted!.delivery.source).not.toHaveProperty("lifecycleRevision");
-      expect(admitted!.delivery.target).not.toHaveProperty("lifecycleRevision");
-    });
-    using gate = await openGate({ ...input, inputProvenance });
-    await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
-    expect(input.callGateway).toHaveBeenCalledOnce();
-  });
+      using gate = await openGate({ ...input, inputProvenance, oneWay });
+      await gate.callGateway(
+        agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }),
+      );
+      expect(input.callGateway).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [undefined, undefined, false],
@@ -531,17 +536,32 @@ describe("sessions_send communication boundary", () => {
     });
     await denied(input, "changed before delivery");
   });
-  it("does not launder parent restrictions through child overrides", async () => {
-    endpoint("parent", neverSend);
-    const input = operation(
-      endpoint("source", {
-        spawnedBy: "agent:main:parent",
+  it.each(["never", "ask"] as const)(
+    "keeps the parent's %s decision when a child has explicit Full access",
+    async (send) => {
+      const parent = endpoint("parent", { communication: { send } });
+      const source = endpoint("source", {
+        spawnedBy: parent.sessionKey,
         parentSessionId: "parent",
         communication: { send: "always" },
-      }),
-    );
-    await denied(input, "disabled");
-  });
+        permissionMode: "full",
+        fullAccessConsentSessionId: "source",
+      });
+      const input: Input = {
+        ...operation(source),
+        sourcePermissionPolicy: {
+          mode: "full",
+          root: "/workspace",
+          fullAccessConsentSessionId: "source",
+        },
+      };
+      state.approve.mockRejectedValueOnce(new Error("refused"));
+      await denied(input, send === "never" ? "disabled" : "refused");
+      expect(
+        state.approve.mock.calls.map(([request]) => request.approval.endpoint.sessionKey),
+      ).toEqual(send === "never" ? [] : [parent.sessionKey]);
+    },
+  );
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
     const target = endpoint("child", {
@@ -676,8 +696,62 @@ describe("sessions_send communication boundary", () => {
             parentSessionId: previousSessionId ?? "missing-original",
           }),
         ),
-        "The child's parent session lineage changed; re-spawn the child.",
+        "Session agent:main:child cannot exchange messages: a session it was created from was deleted or replaced.",
       );
+    },
+  );
+  it.each(["deleted", "replaced"] as const)(
+    "refuses a chat started by an automation that was %s after its run ended",
+    async (change) => {
+      const automation = endpoint("cron:job");
+      automation.storePath = path.join(tempDirs.make(), "sessions.sqlite");
+      await upsertSessionEntryCore(automation, { sessionId: "replacement", updatedAt: 1 });
+      automation.entry = { sessionId: "replacement", updatedAt: 1 };
+      if (change === "deleted") {
+        state.rows.delete(automation.sessionKey);
+      }
+      const chat = endpoint("dashboard:started", {
+        $creatorSession: {
+          sessionKey: `${automation.sessionKey}:run:first`,
+          sessionId: "first",
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+      });
+      for (const input of [operation(undefined, chat), operation(chat)]) {
+        await denied(input, "a session it was created from was deleted or replaced");
+      }
+    },
+  );
+  it.each(["send", "receive"] as const)(
+    "applies the creator's current %s setting to every session created from it",
+    async (direction) => {
+      let newest = endpoint("creator");
+      for (const name of ["first", "second"]) {
+        newest = endpoint(name, {
+          $creatorSession: {
+            sessionKey: newest.sessionKey,
+            sessionId: newest.entry!.sessionId,
+            requesterSenderIsOwner: false,
+            spawnDepth: 1,
+          },
+          communication: { [direction]: "always" },
+        });
+      }
+      const input = () => {
+        const next = direction === "send" ? operation(newest) : operation(undefined, newest);
+        next.callGateway.mockClear();
+        return next;
+      };
+      endpoint("creator", { communication: { [direction]: "ask" } });
+      await delivered(input());
+      expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+        { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
+      ]);
+      endpoint("creator", { communication: { [direction]: "never" } });
+      await denied(input(), `${direction} is disabled for agent:main:creator`);
+      state.rows.delete("agent:main:creator");
+      await denied(input(), "a session it was created from was deleted or replaced");
     },
   );
   it("does not request fresh consent during durable delivery recovery", async () => {

@@ -6,6 +6,7 @@ import {
   validateSessionsSubscribeParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveConfiguredAgentIdSelector } from "../../agents/agent-scope.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
@@ -29,7 +30,25 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const { includeMessageBodies, ...listParams } = params;
+    let resolvedAgentId = params.agentId;
+    if (params.agentId?.trim()) {
+      resolvedAgentId = resolveConfiguredAgentIdSelector(
+        context.getRuntimeConfig(),
+        params.agentId,
+      );
+      if (resolvedAgentId === undefined) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${params.agentId}"`),
+        );
+        return;
+      }
+    }
+    const { includeMessageBodies, ...listParams } = {
+      ...params,
+      ...(resolvedAgentId === undefined ? {} : { agentId: resolvedAgentId }),
+    };
     const connId = client?.connId?.trim();
     if (client && connId) {
       if (includeMessageBodies !== undefined) {
@@ -142,6 +161,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             })
           : undefined;
         try {
+          options.onSessionMessageSubscriptionApplied?.();
           if (includeApprovals) {
             read?.assertCurrent();
             sessionMutationAuthorization?.assertCurrent();
@@ -156,6 +176,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             | { ok: false; error: NonNullable<Parameters<RespondFn>[2]> }
             | undefined;
           if (params.initialHistory) {
+            mark?.("initialHistory");
             const unavailable = errorShape(
               ErrorCodes.UNAVAILABLE,
               "initial chat history unavailable",
@@ -235,7 +256,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.messages.unsubscribe": defineValidatedGatewayHandler(
     "sessions.messages.unsubscribe",
     validateSessionsMessagesUnsubscribeParams,
-    ({ params, client, context, respond }) => {
+    ({ params, client, context, respond, onSessionMessageSubscriptionApplied }) => {
       const connId = client?.connId?.trim();
       const key = requireSessionKey(params.key, respond);
       if (!key) {
@@ -252,6 +273,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       if (connId) {
         context.unsubscribeSessionMessageEvents(connId, subscriptionKey, params.subscriptionId);
       }
+      onSessionMessageSubscriptionApplied?.();
       respond(true, { subscribed: false, key: canonicalKey }, undefined);
     },
   ),

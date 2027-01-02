@@ -58,7 +58,7 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 export type SkillLibraryRequestOwner = Pick<
   GatewayRequestHandlerOptions,
   "client" | "context" | "sessionMutationCommitGuard" | "sessionMutationAuthorization"
->;
+> & { replayedUserInput?: boolean };
 
 export function libraryAuthority(
   options: SkillLibraryRequestOwner,
@@ -80,7 +80,7 @@ export function libraryAuthority(
       ],
       (assertSources) => {
         assertSources();
-        if (client?.internal?.syntheticClient) {
+        if (client?.internal?.syntheticClient && !options.replayedUserInput) {
           throw new SkillLibraryError(
             "IDENTITY_REQUIRED",
             "Synthetic calls cannot acquire personal ownership. Ask the person to send a fresh attributed message or use My skills.",

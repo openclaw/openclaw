@@ -276,8 +276,9 @@ describe("session upstream links", () => {
           expect(notices[0]?.[0]).toContain(
             "createNativeSessionInitializationOwner.prepare.linkAsync",
           );
-          expect(notices[0]?.[0]).toContain("Final compatibility day: 2026-12-31");
-          expect(notices[0]?.[0]).toContain("first January 2027 stable release");
+          expect(notices[0]?.[0]).toContain(
+            "removal is pending until published plugins have migrated",
+          );
           sql.clear();
         }
         const source = captureSessionUpstreamLinkReadSource();

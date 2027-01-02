@@ -3,6 +3,7 @@ import type { MessageReactionSummary } from "../../../../../packages/gateway-pro
 /* @vitest-environment jsdom */
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 
@@ -72,6 +73,8 @@ async function customEntry() {
   root.querySelector<HTMLButtonElement>(".trigger")!.click();
   await waitForSolid(() => expect(root.querySelector(".palette")).not.toBeNull());
   root.querySelector<HTMLButtonElement>(".more")!.click();
+  flush();
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(root.querySelector<HTMLInputElement>(".emoji-search-panel__search")).not.toBeNull(),
   );
@@ -213,12 +216,7 @@ describe("transcript message reactions", () => {
     host = document.body.appendChild(document.createElement("div"));
     const harness = createMessageGroupHarness(host);
     const group = createMessageGroup(
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "A saved reply" }],
-        timestamp: 1,
-        __openclaw: { id: "message-1" },
-      },
+      nativeMessage("assistant", [{ type: "text", text: "A saved reply" }], 1, { id: "message-1" }),
       "assistant",
     );
     const onReact = vi.fn();
