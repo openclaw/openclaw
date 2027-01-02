@@ -205,11 +205,13 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
   });
 
   it.each([
-    { mode: "progress", finalDelivery: "dispatcher" },
-    { mode: "progress", finalDelivery: "message-tool" },
+    { mode: "progress", finalDelivery: "dispatcher", retry: false },
+    { mode: "progress", finalDelivery: "dispatcher", retry: true },
+    { mode: "progress", finalDelivery: "message-tool", retry: false },
+    { mode: "progress", finalDelivery: "message-tool", retry: true },
   ] as const)(
-    "keeps cards and accepted answers across tool, final and queued transitions ($mode, $finalDelivery)",
-    async ({ mode, finalDelivery }) => {
+    "keeps cards and accepted answers across tool, final and queued transitions ($mode, $finalDelivery, retry=$retry)",
+    async ({ mode, finalDelivery, retry }) => {
       vi.useFakeTimers();
       try {
         let queuedReplyOptions: DispatchReplyWithBufferedBlockDispatcherArgs["replyOptions"];
@@ -254,6 +256,25 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
         });
         dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
           async ({ dispatcherOptions, replyOptions }) => {
+            if (retry) {
+              await emitToolStart(replyOptions, {
+                name: "exec",
+                toolCallId: "first-turn",
+                phase: "start",
+              });
+              await vi.advanceTimersByTimeAsync(1_500);
+              await draft?.flush();
+              expect([...visible.values()]).toEqual([expect.stringContaining("Exec")]);
+              await replyOptions?.onQueuedFollowupAdmitted?.();
+              if (finalDelivery === "message-tool") {
+                await bot.api.sendMessage(123, "Done");
+                await replyOptions?.onObservedReplyDelivery?.();
+              } else {
+                await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+              }
+              await replyOptions?.onQueuedFollowupSettled?.();
+              return { queuedFinal: finalDelivery === "dispatcher" };
+            }
             queuedReplyOptions = replyOptions;
             await replyOptions?.onAssistantMessageStart?.();
             await replyOptions?.onPlanUpdate?.({ phase: "update", steps: [] });
@@ -407,7 +428,9 @@ describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
         });
         await vi.runOnlyPendingTimersAsync();
         expect([...visible.values()]).toEqual(["Done"]);
-        if (finalDelivery === "dispatcher") {
+        if (retry) {
+          expect(bot.api.deleteMessage).toHaveBeenCalledOnce();
+        } else if (finalDelivery === "dispatcher") {
           const finalMessageId = [...visible.keys()][0];
           await queuedReplyOptions?.onQueuedFollowupAdmitted?.();
           await emitToolStart(queuedReplyOptions, {

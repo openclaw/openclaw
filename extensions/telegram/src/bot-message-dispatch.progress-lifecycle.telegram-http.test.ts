@@ -376,6 +376,45 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
+  it.each(["reported", "none"] as const)(
+    "settles a failed message_tool_only turn's progress card by what reached the chat (%s answer)",
+    async (answer) => {
+      const answerText = "Answer sent with the message tool.";
+      const errorText = "Model request failed.";
+      http.respondToCall = (call) =>
+        call.method === "sendMessage" &&
+        (call.fields.text === errorText ||
+          call.fields.text === DELIVERY_WARNING ||
+          String(call.fields.text).startsWith("Something went wrong"))
+          ? reject("Bad Request: fixture refuses the failure notice")
+          : undefined;
+      let progressMessageId: number | undefined;
+      await dispatch(
+        async (options, channelOptions) => {
+          await startTool(options, "message-tool-only");
+          progressMessageId = [...visibleMessages.keys()][0];
+          if (answer === "reported") {
+            await http.bot.api.sendMessage(123, answerText);
+            await channelOptions?.onObservedReplyDelivery?.();
+          }
+          options?.onAgentRunTerminalOutcome?.("failed");
+        },
+        {
+          cfg: { messages: { visibleReplies: "message_tool" } },
+          finalReply: { text: errorText, isError: true },
+          allowErrors: true,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(4_100);
+      if (answer === "reported") {
+        expect(deletedIds()).toEqual([progressMessageId]);
+        expect(texts()).toEqual([answerText]);
+        return;
+      }
+      expect(deletedIds()).toEqual([]);
+      expect([...visibleMessages.keys()]).toEqual([progressMessageId]);
+    },
+  );
   it("leaves a failed wait readable without a Stop button", async () => {
     const { draft, progressMessageId } = await retainProgress();
     draft.fail?.("The result could not be delivered");

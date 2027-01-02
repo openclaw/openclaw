@@ -539,6 +539,10 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
     if (!lane.stream) {
       continue;
     }
+    if (lane === turn.answerLane && turn.activeAnswerDraftIsToolProgressOnly && !lane.finalized) {
+      repositionLaneForNewMessage(turn, lane);
+      continue;
+    }
     lane.stream.forceNewMessage();
     resetLaneState(turn, lane);
   }
