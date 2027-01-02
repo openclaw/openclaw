@@ -174,8 +174,13 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
     assertRealOutputRoot(path.join(options.rootDir ?? rootDir, "dist"));
   }
 
+  const isUiBuild = (hook: (typeof hooks)[number]) =>
+    hook.command ===
+    `cd ../.. && node scripts/build-plugin-control-ui.mts extensions/${path.basename(hook.pluginDir)}`;
   const uiBuildTmp =
-    phase === "build" ? await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ui-")) : undefined;
+    phase === "build" && hooks.some(isUiBuild)
+      ? await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ui-")).catch(() => undefined)
+      : undefined;
   const queue = [...hooks];
   let failure = 0;
   const worker = async () => {
@@ -183,11 +188,7 @@ export async function runBundledPluginAssetHooks(options: AssetOptions = {}) {
       console.error(`[${hook.pluginId}] ${phase}: ${hook.command}`);
       const status = await runPluginAssetCommand({
         command: hook.command,
-        uiBuildTmp:
-          hook.command ===
-          `cd ../.. && node scripts/build-plugin-control-ui.mts extensions/${path.basename(hook.pluginDir)}`
-            ? uiBuildTmp
-            : undefined,
+        uiBuildTmp: uiBuildTmp && isUiBuild(hook) ? uiBuildTmp : undefined,
         cwd: hook.pluginDir,
         pluginId: hook.pluginId,
         phase: hook.phase,
