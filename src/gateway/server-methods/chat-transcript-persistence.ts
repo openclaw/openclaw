@@ -5,7 +5,10 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  type ReplyPayloadDeliveryHookTextEdit,
+} from "../../auto-reply/reply-payload.js";
 import {
   publishTranscriptUpdate,
   type SessionTranscriptRuntimeTarget,
@@ -45,7 +48,9 @@ import {
 import {
   appendCaptionUsage,
   findAssistantCaptionBlocks,
+  findBoundaryAnchoredIndex,
   hasBoundaryAnchoredText,
+  hasExactDisplayBlockOrLine,
   prependCaptionPrefix,
   reconstructEditedInlineMediaSlots,
   withPreservedPhaseTextSignature,
@@ -76,6 +81,7 @@ export type SourceReplyContentState = {
   persistedContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   deliveryCaptionEdited?: true;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   hasManagedOutgoingContent: boolean;
   backedManagedOutgoingContent: boolean;
 };
@@ -385,6 +391,7 @@ export function buildAssistantDisplayRewrite(params: {
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   responsePrefix?: string;
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
@@ -685,6 +692,10 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
+  const captionDecorationExcluded = new Set<unknown>([
+    ...commentaryOwnedBlocks,
+    ...excludedCaptionBlocks,
+  ]);
   if (deliveryCaptionEdited) {
     const editablePreparedTexts = prepared.content.filter(
       (candidate): candidate is AssistantDisplayTextBlock =>
@@ -706,96 +717,242 @@ export function buildAssistantDisplayRewrite(params: {
         (block): block is AssistantDisplayTextBlock =>
           isAssistantDisplayTextBlock(block) && !sourceCommentary.has(block),
       );
-      let matchedAuthoredBlock: AssistantDisplayTextBlock | undefined;
-      let intactAuthoredCaption = false;
       const mediaBySource = params.mediaBySource;
-      if (mediaBySource?.size) {
+      const edit = params.deliveryCaptionEdit;
+      const originalDelivered = edit
+        ? (sanitizeAssistantDisplayText(edit.originalText)?.trim() ?? "")
+        : "";
+      const additiveMatchPos =
+        originalDelivered.length > 0
+          ? findBoundaryAnchoredIndex(editedBlock.text, originalDelivered, 0)
+          : -1;
+      if (additiveMatchPos >= 0 && authoredSlotBlocks.length > 0) {
+        const addedPrefix = editedBlock.text.slice(0, additiveMatchPos);
+        const addedSuffix = editedBlock.text.slice(additiveMatchPos + originalDelivered.length);
+        let placedAnyMedia = false;
+        let firstSavedTextIndex = -1;
         for (const authoredBlock of authoredSlotBlocks) {
-          const split = splitAssistantMediaText(authoredBlock.text, (source) =>
-            mediaBySource.get(normalizeMediaReferenceForComparison(source)),
-          );
-          const authoredCaption = sanitizeAssistantDisplayText(split.parsed.text);
-          const reconstructed = reconstructEditedInlineMediaSlots({
-            segments: split.segments ?? [],
-            authoredText: authoredCaption,
-            editedText: editedBlock.text,
-            sourceBlock: authoredBlock,
-            resolveMedia: (source) => {
-              const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
-              const available: AssistantDisplayContentBlock[] = [];
-              for (const sourceBlock of group ?? []) {
-                const media = preparedBlocks.get(sourceBlock);
-                if (media && !consumedDisplay.has(media)) {
-                  available.push(media);
+          if (mediaBySource?.size) {
+            const split = splitAssistantMediaText(authoredBlock.text, (source) =>
+              mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+            );
+            const hasManagedSlot = (split.parsed.segments ?? []).some(
+              (segment) =>
+                segment.type === "media" &&
+                mediaBySource.has(normalizeMediaReferenceForComparison(segment.url)),
+            );
+            if (hasManagedSlot) {
+              for (const segment of split.segments ?? []) {
+                if (segment.type === "media") {
+                  const group = mediaBySource.get(
+                    normalizeMediaReferenceForComparison(segment.url),
+                  );
+                  for (const sourceBlock of group ?? []) {
+                    const media = preparedBlocks.get(sourceBlock);
+                    if (media && !consumedDisplay.has(media)) {
+                      content.push(media);
+                      consumedDisplay.add(media);
+                      placedAnyMedia = true;
+                    }
+                  }
+                } else {
+                  const segmentText = sanitizeAssistantDisplayText(segment.text, {
+                    preserveBoundaries: true,
+                  });
+                  if (segmentText) {
+                    if (firstSavedTextIndex < 0) {
+                      firstSavedTextIndex = content.length;
+                    }
+                    content.push(withPreservedPhaseTextSignature(authoredBlock, segmentText));
+                    seenText.add(segmentText);
+                  }
                 }
               }
-              return available;
-            },
-          });
-          if (!reconstructed) {
-            continue;
+              for (const source of split.kept) {
+                for (const sourceBlock of mediaBySource.get(
+                  normalizeMediaReferenceForComparison(source),
+                ) ?? []) {
+                  const media = preparedBlocks.get(sourceBlock);
+                  if (media) {
+                    consumedDisplay.add(media);
+                  }
+                }
+              }
+              continue;
+            }
           }
-          matchedAuthoredBlock = authoredBlock;
-          intactAuthoredCaption = Boolean(
-            authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption),
+          const plainText = sanitizeAssistantDisplayText(
+            splitMediaFromOutput(authoredBlock.text).text,
+            { preserveBoundaries: true },
           );
-          content.push(...reconstructed.blocks);
-          consumedDisplay.add(editedBlock);
-          for (const media of reconstructed.placedMedia) {
-            consumedDisplay.add(media);
-          }
-          for (const source of split.kept) {
-            for (const sourceBlock of mediaBySource.get(
-              normalizeMediaReferenceForComparison(source),
-            ) ?? []) {
-              const media = preparedBlocks.get(sourceBlock);
-              if (media) {
-                consumedDisplay.add(media);
+          if (plainText) {
+            if (firstSavedTextIndex < 0) {
+              firstSavedTextIndex = content.length;
+            }
+            content.push(
+              plainText === authoredBlock.text
+                ? authoredBlock
+                : withPreservedPhaseTextSignature(authoredBlock, plainText),
+            );
+            seenText.add(plainText);
+            if (!placedAnyMedia && authoredBlock === authoredSlotBlocks[0]) {
+              for (const candidate of prepared.content) {
+                if (
+                  !consumedDisplay.has(candidate) &&
+                  !isAssistantTextContentBlockType(candidate.type) &&
+                  candidate.type !== "thinking" &&
+                  candidate.type !== "toolCall"
+                ) {
+                  content.push(candidate);
+                  consumedDisplay.add(candidate);
+                  placedAnyMedia = true;
+                }
               }
             }
           }
-          break;
         }
-      }
-      if (!matchedAuthoredBlock) {
-        for (const authoredBlock of authoredSlotBlocks) {
-          const authoredCaption = sanitizeAssistantDisplayText(
-            splitMediaFromOutput(authoredBlock.text).text,
-          );
-          if (authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption)) {
+        consumedDisplay.add(editedBlock);
+        const restoredResponsePrefix =
+          params.responsePrefix &&
+          originalDelivered.startsWith(params.responsePrefix.trim()) &&
+          !addedPrefix.includes(params.responsePrefix.trim())
+            ? params.responsePrefix
+            : "";
+        if (restoredResponsePrefix) {
+          prependCaptionPrefix(content, restoredResponsePrefix, captionDecorationExcluded);
+        }
+        if (addedPrefix.trim()) {
+          if (firstSavedTextIndex >= 0) {
+            const firstBlock = content[firstSavedTextIndex];
+            if (firstBlock && isAssistantDisplayTextBlock(firstBlock)) {
+              content[firstSavedTextIndex] = {
+                ...firstBlock,
+                text: `${addedPrefix}${firstBlock.text}`,
+              };
+            }
+          } else {
+            const insertAt = content.findIndex((block) => !commentaryOwnedBlocks.has(block));
+            const prefixBlock = withPreservedPhaseTextSignature(
+              authoredSlotBlocks[0]!,
+              addedPrefix.trim(),
+            );
+            if (insertAt >= 0) {
+              content.splice(insertAt, 0, prefixBlock);
+            } else {
+              content.push(prefixBlock);
+            }
+          }
+        }
+        const restoredUsageLine =
+          params.responseUsageLine &&
+          originalDelivered.endsWith(params.responseUsageLine.trim()) &&
+          !hasExactDisplayBlockOrLine(content, params.responseUsageLine, captionDecorationExcluded)
+            ? params.responseUsageLine
+            : "";
+        if (restoredUsageLine) {
+          appendCaptionUsage(content, restoredUsageLine, captionDecorationExcluded);
+        }
+        const trailingAddition = addedSuffix.trim();
+        if (
+          trailingAddition &&
+          !hasExactDisplayBlockOrLine(content, trailingAddition, captionDecorationExcluded)
+        ) {
+          const tailSource = authoredSlotBlocks.at(-1)!;
+          content.push(withPreservedPhaseTextSignature(tailSource, trailingAddition));
+          seenText.add(trailingAddition);
+        }
+      } else {
+        let matchedAuthoredBlock: AssistantDisplayTextBlock | undefined;
+        let intactAuthoredCaption = false;
+        const explicitTrailingSuffix =
+          edit?.appendedSuffix && editedBlock.text.endsWith(edit.appendedSuffix)
+            ? edit.appendedSuffix
+            : undefined;
+        if (mediaBySource?.size) {
+          for (const authoredBlock of authoredSlotBlocks) {
+            const split = splitAssistantMediaText(authoredBlock.text, (source) =>
+              mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+            );
+            const authoredCaption = sanitizeAssistantDisplayText(split.parsed.text);
+            const reconstructed = reconstructEditedInlineMediaSlots({
+              segments: split.segments ?? [],
+              authoredText: authoredCaption,
+              editedText: editedBlock.text,
+              explicitTrailingSuffix,
+              sourceBlock: authoredBlock,
+              resolveMedia: (source) => {
+                const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
+                const available: AssistantDisplayContentBlock[] = [];
+                for (const sourceBlock of group ?? []) {
+                  const media = preparedBlocks.get(sourceBlock);
+                  if (media && !consumedDisplay.has(media)) {
+                    available.push(media);
+                  }
+                }
+                return available;
+              },
+            });
+            if (!reconstructed) {
+              continue;
+            }
             matchedAuthoredBlock = authoredBlock;
-            intactAuthoredCaption = true;
-            content.push(editedBlock);
-            seenText.add(editedBlock.text);
+            intactAuthoredCaption = Boolean(
+              authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption),
+            );
+            content.push(...reconstructed.blocks);
+            consumedDisplay.add(editedBlock);
+            for (const media of reconstructed.placedMedia) {
+              consumedDisplay.add(media);
+            }
+            for (const source of split.kept) {
+              for (const sourceBlock of mediaBySource.get(
+                normalizeMediaReferenceForComparison(source),
+              ) ?? []) {
+                const media = preparedBlocks.get(sourceBlock);
+                if (media) {
+                  consumedDisplay.add(media);
+                }
+              }
+            }
             break;
           }
         }
-      }
-      if (intactAuthoredCaption && matchedAuthoredBlock) {
-        for (const extraBlock of authoredSlotBlocks) {
-          if (extraBlock === matchedAuthoredBlock) {
-            continue;
-          }
-          const extraText = sanitizeAssistantDisplayText(
-            splitMediaFromOutput(extraBlock.text).text,
-            { preserveBoundaries: true },
-          );
-          if (extraText && !editedBlock.text.includes(extraText.trim())) {
-            content.push(
-              extraText === extraBlock.text
-                ? extraBlock
-                : withPreservedPhaseTextSignature(extraBlock, extraText),
+        if (!matchedAuthoredBlock) {
+          for (const authoredBlock of authoredSlotBlocks) {
+            const authoredCaption = sanitizeAssistantDisplayText(
+              splitMediaFromOutput(authoredBlock.text).text,
             );
-            seenText.add(extraText);
+            if (authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption)) {
+              matchedAuthoredBlock = authoredBlock;
+              intactAuthoredCaption = true;
+              content.push(editedBlock);
+              seenText.add(editedBlock.text);
+              break;
+            }
+          }
+        }
+        if (intactAuthoredCaption && matchedAuthoredBlock) {
+          for (const extraBlock of authoredSlotBlocks) {
+            if (extraBlock === matchedAuthoredBlock) {
+              continue;
+            }
+            const extraText = sanitizeAssistantDisplayText(
+              splitMediaFromOutput(extraBlock.text).text,
+              { preserveBoundaries: true },
+            );
+            if (extraText && !hasExactDisplayBlockOrLine([editedBlock], extraText)) {
+              content.push(
+                extraText === extraBlock.text
+                  ? extraBlock
+                  : withPreservedPhaseTextSignature(extraBlock, extraText),
+              );
+              seenText.add(extraText);
+            }
           }
         }
       }
     }
   }
-  const captionDecorationExcluded = new Set<unknown>([
-    ...commentaryOwnedBlocks,
-    ...excludedCaptionBlocks,
-  ]);
   prependCaptionPrefix(content, captions.prefix, captionDecorationExcluded);
   appendCaptionUsage(content, captions.usage, captionDecorationExcluded);
   for (const block of prepared.content) {
@@ -1138,6 +1295,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   responsePrefix?: string;
   responseUsageLine?: string;
   idempotencyKey: string;
@@ -1166,6 +1324,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 mediaBySource: params.mediaBySource,
                 preservedDeliveryCaptions: params.preservedDeliveryCaptions,
                 deliveryCaptionEdited: params.deliveryCaptionEdited,
+                deliveryCaptionEdit: params.deliveryCaptionEdit,
                 responsePrefix: params.responsePrefix,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
@@ -1189,6 +1348,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   responsePrefix?: string;
   responseUsageLine?: string;
   expectedGeneration: string | null;
@@ -1221,6 +1381,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         mediaBySource: params.mediaBySource,
         preservedDeliveryCaptions: params.preservedDeliveryCaptions,
         deliveryCaptionEdited: params.deliveryCaptionEdited,
+        deliveryCaptionEdit: params.deliveryCaptionEdit,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
@@ -1246,6 +1407,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   responsePrefix?: string;
   responseUsageLine?: string;
   expectedTargetMessageId?: string;
@@ -1283,6 +1445,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
           mediaBySource: params.mediaBySource,
           preservedDeliveryCaptions,
           deliveryCaptionEdited: targetRowMismatched ? false : params.deliveryCaptionEdited,
+          deliveryCaptionEdit: targetRowMismatched ? undefined : params.deliveryCaptionEdit,
           responsePrefix: targetRowMismatched ? undefined : params.responsePrefix,
           responseUsageLine: targetRowMismatched ? undefined : params.responseUsageLine,
           managedMediaUrls: params.mediaUrls,

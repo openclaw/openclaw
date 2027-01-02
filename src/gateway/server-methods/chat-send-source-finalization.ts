@@ -475,12 +475,14 @@ async function finalizeChatSendAgentReplyPayloads(
             broadcastContent: replyBroadcastContent,
             mediaBySource,
             deliveryCaptionEdited,
+            deliveryCaptionEdit,
           } = await buildContent(inputsByIndex[inputIndex] ?? []);
           const state: SourceReplyContentState = {
             broadcastContent: replyBroadcastContent ?? [],
             persistedContent: persistedContent ?? [],
             ...(mediaBySource ? { mediaBySource } : {}),
             ...(deliveryCaptionEdited ? { deliveryCaptionEdited } : {}),
+            ...(deliveryCaptionEdit ? { deliveryCaptionEdit } : {}),
             hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(persistedContent),
             backedManagedOutgoingContent: false,
           };
@@ -576,6 +578,7 @@ async function finalizeChatSendAgentReplyPayloads(
           content: state.persistedContent,
           mediaBySource: state.mediaBySource,
           deliveryCaptionEdited: state.deliveryCaptionEdited,
+          deliveryCaptionEdit: state.deliveryCaptionEdit,
           responsePrefix: getReplyPayloadMetadata(payload)?.responsePrefix,
           responseUsageLine: getReplyPayloadMetadata(payload)?.responseUsageLine,
           mediaUrls: [

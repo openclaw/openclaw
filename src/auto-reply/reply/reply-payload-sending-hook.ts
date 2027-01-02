@@ -6,7 +6,7 @@ import type {
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
-  hasDeliveryHookTextEdit,
+  recordDeliveryHookTextEdit,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
@@ -44,9 +44,17 @@ export async function runReplyPayloadSendingHook(
   if (result?.cancel) {
     return null;
   }
-  const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  if (hasDeliveryHookTextEdit(originalText, payload.text)) {
-    setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
+  const hookPayload = result?.payload ?? params.payload;
+  const hookPayloadMetadata =
+    hookPayload === params.payload ? undefined : getReplyPayloadMetadata(hookPayload);
+  const payload = copyReplyPayloadMetadata(params.payload, hookPayload);
+  if (hookPayloadMetadata?.deliveryHookTextEdit) {
+    setReplyPayloadMetadata(payload, {
+      deliveryHookTextEdited: true,
+      deliveryHookTextEdit: hookPayloadMetadata.deliveryHookTextEdit,
+    });
+  } else {
+    recordDeliveryHookTextEdit(payload, originalText, payload.text);
   }
   const metadata = getReplyPayloadMetadata(params.payload);
   if (

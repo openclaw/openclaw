@@ -1,4 +1,5 @@
 import { asOptionalRecord as transcriptEventRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ReplyPayloadDeliveryHookTextEdit } from "../../auto-reply/reply-payload.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
@@ -25,6 +26,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: boolean;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   responsePrefix?: string;
   responseUsageLine?: string;
   mediaUrls: readonly string[];
@@ -61,6 +63,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
         mediaBySource: params.mediaBySource,
         preservedDeliveryCaptions: params.preservedDeliveryCaptions,
         deliveryCaptionEdited: params.deliveryCaptionEdited,
+        deliveryCaptionEdit: params.deliveryCaptionEdit,
         responsePrefix: params.responsePrefix,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
@@ -124,6 +127,7 @@ export type BoundCommittedMediaSettlement = (
     | "mediaBySource"
     | "preservedDeliveryCaptions"
     | "deliveryCaptionEdited"
+    | "deliveryCaptionEdit"
     | "responsePrefix"
     | "responseUsageLine"
     | "mediaUrls"

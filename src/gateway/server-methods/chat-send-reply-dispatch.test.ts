@@ -1900,11 +1900,223 @@ it("keeps two headed inline images under their own headings when reply_payload_s
       "image",
       "text",
     ]);
-    expect(displayContent[0]?.text).toBe("Blue image card");
+    expect(String(displayContent[0]?.text ?? "").trim()).toBe("Blue image card");
     expect(displayContent[1]?.alt).toBe("blue.png");
-    expect(displayContent[2]?.text).toBe("Orange image card");
+    expect(String(displayContent[2]?.text ?? "").trim()).toBe("Orange image card");
     expect(displayContent[3]?.alt).toBe("orange.png");
     expect(displayContent[4]?.text).toBe("HOOK FOOTER");
     expect(JSON.stringify(display)).not.toContain("MEDIA:");
   });
 });
+
+it("keeps single-newline outbound footer after second image when heading shrinks from two lines to one across sequential outbound hooks", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append, runId }, state) => {
+    const { runReplyPayloadSendingHook } =
+      await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const bluePath = state.statePath("media", "blue-shrink.png");
+    const orangePath = state.statePath("media", "orange-shrink.png");
+    await mkdir(path.dirname(bluePath), { recursive: true });
+    await writeFile(bluePath, pngBytes);
+    await writeFile(orangePath, pngBytes);
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "reply_payload_sending",
+        handler: (event: unknown) => {
+          const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+          return typeof payload?.text === "string"
+            ? {
+                payload: {
+                  ...payload,
+                  text: payload.text.replace("Orange image card\nRoute map", "Amber image card"),
+                },
+              }
+            : undefined;
+        },
+      },
+      {
+        hookName: "reply_payload_sending",
+        handler: (event: unknown) => {
+          const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+          return typeof payload?.text === "string"
+            ? { payload: { ...payload, text: `${payload.text}\nHOOK FOOTER` } }
+            : undefined;
+        },
+      },
+    ]);
+
+    await dispatch.runAgentMediaTranscript(admission, async () => {
+      dispatch.captureAgentTranscriptStart();
+      const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+      assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+      await capturePrompt("Show both cards.", () => {});
+      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      await append("embedded-two-cards-shrink", {
+        ...attachSessionTranscriptRunId(
+          answerMessage([
+            textBlock(
+              `Blue image card\n\nMEDIA:${bluePath}\n\nOrange image card\nRoute map\n\nMEDIA:${orangePath}`,
+            ),
+          ]),
+          runId,
+        ),
+      });
+      const hooked = await runReplyPayloadSendingHook(
+        {
+          payload: setReplyPayloadMetadata(
+            {
+              text: "Blue image card\n\nOrange image card\nRoute map",
+              mediaUrls: [bluePath, orangePath],
+              trustedLocalMedia: true,
+            },
+            {
+              assistantTranscriptSource: {
+                committedMessageId: "embedded-two-cards-shrink",
+              },
+            },
+          ),
+          kind: "final",
+          channel: "webchat",
+          sessionKey: scope.sessionKey,
+          context: { channelId: "webchat", sessionKey: scope.sessionKey },
+        },
+        runner,
+      );
+      assert(hooked);
+      dispatcher.sendFinalReply(hooked);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    });
+
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message) => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    const display = projectChatDisplayMessage(assistants[0]);
+    const displayContent = Array.isArray(display?.content)
+      ? display.content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual([
+      "text",
+      "image",
+      "text",
+      "image",
+      "text",
+    ]);
+    expect(displayContent[0]?.text).toBe("Blue image card");
+    expect(displayContent[1]?.alt).toBe("blue-shrink.png");
+    expect(displayContent[2]?.text).toBe("Amber image card");
+    expect(displayContent[3]?.alt).toBe("orange-shrink.png");
+    expect(displayContent[4]?.text).toBe("HOOK FOOTER");
+    expect(JSON.stringify(display)).not.toContain("Orange image card");
+    expect(JSON.stringify(display)).not.toContain("Route map");
+  });
+});
+
+it.each([
+  {
+    label: "write-hook footer inside saved text block plus outbound note",
+    savedBlocks: (imagePath: string) => [
+      textBlock(`Caption.\n\nMEDIA:${imagePath}\n\nFOOTER LINE`),
+    ],
+    outboundNote: "OUTBOUND NOTE",
+    expectedTexts: ["Caption.", "FOOTER LINE", "OUTBOUND NOTE"],
+  },
+  {
+    label: "separate write-hook OK block preserved when outbound note is BOOK READY",
+    savedBlocks: (imagePath: string) => [
+      textBlock(`Caption.\n\nMEDIA:${imagePath}`),
+      textBlock("OK"),
+    ],
+    outboundNote: "BOOK READY",
+    expectedTexts: ["Caption.", "OK", "BOOK READY"],
+  },
+])(
+  "preserves saved write-hook text alongside additive outbound note ($label)",
+  async ({ savedBlocks, outboundNote, expectedTexts }) => {
+    await withReplyTranscript(
+      async ({ dispatch, scope, userTurnRecorder, append, runId }, state) => {
+        const { runReplyPayloadSendingHook } =
+          await import("../../auto-reply/reply/reply-payload-sending-hook.js");
+        const pngBytes = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+          "base64",
+        );
+        const imagePath = state.statePath("media", "additive.png");
+        await mkdir(path.dirname(imagePath), { recursive: true });
+        await writeFile(imagePath, pngBytes);
+        const { runner } = createHookRunnerWithRegistry([
+          {
+            hookName: "reply_payload_sending",
+            handler: (event: unknown) => {
+              const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+              return typeof payload?.text === "string"
+                ? { payload: { ...payload, text: `${payload.text}\n\n${outboundNote}` } }
+                : undefined;
+            },
+          },
+        ]);
+
+        await dispatch.runAgentMediaTranscript(admission, async () => {
+          dispatch.captureAgentTranscriptStart();
+          const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+          assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+          await capturePrompt("Show additive image.", () => {});
+          const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+          await append("embedded-additive", {
+            ...attachSessionTranscriptRunId(answerMessage(savedBlocks(imagePath)), runId),
+          });
+          const hooked = await runReplyPayloadSendingHook(
+            {
+              payload: setReplyPayloadMetadata(
+                {
+                  text: "Caption.",
+                  mediaUrls: [imagePath],
+                  trustedLocalMedia: true,
+                },
+                {
+                  assistantTranscriptSource: {
+                    committedMessageId: "embedded-additive",
+                  },
+                },
+              ),
+              kind: "final",
+              channel: "webchat",
+              sessionKey: scope.sessionKey,
+              context: { channelId: "webchat", sessionKey: scope.sessionKey },
+            },
+            runner,
+          );
+          assert(hooked);
+          dispatcher.sendFinalReply(hooked);
+          dispatcher.markComplete();
+          await dispatcher.waitForIdle();
+        });
+
+        const assistants = loadTranscriptEventsSync(scope)
+          .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+          .filter((message) => message?.role === "assistant");
+        expect(assistants).toHaveLength(1);
+        const display = projectChatDisplayMessage(assistants[0]);
+        const displayContent = Array.isArray(display?.content)
+          ? display.content.map(asOptionalRecord)
+          : [];
+        expect(displayContent.map((block) => block?.type)).toEqual([
+          "text",
+          "image",
+          "text",
+          "text",
+        ]);
+        expect(
+          displayContent
+            .filter((block) => block?.type === "text")
+            .map((block) => String(block?.text ?? "").trim()),
+        ).toEqual(expectedTexts);
+        expect(JSON.stringify(display)).not.toContain("MEDIA:");
+      },
+    );
+  },
+);

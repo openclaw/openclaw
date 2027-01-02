@@ -233,6 +233,7 @@ export async function finalizeAgentRunMedia(
         mediaBySource,
         preservedDeliveryCaptions,
         deliveryCaptionEdited,
+        deliveryCaptionEdit,
       } = await prepareWebchatReplyMediaForDisplay({
         scope: prepared,
         storePath: scope.storePath,
@@ -264,6 +265,7 @@ export async function finalizeAgentRunMedia(
               mediaBySource,
               preservedDeliveryCaptions,
               deliveryCaptionEdited,
+              deliveryCaptionEdit,
               responsePrefix: targetResponsePrefix,
               responseUsageLine: targetResponseUsageLine,
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),

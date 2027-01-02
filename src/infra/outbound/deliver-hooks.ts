@@ -2,7 +2,7 @@ import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-con
 import {
   copyReplyPayloadMetadata,
   hasDeliveryHookTextEdit,
-  setReplyPayloadMetadata,
+  recordDeliveryHookTextEdit,
 } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
@@ -104,9 +104,7 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
         return payload;
       }
       const updated = copyReplyPayloadMetadata(payload, { ...payload, text: result.content });
-      if (hasDeliveryHookTextEdit(payload.text, result.content)) {
-        setReplyPayloadMetadata(updated, { deliveryHookTextEdited: true });
-      }
+      recordDeliveryHookTextEdit(updated, payload.text, result.content);
       return updated;
     },
   );
@@ -208,7 +206,11 @@ export async function applyMessageSendingHook(params: {
       hasDeliveryHookTextEdit(params.payloadSummary.text, sendingResult.content) &&
       hasDeliveryHookTextEdit(params.payload.text, sendingResult.content)
     ) {
-      setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
+      recordDeliveryHookTextEdit(
+        payload,
+        params.payloadSummary.text || params.payload.text,
+        sendingResult.content,
+      );
     }
     return {
       cancelled: false,

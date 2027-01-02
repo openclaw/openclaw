@@ -545,6 +545,10 @@ describe("withReplyDispatcher", () => {
     expect(payloadWithMetadata ? getReplyPayloadMetadata(payloadWithMetadata) : undefined).toEqual({
       assistantMessageIndex: 5,
       deliveryHookTextEdited: true,
+      deliveryHookTextEdit: {
+        originalText: "original [custom]",
+        appendedSuffix: " [plugin]",
+      },
     });
   });
 

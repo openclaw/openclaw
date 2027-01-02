@@ -2617,4 +2617,163 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expect(readAssistantDisplayContent(replayed)).toEqual(expected);
     },
   );
+
+  it.each([
+    {
+      label: "write-hook footer inside saved MEDIA block plus outbound note",
+      messageBlocks: [text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)],
+      editedText: "Caption.\n\nOUTBOUND NOTE",
+      deliveryCaptionEdit: {
+        originalText: "Caption.",
+        appendedSuffix: "\n\nOUTBOUND NOTE",
+      },
+      mediaBySource: singleMediaMap,
+      expected: [text("Caption.\n"), managedImage, text("FOOTER LINE"), text("OUTBOUND NOTE")],
+    },
+    {
+      label:
+        "separate write-hook OK block preserved when outbound note is BOOK READY (inline media)",
+      messageBlocks: [text(`Caption.\n\nMEDIA:${localMediaPath}`), text("OK")],
+      editedText: "Caption.\n\nBOOK READY",
+      deliveryCaptionEdit: {
+        originalText: "Caption.",
+        appendedSuffix: "\n\nBOOK READY",
+      },
+      mediaBySource: singleMediaMap,
+      expected: [text("Caption.\n"), managedImage, text("OK"), text("BOOK READY")],
+    },
+    {
+      label:
+        "separate write-hook OK block preserved when outbound note is BOOK READY (separate attachment)",
+      messageBlocks: [text("Caption."), text("OK")],
+      editedText: "Caption.\n\nBOOK READY",
+      deliveryCaptionEdit: {
+        originalText: "Caption.",
+        appendedSuffix: "\n\nBOOK READY",
+      },
+      mediaBySource: toolMediaMap,
+      expected: [text("Caption."), managedImage, text("OK"), text("BOOK READY")],
+    },
+    {
+      label: "duplicate inline PNG placed once under additive outbound footer",
+      messageBlocks: [
+        text(`First view\n\nMEDIA:${localMediaPath}\n\nSecond view\n\nMEDIA:${localMediaPath}`),
+      ],
+      editedText: "First view\n\nSecond view\n\nHOOK FOOTER",
+      deliveryCaptionEdit: {
+        originalText: "First view\n\nSecond view",
+        appendedSuffix: "\n\nHOOK FOOTER",
+      },
+      mediaBySource: singleMediaMap,
+      expected: [text("First view\n"), managedImage, text("Second view\n"), text("HOOK FOOTER")],
+    },
+    {
+      label: "replacement caption still suppresses write-hook footer inside saved block",
+      messageBlocks: [text(`Draft caption\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)],
+      editedText: "Published caption",
+      deliveryCaptionEdit: {
+        originalText: "Draft caption",
+      },
+      mediaBySource: singleMediaMap,
+      expected: [text("Published caption"), managedImage],
+      forbidden: "FOOTER LINE",
+    },
+  ])(
+    "preserves saved write-hook edits on additive outbound edits with deliveryCaptionEdit ($label) across replay",
+    ({ messageBlocks, editedText, deliveryCaptionEdit, mediaBySource, expected, forbidden }) => {
+      const message = cliAssistant(messageBlocks);
+      const displayContent = [text(editedText), managedImage];
+      const rewritten = buildAssistantDisplayRewrite({
+        message,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        deliveryCaptionEdit,
+        managedMediaUrls: [localMediaPath],
+        retainOriginalText: true,
+      });
+      const display = readAssistantDisplayContent(rewritten);
+      expect(display).toEqual(expected);
+      if (forbidden) {
+        expect(JSON.stringify(display)).not.toContain(forbidden);
+      }
+      const replayed = buildAssistantDisplayRewrite({
+        message: rewritten,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        deliveryCaptionEdit,
+        managedMediaUrls: [localMediaPath],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+    },
+  );
+
+  it("keeps single-newline outbound footer after the second image when its two-line heading shrinks to one line across replay", () => {
+    const bluePath = "/tmp/blue.png";
+    const orangePath = "/tmp/orange.png";
+    const blueImage = {
+      type: "image",
+      artifactId: "artifact_blue",
+      url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+      alt: "blue.png",
+      mimeType: "image/png",
+    };
+    const orangeImage = {
+      type: "image",
+      artifactId: "artifact_orange",
+      url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+      alt: "orange.png",
+      mimeType: "image/png",
+    };
+    const mediaBySource = new Map([
+      [bluePath, [blueImage]],
+      [orangePath, [orangeImage]],
+    ]);
+    const message = cliAssistant([
+      text(
+        `Blue image card\n\nMEDIA:${bluePath}\n\nOrange image card\nRoute map\n\nMEDIA:${orangePath}`,
+      ),
+    ]);
+    const displayContent = [
+      text("Blue image card\n\nAmber image card\nHOOK FOOTER"),
+      blueImage,
+      orangeImage,
+    ];
+    const deliveryCaptionEdit = {
+      originalText: "Blue image card\n\nOrange image card\nRoute map",
+      appendedSuffix: "\nHOOK FOOTER",
+    };
+    const expected = [
+      text("Blue image card"),
+      blueImage,
+      text("Amber image card"),
+      orangeImage,
+      text("HOOK FOOTER"),
+    ];
+    const rewritten = buildAssistantDisplayRewrite({
+      message,
+      displayContent,
+      mediaBySource,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      managedMediaUrls: [bluePath, orangePath],
+      retainOriginalText: true,
+    });
+    const display = readAssistantDisplayContent(rewritten);
+    expect(display).toEqual(expected);
+    expect(JSON.stringify(display)).not.toContain("Orange image card");
+    expect(JSON.stringify(display)).not.toContain("Route map");
+    const replayed = buildAssistantDisplayRewrite({
+      message: rewritten,
+      displayContent,
+      mediaBySource,
+      deliveryCaptionEdited: true,
+      deliveryCaptionEdit,
+      managedMediaUrls: [bluePath, orangePath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+  });
 });

@@ -167,7 +167,11 @@ export function appendCaptionUsage(
   }
 }
 
-function findBoundaryAnchoredIndex(haystack: string, needle: string, fromIndex: number): number {
+export function findBoundaryAnchoredIndex(
+  haystack: string,
+  needle: string,
+  fromIndex: number,
+): number {
   let cursor = fromIndex;
   while (cursor <= haystack.length - needle.length) {
     const pos = haystack.indexOf(needle, cursor);
@@ -188,6 +192,48 @@ function findBoundaryAnchoredIndex(haystack: string, needle: string, fromIndex: 
 export function hasBoundaryAnchoredText(haystack: string, needle: string): boolean {
   const trimmed = needle.trim();
   return trimmed.length > 0 && findBoundaryAnchoredIndex(haystack, trimmed, 0) >= 0;
+}
+
+export function hasExactDisplayBlockOrLine(
+  blocks: readonly AssistantDisplayContentBlock[],
+  candidateText: string,
+  excluded?: ReadonlySet<unknown>,
+): boolean {
+  const normalized = candidateText.trim();
+  if (!normalized) {
+    return true;
+  }
+  const normalizedLines = normalized.split("\n").map((line) => line.trim());
+  for (const block of blocks) {
+    if (excluded?.has(block) || !isAssistantTextContentBlockType(block.type)) {
+      continue;
+    }
+    if (typeof block.text !== "string") {
+      continue;
+    }
+    const blockTrimmed = block.text.trim();
+    if (!blockTrimmed) {
+      continue;
+    }
+    if (blockTrimmed === normalized) {
+      return true;
+    }
+    const blockLines = blockTrimmed.split("\n").map((line) => line.trim());
+    if (normalizedLines.length === 1) {
+      if (blockLines.includes(normalized)) {
+        return true;
+      }
+      continue;
+    }
+    if (blockLines.length >= normalizedLines.length) {
+      for (let start = 0; start <= blockLines.length - normalizedLines.length; start += 1) {
+        if (normalizedLines.every((line, offset) => blockLines[start + offset] === line)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function findUnmatchedHeadingSliceEnd(
@@ -224,10 +270,23 @@ export function reconstructEditedInlineMediaSlots(params: {
   segments: readonly ({ type: "text"; text: string } | { type: "media"; url: string })[];
   authoredText?: string;
   editedText: string;
+  explicitTrailingSuffix?: string;
   sourceBlock: AssistantDisplayContentBlock;
   resolveMedia: (url: string) => readonly AssistantDisplayContentBlock[];
 }): { blocks: AssistantDisplayContentBlock[]; placedMedia: AssistantDisplayContentBlock[] } | null {
-  const editedText = params.editedText;
+  const rawEditedText = params.editedText;
+  if (!rawEditedText.trim()) {
+    return null;
+  }
+  const explicitSuffix =
+    params.explicitTrailingSuffix &&
+    params.explicitTrailingSuffix.trim().length > 0 &&
+    rawEditedText.endsWith(params.explicitTrailingSuffix)
+      ? params.explicitTrailingSuffix
+      : "";
+  const editedText = explicitSuffix
+    ? rawEditedText.slice(0, rawEditedText.length - explicitSuffix.length)
+    : rawEditedText;
   if (!editedText.trim()) {
     return null;
   }
@@ -320,7 +379,7 @@ export function reconstructEditedInlineMediaSlots(params: {
     const sliceEnd =
       nextMatchedIndex !== undefined
         ? matches.get(nextMatchedIndex)!.start
-        : hasFollowingMedia
+        : hasFollowingMedia && !explicitSuffix
           ? findUnmatchedHeadingSliceEnd(editedText, textCursor, entry.anchor)
           : editedText.length;
     const piece = editedText.slice(textCursor, sliceEnd).trim();
@@ -333,6 +392,23 @@ export function reconstructEditedInlineMediaSlots(params: {
     const trailing = editedText.slice(textCursor).trim();
     if (trailing) {
       blocks.push(withPreservedPhaseTextSignature(params.sourceBlock, trailing));
+    }
+  }
+  if (explicitSuffix) {
+    const trailingSuffix = explicitSuffix.trim();
+    if (trailingSuffix) {
+      if (!endedWithMedia) {
+        const lastBlock = blocks.at(-1);
+        if (
+          lastBlock &&
+          isAssistantTextContentBlockType(lastBlock.type) &&
+          typeof lastBlock.text === "string"
+        ) {
+          lastBlock.text = `${lastBlock.text}${explicitSuffix}`;
+          return { blocks, placedMedia };
+        }
+      }
+      blocks.push(withPreservedPhaseTextSignature(params.sourceBlock, trailingSuffix));
     }
   }
   return { blocks, placedMedia };

@@ -5,6 +5,7 @@ import {
   readPairingQrReplyChannelData,
   stripReplyMediaFailureFallback,
   type ReplyPayload,
+  type ReplyPayloadDeliveryHookTextEdit,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import { createOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -140,6 +141,7 @@ export async function buildAssistantReplyContentFromInputs(
   mediaBySource?: AssistantDisplayMediaBySource;
   preservedDeliveryCaptions?: ReadonlySet<AssistantDisplayContentBlock>;
   deliveryCaptionEdited?: true;
+  deliveryCaptionEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
 }> {
   const payloads = params.inputs.map((input) =>
     input.kind === "raw" ? input.payload : input.plan.payload,
@@ -189,6 +191,8 @@ export async function buildAssistantReplyContentFromInputs(
   );
   let strippedTextPayloadCount = 0;
   let deliveryCaptionEdited = false;
+  let deliveryCaptionEditCount = 0;
+  let deliveryCaptionEdit: Readonly<ReplyPayloadDeliveryHookTextEdit> | undefined;
   for (const entry of plan) {
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
@@ -220,6 +224,9 @@ export async function buildAssistantReplyContentFromInputs(
       (payloadMeta?.deliveryHookTextEdited === true || sourceMeta?.deliveryHookTextEdited === true)
     ) {
       deliveryCaptionEdited = true;
+      deliveryCaptionEditCount += 1;
+      const edit = payloadMeta?.deliveryHookTextEdit ?? sourceMeta?.deliveryHookTextEdit;
+      deliveryCaptionEdit = deliveryCaptionEditCount === 1 ? edit : undefined;
     }
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
@@ -336,6 +343,7 @@ export async function buildAssistantReplyContentFromInputs(
     ...(mediaBySource.size > 0 ? { mediaBySource } : {}),
     ...(preservedDeliveryCaptions.size > 0 ? { preservedDeliveryCaptions } : {}),
     ...(deliveryCaptionEdited ? { deliveryCaptionEdited: true as const } : {}),
+    ...(deliveryCaptionEdit ? { deliveryCaptionEdit } : {}),
     persistedAssistantContent:
       persistedContent.length > 0
         ? persistedContent

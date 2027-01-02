@@ -246,6 +246,12 @@ export type AcpSourceRange = {
   separator?: string;
 };
 
+export type ReplyPayloadDeliveryHookTextEdit = {
+  originalText: string;
+  prependedPrefix?: string;
+  appendedSuffix?: string;
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeSentence?: string;
   providerNoticeRendered?: true;
@@ -336,6 +342,7 @@ export type ReplyPayloadMetadata = {
   genericRunFailure?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
   deliveryHookTextEdited?: true;
+  deliveryHookTextEdit?: Readonly<ReplyPayloadDeliveryHookTextEdit>;
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
@@ -504,6 +511,39 @@ export function hasDeliveryHookTextEdit(
     return false;
   }
   return previous.trim().length > 0 || next.trim().length > 0;
+}
+
+export function recordDeliveryHookTextEdit(
+  payload: object,
+  previousText: string | undefined,
+  nextText: string | undefined,
+): void {
+  if (!hasDeliveryHookTextEdit(previousText, nextText)) {
+    return;
+  }
+  const previous = previousText ?? "";
+  const next = nextText ?? "";
+  const existing = getReplyPayloadMetadata(payload)?.deliveryHookTextEdit;
+  const originalText = existing?.originalText ?? previous;
+  const matchPos = previous.trim().length > 0 ? next.indexOf(previous) : -1;
+  let prependedPrefix: string | undefined;
+  let appendedSuffix: string | undefined;
+  if (matchPos >= 0) {
+    const stepPrefix = next.slice(0, matchPos);
+    const stepSuffix = next.slice(matchPos + previous.length);
+    const combinedPrefix = `${stepPrefix}${existing?.prependedPrefix ?? ""}`;
+    const combinedSuffix = `${existing?.appendedSuffix ?? ""}${stepSuffix}`;
+    prependedPrefix = combinedPrefix || undefined;
+    appendedSuffix = combinedSuffix || undefined;
+  }
+  setReplyPayloadMetadata(payload, {
+    deliveryHookTextEdited: true,
+    deliveryHookTextEdit: {
+      originalText,
+      ...(prependedPrefix ? { prependedPrefix } : {}),
+      ...(appendedSuffix ? { appendedSuffix } : {}),
+    },
+  });
 }
 
 export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {

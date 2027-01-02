@@ -218,7 +218,41 @@ describe("outbound hook runners", () => {
     const result = await send(createRunner([handler]), payload);
 
     expect(result?.payload).toMatchObject({ text: "plugin changed" });
-    expect(getReplyPayloadMetadata(result?.payload as ReplyPayload)).toEqual(metadata);
+    expect(getReplyPayloadMetadata(result?.payload as ReplyPayload)).toEqual({
+      ...metadata,
+      deliveryHookTextEdited: true,
+      deliveryHookTextEdit: { originalText: "hello" },
+    });
+  });
+
+  it("records the outbound edit suffix boundary across sequential reply_payload_sending handlers", async () => {
+    const renameHandler = vi.fn((event: PluginHookReplyPayloadSendingEvent) => ({
+      payload: {
+        ...event.payload,
+        text: event.payload.text?.replace("Orange image card\nRoute map", "Amber image card"),
+      },
+    }));
+    const footerHandler = vi.fn((event: PluginHookReplyPayloadSendingEvent) => ({
+      payload: {
+        ...event.payload,
+        text: `${event.payload.text ?? ""}\nHOOK FOOTER`,
+      },
+    }));
+
+    const result = await send(createRunner([renameHandler, footerHandler]), {
+      text: "Blue image card\n\nOrange image card\nRoute map",
+    });
+
+    expect(result?.payload).toMatchObject({
+      text: "Blue image card\n\nAmber image card\nHOOK FOOTER",
+    });
+    expect(getReplyPayloadMetadata(result?.payload as ReplyPayload)).toEqual({
+      deliveryHookTextEdited: true,
+      deliveryHookTextEdit: {
+        originalText: "Blue image card\n\nOrange image card\nRoute map",
+        appendedSuffix: "\nHOOK FOOTER",
+      },
+    });
   });
 
   it("drops trusted local media when plugins change media refs", async () => {
