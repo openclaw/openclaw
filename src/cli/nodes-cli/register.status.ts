@@ -92,6 +92,7 @@ function formatNodeVersions(
     const platform = normalizeOptionalLowercaseString(node.platform);
     if (
       platform === "darwin" ||
+      platform === "macos" ||
       platform === "linux" ||
       platform === "win32" ||
       platform === "windows"
