@@ -1616,13 +1616,12 @@ it.each([false, true])(
     const item = host.chatQueue[0]!;
     const storedKey = item.sessionKey!;
     const options = explicit ? { routingSessionKey: first } : undefined;
-    expect(finishChatDeliveryAdmission(host, item, "durable", options)).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item, options)).toBe("pending");
     const pending = createDeferred<boolean>();
     host.chatRunId = null;
     const settled = settleDeliverySettings(
       host,
       item,
-      "durable",
       storedKey,
       {
         ...options,
@@ -1668,14 +1667,7 @@ it("waits for a raw Matrix picker before delivering its stored outbox", async ()
   expect(getPendingStoredChatPickerPatch(host, second)).toBe(ownPending);
   const item = host.chatQueue[0]!;
   const deliver = vi.fn(() => "sent" as const);
-  const settled = settleDeliverySettings(
-    host,
-    item,
-    "durable",
-    item.sessionKey!,
-    undefined,
-    deliver,
-  );
+  const settled = settleDeliverySettings(host, item, item.sessionKey!, undefined, deliver);
   try {
     await Promise.resolve();
     expect(deliver).not.toHaveBeenCalled();
@@ -1950,7 +1942,6 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
   const settled = settleDeliverySettings(
     host,
     item,
-    "durable",
     item.sessionKey!,
     { pendingSettings: pending.promise },
     deliver,
