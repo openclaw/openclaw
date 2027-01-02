@@ -224,6 +224,9 @@ async function withRefusedResume(
   });
 }
 
+// @ts-expect-error Persisted data can contain a boolean, which the restart route must reject.
+const malformedThreadId: NonNullable<Marker["route"]>["threadId"] = false;
+
 it.for([
   { name: "the requester's direct chat", sessionKey: MAIN, source: owner, notices: [NOTE] },
   {
@@ -554,7 +557,7 @@ it.for([
     name: "a malformed saved thread that must not fall back to the session chat",
     sessionKey: MAIN,
     source: owner,
-    saved: { route: { ...chat, threadId: false } },
+    saved: { route: { ...chat, threadId: malformedThreadId } },
     notices: [],
   },
   { name: "no outside chat", sessionKey: MAIN, source: owner, external: false, notices: [] },
