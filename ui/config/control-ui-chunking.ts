@@ -88,11 +88,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
   switch (controlUiBootManifestKey(id)) {
     case "ui/src/plugins/control-ui-actions.ts":
       return "plugin-actions-runtime";
-    case "ui/src/lib/config-setting-id.ts":
-    case "src/config/patch-replace-paths.ts":
-    case "src/infra/plain-object.ts":
-    case "src/infra/prototype-keys.ts":
-      return "config-paths";
     case "node_modules/katex/src/symbols.ts":
       return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
@@ -271,6 +266,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/settings-select.tsx":
     case "ui/src/lib/timezone-suggestions.ts":
       return "route-chrome";
+    case "ui/src/lib/config-setting-id.ts":
+    case "src/config/patch-replace-paths.ts":
+    case "src/infra/plain-object.ts":
+    case "src/infra/prototype-keys.ts":
+    case "ui/src/lib/config/config-mutation-runner.ts":
+    case "ui/src/lib/plugins/index.ts":
+    case "ui/src/lib/reactive/callback-owner.ts":
+    case "ui/src/i18n/locales/en-session-people.ts":
     case "ui/src/lib/phone-layout.ts":
     case "ui/src/components/solid/menu-trigger.tsx":
     case "ui/src/components/menu-shortcut-activation.ts":
