@@ -15,6 +15,7 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
+import { SilentSettledTurnFinalizationError } from "../../harness/settled-turn-finalization-outcome.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   CUT_OFF_SUMMARY_NOTICE_TEXT,
@@ -187,6 +188,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
+    waitForModel: () => Promise<boolean>;
   };
 }) {
   const initial = input.initial;
@@ -244,7 +246,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   try {
     let finalizationAttempt = 0;
     for (;;) {
-      finalizationAttempt += 1;
       assertFinalizationActive();
       const runFinalization = () =>
         runPreparedSettledTurnFinalization({
@@ -254,6 +255,11 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           prompt,
           createAttemptControls: input.finalization.createAttemptControls,
           abortSignal: input.finalization.abortSignal,
+        }).catch(async (error: unknown) => {
+          const silent = error instanceof SilentSettledTurnFinalizationError;
+          if (!silent || !(await input.finalization.waitForModel())) {
+            throw error;
+          }
         });
       const finalization = finalizationParams.sessionManager
         ? await withSessionManagerWriteAssertion(
@@ -263,6 +269,10 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           )
         : await runFinalization();
       assertFinalizationActive();
+      if (!finalization) {
+        continue;
+      }
+      finalizationAttempt += 1;
       finalizerAnswered = finalization.outcome === "answered";
       attempt = finalization.attempt;
       mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, attempt.attemptUsage);

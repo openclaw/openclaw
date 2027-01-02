@@ -1,6 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
@@ -320,6 +321,15 @@ export function createEmbeddedRunFailoverRetryController(input: {
     );
   };
 
+  const emitWaitStatus = async (reason: "offline" | "silent", tellPerson?: boolean) => {
+    const message = reason === "offline" ? "Waiting for network" : "Waiting for the AI service";
+    const event = {
+      stream: "run_status",
+      data: { phase: "retrying", message, reason, ...(tellPerson ? { tellPerson } : {}) },
+    };
+    emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
+    await params.onAgentEvent?.(event);
+  };
   const waitWithoutCapacity = async (
     cause: string,
     onWait: (() => void | Promise<void>) | undefined,
@@ -538,7 +548,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       ) {
         await waitWithoutCapacity(
           "network offline",
-          () => retry.onWait?.("offline"),
+          () => (retry.onWait ?? emitWaitStatus)("offline"),
           NETWORK_CHECK_INTERVAL_MS,
           isOffline,
         );
@@ -648,7 +658,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         const arrivals = mailbox?.nextSequence;
         await waitWithoutCapacity(
           "model silent",
-          () => retry.onWait?.("silent", tellPerson),
+          () => (retry.onWait ?? emitWaitStatus)("silent", tellPerson),
           SILENT_MODEL_CHECK_INTERVAL_MS,
           () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
