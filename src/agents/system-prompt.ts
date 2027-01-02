@@ -62,6 +62,7 @@ import {
 import {
   buildAssistantOutputDirectivesSection,
   buildMessagingSection,
+  buildSilenceDependentMessagingLines,
   resolveSilentReplyPromptMode,
 } from "./system-prompt-messaging.js";
 import { buildModelIdentityPromptLine } from "./system-prompt-model-identity.js";
@@ -314,6 +315,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const ownerLine = isMinimal
     ? undefined
     : buildOwnerIdentityLine(params.ownerNumbers ?? [], ownerDisplay, params.ownerDisplaySecret);
+  const ownerLineWithTurn = promptSurface === "cli_backend";
+  const authorizedSendersSection = ownerLine && ["## Authorized Senders", ownerLine];
   const reasoningHint = params.reasoningTagHint
     ? [
         "Internal reasoning ONLY inside <think>...</think>.",
@@ -350,6 +353,23 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     ? buildMessageChannelOptions(runtimeChannel)
     : undefined;
   const silentReplyPromptMode = resolveSilentReplyPromptMode(params);
+  const silenceGuidanceWithTurn = promptSurface === "cli_backend";
+  const silentRepliesLines = !isMinimal &&
+    silentReplyPromptMode !== "none" && [
+      `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
+      `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
+    ];
+  const silenceTurnSection = (): PromptLine => {
+    if (isMinimal) {
+      return undefined;
+    }
+    const lines = buildSilenceDependentMessagingLines({
+      availableTools,
+      sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+      silentReplyPromptMode,
+    });
+    return ["## Silent Replies", silentRepliesLines, lines.completionEvent, lines.messageToolFinal];
+  };
   const sandboxContainerWorkspace = params.sandboxInfo?.containerWorkspaceDir?.trim();
   const sanitizedWorkspaceDir = sanitizeForPromptLiteral(params.workspaceDir);
   const runtimeCwd = params.runtimeCwd ?? params.workspaceDir;
@@ -604,12 +624,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         runtimeChannel,
       }),
     silent_replies: () =>
-      !isMinimal &&
-      silentReplyPromptMode !== "none" && [
-        "## Silent Replies",
-        `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
-        `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
-      ],
+      !silenceGuidanceWithTurn && silentRepliesLines && ["## Silent Replies", silentRepliesLines],
     exec_approval: () =>
       hasExec && [
         "## Exec Approvals",
@@ -617,7 +632,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           ? EXEC_APPROVAL_POLICY_GUIDANCE
           : buildExecApprovalPromptGuidance(execApprovalUi),
       ],
-    authorized_senders: () => ownerLine && ["## Authorized Senders", ownerLine],
+    authorized_senders: () => !ownerLineWithTurn && authorizedSendersSection,
     ui_presentation: () =>
       !isMinimal &&
       buildUiPresentationPrompt({
@@ -656,6 +671,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
         requireExplicitMessageTarget: params.requireExplicitMessageTarget,
         silentReplyPromptMode,
+        silenceLinesWithTurn: silenceGuidanceWithTurn,
       }),
     collapsible_details: () =>
       !isMinimal &&
@@ -689,6 +705,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       modelIdentityLine,
       !separateTurn && reasoningLine,
       SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+      ownerLineWithTurn && authorizedSendersSection,
+      silenceGuidanceWithTurn && silenceTurnSection(),
       `${
         separateTurn
           ? buildSessionRuntimeLine(blindRuntime(runtimeInfo))
