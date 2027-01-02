@@ -148,6 +148,8 @@ suite.define(() => {
               .getByText("First reply.", { exact: true })
               .last()
               .waitFor({ timeout: 60_000 });
+            const completed = (response?: ResponseFrame) =>
+              response?.ok === true && asOptionalRecord(response.payload)?.computing !== true;
             const recoveredDiff = (rpc: (typeof responses)[number]) => {
               const error = rpc.response.error;
               if (
@@ -159,10 +161,12 @@ suite.define(() => {
               }
               const retry = [...pending.values()]
                 .slice(rpc.requestsSent)
-                .find(
+                .filter(
                   (req) => req.method === rpc.method && isDeepStrictEqual(req.params, rpc.params),
-                );
-              return responses.some(({ response }) => response.id === retry?.id && response.ok);
+                )
+                .map((req) => responses.find(({ response }) => response.id === req.id)?.response)
+                .find((response) => !response?.ok || completed(response));
+              return completed(retry);
             };
             const failures = () =>
               responses
@@ -179,7 +183,7 @@ suite.define(() => {
               responses.some(
                 (rpc) =>
                   rpc.method === method &&
-                  rpc.response.ok &&
+                  completed(rpc.response) &&
                   requestsBeforeFirstSend?.has(rpc.response.id) === false,
               );
             await expect
