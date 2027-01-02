@@ -64,6 +64,86 @@ async function healthyInstall(): Promise<Fixture> {
   return { env, stateDir, databasePath };
 }
 
+it("uses the saved SQLite busy timeout during checked agent migration before config publication", async () => {
+  const { runDoctorConfigPreflight } = await import("../commands/doctor-config-preflight.js");
+  const { trackDoctorPreflightCache, withDoctorConfigPreflightHome } =
+    await import("../commands/doctor-config-preflight.test-support.js");
+  const { writeOpenClawConfig } = await import("../config/test-helpers.js");
+  const { withEnvAsync } = await import("../test-utils/env.js");
+  await withDoctorConfigPreflightHome(async (home) => {
+    await withEnvAsync(
+      { OPENCLAW_TIMEOUTS: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      async () => {
+        const pathname = createLegacyDatabaseFixture({ env: process.env, eventsBySession: {} });
+        await writeOpenClawConfig(home, {
+          agents: { entries: { main: {} } },
+          plugins: { enabled: false },
+          timeouts: { "database.sqlite.busy": 225 },
+        });
+        using opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+        using checks = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+        const result = trackDoctorPreflightCache(
+          await runDoctorConfigPreflight({
+            invocationPurpose: "doctor",
+            repairPrefixedConfig: true,
+            doctorOnlyStateMigrations: true,
+            observe: false,
+            integrityCheck: "quick",
+          }),
+        );
+        expect(result.snapshot.valid).toBe(true);
+        const options = opens.mock.calls
+          .filter(([file]) => file === pathname)
+          .map(([, opts]) => opts);
+        expect(options).toContainEqual(expect.objectContaining({ readOnly: true, timeout: 225 }));
+        expect(options).toContainEqual({ timeout: 225 });
+        expect(
+          checks.mock.calls.filter(([file]) => file === pathname).map(([, ms]) => ms),
+        ).toContain(225);
+      },
+    );
+  });
+});
+
+it("uses one SQLite busy allowance for the plan handle and requested integrity check without changing the database", async () => {
+  const { env, databasePath } = await healthyInstall();
+  const before = fs.readFileSync(databasePath);
+  const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  try {
+    for (const busy of [225, 90_000, undefined]) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "database.sqlite.busy": busy }));
+      opens.mockClear();
+      check.mockClear();
+      const plan = await planAgentDatabaseMigration({
+        env,
+        configuredAgentDatabaseTargets: [],
+        integrityCheck: "quick",
+      });
+      const handle = opens.mock.calls.find(
+        ([name, options]) => name === databasePath && options?.readOnly,
+      );
+      expect(handle?.[1]?.timeout).toBe(busy ?? 5_000);
+      expect(plan.databases[0]?.conditions.integrity).toBe("none");
+      expect(
+        check.mock.calls.filter(([pathname]) => pathname === databasePath).map(([, ms]) => ms),
+      ).toEqual([busy ?? 5_000]);
+      expect(fs.readFileSync(databasePath).equals(before)).toBe(true);
+    }
+    opens.mockClear();
+    check.mockClear();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "database.sqlite.busy": 225 }));
+    await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
+    const unchecked = opens.mock.calls.find(
+      ([name, options]) => name === databasePath && options?.readOnly,
+    );
+    expect(unchecked?.[1]?.timeout).toBe(5_000);
+    expect(check).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {

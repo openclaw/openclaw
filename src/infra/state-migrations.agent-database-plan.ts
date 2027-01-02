@@ -21,6 +21,7 @@ import {
   hasPendingCurrentVersionAgentDatabaseMigration,
   hasPendingSessionKeyContractSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
+import { resolveAgentDatabaseBusyTimeoutMs } from "../state/openclaw-agent-db-schema.js";
 import {
   hasPendingSessionAdditiveSchema,
   hasPendingSessionEntryValidity,
@@ -28,7 +29,6 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { agentReaderFloor } from "../state/openclaw-schema-versions.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
 import { isTruthyEnvValue } from "./env.js";
 import { findCanonicalSqliteIndexDrift } from "./sqlite-index-schema.js";
@@ -164,6 +164,7 @@ function readRegisteredAgentDatabases(env: NodeJS.ProcessEnv) {
 async function planAgentDatabaseMaintenance(
   target: AgentDatabaseMigrationTarget,
   context: {
+    busyTimeoutMs?: number;
     env: NodeJS.ProcessEnv;
     integrityCheck?: "quick" | "full";
     prepared?: Pick<
@@ -215,9 +216,16 @@ async function planAgentDatabaseMaintenance(
           ),
         );
 
+  const integrity = context.integrityCheck && {
+    check: context.integrityCheck,
+    busyTimeoutMs: context.busyTimeoutMs ?? resolveAgentDatabaseBusyTimeoutMs(),
+  };
   let opened: ReturnType<typeof openOpenClawAgentDatabaseReadOnly>;
   try {
-    opened = openOpenClawAgentDatabaseReadOnly({ agentId: target.agentId, env, path: target.path });
+    opened = openOpenClawAgentDatabaseReadOnly(
+      { agentId: target.agentId, env, path: target.path },
+      { busyTimeoutMs: integrity?.busyTimeoutMs },
+    );
   } catch {
     conditions["schema-version"] = "work";
     return finish(target, conditions);
@@ -321,8 +329,7 @@ async function planAgentDatabaseMaintenance(
     if (conditions["archive-files"] !== "none") {
       return finish(target, conditions);
     }
-    const integrityCheck = context.integrityCheck;
-    if (!integrityCheck) {
+    if (!integrity) {
       return finish(target, conditions);
     }
     conditions.integrity = await readAsyncCondition(async () => {
@@ -338,11 +345,11 @@ async function planAgentDatabaseMaintenance(
               foundVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
               supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
             },
-            integrityCheck,
+            integrity.check,
           ),
         ),
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: integrity.busyTimeoutMs,
           signal: resolveSqliteInspectionSignal() ?? controller.signal,
           beforeResume: () => undefined,
         },
@@ -356,6 +363,7 @@ async function planAgentDatabaseMaintenance(
 }
 
 export async function planAgentDatabaseMigration(params: {
+  busyTimeoutMs?: number;
   env: NodeJS.ProcessEnv;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
@@ -392,6 +400,7 @@ export async function planAgentDatabaseMigration(params: {
     seen.add(target.realPath);
     databases.push(
       await planAgentDatabaseMaintenance(target, {
+        busyTimeoutMs: params.busyTimeoutMs,
         env: params.env,
         integrityCheck: params.integrityCheck,
         prepared,

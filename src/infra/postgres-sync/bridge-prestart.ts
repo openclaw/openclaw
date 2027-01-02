@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MessageChannel } from "node:worker_threads";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   POSTGRES_CONNECT_TIMEOUT_MS,
   POSTGRES_LOCK_TIMEOUT_MS,
@@ -23,6 +24,17 @@ type PostgresBridgeParameters = {
   reuse?: boolean;
   readOnly?: boolean;
 };
+
+export function resolvePostgresBridgeParameters(params: PostgresBridgeParameters) {
+  return {
+    ...params,
+    lockTimeoutMs:
+      params.lockTimeoutMs ?? resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
+    statementTimeoutMs:
+      params.statementTimeoutMs ??
+      resolveTimeoutMs("infra.postgres-statement", POSTGRES_STATEMENT_TIMEOUT_MS),
+  };
+}
 
 export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string {
   return sha256Hex(
@@ -105,7 +117,8 @@ export function takePreparedPostgresBridge(
   return bridge;
 }
 
-export function preparePostgresBridge(params: PostgresBridgeParameters, signal?: AbortSignal) {
+export function preparePostgresBridge(input: PostgresBridgeParameters, signal?: AbortSignal) {
+  const params = resolvePostgresBridgeParameters(input);
   const key = preparedBridgeKey(params);
   const inherited = findPreparedBridge(key);
   const scope: PreparedBridgeScope = {

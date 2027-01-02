@@ -5,6 +5,7 @@ import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
   POSTGRES_BUSY_SERVER_GRACE_MS,
+  POSTGRES_LOCK_TIMEOUT_MS,
   POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
@@ -25,6 +26,7 @@ import { recordWorkerMessage } from "../worker-message-metrics.js";
 import {
   createPostgresBridge,
   postgresBridgeReuseKey,
+  resolvePostgresBridgeParameters,
   takePreparedPostgresBridge,
 } from "./bridge-prestart.js";
 import {
@@ -39,6 +41,8 @@ import {
   isPostgresConnectionError,
   preparePostgresQuery,
   validatePostgresBindings,
+  POSTGRES_CLIENT_GRACE_MS,
+  POSTGRES_REPLY_GRACE_MS,
   type BridgeReply,
   type BridgeCommand,
   type PostgresResult,
@@ -76,6 +80,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
   private maintenance = false;
+  private readonly maintenanceDefaults: { resetLock: boolean; resetStatement: boolean };
 
   constructor(
     url: string,
@@ -93,7 +98,15 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.admissionReadOnly = options?.readOnly === true;
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
-    this.bridgeParameters = { url, schema, storeId, ...options };
+    this.bridgeParameters = resolvePostgresBridgeParameters({ url, schema, storeId, ...options });
+    this.maintenanceDefaults = {
+      resetLock:
+        options?.lockTimeoutMs === undefined &&
+        this.bridgeParameters.lockTimeoutMs !== POSTGRES_LOCK_TIMEOUT_MS,
+      resetStatement:
+        options?.statementTimeoutMs === undefined &&
+        this.bridgeParameters.statementTimeoutMs !== POSTGRES_STATEMENT_TIMEOUT_MS,
+    };
     this.reuseKey = options?.reuse ? postgresBridgeReuseKey(this.bridgeParameters) : undefined;
     this.connect();
   }
@@ -134,7 +147,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       return runPostgresTransactionSync(
         this,
         operation,
-        options,
+        options?.maintenance ? { ...options, ...this.maintenanceDefaults } : options,
         this.admissionReadOnly || modes[0],
         modes[1],
       );
@@ -216,15 +229,17 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
-    const deadlineMs =
-      (this.maintenance
-        ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
-    const deadline = performance.now() + deadlineMs;
     const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
       (this.idleCheckout !== undefined || retainedIdle) &&
       (request.operation === "query" || request.operation === "recovery-generation");
+    const operationTimeoutMs = this.maintenance
+      ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
+      : request.operation === "query" || request.operation === "recovery-generation"
+        ? (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)
+        : POSTGRES_STATEMENT_TIMEOUT_MS;
+    const deadlineMs = operationTimeoutMs + POSTGRES_CLIENT_GRACE_MS + POSTGRES_REPLY_GRACE_MS;
+    const deadline = performance.now() + deadlineMs;
     const validateIfIdle =
       reconnectIfIdle &&
       (this.idleCheckout === "validate" ||

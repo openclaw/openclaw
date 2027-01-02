@@ -167,6 +167,7 @@ export async function backupDoctorMigrationDatabases(params: {
   pendingDatabasePaths: readonly string[];
   pendingMigrations?: OpenClawDatabaseSchemaPreflight["pendingMigrations"];
   agentDatabaseTargets?: readonly AgentDatabaseMigrationTarget[];
+  agentDatabaseBusyTimeoutMs?: number;
   databasePaths: readonly string[];
   verifiedSnapshots?: readonly BackupSqliteSnapshotFact[];
   versionMigrationsOnly?: boolean;
@@ -342,7 +343,15 @@ export async function backupDoctorMigrationDatabases(params: {
         async () => {
           const signal = resolveSqliteInspectionSignal() ?? new AbortController().signal;
           for (const pathname of migrationTables.keys()) {
-            using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+            const agentBusyTimeoutMs = params.agentDatabaseTargets?.some(
+              (target) => target.realPath === pathname,
+            )
+              ? params.agentDatabaseBusyTimeoutMs
+              : undefined;
+            using database = openNodeSqliteDatabase(pathname, {
+              readOnly: true,
+              timeout: agentBusyTimeoutMs,
+            });
             await runSqliteIntegrityOperationInWorker(
               sqliteIntegrityCheckSteps(
                 database,
@@ -351,7 +360,7 @@ export async function backupDoctorMigrationDatabases(params: {
                 integrityChecks.get(pathname),
               ),
               {
-                busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+                busyTimeoutMs: agentBusyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
                 signal,
                 beforeResume: () => maintenance.assertAdmission(),
               },

@@ -90,6 +90,21 @@ function withHistoricalDatabase(
   });
 }
 
+it("keeps the configured SQLite busy allowance through schema setup and reentry", async () => {
+  await withHistoricalDatabase(async ({ db, publish }) => {
+    try {
+      for (const busy of [225, 90_000, undefined]) {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "database.sqlite.busy": busy }));
+        await publish();
+        expect(readRow(db, "PRAGMA busy_timeout")).toEqual({ timeout: busy ?? 5_000 });
+        expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 function seedHistoricalData(db: DatabaseSync) {
   const event = ` {"type":"message","id":"first","id":"second","parentId":null,"message":{"role":"assistant","content":${JSON.stringify("saffronquasar 雪🦞 ".repeat(1024))}}}\n`;
   db.exec(`

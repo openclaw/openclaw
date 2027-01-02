@@ -3,6 +3,9 @@ import type { MessagePort } from "node:worker_threads";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
 
+export const POSTGRES_CLIENT_GRACE_MS = 10_000;
+export const POSTGRES_REPLY_GRACE_MS = 20_000;
+
 export type PostgresBridge = {
   port: MessagePort;
   control: Int32Array;

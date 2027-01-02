@@ -9,7 +9,6 @@ import {
 } from "../sqlite-transaction.js";
 import type { DatabaseEngineAdapter } from "./contract.js";
 import { observeConnection } from "./observation.js";
-import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
   postgresSchemaSql,
   verifyAndRecordPostgresSchema,
@@ -51,8 +50,6 @@ export const databaseEngineAdapters: {
           {
             reuse: store.reusePostgresConnection,
             readOnly: store.input.readOnly,
-            lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
-            statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
           },
         );
       } catch (error) {

@@ -32,6 +32,7 @@ import {
 } from "../state/openclaw-agent-db-schema-helpers.js";
 import {
   ensureOpenClawAgentDatabaseSchemaSteps,
+  resolveAgentDatabaseBusyTimeoutMs,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
 import { assertSupportedAgentMigrationSchemas } from "../state/openclaw-agent-db-session-migrations.js";
@@ -44,7 +45,6 @@ import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import { repairSessionWindowOrphans } from "../state/openclaw-agent-session-window-repair.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
 import type { OpenClawStateLeaseContext } from "../state/openclaw-state-lease.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -109,6 +109,7 @@ type MediaMigrationDatabase = Pick<OpenClawAgentKyselyDatabase, "schema_meta">;
 
 async function migrateAgentDatabase(params: {
   agentId: string;
+  busyTimeoutMs: number;
   canonicalArchivePaths: Set<string>;
   changes: string[];
   env: NodeJS.ProcessEnv;
@@ -122,10 +123,11 @@ async function migrateAgentDatabase(params: {
   if (agentEngineInput()) {
     return inspectPostgresMediaPersistence(params);
   }
-  const { pathname, integrityCheck: check, migratedFromVersion } = params;
-  const database = openNodeSqliteDatabase(pathname);
+  const { busyTimeoutMs, pathname, integrityCheck: check, migratedFromVersion } = params;
+  const database = openNodeSqliteDatabase(pathname, { timeout: busyTimeoutMs });
   const schemaWarnings: string[] = [];
   const schemaOptions = {
+    busyTimeoutMs,
     agentId: params.agentId,
     path: params.pathname,
     env: params.env,
@@ -135,13 +137,12 @@ async function migrateAgentDatabase(params: {
   };
   const runSchema = (operation: Parameters<typeof runSqliteIntegrityOperationInWorker>[0]) =>
     runSqliteIntegrityOperationInWorker(operation, {
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs,
       signal: params.maintenance.signal,
       beforeResume: () => assertAgentDatabaseMaintenanceAuthority(params.maintenance),
     });
   try {
     configureSqliteMaintenanceCache(database);
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
     enableNodeSqliteKyselyStatementCache(database);
     let metadata = assertOpenClawAgentDatabaseOwner(database, params);
     assertSupportedAgentSchemaVersion(database, params.pathname);
@@ -411,7 +412,7 @@ async function migrateAgentDatabase(params: {
           return { rewrittenSessions, rewrittenTrajectoryRows };
         },
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs,
           databaseLabel: params.pathname,
           operationLabel: "media-persistence-retirement",
         },
@@ -432,7 +433,7 @@ async function migrateAgentDatabase(params: {
             assertAgentDatabaseMaintenanceAuthority();
           },
           {
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs,
             databaseLabel: params.pathname,
             operationLabel: "media-persistence-projection",
           },
@@ -466,6 +467,7 @@ async function migrateAgentDatabase(params: {
 
 export async function migrateLegacyMediaPersistence(
   params: {
+    busyTimeoutMs?: number;
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
     preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
     integrityCheck?: "quick" | "full";
@@ -514,7 +516,9 @@ export async function migrateLegacyMediaPersistence(
       params.onPreparedRepairTargets?.([]);
       return advisory;
     }
+    const busyTimeoutMs = params.busyTimeoutMs ?? resolveAgentDatabaseBusyTimeoutMs();
     const unchanged = await planUnchangedAgentDatabases({
+      busyTimeoutMs,
       env,
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery,
@@ -600,6 +604,7 @@ export async function migrateLegacyMediaPersistence(
           withAgentDatabaseMaintenanceLease({ env, processBound: true }, async (maintenance) => {
             const result = await migrateAgentDatabase({
               agentId: entry.agentId,
+              busyTimeoutMs,
               changes,
               env,
               canonicalArchivePaths,

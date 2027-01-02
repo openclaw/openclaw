@@ -282,18 +282,23 @@ function doctorConfigFlowPendingInputs(
         }
         const { planAgentDatabaseMigration } =
           await import("../infra/state-migrations.agent-database-plan.js");
-        return decideLive(
-          agentDatabases(),
-          async () =>
-            (
-              await planAgentDatabaseMigration({
-                env,
-                configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
-                preparedDiscovery: discovery,
-                integrityCheck: params.integrityCheck,
-              })
-            ).pending,
-        );
+        return decideLive(agentDatabases(), async () => {
+          const snapshot = params.integrityCheck ? await snapshotRead : undefined;
+          const busyTimeoutMs = snapshot?.valid
+            ? (
+                await import("../state/openclaw-agent-db-schema.js")
+              ).resolveAgentDatabaseBusyTimeoutMs(snapshot.config)
+            : undefined;
+          return (
+            await planAgentDatabaseMigration({
+              busyTimeoutMs,
+              env,
+              configuredAgentDatabaseTargets: discovery.configuredAgentDatabaseTargets,
+              preparedDiscovery: discovery,
+              integrityCheck: params.integrityCheck,
+            })
+          ).pending;
+        });
       },
     },
     {
