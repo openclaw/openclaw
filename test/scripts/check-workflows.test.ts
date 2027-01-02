@@ -1551,6 +1551,18 @@ describe("check-workflows", () => {
     expect(workflowCacheAclAllowed({ ...acl, isLocal: false }, true)).toBe(false);
     expect(workflowCacheAclAllowed({ ...acl, ownerSid: "S-1-5-32-545" }, true)).toBe(false);
     const grant = acl.aces[0]!;
+    const ownerAccess = { ...grant, sid: "S-1-3-4", mask: 0x1f01ff };
+    const pythonStore = { ...acl, aces: [ownerAccess] };
+    for (const ancestor of [false, true]) {
+      expect(workflowCacheAclAllowed(pythonStore, ancestor)).toBe(true);
+      for (const ownerSid of ["S-1-5-32-545", ownerAccess.sid]) {
+        expect(workflowCacheAclAllowed({ ...pythonStore, ownerSid }, ancestor)).toBe(false);
+      }
+      const extraWriter = { ...ownerAccess, sid: grant.sid };
+      expect(workflowCacheAclAllowed({ ...acl, aces: [ownerAccess, extraWriter] }, ancestor)).toBe(
+        false,
+      );
+    }
     grant.mask = 0x4;
     expect(workflowCacheAclAllowed(acl, true)).toBe(true);
     expect(workflowCacheAclAllowed(acl, false)).toBe(false);

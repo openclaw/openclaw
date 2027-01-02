@@ -487,8 +487,10 @@ the pinned hook. A different tool version or a lint failure still fails the chec
 
 On Windows the checker verifies the local owner and access controls before
 using Git or running a cached program. Only the current account, SYSTEM or
-Administrators may own or write the cache. The checker walks parent directories
-to the volume root to confirm that other accounts cannot replace the path.
+Administrators may own or write the cache. Python creates private hook folders
+with an OWNER RIGHTS entry. That entry applies only to the verified owner.
+The checker walks parent directories to the volume root to confirm that
+other accounts cannot replace the path.
 It accepts TrustedInstaller on those parents. Git receives permission to
 inspect only the verified checkout for that invocation.
 

@@ -252,6 +252,7 @@ const nativePermissions =
 const WINDOWS_WRITE_RIGHTS = 0x500d0156;
 const WINDOWS_REPLACEMENT_RIGHTS = 0x520d0040;
 const WINDOWS_DELETE_SELF = 0x10000;
+const WINDOWS_OWNER_RIGHTS = "S-1-3-4";
 const TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 export function workflowCacheAclAllowed(acl: OwnerAndDaclResult, ancestor: boolean) {
@@ -272,6 +273,7 @@ export function workflowCacheAclAllowed(acl: OwnerAndDaclResult, ancestor: boole
       (ace) =>
         ace.aceType === "allow" &&
         !ace.flags.inheritOnly &&
+        ace.sid.toUpperCase() !== WINDOWS_OWNER_RIGHTS &&
         !trusted(ace.sid.toUpperCase()) &&
         (ace.mask & prohibited) !== 0,
     )
