@@ -21,6 +21,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { createSandboxedWriteTool } from "../agent-tools.read.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { createApplyPatchTool } from "../apply-patch.js";
 import { createMemoryPatchSandbox } from "../apply-patch.test-support.js";
@@ -432,8 +433,8 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       expect(result.toolsAllow).toBeUndefined();
       const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
-      expect(allowed.callableToolNames).toEqual(["apply_patch"]);
-      expect(toolNames(allowed.tools)).toEqual(["apply_patch"]);
+      expect(allowed.callableToolNames).toEqual(["write", "apply_patch"]);
+      expect(toolNames(allowed.tools)).toEqual(["write", "apply_patch"]);
       const setActiveToolsByName = vi.fn();
       const policy = createPromptBuildToolPolicy({
         session: {
@@ -448,10 +449,10 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         getDeferredEditors: () => surface.deferredEditors,
       });
       policy.apply(result.toolsAllow);
-      expect(policy.apply(["*"]).callableToolNames).toEqual(["apply_patch"]);
+      expect(policy.apply(["*"]).callableToolNames).toEqual(["write", "apply_patch"]);
       expect(setActiveToolsByName).toHaveBeenLastCalledWith(
         ["edit", "write", "apply_patch"],
-        ["apply_patch"],
+        ["write", "apply_patch"],
       );
       expect(policy.apply(["edit"]).callableToolNames).toEqual(["edit"]);
     } finally {
@@ -468,10 +469,27 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       const names = ["edit", "write", "apply_patch"];
       const surface = runtime.compactTools(tools(names));
       expect(surface.promptToolPolicy.apply().callableToolNames).toEqual(
-        workspaceOnly ? ["apply_patch"] : names,
+        workspaceOnly ? ["write", "apply_patch"] : names,
       );
     },
   );
+
+  it("keeps exact-content writes with a patch preference and denied shell", async () => {
+    const memory = createMemoryPatchSandbox();
+    const surface = patchRuntime({ tools: { exec: { mode: "deny" } } })
+      .compactTools([
+        ...tools(["edit", "exec"]),
+        createSandboxedWriteTool(memory.options.sandbox),
+        createApplyPatchTool(memory.options),
+      ])
+      .promptToolPolicy.apply();
+    expect(surface.callableToolNames).toEqual(["exec", "write", "apply_patch"]);
+    await getTool(surface.tools, "write").execute("exact", {
+      path: "marker.txt",
+      content: "READY",
+    });
+    expect(memory.files.get("/sandbox/marker.txt")?.toString()).toBe("READY");
+  });
 
   it.each(["absent", "gated", "deny", "allowlist", "ask", "auto", "always", "node"] as const)(
     "keeps move and delete callable with edit_write when exec is %s",

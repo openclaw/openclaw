@@ -585,7 +585,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     assertMemoryFlushPersistenceToolAvailable(toolsRaw, attempt.memoryFlushTools);
     editorExecPolicy = undefined;
     if (
-      toolSurfaceRuntime.plan.editorPreference === "edit_write" &&
+      toolSurfaceRuntime.plan.editorPreference &&
+      !params.setup.sandbox?.enabled &&
       toolsRaw.some((tool) => tool.name === "apply_patch") &&
       toolsRaw.some((tool) => tool.name === "exec")
     ) {

@@ -47,6 +47,7 @@ type PreparedToolSurface = Pick<
     "sessionPermissionPolicy" | "requireWorkspaceOnly"
   > & {
     preserveToolNames: Iterable<string>;
+    sandboxedWorkspace?: boolean;
     execOverrides?: Parameters<typeof projectEffectiveExecPolicy>[0]["overrides"];
     pinnedTools?: readonly { name: string }[];
   };
@@ -93,6 +94,12 @@ type PreparedPlan = Pick<
   exactGrantDisabledControls?: boolean;
 };
 
+function hasCallableCoreTool(tools: AnyAgentTool[], name: string) {
+  return tools.some(
+    (tool) => tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
+  );
+}
+
 function resolveHiddenEditors(
   tools: AnyAgentTool[],
   preference: NonNullable<PreparedPlan["editorPreference"]>,
@@ -110,12 +117,7 @@ function resolveHiddenEditors(
   ) {
     return undefined;
   }
-  const available = (name: string) =>
-    tools.some(
-      (tool) =>
-        tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
-    );
-  if (!preferred.every(available) || (preference === "edit_write" && !available("exec"))) {
+  if (!preferred.every((name) => hasCallableCoreTool(tools, name))) {
     return undefined;
   }
   const allow = [...preserveToolNames];
@@ -240,7 +242,20 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         prepared?.pinnedTools,
         deferSelection,
       );
-    if (hiddenEditors?.size && plan.editorPreference === "edit_write") {
+    if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
+      const scope = prepareCoreToolPolicy({
+        config: params.config,
+        agentId: params.agentId,
+        trigger: params.trigger,
+        pluginExecutionAuthority,
+        sessionPermissionPolicy: prepared?.sessionPermissionPolicy,
+        requireWorkspaceOnly: prepared?.requireWorkspaceOnly,
+      });
+      if (scope.applyPatchWorkspaceOnly && !scope.workspaceOnly) {
+        hiddenEditors = undefined;
+      }
+    }
+    if (hiddenEditors?.size) {
       const agent = { cfg: params.config, agentId: params.agentId };
       const exec = projectEffectiveExecPolicy({
         base: resolveExecToolConfig(agent),
@@ -255,25 +270,16 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         }),
       });
       if (
+        prepared?.sandboxedWorkspace ||
+        !hasCallableCoreTool(effectiveTools, "exec") ||
         (exec.security !== undefined && exec.security !== "full") ||
         (exec.ask !== undefined && exec.ask !== "off") ||
         exec.host === "node" ||
         exec.host === "sandbox" ||
         exec.participationDenyMisses
       ) {
-        hiddenEditors = undefined;
-      }
-    } else if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
-      const scope = prepareCoreToolPolicy({
-        config: params.config,
-        agentId: params.agentId,
-        trigger: params.trigger,
-        pluginExecutionAuthority,
-        sessionPermissionPolicy: prepared?.sessionPermissionPolicy,
-        requireWorkspaceOnly: prepared?.requireWorkspaceOnly,
-      });
-      if (scope.applyPatchWorkspaceOnly && !scope.workspaceOnly) {
-        hiddenEditors = undefined;
+        hiddenEditors.delete("apply_patch");
+        hiddenEditors.delete("write");
       }
     }
     const deferredEditors = deferSelection ? hiddenEditors : undefined;

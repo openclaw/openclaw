@@ -12,6 +12,8 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
+import { createApplyPatchTool } from "../../apply-patch.js";
+import { createMemoryPatchSandbox } from "../../apply-patch.test-support.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -244,6 +246,33 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it("keeps remote patch operations when a full Gateway shell targets another workspace", async () => {
+    const memory = createMemoryPatchSandbox({ "draft.txt": "draft\n", "obsolete.txt": "old\n" });
+    await plan({
+      uncompactedTools: [
+        tool("edit"),
+        tool("write"),
+        createApplyPatchTool(memory.options),
+        tool("exec"),
+      ],
+      editorPreference: "edit_write",
+      toolSearch: false,
+      allow: null,
+      clientTools: [],
+      sandboxed: true,
+      config: { tools: { exec: { host: "gateway", mode: "full" } } },
+      checkCatalog: async (catalog) => {
+        const patch = catalog.effectiveTools.find((item) => item.name === "apply_patch");
+        expect(patch).toBeDefined();
+        await patch?.execute("remote", {
+          input:
+            "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
+        });
+        expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
+        expect(memory.files.get("/sandbox/final.txt")?.toString()).toBe("final\n");
+      },
+    });
+  });
   it("restores broader editors when the live Workspace policy clears", async () => {
     const names = ["edit", "write", "apply_patch"];
     await plan({
@@ -257,7 +286,7 @@ describe("embedded attempt tool catalog", () => {
         tools: { fs: { workspaceOnly: false }, exec: { applyPatch: { workspaceOnly: true } } },
       },
       checkCatalog: async (catalog, clearWorkspace) => {
-        expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["apply_patch"]);
+        expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["write", "apply_patch"]);
         clearWorkspace();
         expect(catalog.effectiveTools.map((t) => t.name)).toEqual(names);
       },
@@ -355,7 +384,7 @@ describe("embedded attempt tool catalog", () => {
           },
         },
         checkCatalog: async (catalog) => {
-          expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["apply_patch"]);
+          expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["write", "apply_patch"]);
           const pin = parseToolSurfaceCheckpoint({
             tools: ["edit", "write"].map((name) => ({
               name,
