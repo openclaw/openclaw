@@ -31,6 +31,7 @@ import { handleInlineActions } from "./get-reply-inline-actions.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
+import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { createTypingController } from "./typing.js";
@@ -115,6 +116,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       !params.opts?.expectedExistingSessionId
     ) {
       sessionState = await initFastReplySessionState(params);
+      assertReplyPreprocessingActive(params.opts?.abortSignal);
       persistence = await persistSession(false);
     }
     if (persistence.status === "lifecycle-invalidated") {

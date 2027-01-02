@@ -335,7 +335,20 @@ export async function withOrderedSessionEntriesInWorker<T>(
       });
     }
     return runOpenClawAgentWriteAdmissions(
-      selected.map(({ database }) => database),
+      selected.map(({ input: selectedInput, database }) => {
+        const readSessionKeys =
+          !selectedInput.selection &&
+          !selectedInput.transcript &&
+          !selectedInput.lifecycleSessionKey &&
+          selectedInput.sessionKeys?.length
+            ? [
+                ...new Set(
+                  selectedInput.sessionKeys.flatMap((key) => collectSessionEntryLookupKeys(key)),
+                ),
+              ]
+            : [];
+        return { ...database, readSessionKeys };
+      }),
       async () => {
         const sessionKeys = selected.map((read) => read.input.sessionKeys);
         const assertNativeCurrent = captureSessionEntryNativeMutationWitness(

@@ -109,6 +109,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
+import { FailoverError } from "./failover-error.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -2038,6 +2039,34 @@ test.for([
   },
 );
 
+test.for([
+  { error: "billing", text: "Couldn’t answer with this result." },
+  { error: "delivery", text: "Couldn’t answer with this result. Send a message to try again." },
+])("a final $error error suggests a new message only if that helps", async (end, { signal }) => {
+  const wait = await startYieldedWait(`final-${end.error}`, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (end.error === "billing") {
+      throw new FailoverError("no credits left", { reason: "billing", status: 402 });
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  wait.finalRoute.mockResolvedValue({
+    ok: false,
+    delivered: false,
+    error: "Forbidden: bot was blocked by the user",
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith(end.text);
+  expect(model).toHaveBeenCalledOnce();
+});
+
 test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
   const wait = await startYieldedWait("shown-failure", ["only"], signal);
   let tries = 0;
@@ -2276,6 +2305,7 @@ test("a yielded wait in an archived chat ends its card with the finished command
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith("Couldn’t answer with this result.");
   expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
   expect(model).not.toHaveBeenCalled();
 });
