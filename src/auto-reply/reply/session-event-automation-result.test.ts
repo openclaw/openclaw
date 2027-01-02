@@ -1149,7 +1149,7 @@ it.for<{
   own?: boolean;
   rejected?: Error;
   noId?: boolean;
-  report?: "confirmed" | "rejected";
+  report?: "confirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1200,6 +1200,28 @@ it.for<{
     sent: ["Daily report", "Joined answer"],
   },
   {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps the report's own failure reason when the joined answer fails too",
+    report: "both rejected",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a report held back as late as not delivered when the answer has no message id",
+    late: true,
+    report: "withheld",
+    sent: ["Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "records a confirmed answer as delivered when only the job's reasoning was rejected",
+    report: "reasoning",
+    sent: ["Daily report", "Joined answer"],
+  },
+  {
     ...joined,
     label: "keeps a quiet job done when the chat rejects the joined person's answer",
     rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
@@ -1228,22 +1250,28 @@ it.for<{
         if (report) {
           sendText.mockImplementation(async ({ text: line }) => {
             const isReport = line.includes("Daily report");
-            if (isReport && report === "rejected") {
-              throw new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined });
+            if ((isReport && report !== "confirmed") || report === "both rejected") {
+              throw new PlatformMessageNotDispatchedError(
+                isReport ? "report rejected" : "answer rejected",
+                { cause: undefined },
+              );
             }
-            const messageId = isReport || report === "rejected" ? "sent-1" : "";
+            const confirmed = isReport || report === "rejected" || report === "reasoning";
+            const messageId = confirmed ? "sent-1" : "";
             return { channel: "telegram", messageId };
           });
         }
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
           const route = { provider: "telegram", to: "-100001", accountId: "default" };
-          if (quiet) {
-            const operation = expectDefined(params.replyOperation, "job operation");
-            if (reported) {
-              noteReplyOperationSourceReply(operation);
-            }
+          const operation = expectDefined(params.replyOperation, "job operation");
+          if (reported) {
+            noteReplyOperationSourceReply(operation);
+          }
+          if (quiet || report) {
             noteReplyOperationJoinedChannelInput(operation);
+          }
+          if (quiet) {
             const tool = createCronTool({
               config: params.config,
               runId: expectDefined(params.runId, "automation run id"),
@@ -1271,7 +1299,7 @@ it.for<{
               ...(report
                 ? [
                     setReplyPayloadMetadata(
-                      { text: "Daily report" },
+                      { text: "Daily report", isReasoning: report === "reasoning" },
                       { precedingInputAnswer: true, beforeFirstInput: true },
                     ),
                   ]
@@ -1291,6 +1319,9 @@ it.for<{
           ...silentJob("notice-only-job", scope.sessionKey, request),
           pacing: { min: "1m" },
           delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+          ...(report === "reasoning" && {
+            payload: { kind: "agentTurn" as const, message: request, includeReasoning: true },
+          }),
           ...(late && {
             schedule: { kind: "every" as const, everyMs: 3_600_000 },
             state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
@@ -1325,7 +1356,11 @@ it.for<{
                 deliverySuppressionReason: outcome.deliverySuppressionReason,
               });
             if (report) {
-              expect(delivery.status).toBe(report === "confirmed" ? "delivered" : "not-delivered");
+              const delivered = report === "confirmed" || report === "reasoning";
+              expect(delivery.status).toBe(delivered ? "delivered" : "not-delivered");
+              if (report === "both rejected") {
+                expect(outcome.deliveryError).toContain("report rejected");
+              }
               return;
             }
             expect(delivery.status).toBe(rejected ? "not-delivered" : "unknown");

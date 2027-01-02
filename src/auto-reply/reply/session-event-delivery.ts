@@ -79,7 +79,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
-  let reportSent = false;
+  let reportReady = false;
   const conversation = () => {
     const target = params.target();
     if (
@@ -195,6 +195,8 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      const afterReport = reportReady && !metadata?.beforeFirstInput;
+      reportReady ||= job !== undefined && answer && metadata?.beforeFirstInput === true;
       let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
@@ -244,8 +246,6 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      const afterReport = reportSent && !metadata?.beforeFirstInput;
-      reportSent ||= job !== undefined && metadata?.beforeFirstInput === true;
       if (!afterReport) {
         state.delivered ||= result.delivered && !stale;
         state.deliveryAmbiguous ||= result.ambiguous === true;
@@ -262,7 +262,8 @@ export function createSessionEventReplyDelivery(params: {
         }
       }
       if (!result.ok) {
-        state.deliveryError = result.error ?? "Session event delivery failed";
+        const error = result.error ?? "Session event delivery failed";
+        state.deliveryError = afterReport ? (state.deliveryError ?? error) : error;
         if (!params.options.scheduledAutomation) {
           throw new Error(state.deliveryError);
         }
