@@ -1040,6 +1040,29 @@ describe("configuration approval evidence", () => {
     ).toEqual({ description: "remove config gateway.port" });
   });
 
+  it.each(["allowedHosts", "bypassHosts"])("reviews egress proxy %s", (field) => {
+    const path = `secrets.egressProxy.${field}`;
+    const hosts = ["api.example.com", "cdn.example.com"];
+    expect(redactSystemAgentConfigPath(path)).toBe(path);
+    expect(describeSystemAgentConfigApproval({ kind: "config-unset", path })).toEqual({
+      description: `remove config ${path}`,
+    });
+    expect(configSet(path, hosts)).toEqual({
+      description: `set config ${path} to ${JSON.stringify(hosts)}`,
+    });
+    expect(isSystemAgentSensitiveConfigValue(path, hosts)).toBe(false);
+
+    for (const value of [
+      ["api.example.com", "synthuser:synthpass@proxy.example.com"],
+      "api.example.com",
+      { source: "env", provider: "default", id: "SYNTHETIC_HOSTS" },
+    ]) {
+      expect(configSet(path, value)).toEqual({ unavailable: true });
+      expect(isSystemAgentSensitiveConfigValue(path, value)).toBe(true);
+    }
+    expect(redactSystemAgentConfigPath(`${path}.synthetic-appended`)).toBe("<redacted path>");
+  });
+
   it("shows safe reference identity without resolving it", () => {
     for (const source of ["env", "store"] as const) {
       const ref = { source, provider: "default", id: "SYNTHETIC_API_KEY" };

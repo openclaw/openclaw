@@ -12,6 +12,7 @@ import {
   collectPluginSchemaMetadataCore,
 } from "../config/channel-config-metadata.js";
 import { resolveChannelSchemaSelection } from "../config/channel-schema-selection.js";
+import { isEgressProxyHostListPath, isExactEgressProxyHost } from "../config/egress-proxy-hosts.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { isSensitiveArgvFlag, redactSensitiveArgv } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject } from "../config/redact-snapshot.js";
@@ -458,6 +459,10 @@ function configObjectSecretRef(value: unknown): SecretRef | null {
   return isRecord(value) ? coerceSecretRef(value) : null;
 }
 
+function isEgressProxyHostList(value: unknown): boolean {
+  return Array.isArray(value) && value.every(isExactEgressProxyHost);
+}
+
 function hasSensitiveConfigValue(
   authoredPath: readonly string[],
   value: unknown,
@@ -465,6 +470,9 @@ function hasSensitiveConfigValue(
   contextualArgvEntry = false,
 ): boolean {
   const path = resolveConfigMetadataPath(authoredPath, metadata);
+  if (isEgressProxyHostListPath(path.join("."))) {
+    return !isEgressProxyHostList(value);
+  }
   const argvPath = contextualArgsConfigPathKind(path, metadata);
   if (argvPath === "entry" && !contextualArgvEntry) {
     return true;
@@ -706,6 +714,13 @@ function describeConfigApproval(
     const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
     const parts = metadataTokens.map(String);
     if (hasSensitiveConfigPathData(parts, metadata)) {
+      unavailable = true;
+      return "<redacted>";
+    }
+    if (isEgressProxyHostListPath(parts.join("."))) {
+      if (isEgressProxyHostList(value)) {
+        return value;
+      }
       unavailable = true;
       return "<redacted>";
     }
@@ -994,6 +1009,9 @@ function hasSensitiveConfigPathData(
   parsedPath: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
 ): boolean {
+  if (isEgressProxyHostListPath(parsedPath.join("."))) {
+    return false;
+  }
   return (
     isUnknownDynamicOwnerPath(parsedPath, metadata) ||
     parsedPath.some(

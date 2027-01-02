@@ -10,6 +10,7 @@ import {
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ConfigUiHints } from "../shared/config-ui-hints-types.js";
+import { isEgressProxyHostListPath, isExactEgressProxyHost } from "./egress-proxy-hosts.js";
 import { containsEnvVarReference } from "./env-substitution.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
 import {
@@ -157,11 +158,13 @@ function redactValue(
     const fallbackContext = schemaMatched ? context : withoutRedactionLookup(context);
     const heuristicSensitive =
       !isExplicitlyNonSensitivePath(context.hints, [path]) && isSensitivePath(path);
+    const egressProxyHosts = isEgressProxyHostListPath(prefix);
     return obj.map((item) => {
       if (
         typeof item === "string" &&
         isConcreteSensitiveString(item) &&
-        (schemaMatched || heuristicSensitive)
+        (schemaMatched || heuristicSensitive) &&
+        !(egressProxyHosts && isExactEgressProxyHost(item))
       ) {
         values.push(item);
         return REDACTED_SENTINEL;
