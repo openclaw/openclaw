@@ -1,13 +1,22 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ApprovalSnapshot } from "../../../packages/gateway-protocol/src/schema/approvals.js";
+import {
+  hasCompleteLoginApprovalWarning,
+  loginGrantForDecision,
+} from "../../../src/infra/exec-approvals-core.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import type {
-  ExecApprovalDecision,
-  ExecApprovalPromptState,
-  ExecApprovalRequest,
+import {
+  ApprovalChangedError,
+  parseApprovalRequested,
+  requiresLoginReview,
+  type ExecApprovalDecision,
+  type ExecApprovalPromptState,
+  type ExecApprovalRequest,
+  type ExecApprovalRequestPayload,
 } from "./exec-approval.ts";
 import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
@@ -83,17 +92,93 @@ export async function readApprovalOutcome(
   }
 }
 
+export function missingLoginTarget(
+  kind: string,
+  request: Pick<ExecApprovalRequestPayload, "host" | "nodeId" | "warningText" | "cwd">,
+) {
+  return (
+    requiresLoginReview(kind, request.warningText) &&
+    (!hasCompleteLoginApprovalWarning(request.warningText) ||
+      !request.cwd?.trim() ||
+      request.cwd.includes("…[truncated]") ||
+      request.cwd === "[exec approval command exceeds display size limit; full text suppressed]" ||
+      (request.host !== "gateway" && !(request.host === "node" && request.nodeId?.trim())))
+  );
+}
+
+export async function loadSystemAgentApprovalEvidence(
+  client: NonNullable<ExecApprovalPromptState["client"]>,
+  id: string,
+  proposalHash: string,
+): Promise<string | null> {
+  const pending = await client.request("openclaw.approval.list", {});
+  if (!Array.isArray(pending)) {
+    return null;
+  }
+  for (const value of pending) {
+    if (
+      !isRecord(value) ||
+      (value.approvalKind !== undefined && value.approvalKind !== "system-agent")
+    ) {
+      continue;
+    }
+    const approval = parseApprovalRequested("system-agent", value);
+    if (approval?.id === id && approval.proposalHash === proposalHash) {
+      return approval.pluginDescription ?? null;
+    }
+  }
+  return null;
+}
+
+function loginOffer(approval: ExecApprovalRequest) {
+  const { request } = approval;
+  return JSON.stringify([
+    approval.kind,
+    approval.id,
+    approval.createdAtMs,
+    approval.expiresAtMs,
+    request.warningText,
+    request.loginInput,
+    request.command,
+    request.host,
+    request.nodeId,
+    request.agentId,
+    request.cwd,
+    request.envKeys ?? [],
+    request.scope && stableStringify(request.scope),
+  ]);
+}
+
 export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
+  presented?: ExecApprovalRequest,
 ): Promise<ApprovalOutcome | null> {
+  const login =
+    decision !== "deny" && requiresLoginReview(approval.kind, approval.request.warningText);
+  if (
+    (login ||
+      (decision !== "deny" &&
+        presented &&
+        requiresLoginReview(presented.kind, presented.request.warningText))) &&
+    (!presented ||
+      missingLoginTarget(approval.kind, approval.request) ||
+      approval.expiresAtMs <= Date.now() ||
+      loginOffer(presented) !== loginOffer(approval))
+  ) {
+    throw new ApprovalChangedError("The approval changed. Review the current request.");
+  }
+  const loginGrant = login
+    ? loginGrantForDecision(approval.request.loginInput, decision)
+    : undefined;
   const approvalTiming = beginControlUiInteraction("approval_resolve");
   try {
     const result = await client.request("approval.resolve", {
       id: approval.id,
       kind: approval.kind,
       decision,
+      ...(loginGrant ? { loginGrant } : {}),
     });
     const recorded = readRecordedApproval(result, approval.id);
     if (recorded.status === "pending") {

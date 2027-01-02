@@ -1,7 +1,11 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
 import { serveOpenClawChannelMcp } from "./channel-server.js";
@@ -432,6 +436,187 @@ describe("openclaw channel mcp server", () => {
       expect(serialized).not.toContain(secret);
     },
   );
+
+  test("binds explicit MCP login decisions to the current masked list entry", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    const id = "login-1";
+    const details = {
+      id,
+      loginOperation: "a".repeat(64),
+      sessionKey: "agent:main:main",
+      runId: "run",
+      host: "node",
+      agentId: "main",
+      nodeId: "node-1",
+      commandText: "/bin/bash -lc 'echo   ok'",
+      warningText: LOGIN_APPROVAL_WARNING,
+      cwd: "/work",
+      scope: {
+        kind: "standing-grant",
+        command: "private-value",
+        automation: "Nightly",
+        expiresInDays: 7,
+      },
+      allowedDecisions: ["allow-once", "deny"],
+      expiresAtMs: Date.now() + 60000,
+    };
+    const gatewayRequest = vi.fn(async (method: string) =>
+      method === "exec.approval.get" ? { ...details } : { ok: true },
+    );
+    attachReadyGateway(mcp.bridge, gatewayRequest);
+    const event = {
+      event: "exec.approval.requested",
+      payload: {
+        id,
+        expiresAtMs: details.expiresAtMs,
+        request: { ...details, systemRunPlan: { argv: ["private-value"] } },
+      },
+    };
+    const receive = () => mcp.bridge["handleGatewayEvent"]({ type: "event", ...event });
+    await receive();
+    const choice = { id, kind: "exec", decision: "allow-once" };
+    const respond = () => mcp.call("permissions_respond", choice);
+    const timeout = (method: string) =>
+      new GatewayClientRequestTimeoutError({ method, timeoutMs: 1000, requestSent: true });
+    const expectReadOnlyFailure = async () => {
+      const before = gatewayRequest.mock.calls.length;
+      expect((await respond()).isError).toBe(true);
+      expect(gatewayRequest.mock.calls.slice(before)).toEqual([["exec.approval.get", { id }]]);
+    };
+    expect((await respond()).isError).toBe(true);
+    const listed = await mcp.call("permissions_list_open");
+    expect(listed.structuredContent).toMatchObject({
+      approvals: [
+        {
+          id,
+          kind: "exec",
+          request: {
+            ...details,
+            warningText: LOGIN_APPROVAL_WARNING.split("\n\n")[0],
+            scope: "Job “Nightly” · Standing grant term: 7 days (revocable)",
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain("private-value");
+    for (const args of [
+      { ...choice, kind: "plugin" },
+      { ...choice, decision: "allow-always" },
+    ]) {
+      expect((await mcp.call("permissions_respond", args)).isError).toBe(true);
+    }
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
+    await expectReadOnlyFailure();
+    details.runId = "replacement";
+    await expectReadOnlyFailure();
+    details.runId = "run";
+    await mcp.call("permissions_list_open");
+    await receive();
+    expect((await respond()).isError).toBe(true);
+    const expires = details.expiresAtMs;
+    details.expiresAtMs = event.payload.expiresAtMs = Date.now() - 1;
+    await receive();
+    expect((await mcp.call("permissions_list_open")).structuredContent).toEqual({ approvals: [] });
+    gatewayRequest.mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: "unknown or expired approval id",
+        details: { reason: "APPROVAL_NOT_FOUND" },
+      }),
+    );
+    expect(await respond()).toMatchObject({
+      isError: true,
+      structuredContent: { error: { reason: "APPROVAL_NOT_FOUND" } },
+    });
+    expect(gatewayRequest).toHaveBeenLastCalledWith("exec.approval.resolve", {
+      id,
+      decision: "allow-once",
+    });
+    details.expiresAtMs = event.payload.expiresAtMs = expires;
+    await receive();
+    await mcp.call("permissions_list_open");
+    details.warningText = "partial";
+    const partial = await mcp.call("permissions_list_open");
+    expect(partial.structuredContent).toMatchObject({
+      approvals: [{ request: { allowedDecisions: ["deny"] } }],
+    });
+    details.warningText = LOGIN_APPROVAL_WARNING;
+    expect((await respond()).isError).toBe(true);
+    const deny = { id, kind: "exec", decision: "deny" };
+    expect((await mcp.call("permissions_respond", deny)).structuredContent).toEqual({
+      result: { ok: true },
+    });
+
+    await receive();
+    await mcp.call("permissions_list_open");
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
+    const interrupted = await mcp.call("permissions_list_open");
+    expect(interrupted.structuredContent).toMatchObject({
+      approvals: [{ request: { allowedDecisions: ["deny"] } }],
+    });
+    expect((await respond()).structuredContent).toEqual({ result: { ok: true } });
+    expect((await respond()).isError).toBe(true);
+
+    await receive();
+    await mcp.call("permissions_list_open");
+    const holdLookup = () => {
+      const started = createDeferredCore();
+      const lookup = createDeferredCore<typeof details>();
+      gatewayRequest.mockImplementationOnce(() => {
+        started.resolve();
+        return lookup.promise;
+      });
+      return { started: started.promise, release: () => lookup.resolve({ ...details }) };
+    };
+    const listing = holdLookup();
+    const refresh = mcp.call("permissions_list_open");
+    await listing.started;
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
+    await expectReadOnlyFailure();
+    const checking = holdLookup();
+    const retry = respond();
+    await checking.started;
+    const duringLookup = await mcp.call("permissions_list_open");
+    const duplicate = await respond();
+    checking.release();
+    const approved = await retry;
+    listing.release();
+    expect((await refresh).isError).not.toBe(true);
+    expect(duringLookup.structuredContent).toMatchObject({
+      approvals: [{ id, request: { allowedDecisions: ["deny"] } }],
+    });
+    expect(duplicate.isError).toBe(true);
+    expect(approved.structuredContent).toEqual({ result: { ok: true } });
+    expect((await respond()).isError).toBe(true);
+
+    await receive();
+    await mcp.call("permissions_list_open");
+    const resolving = createDeferredCore();
+    const response = createDeferredCore<never>();
+    gatewayRequest.mockResolvedValueOnce({ ...details }).mockImplementationOnce(() => {
+      resolving.resolve();
+      return response.promise;
+    });
+    const submitted = respond();
+    await resolving.promise;
+    const during = await mcp.call("permissions_list_open");
+    response.reject(timeout("exec.approval.resolve"));
+    expect((await submitted).isError).toBe(true);
+    for (const list of [during, await mcp.call("permissions_list_open")]) {
+      expect(list.structuredContent).toMatchObject({
+        approvals: [{ id, request: { allowedDecisions: ["deny"] } }],
+      });
+    }
+    expect((await respond()).isError).toBe(true);
+    const resolution = ["exec.approval.resolve", { id, decision: "allow-once" }];
+    expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
+      resolution,
+      ["exec.approval.resolve", { id, decision: "deny" }],
+      resolution,
+      resolution,
+      resolution,
+    ]);
+  });
 
   test("leaves unrelated approval refusals on the existing MCP error path", async () => {
     const mcp = await connectMcpWithoutGateway();

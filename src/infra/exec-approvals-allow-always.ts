@@ -20,6 +20,8 @@ import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
 import {
   isCwdBoundHashedArgPattern,
+  LOGIN_APPROVAL_PREFIX,
+  matchAllowlist,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 import {
@@ -55,6 +57,54 @@ function buildDurableCommandApprovalPattern(commandText: string): string {
   return `=command:${sha256HexPrefixCore(commandText, 16)}`;
 }
 
+export function matchLoginApproval(allowlist: readonly ExecAllowlistEntry[], operation: string) {
+  const pattern = LOGIN_APPROVAL_PREFIX + operation;
+  return allowlist.find(
+    (entry) =>
+      entry.source === "allow-always" &&
+      entry.pattern === pattern &&
+      entry.argPattern === undefined &&
+      entry.commandText === undefined,
+  );
+}
+
+export function matchBoundLoginRule(
+  allowlist: readonly ExecAllowlistEntry[],
+  argv: string[],
+  execution: Parameters<typeof matchAllowlist>[1],
+  cwd?: string,
+) {
+  if (!execution?.resolvedPath || !execution.resolvedRealPath) {
+    return undefined;
+  }
+  const standardShell = argv[0] === "/bin/sh" && execution.resolvedPath === argv[0];
+  const canonical = execution.resolvedPath === execution.resolvedRealPath;
+  return allowlist.find(
+    (entry) =>
+      !entry.source &&
+      entry.pattern === execution.resolvedRealPath &&
+      entry.argPattern &&
+      (isCwdBoundHashedArgPattern(entry.argPattern) ||
+        ((canonical || standardShell) && entry.argPattern.includes("\x00"))) &&
+      (matchAllowlist([entry], execution, argv, process.platform, cwd, true) ||
+        (standardShell &&
+          !canonical &&
+          matchAllowlist([entry], execution, argv, process.platform, cwd))),
+  );
+}
+
+export function hasWholeLoginRule(
+  matches: readonly ExecAllowlistEntry[],
+  argv: string[],
+  execution?: Parameters<typeof matchAllowlist>[1],
+  cwd?: string,
+) {
+  return (
+    matches.some((entry) => !entry.source && !entry.argPattern && entry.pattern.trim() === "*") ||
+    Boolean(execution && matchBoundLoginRule(matches, argv, execution, cwd))
+  );
+}
+
 function buildNodeCommandApprovalPattern(commandText: string): string {
   return `=node-command:${sha256HexPrefixCore(commandText, 16)}`;
 }
@@ -85,6 +135,7 @@ export function hasExactCommandDurableExecApproval(params: {
   return (params.allowlist ?? []).some(
     (entry) =>
       entry.source === "allow-always" &&
+      !entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX) &&
       (entry.pattern === commandPattern ||
         (typeof entry.commandText === "string" && entry.commandText.trim() === normalizedCommand)),
   );
@@ -269,6 +320,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
     agentId?: string | null;
     commandText?: string | null;
+    loginOperation?: string;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
     uncertainCwd?: boolean;
@@ -302,6 +354,15 @@ export async function resolveAllowAlwaysPersistenceDecision(
     )
   ) {
     return { kind: "one-shot", reasons: ["node-upgrade-required"] };
+  }
+  if (params.loginOperation) {
+    if (!params.agentId) {
+      return { kind: "one-shot", reasons: ["no-reusable-pattern"] };
+    }
+    return {
+      kind: "patterns",
+      patterns: [{ pattern: LOGIN_APPROVAL_PREFIX + params.loginOperation }],
+    };
   }
   if (params.preparedCoverage?.complete === true && params.preparedCoverage.patterns.length > 0) {
     return {

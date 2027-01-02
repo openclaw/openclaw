@@ -37,6 +37,52 @@ describe("native approval controls", () => {
     },
   );
 
+  it("binds reviewed affirmative actions to the delivered request until settlement or cleanup", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const controls = createNativeApprovalControlRegistry.forReviewedLogin();
+    const other = createNativeApprovalControlRegistry.forReviewedLogin();
+    const action = {
+      type: "approval",
+      approvalId: "request",
+      approvalKind: "exec",
+      decision: "allow-once",
+      loginGrant: "terminal",
+    } as const;
+    const view = {
+      approvalId: "request",
+      approvalKind: "exec",
+      expiresAtMs: 2_000,
+      actions: [
+        { action },
+        { action: { ...action, decision: "deny" } },
+        { action: { ...action, decision: "allow-always", loginGrant: undefined } },
+        { action: { ...action, approvalId: "other", decision: "allow-always" } },
+      ],
+    } as const;
+    const bind = (requestId: string) =>
+      controls.bindPending(requestId, view, "nonce", "account", "room", "message");
+    const key = controls.key("nonce", "account", "room", "message", "allow-once");
+    expect(bind("other")).toBeNull();
+    expect(controls.get(key)).toBeNull();
+    expect(bind("request")).toEqual([key]);
+    expect(other.get(key)).toBeNull();
+    expect(
+      controls.get(controls.key("nonce", "other", "room", "message", "allow-once")),
+    ).toBeNull();
+    expect(await controls.settle(key, async (entry) => entry.approvalId)).toMatchObject({
+      kind: "settled",
+      result: "request",
+    });
+    expect(controls.get(key)).toBeNull();
+    controls.unregister(bind("request") ?? []);
+    expect(controls.get(key)).toBeNull();
+    expect(bind("request")).toEqual([key]);
+    vi.setSystemTime(2_000);
+    expect(controls.get(key)).toBeNull();
+    expect(bind("request")).toEqual([]);
+  });
+
   it("keeps plugin registries independent even when tokens coincide", async () => {
     type Binding = { token: string; expiresAtMs: number; approvalId: string };
     const first = createNativeApprovalControlRegistry<Binding>({

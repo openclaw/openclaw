@@ -11,6 +11,10 @@ import {
   validateApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
+import {
+  loginAuthorizationError,
+  hasCompleteLoginReview,
+} from "../../infra/exec-approvals-core.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -296,18 +300,29 @@ export function createApprovalHandlers(
       const approval = includeParticipation
         ? revealed
         : approvalSnapshotForReleasedClient(revealed);
-      const reviewEvidence =
-        rawParams.includeReviewEvidence &&
-        creator !== false &&
-        approval.status === "pending" &&
-        approval.presentation.kind === "plugin"
-          ? live?.pluginReviewEvidence
-          : undefined;
+      let reviewEvidence: string | undefined;
+      let terminalInput = false;
+      if (rawParams.includeReviewEvidence && creator !== false && approval.status === "pending") {
+        if (approval.presentation.kind === "plugin") {
+          reviewEvidence = live?.pluginReviewEvidence;
+        } else if (approval.presentation.kind === "exec") {
+          const exec = params.execApprovalManager.getLiveSnapshot(approval.id);
+          if (
+            exec &&
+            exec.expiresAtMs === approval.expiresAtMs &&
+            hasCompleteLoginReview({ ...exec.request, expiresAtMs: exec.expiresAtMs })
+          ) {
+            reviewEvidence = exec.request.cwd ?? undefined;
+            terminalInput = exec.request.loginInput === "terminal";
+          }
+        }
+      }
       respond(
         true,
         {
           approval,
           ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
+          ...(terminalInput ? { loginInput: "terminal" } : {}),
           ...(includeParticipation &&
           live?.participation?.creatorOnly &&
           approval.status === "pending"
@@ -415,6 +430,30 @@ export function createApprovalHandlers(
         : resolveApprovalResolver(client);
       const localResolvedBy = resolveLegacyApprovalLabel(client);
       const requestedDecision = resolveParams?.decision ?? null;
+      const execRequest =
+        record.kind === "exec" && requestedDecision && requestedDecision !== "deny"
+          ? params.execApprovalManager.getLiveSnapshot(record.id)?.request
+          : undefined;
+      if (
+        (resolveParams?.loginGrant && !execRequest?.loginOperation) ||
+        (execRequest?.loginOperation && (resolveParams?.kind !== "exec" || record.id !== id))
+      ) {
+        respondApprovalNotFound(respond);
+        return;
+      }
+      if (execRequest?.loginOperation && requestedDecision) {
+        const message = loginAuthorizationError(
+          execRequest,
+          requestedDecision,
+          resolveParams?.loginGrant,
+          client?.internal?.approvalRuntime !== true ||
+            (Boolean(custody) && !client.internal.agentRuntimeIdentity),
+        );
+        if (message) {
+          respond(false, undefined, { code: ErrorCodes.INVALID_REQUEST, message });
+          return;
+        }
+      }
       const decisionAllowed =
         requestedDecision === "deny" ||
         (requestedDecision !== null &&

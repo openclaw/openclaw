@@ -61,7 +61,7 @@ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-prepar
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
-const nodeHost = vi.hoisted(() => ({ app: false }));
+const nodeHost = vi.hoisted(() => ({ app: false, platform: "darwin" }));
 vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
   get preferMacAppExecHost() {
@@ -81,6 +81,7 @@ let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
+  loginInlineEval?: boolean;
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -134,7 +135,7 @@ beforeEach(async ({ onTestFinished }) => {
           {
             nodeId: "node-1",
             connected: true,
-            platform: "darwin",
+            platform: nodeHost.platform,
             caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
@@ -1012,6 +1013,57 @@ it.each([
 );
 
 it.each([
+  { security: "allowlist", timeoutSec: 60, deadline: 100_000 },
+  { security: "full", timeoutSec: 0, deadline: 80_000 },
+] as const)(
+  "reserves a login recheck for Allow once with $security companion policy",
+  async ({ security, timeoutSec, deadline }) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([], { security, ask: "on-miss" });
+    setRuntimeConfigSnapshot({
+      timeouts: { "exec.node-prepare": 15_000, "exec.companion-probe": 10_000 },
+    });
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockImplementation(async ({ timeoutMs }) => (timeoutMs >= 6_000 ? true : null));
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    resolveDecision({ decision: "allow-once" });
+    for (let i = 0; i < 2; i++) {
+      const result = await executeWithApproval({
+        command: "/bin/bash -lc 'echo ok'",
+        timeoutSec,
+        defaultTimeoutSec: 60,
+      });
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+    }
+    const approvals = rpc.mock.calls.filter(([method]) => method === "exec.approval.request");
+    expect(approvals).toHaveLength(2);
+    for (const call of approvals) {
+      const approval = call[2];
+      expect(approval.systemRunPlan).toHaveProperty("loginOperation");
+      expect(approval.unavailableDecisions).toEqual(
+        security === "full" ? ["allow-always"] : undefined,
+      );
+    }
+    expect(capability).toHaveBeenCalledTimes(4);
+    expect(companion).toHaveBeenCalledTimes(2);
+    expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+      approvalDecision: "allow-once",
+      timeoutMs: timeoutSec * 1000,
+    });
+    const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+    expect(run?.[2].timeoutMs).toBe(deadline);
+    expect(run?.[2].params.companionInvokeReserveMs).toBe(timeoutSec ? undefined : 65_000);
+  },
+);
+
+it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
@@ -1110,6 +1162,65 @@ it.each([
     }
   },
 );
+
+it.runIf(process.platform === "darwin")(
+  "sends both scripts to the companion at their child positions through env",
+  async () => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    await fs.writeFile(path.join(request.workdir, "first.sh"), "echo first");
+    await fs.writeFile(path.join(request.workdir, "next.py"), "print(2)");
+    const command =
+      "/bin/bash -lc '/bin/sh ./first.sh && /usr/bin/env LANG=C /usr/bin/python3 -u next.py'";
+    resolveDecision({ decision: "allow-once" });
+    expect((await executeWithApproval({ command })).details.status).toBe("completed");
+    expect(capability).toHaveBeenCalled();
+    expect(companion.mock.calls[0]?.[0].request.loginScripts).toEqual([
+      { position: 1, launcher: 1, argument: 1 },
+      { position: 2, launcher: 3, argument: 2 },
+    ]);
+    const runner = path.join(request.workdir, "runner");
+    await fs.symlink("/usr/bin/python3", runner);
+    nodeHost.platform = "linux";
+    onTestCleanup(() => {
+      nodeHost.platform = "darwin";
+    });
+    expect((await executeWithApproval({ command: `${runner} next.py` })).details.status).toBe(
+      "completed",
+    );
+    expect(companion.mock.calls[1]?.[0].request.loginScripts).toEqual([
+      { position: 1, launcher: 1, argument: 1 },
+    ]);
+  },
+);
+
+it("keeps independent full access on an older companion without granting login review", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  savePolicy({ security: "full", ask: "on-miss" });
+  using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(null);
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const command = "/bin/bash -lc 'echo ok'";
+  const result = await execute({ command, ask: "on-miss" });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(probe).not.toHaveBeenCalled();
+  expect(companion).toHaveBeenCalledOnce();
+  expect(companion.mock.calls[0]?.[0].request.loginOperation).toBeUndefined();
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
 
 it.skipIf(process.platform === "win32").each([
   { app: true, prefix: "/usr/bin/nice -n 1" },
@@ -2076,6 +2187,68 @@ it.each(["exact-command", "patterns"] as const)(
     expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
+
+it.skipIf(process.platform === "win32").each([
+  [true, "the inline program selected by the node"],
+  [undefined, "a login the node could not inspect for inline code"],
+  [false, null],
+] as const)(
+  "applies strict review to the node inspection result %s",
+  async (inspection, warning) => {
+    nodeHost.platform = "linux";
+    onTestCleanup(() => {
+      nodeHost.platform = "darwin";
+    });
+    afterPrepare = async (payload) => {
+      payload.loginInlineEval = inspection;
+    };
+    resolveDecision({ decision: "deny" });
+    const execution = execute({ strictInlineEval: true });
+    if (warning) {
+      await expect(execution).rejects.toThrow("user-denied");
+      const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+      expect(approval?.warningText).toContain(warning);
+      expect(invokeCount).toBe(0);
+    } else {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "node-policy-proof",
+      });
+      expect(calledRpc("exec.approval.request")).toBe(false);
+      expect(invokeCount).toBe(1);
+    }
+  },
+);
+
+it("keeps both warnings and omits repeat access from the one-time login reply", async () => {
+  nodeHost.platform = "linux";
+  onTestCleanup(() => {
+    nodeHost.platform = "darwin";
+  });
+  saveRules([]);
+  const result = await executeWithApproval({
+    command: "git -c core.pager=cat status",
+    strictInlineEval: true,
+    approvalFollowupMode: "agent",
+  });
+  resolveDecision({ decision: "deny" });
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.systemRunPlan).toHaveProperty("loginOperation");
+  expect(approval?.warningText.match(/strict inline-eval/g)).toHaveLength(1);
+  expect(approval?.warningText.match(/even if what runs at startup changes/g)).toHaveLength(1);
+  expect(result.details).toMatchObject({
+    status: "approval-pending",
+    allowedDecisions: ["allow-once", "deny"],
+    warningText: expect.stringContaining(approval?.warningText),
+  });
+  const pending = result.content[0];
+  const text = pending?.type === "text" ? pending.text : "";
+  expect(text).toContain("anything your shell runs automatically at startup.");
+  expect(text.match(/strict inline-eval/g)).toHaveLength(1);
+  expect(text).toMatch(/\/approve \S+ allow-once/);
+  expect(text).not.toMatch(/Always allow|allow-always/);
+  expect(invokeCount).toBe(0);
+});
 
 it("offers one-time use and explains how to update a node with older approval coverage", async () => {
   const rule = {

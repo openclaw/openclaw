@@ -27,6 +27,17 @@ export type NodeAllowAlwaysCoverage = {
 };
 
 type PreparedRunPayload = {
+  wholeLoginAllowed?: true;
+  loginInlineEval?: boolean;
+  pty?: true;
+  oneShotDirectory?: true;
+  loginRule?: {
+    id: string;
+    binding: string;
+    active: boolean;
+    unique: boolean;
+    scriptPath?: string;
+  };
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
@@ -127,6 +138,7 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   if (!isRecord(raw)) {
     return null;
   }
+  const { loginRule } = raw;
   const execPolicy = normalizePreparedRunExecPolicy(raw.execPolicy);
   const allowAlwaysCoverage = normalizeAllowAlwaysCoverage(raw.allowAlwaysCoverage);
   const plan = normalizeSystemRunApprovalPlan(raw.plan);
@@ -135,6 +147,35 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(plan.loginOperation && typeof raw.loginInlineEval === "boolean"
+      ? { loginInlineEval: raw.loginInlineEval }
+      : {}),
+    ...(plan.loginOperation && raw.pty === true ? { pty: true as const } : {}),
+    ...(plan.loginOperation && raw.oneShotDirectory === true
+      ? { oneShotDirectory: true as const }
+      : {}),
+    ...(plan.loginOperation && raw.execHost !== "app" && raw.wholeLoginAllowed === true
+      ? { wholeLoginAllowed: true as const }
+      : {}),
+    ...(plan.loginOperation &&
+    isRecord(loginRule) &&
+    typeof loginRule.id === "string" &&
+    loginRule.id.length > 0 &&
+    typeof loginRule.binding === "string" &&
+    /^[a-f0-9]{64}$/u.test(loginRule.binding) &&
+    typeof loginRule.active === "boolean"
+      ? {
+          loginRule: {
+            id: loginRule.id,
+            binding: loginRule.binding,
+            active: loginRule.active,
+            unique: loginRule.unique === true,
+            ...(typeof loginRule.scriptPath === "string" && loginRule.scriptPath
+              ? { scriptPath: loginRule.scriptPath }
+              : {}),
+          },
+        }
+      : {}),
     ...(raw.execHost === "app"
       ? {
           execHost: raw.execHost,

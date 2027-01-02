@@ -339,21 +339,24 @@ it.each(["darwin", "linux"])(
 );
 
 it.each([
-  { args: ["./named.sh"], commandText: '/bin/sh -lc "./named.sh"', allowed: true },
-  { args: ["./named.sh\u00a0"], commandText: '/bin/sh -lc "./named.sh\u00a0"', allowed: false },
-  { args: ["./named.sh", ""], commandText: '/bin/sh -lc ./named.sh ""', allowed: false },
-])(
-  "checks the complete prepared invocation $commandText",
-  async ({ args, commandText, allowed }) => {
+  { args: ["./named.sh"], payload: '"./named.sh"', exact: true },
+  { args: ["./named.sh\u00a0"], payload: '"./named.sh\u00a0"', exact: false },
+  { args: ["./named.sh", ""], payload: './named.sh ""', exact: false },
+])("checks the complete prepared invocation $payload", async ({ args, payload, exact }) => {
+  const command = "./named.sh";
+  for (const [platform, flag] of [
+    ["darwin", "-c"],
+    ["linux", "-lc"],
+  ] as const) {
     const { request, target } = createDirectNodeRun();
-    const command = "./named.sh";
-    const argv = ["/bin/sh", "-lc", ...args];
+    const argv = ["/bin/sh", flag, ...args];
+    const commandText = `/bin/sh ${flag} ${payload}`;
     callGatewayToolMock.mockResolvedValueOnce({
       file: { version: 1, agents: { main: { allowlist: [{ pattern: "/tmp/work/named.sh" }] } } },
     });
     const result = await analyzeNodeApprovalRequirement({
       request: { ...request, command },
-      target: { ...target, platform: "linux", argv: ["/bin/sh", "-lc", command] },
+      target: { ...target, platform, argv: ["/bin/sh", flag, command] },
       prepared: {
         argv,
         rawCommand: commandText,
@@ -372,39 +375,44 @@ it.each([
       hostSecurity: "allowlist",
       hostAsk: "on-miss",
     });
-    expect(result.allowlistSatisfied).toBe(allowed);
-  },
-);
+    expect(result.login).toBe(flag === "-lc");
+    expect(result.allowlistSatisfied).toBe(exact && flag === "-c");
+  }
+});
 
 it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
   "inspects the prepared Windows %s payload before requesting approval",
   async (shell) => {
-    const { request, target } = createDirectNodeRun();
-    const direct = shell === "bash.exe";
-    const script = "printf 'part*'\nnode -p 278";
-    const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
-    const argv = [shell, direct ? "-c" : "-Command", command];
-    const result = await analyzeNodeApprovalRequirement({
-      request: { ...request, command, strictInlineEval: true },
-      target: { ...target, platform: "win32", argv },
-      prepared: {
-        argv,
-        rawCommand: command,
-        cwd: request.workdir,
-        agentId: undefined,
-        sessionKey: undefined,
-        plan: {
+    const inspect = (payload: string) => {
+      const { request, target } = createDirectNodeRun();
+      const direct = shell === "bash.exe";
+      const script = `printf 'part*'\n${payload}`;
+      const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+      const argv = [shell, direct ? "-c" : "-Command", command];
+      return analyzeNodeApprovalRequirement({
+        request: { ...request, command, strictInlineEval: true },
+        target: { ...target, platform: "win32", argv },
+        prepared: {
           argv,
-          commandText: command,
-          cwd: request.workdir ?? null,
-          agentId: null,
-          sessionKey: null,
+          rawCommand: command,
+          cwd: request.workdir,
+          agentId: undefined,
+          sessionKey: undefined,
+          plan: {
+            argv,
+            commandText: command,
+            cwd: request.workdir ?? null,
+            agentId: null,
+            sessionKey: null,
+          },
         },
-      },
-      hostSecurity: "full",
-      hostAsk: "off",
-    });
-    expect(result.inlineEvalHit?.argv).toEqual(["node", "-p", "278"]);
+        hostSecurity: "full",
+        hostAsk: "off",
+      });
+    };
+    const result = await inspect("node -p 278");
+    expect(result.inlineEvalHit).toBe("node -p");
+    expect((await inspect("node reviewed.cjs 278")).inlineEvalHit).toBeNull();
     expect(result.allowlistSatisfied).toBe(false);
   },
 );

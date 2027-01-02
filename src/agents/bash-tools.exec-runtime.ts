@@ -86,7 +86,7 @@ import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-clean
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
-import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
+import { createStreamingBinaryOutputSanitizer, type ShellConfig } from "./shell-utils.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -191,6 +191,14 @@ export function resolveApprovalRunningNoticeMs(value?: number) {
   return Math.floor(value);
 }
 
+export class ExecTerminalRequiredError extends Error {
+  constructor() {
+    super(
+      "The command did not run because the terminal was unavailable. Retry with a terminal or request approval to run without one.",
+    );
+  }
+}
+
 export async function runExecProcess({
   startupSignal: initialStartupSignal,
   onUpdate: initialOnUpdate,
@@ -208,6 +216,8 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  reviewedShell?: ShellConfig;
+  requirePty?: boolean;
   shellArgv?: readonly [string, ...string[]];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
@@ -596,7 +606,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, durable: Boolean(durable) });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -738,6 +748,9 @@ export async function runExecProcess({
           launchLifecycle.release();
           throw err;
         }
+        if (opts.requirePty) {
+          throw new ExecTerminalRequiredError();
+        }
         launchLifecycle.release("retry");
         startupSignal?.throwIfAborted();
         const warning = `Warning: PTY spawn failed (${String(err)}); retrying without PTY for \`${opts.command}\`.`;
@@ -758,6 +771,9 @@ export async function runExecProcess({
               ...spawnBase,
               mode: "child",
               argv: spawnSpec.argv,
+              ...(!opts.githubProfileDir && opts.reviewedShell?.argv0
+                ? { argv0: opts.reviewedShell.argv0 }
+                : {}),
               stdinMode: spawnSpec.stdinMode,
               ...("input" in spawnSpec ? { input: spawnSpec.input } : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),

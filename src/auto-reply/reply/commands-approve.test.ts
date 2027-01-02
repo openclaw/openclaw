@@ -6,6 +6,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
+import { LOGIN_GRANT_REQUIRED } from "../../infra/exec-approvals-core.js";
 import { createResolvedApproverActionAuthAdapter } from "../../plugin-sdk/approval-auth-helpers.js";
 import { markImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-runtime.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -199,6 +200,34 @@ describe("handleApproveCommand", () => {
   it.each(["/approve", "/approve abc constructor"])("rejects invalid usage %s", async (body) => {
     expectReply(await approve(buildApproveParams(body)), "Usage: /approve");
     expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("directs additional permissions to the full request without retrying", async () => {
+    resolveApprovalOverGatewayMock.mockRejectedValueOnce(new Error(LOGIN_GRANT_REQUIRED));
+    const pending = await approveTelegram(createTelegramApproveCfg());
+    expectReply(pending, "still pending");
+    expectReply(pending, "OpenClaw");
+    expect(resolveApprovalOverGatewayMock).toHaveBeenCalledTimes(1);
+    expect(approvalResolverRequest()).not.toHaveProperty("loginGrant");
+  });
+
+  it("does not infer a pending login or disclose details on uncertain failure", async () => {
+    resolveApprovalOverGatewayMock.mockRejectedValueOnce(
+      new Error(`${LOGIN_GRANT_REQUIRED} extra details`),
+    );
+    const result = await approveTelegram(createTelegramApproveCfg());
+    expectReply(result, "Couldn't confirm");
+    expect(result?.reply?.text).not.toContain("extra details");
+    expect(resolveApprovalOverGatewayMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("submits a denial without acknowledging login startup", async () => {
+    expectReply(
+      await approveTelegram(createTelegramApproveCfg(), "/approve abc12345 deny"),
+      "Approval deny submitted",
+    );
+    expect(approvalResolverRequest()).toMatchObject({ resolveMethod: "exec", decision: "deny" });
+    expect(approvalResolverRequest()).not.toHaveProperty("loginGrant");
   });
 
   it("accepts forwarded Telegram plugin approvals from approvers when native delivery is disabled", async () => {

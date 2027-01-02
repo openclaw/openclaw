@@ -114,9 +114,9 @@ private struct SessionApprovalCard: View {
                         .padding(.horizontal, 2)
                         .accessibilityIdentifier("chat-approval-arguments")
                 }
-                ApprovalScopeDetails(prompt: self.prompt)
+                ApprovalScopeDetails(prompt: self.prompt, offersAlways: false)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(verbatim: warning)
+                    Text(ExecLoginReview.attributedWarning(warning, offersAlways: false))
                         .font(OpenClawType.footnote)
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 2)
@@ -145,19 +145,18 @@ private struct SessionApprovalCard: View {
             if self.outcome != nil {
                 Button("Dismiss", action: self.dismiss)
                     .buttonStyle(OpenClawDecisionButtonStyle.quiet)
-            } else if self.prompt.kind == ApprovalKind.systemAgent.rawValue {
-                // A proposed change is read before it is decided.
-                if self.canReview {
-                    Button("Review approval", action: self.review)
-                        .buttonStyle(OpenClawDecisionButtonStyle.prominent)
-                        .accessibilityIdentifier("approval-system-review")
-                }
             } else {
-                ForEach(self.prompt.cardDecisions, id: \.self) { decision in
+                let system = self.prompt.kind == ApprovalKind.systemAgent.rawValue
+                ForEach(system ? [] : self.prompt.cardDecisions, id: \.self) { decision in
                     Button(decision.label) { self.decide(decision) }
                         .buttonStyle(decision == .deny
                             ? OpenClawDecisionButtonStyle.quiet : OpenClawDecisionButtonStyle.prominent)
                         .disabled(self.isResolving)
+                }
+                if self.canReview, system || self.prompt.requiresLoginReview {
+                    Button("Review approval", action: self.review)
+                        .buttonStyle(OpenClawDecisionButtonStyle.prominent)
+                        .accessibilityIdentifier(system ? "approval-system-review" : "approval-login-review")
                 }
             }
         }
@@ -211,10 +210,11 @@ extension ApprovalDecision {
 
 struct ApprovalScopeDetails: View {
     let prompt: NodeAppModel.ExecApprovalPrompt
+    let offersAlways: Bool
 
     var body: some View {
         if let scope = self.prompt.scope {
-            Text(verbatim: scope.summary)
+            Text(verbatim: scope.summary(offersAlways: !self.prompt.showsLoginNotice || self.offersAlways))
                 .font(OpenClawType.footnote)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("chat-approval-scope")

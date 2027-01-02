@@ -16,6 +16,7 @@ import type {
 } from "./approval-view-model.types.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { buildTypedApprovalActionDescriptors } from "./exec-approval-reply.js";
+import { displayLoginDirectory, hasCompleteLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -33,10 +34,15 @@ function buildMetadata(
 }
 
 function buildExecMetadata(request: ExecApprovalRequest): ApprovalMetadataView[] {
+  const { cwd, loginOperation, systemRunPlan } = request.request;
   const metadata = buildMetadata([
     ["Agent", request.request.agentId],
-    ["CWD", request.request.cwd],
+    [
+      "CWD",
+      cwd && (loginOperation ?? systemRunPlan?.loginOperation) ? displayLoginDirectory(cwd) : cwd,
+    ],
     ["Host", request.request.host],
+    ["Node", request.request.host === "node" ? request.request.nodeId : null],
   ]);
   if (Array.isArray(request.request.envKeys) && request.request.envKeys.length > 0) {
     metadata.push({ label: "Env Overrides", value: request.request.envKeys.join(", ") });
@@ -125,6 +131,18 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
 
 export function buildPendingApprovalView(request: ApprovalRequestInput): PendingApprovalView {
   const normalizedRequest = normalizeApprovalRequest(request);
+  const exec = normalizedRequest.approvalKind === "exec" ? normalizedRequest.request : undefined;
+  const loginOperation = exec?.loginOperation ?? exec?.systemRunPlan?.loginOperation;
+  const base = buildApprovalViewBase(normalizedRequest, "pending");
+  const complete = hasCompleteLoginReview({
+    command: base.approvalKind === "exec" ? base.commandText : "",
+    host: exec?.host,
+    nodeId: exec?.nodeId,
+    cwd: exec?.cwd,
+    loginOperation,
+    warningText: exec?.warningText,
+    expiresAtMs: normalizedRequest.expiresAtMs,
+  });
   const allowedDecisions =
     normalizedRequest.approvalKind === "system-agent"
       ? SYSTEM_AGENT_APPROVAL_DECISIONS
@@ -132,11 +150,27 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
         ? resolveCanonicalPluginApprovalRequestAllowedDecisions(normalizedRequest.request)
         : resolveExecApprovalRequestAllowedDecisions(normalizedRequest.request);
   return {
-    ...buildApprovalViewBase(normalizedRequest, "pending"),
+    ...base,
+    ...(loginOperation && !complete && base.approvalKind === "exec"
+      ? {
+          description: "Review the full request in OpenClaw to approve.",
+          warningText: [base.warningText, "Review the full request in OpenClaw to approve."]
+            .filter(Boolean)
+            .join("\n"),
+        }
+      : {}),
     actions: buildTypedApprovalActionDescriptors({
       approvalCommandId: normalizedRequest.id,
       approvalKind: normalizedRequest.approvalKind,
-      allowedDecisions,
+      loginInput: loginOperation
+        ? exec?.host === "node"
+          ? "closed"
+          : exec?.loginInput
+        : undefined,
+      allowedDecisions:
+        loginOperation && !complete
+          ? allowedDecisions.filter((decision) => decision === "deny")
+          : allowedDecisions,
     }),
     expiresAtMs: normalizedRequest.expiresAtMs,
   };

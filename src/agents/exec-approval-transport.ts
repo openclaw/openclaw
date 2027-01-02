@@ -1,9 +1,11 @@
+import type { StandingGrantScope } from "../infra/approval-scope.js";
 import type { ExecAutoReviewDecision, ExecAutoReviewInput } from "../infra/exec-auto-review.js";
 
 export type ExecApprovalRegistration = {
   id: string;
   expiresAtMs: number;
   finalDecision?: string | null;
+  scope?: StandingGrantScope;
   hasAlternateDeliveryRoute?: true;
 };
 

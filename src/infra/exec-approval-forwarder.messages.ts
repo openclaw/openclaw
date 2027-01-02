@@ -16,11 +16,17 @@ import {
   buildSystemAgentApprovalResolvedText,
   SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT,
 } from "../plugin-sdk/approval-terminal.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
+import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
-import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
+import {
+  formatExecApprovalExpiresIn,
+  resolveExecApprovalReplyOptions,
+  loginApprovalReplyHint,
+} from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
+import { displayLoginDirectory, displayLoginWarning } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -39,13 +45,34 @@ import {
   type SystemAgentApprovalResolved,
 } from "./system-agent-approvals.js";
 
+export function resolveForwardedLoginOperation(request: ExecApprovalRequest) {
+  return request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation;
+}
+
 function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: number) {
-  const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request.request);
-  const decisionText = allowedDecisions.join("|");
+  const requested = resolveExecApprovalRequestAllowedDecisions(request.request);
   const lines: string[] = ["🔒 Exec approval required", `ID: ${request.id}`];
   const warningText = request.request.warningText?.trim();
+  const command = resolveExecApprovalCommandDisplay(request.request).commandText;
+  const loginOperation = resolveForwardedLoginOperation(request);
+  const { reviewed, allowedDecisions } = resolveExecApprovalReplyOptions(
+    {
+      loginInput: request.request.loginInput,
+      command,
+      host: request.request.host,
+      nodeId: request.request.nodeId,
+      cwd: request.request.cwd,
+      loginOperation,
+      warningText,
+      expiresAtMs: request.expiresAtMs,
+      nowMs,
+    },
+    requested,
+  );
+  const decisionText = allowedDecisions.join("|");
+  const offersAlways = allowedDecisions.includes("allow-always");
   if (warningText) {
-    lines.push("", warningText);
+    lines.push("", displayLoginWarning(warningText, offersAlways));
   }
   const analysisWarningLines = normalizeStringEntries(
     request.request.commandAnalysis?.warningLines.map(sanitizeExecApprovalWarningText),
@@ -56,7 +83,6 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
       lines.push(`- ${line}`);
     }
   }
-  const command = resolveExecApprovalCommandDisplay(request.request).commandText;
   if (!command.includes("\n") && !command.includes("`")) {
     lines.push(`Command: \`${command}\``);
   } else {
@@ -66,8 +92,11 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
     field: "cwd" | "nodeId" | "host" | "agentId" | "security" | "ask",
     label: string,
   ) => {
-    if (request.request[field]) {
-      lines.push(`${label}: ${request.request[field]}`);
+    const value = request.request[field];
+    if (value) {
+      lines.push(
+        `${label}: ${reviewed && field === "cwd" ? formatInlineCodeSpan(displayLoginDirectory(value)) : value}`,
+      );
     }
   };
   appendField("cwd", "CWD");
@@ -79,18 +108,35 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("agentId", "Agent");
   appendField("security", "Security");
   appendField("ask", "Ask");
+  if (request.request.scope) {
+    lines.push(
+      `Scope: ${summarizeApprovalScope(request.request.scope, !loginOperation || offersAlways)}`,
+    );
+  }
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  lines.push(
-    allowedDecisions.includes("allow-always")
-      ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
-      : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
-  );
-  lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
-  if (!allowedDecisions.includes("allow-always")) {
+  if (loginOperation) {
+    if (!reviewed || allowedDecisions.length < requested.length) {
+      lines.push(loginApprovalReplyHint(allowedDecisions));
+    }
+    if (allowedDecisions.length > 0) {
+      lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
+    }
+  } else {
+    lines.push(
+      allowedDecisions.includes("allow-always")
+        ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
+        : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
+    );
+    lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
+  }
+  if (!loginOperation && !allowedDecisions.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
-  return lines.join("\n");
+  return {
+    text: lines.join("\n"),
+    allowedDecisions,
+  };
 }
 
 function buildForwardedExecApprovalResolved(resolved: ExecApprovalResolved) {
@@ -123,9 +169,8 @@ export function buildForwardedExecPendingPayload(params: {
       approvalKind: "exec",
       approvalId: params.request.id,
       approvalSlug: params.request.id.slice(0, 8),
-      text: buildForwardedExecApprovalRequest(params.request, params.nowMs),
+      ...buildForwardedExecApprovalRequest(params.request, params.nowMs),
       agentId: params.request.request.agentId ?? null,
-      allowedDecisions: resolveExecApprovalRequestAllowedDecisions(params.request.request),
       sessionKey: params.request.request.sessionKey ?? null,
     })
   );

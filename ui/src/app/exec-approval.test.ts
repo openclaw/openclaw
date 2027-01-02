@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { readApprovalOutcome, resolveApprovalRequest } from "./approval-records.ts";
 import {
@@ -62,6 +63,136 @@ function createGatewayError(message: string, details?: unknown): Error {
   });
   return err;
 }
+
+function decisionRequest() {
+  return vi.fn<RequestFn>(async (_method, params) => {
+    const { id, decision } = params as { id: string; decision: string };
+    return {
+      applied: true,
+      approval: { id, decision, status: decision === "deny" ? "denied" : "allowed" },
+    };
+  });
+}
+
+it("matches the same login scope from replay and live approval regardless of field order", async () => {
+  const request = decisionRequest();
+  const scope = {
+    kind: "standing-grant" as const,
+    command: "./report",
+    automation: "Nightly report",
+    expiresInDays: 7,
+  };
+  const shown = createExecApproval({
+    request: {
+      command: scope.command,
+      cwd: "/work",
+      host: "gateway",
+      warningText: LOGIN_APPROVAL_WARNING,
+      scope,
+    },
+  });
+  const live = parseExecApprovalRequested(shown);
+  if (!live) {
+    throw new Error("Expected a live approval");
+  }
+  for (const change of [{ automation: "Different job" }, { expiresInDays: 14 }]) {
+    const changed = { ...shown, request: { ...shown.request, scope: { ...scope, ...change } } };
+    await expect(resolveApprovalRequest({ request }, live, "allow-once", changed)).rejects.toThrow(
+      "approval changed",
+    );
+  }
+  await expect(resolveApprovalRequest({ request }, live, "allow-once", shown)).resolves.toBeNull();
+  expect(request).toHaveBeenCalledExactlyOnceWith("approval.resolve", {
+    id: live.id,
+    kind: "exec",
+    decision: "allow-once",
+  });
+});
+
+it("limits login grants to the displayed operation and selected duration", async () => {
+  const request = decisionRequest();
+  const entry = createExecApproval({
+    request: {
+      command: "echo ok",
+      host: "gateway",
+      cwd: "/work",
+      warningText: LOGIN_APPROVAL_WARNING,
+    },
+  });
+  await expect(resolveApprovalRequest({ request }, entry, "allow-once")).rejects.toThrow(
+    "approval changed",
+  );
+  const incomplete = { ...entry, request: { ...entry.request, cwd: null } };
+  await expect(
+    resolveApprovalRequest({ request }, incomplete, "allow-once", incomplete),
+  ).rejects.toThrow("approval changed");
+  const missing = { ...entry, request: { ...entry.request, host: "node" } };
+  await expect(resolveApprovalRequest({ request }, missing, "allow-once", missing)).rejects.toThrow(
+    "approval changed",
+  );
+  const stale = { ...entry, request: { ...entry.request, warningText: "Other warning" } };
+  await expect(resolveApprovalRequest({ request }, entry, "allow-once", stale)).rejects.toThrow(
+    "approval changed",
+  );
+  await expect(resolveApprovalRequest({ request }, stale, "allow-always", entry)).rejects.toThrow(
+    "approval changed",
+  );
+  expect(request).not.toHaveBeenCalled();
+  await resolveApprovalRequest({ request }, entry, "allow-once", entry);
+  expect(request).toHaveBeenCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-once",
+  });
+  await resolveApprovalRequest({ request }, entry, "allow-always", entry);
+  expect(request).toHaveBeenLastCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-always",
+    loginGrant: "startup",
+  });
+  const terminal = {
+    ...entry,
+    request: {
+      ...entry.request,
+      loginInput: "terminal" as const,
+      warningText:
+        LOGIN_APPROVAL_WARNING +
+        "\nThis command runs in a writable terminal. The agent can send input while it runs.",
+    },
+  };
+  const fixed = { ...terminal, request: { ...terminal.request, loginInput: "closed" as const } };
+  await expect(resolveApprovalRequest({ request }, terminal, "allow-once", fixed)).rejects.toThrow(
+    "approval changed",
+  );
+  await resolveApprovalRequest({ request }, terminal, "allow-once", terminal);
+  expect(request).toHaveBeenLastCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-once",
+    loginGrant: "terminal",
+  });
+  request.mockClear();
+  await resolveApprovalRequest({ request }, missing, "deny");
+  await resolveApprovalRequest({ request }, { ...entry, kind: "plugin" }, "allow-once");
+  for (const warning of [
+    "Review the whole login operation.",
+    "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.",
+    LOGIN_APPROVAL_WARNING.split("\n\n")[0],
+    LOGIN_APPROVAL_WARNING.slice(0, -1),
+    LOGIN_APPROVAL_WARNING + "... ",
+  ]) {
+    entry.request.warningText = warning;
+    await resolveApprovalRequest({ request }, entry, "allow-always", entry);
+  }
+  entry.request.warningText = LOGIN_APPROVAL_WARNING + "\nOther…[truncated]";
+  await expect(resolveApprovalRequest({ request }, entry, "allow-always", entry)).rejects.toThrow(
+    "approval changed",
+  );
+  for (const [, params] of request.mock.calls) {
+    expect(params).not.toHaveProperty("loginGrant");
+  }
+});
 
 describe("parseExecApprovalRequested", () => {
   it("preserves environment key names but ignores values and malformed key lists", () => {
@@ -407,6 +538,7 @@ it.each([
 });
 
 it("does not time an invalid decision answer as a success", async () => {
+  timing.finish.mockClear();
   const { client } = createPromptState(async () => ({ applied: true }));
   await expect(resolveApprovalRequest(client!, createExecApproval(), "allow-once")).rejects.toThrow(
     "invalid approval record",

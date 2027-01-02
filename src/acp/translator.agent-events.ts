@@ -1,10 +1,15 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
-import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
+import {
+  canReviewLogin,
+  loginGrantForDecision,
+  type ExecApprovalRequest,
+} from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -26,6 +31,16 @@ import {
   type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
+
+function matchesApprovalPrompt(
+  pending: AcpPendingPrompt | undefined,
+  sessionKey: string | null | undefined,
+  runId: string | null | undefined,
+) {
+  return (
+    pending && pending.sessionKey === sessionKey && (!runId || pending.idempotencyKey === runId)
+  );
+}
 
 export class AcpTranslatorAgentEvents {
   constructor(
@@ -334,10 +349,8 @@ export class AcpTranslatorAgentEvents {
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
-        pending.sessionKey !== params.sessionKey ||
-        (runId
-          ? pending.idempotencyKey !== runId
-          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        !matchesApprovalPrompt(pending, params.sessionKey, runId) ||
+        (!runId && toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }
@@ -371,7 +384,20 @@ export class AcpTranslatorAgentEvents {
         return;
       }
 
+      if (
+        details?.loginOperation &&
+        canReviewLogin(details, relay.approvalId) &&
+        matchesApprovalPrompt(
+          this.pendingPrompts.get(relay.sessionId),
+          details.sessionKey,
+          details.runId,
+        ) &&
+        (!approvalEvent.loginOperation || approvalEvent.loginOperation === details.loginOperation)
+      ) {
+        relay.review = { ...details };
+      }
       const request = buildAcpPermissionRequest({
+        review: relay.review,
         sessionId: relay.sessionId,
         event: approvalEvent,
         details,
@@ -403,10 +429,10 @@ export class AcpTranslatorAgentEvents {
     if (!decision || relay.resolving || (revoked && decision !== "deny")) {
       return;
     }
-    relay.resolving = this.resolveGatewayApproval(relay.approvalId, decision);
-    const resolved = await relay.resolving;
+    relay.resolving = this.resolveGatewayApproval(relay, decision);
+    const terminal = await relay.resolving;
     relay.resolving = undefined;
-    if (resolved) {
+    if (terminal) {
       this.completeApprovalRelay(relay);
     }
   }
@@ -415,6 +441,7 @@ export class AcpTranslatorAgentEvents {
     if (relay.state === "active" && !this.isApprovalRelayActive(relay)) {
       this.approvalRelays.delete(relay.approvalId);
     }
+    relay.review = undefined;
     relay.pendingDecision = undefined;
     relay.state = "completed";
   }
@@ -442,18 +469,59 @@ export class AcpTranslatorAgentEvents {
   }
 
   private async resolveGatewayApproval(
-    approvalId: string,
+    relay: AcpPendingApprovalRelay,
     decision: GatewayExecApprovalDecision,
   ): Promise<boolean> {
+    const { approvalId } = relay;
+    const review = decision !== "deny" ? relay.review : undefined;
     try {
+      if (review) {
+        const current = await this.gateway.request<GatewayExecApprovalDetails>(
+          "exec.approval.get",
+          { id: approvalId },
+        );
+        if (
+          !this.isApprovalRelayActive(relay) ||
+          !isDeepStrictEqual(review, current) ||
+          !canReviewLogin(current, approvalId)
+        ) {
+          this.notifyUnconfirmedReview(relay);
+          return relay.pendingDecision === decision;
+        }
+      }
+      const loginGrant = review ? loginGrantForDecision(review.loginInput, decision) : undefined;
       await this.gateway.request("exec.approval.resolve", {
         id: approvalId,
         decision,
+        ...(loginGrant ? { loginGrant } : {}),
       });
       return true;
     } catch (err) {
       this.log(`approval relay resolve failed for ${approvalId}: ${String(err)}`);
-      return isApprovalStaleError(err);
+      if (!review) {
+        return isApprovalStaleError(err);
+      }
+      if (err instanceof Error && err.message === "gateway not connected") {
+        return false;
+      }
+      this.notifyUnconfirmedReview(relay);
+      return true;
+    }
+  }
+
+  private notifyUnconfirmedReview(relay: AcpPendingApprovalRelay) {
+    if (this.isApprovalRelayActive(relay)) {
+      void this.sessionUpdates.emit({
+        sessionId: relay.sessionId,
+        waitForDelivery: false,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: "Could not confirm the login decision. Check the current request in OpenClaw.",
+          },
+        },
+      });
     }
   }
 

@@ -95,6 +95,7 @@ export type MessagePresentationAction =
       approvalId: string;
       approvalKind: ChannelApprovalKind;
       decision: "allow-once" | "allow-always" | "deny";
+      loginGrant?: "startup" | "terminal";
     }
   | QuestionPresentationAction
   | {

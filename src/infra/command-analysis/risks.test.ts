@@ -69,6 +69,11 @@ describe("command-analysis risks", () => {
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
     expectInlineEval(["command", ...trampoline, "-execdir", "id", "{}", ";"], "-execdir");
     expectInlineEval(["sh", "-lc", '$0 "$1" "$2"', ...find], "-exec");
+    expectNoInlineEval(["python3", "script.py", "-c", "data"]);
+    expectNoInlineEval(["python3.11", "-W", "default", "report.py", "-c", "data"]);
+    expectInlineEval(["python3.11", "-W", "default", "-c", "print(42)"]);
+    expectInlineEval(["python3", "-X", "--", "-c", "pass"]);
+    expectNoInlineEval(["python3", "-X", "-c", "report.py"]);
     expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c", "print(1)"]);
     expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c print(1)"]);
     expectNoInlineEval(["bash", "+c", "--", "$0 $*", "python3", "script.py"]);
@@ -148,6 +153,48 @@ describe("command-analysis risks", () => {
       ["env", "env", "env", "env", "env", "env", ...command],
       [5, 4, 3, 2, 1, 0].map((count) => Array<string>(count).fill("env").concat(command)),
     );
+  });
+
+  it("checks selected targets without treating data as another command", () => {
+    const alias = "/opt/runner";
+    const execution = {
+      kind: "executable",
+      rawExecutable: alias,
+      executableName: "runner",
+      resolvedRealPath: "/usr/bin/node",
+    } as const;
+    const inspect = (args: string[], resolvedRealPath: string = execution.resolvedRealPath) => {
+      const argv = [alias, ...args];
+      return detectInlineEvalInSegments([
+        {
+          raw: argv.join(" "),
+          argv,
+          resolution: {
+            kind: "command",
+            execution: { ...execution, resolvedRealPath },
+            policy: execution,
+            effectiveArgv: argv,
+          },
+        },
+      ]);
+    };
+    expect(inspect(["-e", "0"])?.flag).toBe("-e");
+    expect(inspect(["-c", "pass"], "/opt/python3.13t")?.flag).toBe("-c");
+    expect(inspect(["-e", "print(42)"], "/usr/bin/luajit")?.flag).toBe("-e");
+    expect(inspect(["-c", "pass"], "/opt/python3.13test")).toBeNull();
+    expect(inspect(["-e", "print(42)"], "/usr/bin/luajit-helper")).toBeNull();
+    expect(inspect(["report.js", "-e", "data"])).toBeNull();
+    expect(inspect(["--title", "worker", "report.js", "--print"])).toBeNull();
+    expect(inspect(["--title", "worker", "-e", "0"])?.flag).toBe("-e");
+    expect(inspect(["-qe", "1"], "/usr/bin/julia")?.flag).toBe("-e");
+    expect(inspect(["-qiE1 "], "/usr/bin/julia")?.flag).toBe("-E");
+    expect(inspect(["--eval=println(1) "], "/usr/bin/julia")).toMatchObject({
+      flag: "--eval",
+      argv: ["/usr/bin/julia", "--eval=println(1) "],
+    });
+    expect(inspect(["--", "--eval=data "], "/usr/bin/julia")).toBeNull();
+    expect(inspect(["file name ", "--eval=data "], "/usr/bin/julia")).toBeNull();
+    expect(inspect(["-q", "report.jl", "-qe"], "/usr/bin/julia")).toBeNull();
   });
 
   it("checks both effective and original argv for segment inline eval", () => {

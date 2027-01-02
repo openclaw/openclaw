@@ -2,8 +2,12 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveLiteralWindowsFileDispatch } from "../infra/exec-approvals-allowlist.js";
-import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import { matchBoundLoginRule } from "../infra/exec-approvals-allow-always.js";
+import {
+  evaluateShellAllowlistWithAuthorization,
+  resolveLiteralWindowsFileDispatch,
+} from "../infra/exec-approvals-allowlist.js";
+import type { ExecApprovalsResolved, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -27,8 +31,10 @@ import {
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
+import { hasSegmentLoginStartup } from "../infra/shell-wrapper-resolution.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+  prepareLoginOperation,
   resolvePreparedFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
@@ -53,6 +59,7 @@ type SystemRunPrepareEnv =
   | {
       ok: true;
       env: Record<string, string>;
+      overrides?: Record<string, string>;
     }
   | {
       ok: false;
@@ -117,6 +124,7 @@ function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
+    overrides: envOverrides,
     env: sanitizeHostExecEnv({
       overrides: envOverrides,
       blockPathOverrides: true,
@@ -126,6 +134,7 @@ function buildSystemRunPrepareCoverageEnv(params: {
 
 export async function hardenApprovedExecutionPaths(params: {
   approvedByAsk: boolean;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
   argv: string[];
   shellCommand: string | null;
   cwd: string | undefined;
@@ -143,19 +152,23 @@ export async function hardenApprovedExecutionPaths(params: {
       ok: true,
       argv: params.argv,
       cwd: params.cwd,
-      approvedCwdSnapshot: undefined,
+      approvedCwdSnapshot: params.approvedCwdSnapshot,
     };
   }
 
-  const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
-  if (!canonicalCwd.ok) {
-    return canonicalCwd;
+  let approvedCwdSnapshot = params.approvedCwdSnapshot;
+  if (!approvedCwdSnapshot) {
+    const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
+    if (!canonicalCwd.ok) {
+      return canonicalCwd;
+    }
+    approvedCwdSnapshot = canonicalCwd.snapshot;
   }
   const hardened = {
     ok: true as const,
     argv: params.argv,
-    cwd: canonicalCwd.snapshot.cwd,
-    approvedCwdSnapshot: canonicalCwd.snapshot,
+    cwd: approvedCwdSnapshot.cwd,
+    approvedCwdSnapshot,
   };
 
   if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
@@ -198,7 +211,10 @@ export async function hardenApprovedExecutionPaths(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable executable path",
     };
   }
-  if (pinnedExecutable === params.argv[0]) {
+  if (
+    pinnedExecutable === params.argv[0] ||
+    hasSegmentLoginStartup({ argv: params.argv, resolution })
+  ) {
     return hardened;
   }
   const argv = [...params.argv];
@@ -210,6 +226,7 @@ export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
+    pty?: boolean;
     env?: Record<string, string> | null;
     cwd?: unknown;
     agentId?: unknown;
@@ -217,8 +234,26 @@ export async function buildSystemRunApprovalPlan(
   },
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
+  nodeId?: string,
+  loginApprovals?: Pick<ExecApprovalsResolved, "allowlist" | "file">,
 ): Promise<
-  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+  | {
+      ok: true;
+      plan: SystemRunApprovalPlan;
+      env: Record<string, string>;
+      wholeLoginAllowed?: true;
+      loginInlineEval?: boolean;
+      pty?: true;
+      oneShotDirectory?: true;
+      loginRule?: {
+        id: string;
+        binding: string;
+        active: boolean;
+        unique: boolean;
+        scriptPath?: string;
+      };
+    }
+  | SystemRunBindingFailure
 > {
   let command = resolveSystemRunCommandRequest({
     command: params.command,
@@ -284,16 +319,37 @@ export async function buildSystemRunApprovalPlan(
   if (!preparedEnv.ok) {
     return preparedEnv;
   }
+  const agentId = normalizeNullableString(params.agentId);
+  const login = bindApproval
+    ? await prepareLoginOperation({
+        host: "node",
+        pty: params.pty,
+        argv: hardening.argv,
+        cwd: hardening.cwd,
+        approvedCwdSnapshot: hardening.approvedCwdSnapshot,
+        agentId,
+        env: preparedEnv.env,
+        overrides: preparedEnv.overrides,
+        nodeId,
+        approvalsFile: loginApprovals?.file,
+      })
+    : undefined;
+  if (login && !login.ok) {
+    return login;
+  }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview = previewText && previewText !== commandText ? previewText : null;
-  const mutableFileOperand = bindApproval
-    ? await resolvePreparedFileOperandSnapshot({
-        argv: hardening.argv,
-        env: preparedEnv.env,
-        cwd: hardening.cwd,
-        shellCommand: command.shellPayload,
-      })
-    : { ok: true as const, snapshot: null };
+  const loginScript =
+    command.shellPayload && login?.binding.operands.find((operand) => !operand.executable);
+  const mutableFileOperand =
+    bindApproval && !loginScript && login?.preparedOperand === undefined
+      ? await resolvePreparedFileOperandSnapshot({
+          argv: hardening.argv,
+          env: preparedEnv.env,
+          cwd: hardening.cwd,
+          shellCommand: command.shellPayload,
+        })
+      : { ok: true as const, snapshot: login?.preparedOperand ?? null };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
@@ -331,15 +387,49 @@ export async function buildSystemRunApprovalPlan(
       }
     }
   }
+  const rules = loginApprovals?.allowlist ?? allowlist;
+  const boundShell =
+    login &&
+    matchBoundLoginRule(rules, login.wrappedArgv ?? hardening.argv, login.execution, hardening.cwd);
+  let wholeLoginAllowed = Boolean(boundShell);
+  if (boundShell && login?.wrappedArgv) {
+    const evaluation =
+      command.shellPayload &&
+      (await evaluateShellAllowlistWithAuthorization({
+        command: command.shellPayload,
+        shellArgv: login.wrappedArgv,
+        transportArgv: hardening.argv,
+        allowlist: [...rules],
+        safeBins: new Set(),
+        cwd: hardening.cwd,
+        env: preparedEnv.env,
+      }));
+    wholeLoginAllowed = Boolean(
+      evaluation && evaluation.analysisOk && evaluation.allowlistSatisfied,
+    );
+  }
   return {
     ok: true,
     env: preparedEnv.env,
+    ...(wholeLoginAllowed ? { wholeLoginAllowed: true as const } : {}),
+    ...(login ? { loginInlineEval: login.inlineEval } : {}),
+    ...(login?.nodePty ? { pty: true as const } : {}),
+    ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),
+    ...(login?.rule
+      ? {
+          loginRule: {
+            ...login.rule.preview,
+            ...(loginScript ? { scriptPath: loginScript.snapshot.path } : {}),
+          },
+        }
+      : {}),
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
       commandText,
       commandPreview,
-      agentId: normalizeNullableString(params.agentId),
+      agentId,
+      ...(login ? { loginOperation: login.operation } : {}),
       sessionKey: normalizeNullableString(params.sessionKey),
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,
     },

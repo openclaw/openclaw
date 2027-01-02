@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   addSafeTimeoutDelayGraceMs,
@@ -12,7 +18,15 @@ import {
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
+import {
+  canReviewLogin,
+  loginGrantForDecision,
+  displayLoginWarning,
+  LOGIN_STARTUP_WARNING,
+  type ExecApprovalLookup,
+} from "../infra/exec-approvals-core.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
@@ -38,8 +52,25 @@ type PendingWaiter = {
   settle: (event: QueueEvent | null) => void;
 };
 
+function loginApprovalReference(
+  loginOperation: unknown,
+  request?: { sessionKey?: unknown; runId?: unknown },
+) {
+  return {
+    loginOperation,
+    sessionKey: request?.sessionKey ?? undefined,
+    runId: request?.runId ?? undefined,
+  };
+}
+
+const LOGIN_DECISION_STATUS = {
+  checking: "Checking this login approval. Wait for the result.",
+  submitted: "Decision already submitted. Check its status in OpenClaw.",
+};
+
 type PendingApprovalEntry = {
   approval: PendingApproval;
+  review?: ExecApprovalLookup | keyof typeof LOGIN_DECISION_STATUS;
   trackedAtMs: number;
 };
 
@@ -178,6 +209,11 @@ export class OpenClawChannelBridge {
         this.readiness.reject(error);
       },
       onClose: (code, reason) => {
+        for (const [id, entry] of this.pendingApprovals) {
+          if (entry.approval.request?.loginOperation && entry.review !== "submitted") {
+            this.pendingApprovals.set(id, { ...entry, review: undefined });
+          }
+        }
         if (!this.ready && !this.closed && !this.retryingInitialConnect) {
           this.readiness.reject(new Error(`gateway closed before ready (${code}): ${reason}`));
         }
@@ -344,11 +380,63 @@ export class OpenClawChannelBridge {
     });
   }
 
-  listPendingApprovals(): PendingApproval[] {
+  async listPendingApprovals(): Promise<PendingApproval[]> {
     this.sweepPendingExpired();
-    return [...this.pendingApprovals.values()]
-      .map((entry) => entry.approval)
-      .toSorted((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+    const entries = [...this.pendingApprovals.values()].toSorted(
+      (a, b) => (a.approval.createdAtMs ?? 0) - (b.approval.createdAtMs ?? 0),
+    );
+    return Promise.all(entries.map((entry) => this.describeApproval(entry)));
+  }
+
+  private async describeApproval(entry: PendingApprovalEntry): Promise<PendingApproval> {
+    const { approval } = entry;
+    const { id, request } = approval;
+    if (approval.kind !== "exec" || !request?.loginOperation) {
+      return approval;
+    }
+    if (typeof entry.review === "string") {
+      return {
+        ...approval,
+        request: { allowedDecisions: ["deny"], warningText: LOGIN_DECISION_STATUS[entry.review] },
+      };
+    }
+    let timedOut = false;
+    const details = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
+      id,
+    }).catch((error: unknown) => {
+      timedOut = error instanceof GatewayClientRequestTimeoutError;
+      return null;
+    });
+    if (
+      !details ||
+      this.pendingApprovals.get(id) !== entry ||
+      !canReviewLogin(details, id) ||
+      approval.expiresAtMs !== details.expiresAtMs ||
+      !isDeepStrictEqual(request, loginApprovalReference(details.loginOperation, details))
+    ) {
+      if (!timedOut) {
+        entry.review = undefined;
+      }
+      return {
+        ...approval,
+        request: {
+          allowedDecisions: ["deny"],
+          warningText: `${LOGIN_STARTUP_WARNING}\nReview the full request in OpenClaw to approve.`,
+        },
+      };
+    }
+    entry.review = { ...details };
+    const offersAlways =
+      Array.isArray(details.allowedDecisions) && details.allowedDecisions.includes("allow-always");
+    return {
+      ...approval,
+      request: {
+        ...details,
+        command: details.commandText,
+        scope: details.scope ? summarizeApprovalScope(details.scope, offersAlways) : null,
+        warningText: displayLoginWarning(details.warningText ?? "", offersAlways),
+      },
+    };
   }
 
   async respondToApproval(params: {
@@ -357,11 +445,68 @@ export class OpenClawChannelBridge {
     decision: ApprovalDecision;
   }): Promise<Record<string, unknown>> {
     await this.awaitReadyForToolCall();
+    const { id, kind, decision } = params;
+    const entry = this.pendingApprovals.get(id);
+    if (
+      entry?.approval.kind === "exec" &&
+      entry.approval.request?.loginOperation &&
+      decision !== "deny"
+    ) {
+      const review = entry?.review;
+      if (typeof review === "string") {
+        throw new Error(LOGIN_DECISION_STATUS[review]);
+      }
+      if (
+        kind !== "exec" ||
+        !review ||
+        !Array.isArray(review.allowedDecisions) ||
+        !review.allowedDecisions.includes(decision)
+      ) {
+        throw new Error(
+          "Review the full request with permissions_list_open before approving login startup.",
+        );
+      }
+      const pending: PendingApprovalEntry = { ...entry, review: "checking" };
+      this.pendingApprovals.set(id, pending);
+      const current = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
+        id,
+      }).catch((error: unknown) => {
+        pending.review = error instanceof GatewayClientRequestTimeoutError ? review : undefined;
+        throw error;
+      });
+      if (
+        this.pendingApprovals.get(id) !== pending ||
+        !isDeepStrictEqual(current, review) ||
+        !canReviewLogin(current, id)
+      ) {
+        pending.review = undefined;
+        throw new Error(
+          "Login approval changed or expired. Review the current request in OpenClaw.",
+        );
+      }
+      const loginGrant = loginGrantForDecision(current.loginInput, decision);
+      pending.review = "submitted";
+      try {
+        return await this.requestGateway("exec.approval.resolve", {
+          id,
+          decision,
+          ...(loginGrant ? { loginGrant } : {}),
+        });
+      } catch (error) {
+        if (
+          error instanceof GatewayClientRequestError ||
+          (error instanceof GatewayClientRequestTimeoutError && !error.requestSent)
+        ) {
+          pending.review = undefined;
+        }
+        throw error;
+      }
+    }
     return await this.requestGateway(
-      params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
+      kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {
-        id: params.id,
-        decision: params.decision,
+        id,
+        decision,
       },
     );
   }
@@ -582,11 +727,23 @@ export class OpenClawChannelBridge {
       case "plugin.approval.requested": {
         const raw = (event.payload ?? {}) as Record<string, unknown>;
         const kind = event.event === "exec.approval.requested" ? "exec" : "plugin";
-        this.trackApproval(kind, raw);
+        const request = isRecord(raw.request) ? raw.request : undefined;
+        const plan = isRecord(request?.systemRunPlan) ? request.systemRunPlan : undefined;
+        const loginOperation = request?.loginOperation ?? plan?.loginOperation;
+        const payload =
+          kind === "exec" && loginOperation
+            ? {
+                id: raw.id,
+                createdAtMs: raw.createdAtMs,
+                expiresAtMs: raw.expiresAtMs,
+                request: loginApprovalReference(loginOperation, request),
+              }
+            : raw;
+        this.trackApproval(kind, payload);
         this.enqueue({
           cursor: ++this.cursor,
           type: kind === "exec" ? "exec_approval_requested" : "plugin_approval_requested",
-          raw,
+          raw: payload,
         });
         return;
       }

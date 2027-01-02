@@ -12,17 +12,13 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-Exec approvals control which shell commands an agent may run on a real host: the Gateway or a node. A
-command runs only when your policy, the allowlist, and (if needed) your approval agree. Tool policy and
-[elevated mode](/tools/elevated) apply in addition.
-
-For an overview of the modes, see [Permission modes](/tools/permission-modes).
+Exec approvals control shell commands on the Gateway and nodes. Commands must satisfy host policy,
+allowlist requirements, tool policy, [elevated mode](/tools/elevated), and any required approval.
 
 <Note>
-There are two policies: `tools.exec.*` in the OpenClaw config, and the approvals document on the host that
-runs the command. The **stricter** one wins. For example, `ask: "always"` on the host keeps prompting even if
-the config says `ask: "on-miss"`. The one exception is a full-permission Gateway session; see
-[Permission modes](/tools/permission-modes).
+The stricter host or `tools.exec.*` setting wins, except in
+[full-permission Gateway sessions](/tools/permission-modes). Host `ask: "always"` still prompts
+with `ask: "on-miss"` in config.
 </Note>
 
 ## Who can review session approvals
@@ -34,16 +30,15 @@ approve its own action.
 
 ## Where it applies
 
-The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
+The Gateway, macOS app or headless node checks commands it runs.
 
 ### Trust model
 
 - Authenticated Gateway callers are trusted operators. Paired nodes extend that trust to the node host.
 - Approvals reduce accidental damage. They are **not** a per-user security boundary, and an approved command can
   still change files.
-- Approval covers the command, working directory and environment. OpenClaw blocks changes to
-  the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
-  and launcher paths (including earlier `PATH` matches) before launch.
+- Approval covers the command, initial directory and environment. OpenClaw checks launcher paths, writable executables
+  and [direct script inputs](/tools/exec-approvals#interpreter%2Fruntime-commands) before launch. Login startup can still change what runs.
 
 ### macOS split
 
@@ -159,17 +154,18 @@ mix them with `mode` in one exec object: config writes are rejected. In a deploy
 
 ### Permanent exec grants (`allowAlways`)
 
-Set `allowAlways: false` in the approvals document to offer only **Allow once** and **Deny**:
+Set `allowAlways: false` to offer only **Allow once** and **Deny**.
 
 ```json
 { "defaults": { "allowAlways": false } }
 ```
 
-Merge this into your existing approvals document. `openclaw approvals set` replaces the whole document.
+Merge this first. `openclaw approvals set` replaces the whole document.
 
-The default is `true`. OpenClaw uses the first of `agents.<id>.allowAlways`, `agents["*"].allowAlways`, and
-`defaults.allowAlways`. The setting also covers automation grants, but not MCP tool grants. Existing grants stay until
-you revoke them. The Windows companion's own rules are separate.
+OpenClaw checks `agents.<id>.allowAlways`, `agents["*"].allowAlways`, then `defaults.allowAlways`.
+The first value wins (default `true`).
+This also covers automation grants. MCP grants and Windows companion rules are separate.
+Disabling permanent approvals doesn't revoke grants.
 
 ### `exec.ask`
 
@@ -186,22 +182,23 @@ you revoke them. The Windows companion's own rules are separate.
 ### `askFallback`
 
 <ParamField path="askFallback" type='"deny" | "allowlist" | "full"'>
-  What to do when a prompt is needed but nobody can answer or it times out. Defaults to `deny`.
-  `allowlist` allows only allowlist matches. `full` allows the command, unless the allowlist or strict
-  inline eval still requires approval.
+  Unanswered or timed-out prompts default to `deny`. `allowlist` requires a match.
+  `full` permits execution unless the allowlist or strict inline eval requires approval.
 </ParamField>
 
 ### `tools.exec.strictInlineEval`
 
 <ParamField path="strictInlineEval" type="boolean" default="false">
-  `true` requires approval for code passed on the command line, even under `full`/`off` or for an
-  allowlisted interpreter.
+  Require approval for inline code, even with `full`/`off` or allowlisted interpreters.
 </ParamField>
 
-This covers `python -c`, `node -e`/`--eval`/`-p`, `ruby -e`, `perl -e`/`-E`, `php -r`, `lua -e`, `osascript -e`, and
-inline forms of `awk`, `sed`, `make`, `find -exec`, and `xargs`. With `mode: "auto"`, the reviewer can decide.
+This covers `python -c`, `node -e`/`--eval`/`-p`, `ruby -e`, `perl -e`/`-E`, `php -r`, `lua -e`, `julia -qe`/`-qE`, `osascript -e`, and
+inline forms of `awk`, `sed`, `make`, `find -exec`, and `xargs`. In `auto` mode, reviewers can decide.
 `allow-always` never saves these commands. Full-permission sessions skip this check; see
 [Inline eval](/tools/exec#inline-eval-strictinlineeval).
+
+Update paired devices first to avoid interrupting unattended logins. Enable
+`strictInlineEval` on each device until you update the Gateway too.
 
 ### `tools.exec.commandHighlighting`
 
@@ -317,20 +314,22 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-- Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
-  `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
+Update Gateway, devices and macOS companion together.
+
+- On macOS/Linux, pause jobs depending solely on `cwd-argv:v1` rules marked `renew`
+  by `openclaw approvals get` (`renew on POSIX` for unknown targets).
 - If only the target is approved, verify both paths and review the wrapped symlink.
-- For direct Windows PowerShell `-Command`, script approval excludes `nice -n 3`.
+- Direct Windows PowerShell `-Command` script approval excludes `nice -n 3`.
   Approve the absolute `nice` path for installed PowerShell `-File`.
   For private `pwsh /file`, also approve `pwsh`.
 
-Keep existing grants. Review interactively (`ask: "on-miss"`) with the same command,
+Keep grants. Review interactively (`ask: "on-miss"`) with unchanged command,
 host, agent and directory. Check paths and arguments, including empty ones.
 **Allow once** saves nothing. **Always allow here** (`allowAlways: true`) binds
-arguments and directory. After restarting, verify unattended execution before resuming.
+arguments and directory. Restart and verify unattended execution before resuming.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
-Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.
+Older versions ignore renewed rules. `openclaw doctor --fix` can delete them.
 Verify jobs before resuming.
 
 `openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
@@ -381,13 +380,31 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Linux login shells can change directories, affecting relative launchers, `PATH`,
-scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
-Even absolute paths can fail preparation.
+Linux `host=node` uses a login shell. Agent-editable profiles and helpers can change
+directories, environment, arguments and code despite absolute paths. Executable rules
+don't authorize startup. **Always allow here** covers the exact command, agent, node,
+initial directory, explicit environment and terminal mode, even after startup changes.
+Gateway login shells accepting terminal commands need fresh approval.
 
-To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
-and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
-to `system.run`. Absolute paths can change `$0`.
+Review without running the example.
+
+```bash
+openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
+openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
+```
+
+Renewal replaces one rule's startup consent. Startup can detect `--pty` despite closed input.
+Keep context, shell, executable spelling and single spaces.
+Keep script spelling, argument position, target and contents.
+Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
+
+`--revoke` keeps executable rules. For multiple grants per path, use
+[approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove only the intended `loginStartup`.
+Older Gateways hide startup grants. Unrelated edits preserve them.
+Update the Gateway to revoke them separately.
+
+Direct integrations can skip login startup. Prepare argv and cwd with `system.run.prepare`,
+then pass the approved plan to `system.run`. Absolute paths can change `$0`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
 **Always allow here** saves all arguments. Path-only `npx` rules allow any package.
@@ -520,47 +537,39 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-When an automation (cron job) on the Gateway needs approval, the request goes to the Control UI, the macOS, iOS, and Android
-apps, and API clients with the `approvals` or `exec-approvals` capability. It does not go to the TUI or chat channels. If
-no reviewer is connected, the request is denied, and the run error explains what to do. Automations on nodes cannot ask.
+**Always allow** covers the same Gateway job, agent, command, working directory
+and environment. Pausing preserves grants. Deleting or redefining the job invalidates them.
 
-**Always allow** on such a request creates a standing grant for that automation and that exact command. Later runs do not ask
-again.
+### Scope
 
-### What a grant covers, and when it stops
+Existing explicit login grants survive upgrades. An older grant for `bash -lc ./report.sh`
+still runs edited scripts. Startup files can change what runs. Revoke to review changes.
+Executable rules alone don't authorize login startup.
 
-A grant stops working when:
+New login approvals check shell and script. A mismatch can't reactivate older grants.
+New writable scripts, heredocs and strict inline evaluation need approval each time.
 
-- the job is deleted or its definition changes, even if you change it back
-- the command, working directory, or environment changes in any way
-- you revoke it, or it expires
-
-Pausing and resuming an unchanged job keeps the grant. Commands that use changing files, heredocs, or strict inline eval ask
-every time.
-
-For a script started through a shell, such as `bash -lc ./report.sh`, you can only allow once or deny. Older grants for this form
-still work, but they do not notice changes to the script. Revoke them if you want to review it.
+Without clear permission a run can be missed. Connect a Control UI reviewer and
+[retry](/cli/cron#manual-runs). Chat and TUI can't approve automations.
+Devices can't prompt. Noninteractive mode can block saved direct commands.
 
 ### Grant lifetime
 
-Grants last **until you revoke them** by default.
-
-- `tools.exec.grantExpiryDays` (unset) sets the lifetime of **future** grants.
-- To set it for one grant, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`, or `grantExpiresInDays`
-  on `approval.resolve` / `exec.approval.resolve`.
+Grants last until revoked unless you set `tools.exec.grantExpiryDays` (future grants only).
+For individual grants, use `openclaw approvals resolve <id> allow-always --expires-in-days <n>`
+or `grantExpiresInDays` on `approval.resolve` / `exec.approval.resolve`.
 
 ### Listing and revoking
 
-- **Control UI**: Settings → Approvals lists grants. Choose Revoke.
-- **CLI**: `openclaw approvals grants list` and `openclaw approvals grants revoke <grant-id>`. A run that is already starting
-  may still finish.
+Choose **Revoke** in Control UI → Settings → Approvals or run `openclaw approvals grants revoke <grant-id>`.
+A run already starting may finish.
 
 ## Auto-allow skill CLIs
 
-With **Auto-allow skill CLIs** (`autoAllowSkills`), programs that installed skills use count as allowlisted on nodes.
+`autoAllowSkills` allowlists installed skills’ programs on nodes.
 
 <Warning>
-This assumes that you trust the Gateway and the node equally. For strict control, keep `autoAllowSkills: false`.
+Unless you trust Gateway and node equally, keep `autoAllowSkills: false`.
 </Warning>
 
 ## Control UI editing
@@ -574,17 +583,21 @@ Gateway denials override host **Full**.
 
 ## Approval flow
 
-The Gateway sends operators `exec.approval.requested`. **Request details**
-shows only environment variable names. Choose **Allow once**, **Deny**, or an always
-option if offered. Check the host. On macOS, **Command-Return** approves once.
-**Escape** denies or closes.
+Operators receive `exec.approval.requested`. Check the host. **Request details** lists environment
+names only. Choose **Allow once**, **Deny** or an available permanent option.
+On macOS, **Command-Return** approves once. **Escape** denies or closes.
 
-Approvals expire after 30 minutes by default. Late approvals cannot start commands after the turn ends.
-OpenClaw rechecks policy before execution. Changes or revocations stop the command.
-Agents receive results or denials that turn. `SYSTEM_RUN_DENIED` means the node refused execution.
+Requests expire after 30 minutes by default. Late approvals can't restart ended turns.
+OpenClaw rechecks policy and revocation before launching and reports results to the agent.
+`SYSTEM_RUN_DENIED` means the device refused.
 
-For `host=node`, approval binds the prepared command. OpenClaw ignores subsequent
-`command`, `rawCommand`, `cwd`, `agentId`, or `sessionKey` changes and rejects `env` changes.
+For `host=node`, prepared `command`, `rawCommand`, `cwd`, `agentId` and `sessionKey` override later changes.
+Changed `env` fails.
+
+For a login shell, check the startup warning, command, host, and working directory in `openclaw approvals pending`.
+To run a fixed command once, use `/approve <id> allow-once` with the full approval ID.
+A writable terminal lets the agent send more input while the command runs.
+To allow that input or save a permission, open the full request in the Control UI and review what the choice allows.
 
 ## Approval scope summaries
 

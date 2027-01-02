@@ -20,11 +20,58 @@ public enum ExecApprovalsAsk: String, CaseIterable, Codable, Identifiable, Senda
     }
 }
 
+public enum ExecLoginReview {
+    private static let startup =
+        "The same command can behave differently if your shell configuration changes. This approval " +
+        "covers both the command shown and anything your shell runs automatically at startup."
+    public static let warning = startup + "\n\n" +
+        "Always allow lets this agent repeat the exact command on this host without asking again, " +
+        "even if what runs at startup changes."
+
+    public static func displayWarning(_ text: String, offersAlways: Bool) -> String {
+        guard !offersAlways, text == self.warning || text.hasPrefix(self.warning + "\n") else { return text }
+        return self.startup + text.dropFirst(self.warning.count)
+    }
+
+    public static func attributedWarning(_ text: String, offersAlways: Bool) -> AttributedString {
+        var result = AttributedString(self.displayWarning(text, offersAlways: offersAlways))
+        if offersAlways, self.matches(text), let label = result.range(of: "Always allow") {
+            result[label].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return result
+    }
+
+    public static func displayDirectory(_ value: String) -> String {
+        value.contains(" ") ? value.debugDescription : value
+    }
+
+    public static func directory(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !value.contains("…[truncated]"),
+              value != "[exec approval command exceeds display size limit; full text suppressed]"
+        else { return nil }
+        return value
+    }
+
+    public static func matches(_ text: String?) -> Bool {
+        guard let text, !text.contains("…[truncated]"),
+              !text.contains("[exec approval warning exceeds display size limit; full text suppressed]")
+        else { return false }
+        return text == self.warning || text.hasPrefix(self.warning + "\n")
+    }
+}
+
 public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var pattern: String
     public var source: String?
     public var commandText: String?
+    public struct LoginStartup: Codable, Hashable, Sendable {
+        public let binding: String
+        public let expiresAt: Int?
+    }
+
+    public var loginStartup: LoginStartup?
     public var argPattern: String?
     public var lastUsedAt: Double?
     public var lastUsedCommand: String?
@@ -55,6 +102,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
         case pattern
         case source
         case commandText
+        case loginStartup
         case argPattern
         case lastUsedAt
         case lastUsedCommand
@@ -80,6 +128,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
             lastUsedAt: container.decodeIfPresent(Double.self, forKey: .lastUsedAt),
             lastUsedCommand: container.decodeIfPresent(String.self, forKey: .lastUsedCommand),
             lastResolvedPath: container.decodeIfPresent(String.self, forKey: .lastResolvedPath))
+        self.loginStartup = try? container.decodeIfPresent(LoginStartup.self, forKey: .loginStartup)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -88,6 +137,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
         try container.encode(self.pattern, forKey: .pattern)
         try container.encodeIfPresent(self.source, forKey: .source)
         try container.encodeIfPresent(self.argPattern, forKey: .argPattern)
+        try container.encodeIfPresent(self.loginStartup, forKey: .loginStartup)
         try container.encodeIfPresent(self.lastUsedAt, forKey: .lastUsedAt)
         try container.encodeIfPresent(self.lastUsedCommand, forKey: .lastUsedCommand)
         try container.encodeIfPresent(self.lastResolvedPath, forKey: .lastResolvedPath)

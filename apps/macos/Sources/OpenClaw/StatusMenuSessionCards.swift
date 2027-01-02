@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawChatUI
+import OpenClawKit
 import SwiftUI
 
 @MainActor
@@ -99,9 +100,26 @@ struct StatusApprovalCard: View {
                 }
             }
 
+            if let details = self.request.loginDetails {
+                if let directory = details.directory {
+                    Text(verbatim: ExecLoginReview.displayDirectory(directory))
+                        .font(.caption.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(verbatim: details.summary(offersAlways: false))
+                    .font(.caption.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let warning = self.request.warningText, !warning.isEmpty {
+                Text(ExecLoginReview.attributedWarning(
+                    ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning),
+                    offersAlways: false))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(self.request.preview)
                 .font(.caption.monospaced())
-                .lineLimit(3)
+                .lineLimit(self.request.warningText == nil ? 3 : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
 

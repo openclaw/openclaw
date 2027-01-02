@@ -299,11 +299,20 @@ extension SettingsProTab {
         if !self.appModel.pendingExecApprovalInboxItems.isEmpty {
             Section {
                 ForEach(self.appModel.pendingExecApprovalInboxItems) { item in
+                    let prompt = item.prompt
+                    let title = prompt.commandPreview ?? prompt.commandText
+                    let target = prompt.requiresLoginReview
+                        ? prompt.loginDestination ?? String(localized: "Destination unavailable") : nil
                     Button {
                         self.appModel.presentPendingExecApprovalFromInbox(item.id)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.prompt.commandPreview ?? item.prompt.commandText)
+                            if let target {
+                                Text(verbatim: target)
+                                    .font(SettingsType.label)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text(verbatim: title)
                                 .font(SettingsType.label)
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
@@ -317,7 +326,7 @@ extension SettingsProTab {
                     .accessibilityLabel(item.prompt.kind == "exec"
                         ? String(localized: "Review exec approval")
                         : String(localized: "Review approval"))
-                    .accessibilityValue(item.prompt.commandPreview ?? item.prompt.commandText)
+                    .accessibilityValue([target, title].compactMap(\.self).joined(separator: ", "))
                 }
             } header: {
                 SettingsSectionTitle("Pending approvals")
@@ -325,22 +334,32 @@ extension SettingsProTab {
         }
 
         if let pendingApproval = self.appModel.pendingExecApprovalPrompt {
+            let offersAlways = pendingApproval.allowsAllowAlways && self.appModel
+                .pendingExecApprovalPromptResolvedText == nil
             Section {
-                ForEach(self.approvalItems, id: \.id) { item in
-                    SettingsApprovalRow(item: item)
-                }
-                if let scope = pendingApproval.scope {
-                    Text(verbatim: scope.summary)
-                        .font(SettingsType.description)
+                if pendingApproval.showsLoginNotice {
+                    ApprovalOrigin(prompt: pendingApproval)
+                    Text(verbatim: pendingApproval.commandText)
+                        .font(OpenClawType.mono)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let command = scope.command {
-                        Text(verbatim: command)
-                            .font(OpenClawType.mono)
+                    ApprovalScopeDetails(prompt: pendingApproval, offersAlways: offersAlways)
+                } else {
+                    ForEach(self.approvalItems, id: \.id) { item in
+                        SettingsApprovalRow(item: item)
+                    }
+                    if let scope = pendingApproval.scope {
+                        Text(verbatim: scope.summary)
+                            .font(SettingsType.description)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let command = scope.command {
+                            Text(verbatim: command)
+                                .font(OpenClawType.mono)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if let warningText = pendingApproval.warningText {
-                    Text(warningText)
+                    Text(ExecLoginReview.attributedWarning(warningText, offersAlways: offersAlways))
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)
@@ -366,7 +385,10 @@ extension SettingsProTab {
                     } else {
                         if pendingApproval.allowsAllowOnce {
                             Button {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "allow-once", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Allow Once")
                                     .font(SettingsType.label)
@@ -375,7 +397,10 @@ extension SettingsProTab {
                         }
                         if pendingApproval.allowsAllowAlways {
                             Button {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "allow-always", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Allow Always")
                                     .font(SettingsType.label)
@@ -384,7 +409,10 @@ extension SettingsProTab {
                         }
                         if pendingApproval.allowsDeny {
                             Button(role: .destructive) {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "deny", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Deny")
                                     .font(SettingsType.label)

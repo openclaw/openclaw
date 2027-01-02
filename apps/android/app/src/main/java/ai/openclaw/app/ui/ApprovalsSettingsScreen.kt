@@ -59,7 +59,7 @@ internal fun ApprovalsSettingsScreen(
       names = names(review.request),
       connected = isConnected,
       onRefresh = viewModel::refreshExecApprovals,
-      onResolve = { viewModel.resolveExecApproval(review.request.id, it) },
+      onResolve = { viewModel.resolveExecApproval(review.request, it) },
       onBack = { reviewId = null },
     )
     return
@@ -195,7 +195,7 @@ private fun CommandReviewPage(
       request.title?.let { SettingsCopy(it) }
       SettingsCopy(request.reviewText())
     }
-    commandApprovalNotes(request).forEach { (text, _) -> SettingsNote(text) }
+    CommandApprovalNotes(approval, offersAlways = "allow-always" in decisions) { text, _ -> SettingsNote(text) }
     SettingsGroup(nativeString("Execution")) {
       SettingsRow(nativeString("Host"), value = commandApprovalHost(request, names.gateway))
       SettingsRow(nativeString("Source"), value = if (request.sessionKey == null) nativeString("Gateway") else nativeString("Chat"))

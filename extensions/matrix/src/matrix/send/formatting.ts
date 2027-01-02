@@ -36,11 +36,15 @@ export async function enrichMatrixFormattedContent(params: {
   content: MatrixFormattedContent;
   markdown?: string | null;
   preparedBody?: string;
+  emphasizeLoginChoice?: boolean;
   includeMentions?: boolean;
   tableMode?: MarkdownTableMode;
 }): Promise<void> {
-  const markdown = params.markdown ?? "";
-  const body = params.preparedBody ?? markdownToMatrixBody(markdown);
+  const source = params.markdown ?? "";
+  const body = params.preparedBody ?? markdownToMatrixBody(source);
+  const markdown = params.emphasizeLoginChoice
+    ? source.replace("\n\nAlways allow ", "\n\n**Always allow** ")
+    : source;
   const { html, mentions } = await (params.includeMentions === false
     ? {
         html: markdownToMatrixHtml(markdown, { tableMode: params.tableMode }).trimEnd(),

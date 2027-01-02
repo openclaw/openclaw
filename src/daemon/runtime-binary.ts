@@ -59,15 +59,18 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
-export function resolveRuntimeScriptPosition(args: readonly string[]): {
+export function resolveRuntimeScriptPosition(
+  args: readonly string[],
+  executable = args[0] ?? "",
+): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
   sourceIndices: number[];
+  interactive?: true;
   runtimeCwd?: string | null;
   runtimeDotEnvDisabled?: boolean;
 } {
   const operands: Array<{ value: string; module: boolean }> = [];
-  const executable = args[0] ?? "";
   const basename = executable.replaceAll("\\", "/").trim().toLowerCase().split("/").at(-1);
   const bun = isBunRuntime(executable);
   const tsx = basename === "tsx" || basename === "tsx.cmd";
@@ -76,7 +79,9 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   let pendingSubcommand: "run" | "watch" | undefined = bun ? "run" : tsx ? "watch" : undefined;
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
   const sourceIndices: number[] = [];
-  if (!isNodeRuntime(executable) && !bun && !tsx) {
+  let readingNodeOptions = isNodeRuntime(executable);
+  const mode: { interactive?: true } = {};
+  if (!readingNodeOptions && !bun && !tsx) {
     return { position: { kind: "not-runtime" }, operands, sourceIndices };
   }
   for (let index = 1; index < args.length; index++) {
@@ -88,11 +93,19 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
           operands,
           sourceIndices,
           runtimeCwd,
+          ...mode,
           ...(runtimeDotEnvDisabled ? { runtimeDotEnvDisabled: true } : {}),
         };
       }
       operands.push(...args.slice(index + 1).map((value) => ({ value, module: false })));
       break;
+    }
+    if (
+      readingNodeOptions &&
+      (arg === "--print" || arg === "-p") &&
+      (args[index + 1] === undefined || args[index + 1]?.startsWith("-"))
+    ) {
+      continue;
     }
     if (arg === "-e" || arg === "-p" || /^--(?:eval|print|run)(?:=|$)/.test(arg)) {
       if (!arg.includes("=")) {
@@ -120,6 +133,11 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
         operands.push({ value, module: true });
       }
     } else if (arg.startsWith("-")) {
+      readingNodeOptions &&= arg !== "-";
+      if (readingNodeOptions && (arg === "-i" || arg === "--interactive")) {
+        mode.interactive = true;
+        continue;
+      }
       if (bun && arg === "--no-env-file") {
         runtimeDotEnvDisabled = true;
       }
@@ -127,6 +145,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       const nodeOption = !bun && process.allowedNodeEnvironmentFlags.has(option);
       const knownBoolean =
         RUNTIME_BOOLEAN_OPTIONS.has(option) ||
+        (readingNodeOptions && (arg === "-c" || arg === "--check")) ||
         (bun && (option === "--hot" || option === "--no-install" || option === "--no-env-file")) ||
         (nodeOption && process.allowedNodeEnvironmentFlags.has(negated));
       if (sourceIndices.length === 0 && !knownBoolean && !/^--[^=]+=/.test(arg)) {
@@ -144,9 +163,11 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
           operands,
           sourceIndices,
           runtimeCwd,
+          ...mode,
           ...(runtimeDotEnvDisabled ? { runtimeDotEnvDisabled: true } : {}),
         };
       }
+      readingNodeOptions = false;
       pendingSubcommand = undefined;
       operands.push({ value: arg, module: false });
     } else {
@@ -154,6 +175,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
     }
   }
   return {
+    ...mode,
     position: unresolved ?? { kind: "other" },
     operands,
     sourceIndices: unresolved ? [] : sourceIndices,

@@ -44,6 +44,13 @@ export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApp
     return null;
   }
   const argv = normalizeStringArray(candidate.argv);
+  const loginOperation = candidate.loginOperation;
+  if (
+    loginOperation !== undefined &&
+    (typeof loginOperation !== "string" || !/^[a-f0-9]{64}$/u.test(loginOperation))
+  ) {
+    return null;
+  }
   if (argv.length === 0) {
     return null;
   }
@@ -65,6 +72,7 @@ export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApp
   }
   return {
     argv,
+    ...(loginOperation ? { loginOperation } : {}),
     cwd: readNonBlankString(candidate.cwd) ?? null,
     commandText,
     commandPreview: normalizeNonEmptyString(candidate.commandPreview),

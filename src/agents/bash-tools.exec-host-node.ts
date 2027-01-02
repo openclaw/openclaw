@@ -17,7 +17,12 @@ import {
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { isWindowsNodePlatform } from "../infra/node-shell.js";
-import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
+import {
+  APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+  LOGIN_APPROVAL_RECOVERY,
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_DIRECTORY_WARNING,
+} from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -125,6 +130,7 @@ async function reviewNodeHostCommand(
   });
   params.signal?.throwIfAborted();
   const {
+    login,
     analysisOk,
     allowlistSatisfied,
     remoteAllowlistSatisfied,
@@ -139,14 +145,20 @@ async function reviewNodeHostCommand(
     allowAlwaysPersistence,
   } = approvalAnalysis;
   const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
-  const upgradeHint = approvalAnalysis.unverifiedLauncherParent
-    ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
-    : reasons.includes("companion-upgrade-required")
-      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
-      : reasons.includes("node-upgrade-required")
-        ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
-        : undefined;
-  const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
+  const upgradeHint = prepared.oneShotDirectory
+    ? LOGIN_DIRECTORY_WARNING
+    : approvalAnalysis.unverifiedLauncherParent
+      ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
+      : reasons.includes("companion-upgrade-required")
+        ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+        : reasons.includes("node-upgrade-required")
+          ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+          : undefined;
+  const renewalHint = upgradeHint
+    ? `\n${upgradeHint}`
+    : login
+      ? `\n${LOGIN_APPROVAL_RECOVERY}`
+      : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   // A placed command never reaches node system.run, which is what records an
@@ -192,6 +204,16 @@ async function reviewNodeHostCommand(
       `exec denied: host=node allowlist miss (ask=off)${recovery}${renewalHint}`,
     );
   }
+  if (login && (requiresAsk || effectiveSecurity === "allowlist") && target.pty !== prepared.pty) {
+    throw execHostShared.execDeniedError(
+      "Update the node and reconnect before using a terminal for this login operation, or run without a terminal.",
+    );
+  }
+  if (requiresAsk && login && !prepared.plan.loginOperation) {
+    throw execHostShared.execDeniedError(
+      "Update the node and reconnect before reviewing this login operation.",
+    );
+  }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
     throw execHostShared.execDeniedError(
       "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
@@ -208,7 +230,11 @@ async function reviewNodeHostCommand(
   }
   const registerNodeApproval = async (
     approvalId: string,
-    options: { requireDeliveryRoute?: boolean; suppressDelivery?: boolean } = {},
+    options: {
+      requireDeliveryRoute?: boolean;
+      suppressDelivery?: boolean;
+      warningText?: string;
+    } = {},
   ) =>
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
@@ -288,6 +314,15 @@ async function reviewNodeHostCommand(
       };
     }
   };
+
+  const requireLoginAllowlist = (
+    authority: NodeGatewayDispatchAuthority,
+    fallback?: NodeGatewayPolicyCheckpoint,
+  ) =>
+    login &&
+    (authority === "ask-fallback"
+      ? fallback?.askFallback === "allowlist"
+      : authority === "current-policy" && effectiveSecurity === "allowlist");
 
   let inlineApprovedByAsk = false;
   let inlineApprovalDecision: "allow-once" | "allow-always" | null = null;
@@ -424,13 +459,27 @@ async function reviewNodeHostCommand(
           Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
+      const warnings = login
+        ? [
+            LOGIN_APPROVAL_WARNING,
+            ...(prepared.pty
+              ? [
+                  "This command runs in a terminal. Startup files can detect it. The node closes input after launch.",
+                ]
+              : []),
+            ...params.warnings,
+            ...(upgradeHint ? [upgradeHint] : []),
+          ]
+        : params.warnings;
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
-        warnings: params.warnings,
+        warnings,
         approvalRunningNoticeMs: params.approvalRunningNoticeMs,
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
         turnSourceAccountId: params.turnSourceAccountId,
-        register: registerNodeApproval,
+        register: login
+          ? (id) => registerNodeApproval(id, { warningText: warnings.join("\n") })
+          : registerNodeApproval,
         ...approvalDecisionPolicy,
       });
       const {
@@ -553,10 +602,11 @@ async function reviewNodeHostCommand(
           }
 
           try {
+            const authority = approvalSource ?? "human-approval";
             await assertCurrentNodeGatewayPolicyAllowsDispatch({
               machine: target.machine,
               request: params,
-              authority: approvalSource ? "ask-fallback" : "human-approval",
+              authority,
               fallbackPolicy: currentFallback ?? undefined,
             });
             if (params.signal?.aborted) {
@@ -574,6 +624,10 @@ async function reviewNodeHostCommand(
                     target,
                     prepared,
                     request: params,
+                    requireLoginAllowlist: requireLoginAllowlist(
+                      authority,
+                      currentFallback ?? undefined,
+                    ),
                     approved: approvalSource ? undefined : approvedByAsk,
                     approvalDecision: approvalSource
                       ? null
@@ -663,8 +717,11 @@ async function reviewNodeHostCommand(
 
         return execHostShared.buildExecApprovalPendingToolResult({
           host: "node",
-          command: params.command,
-          cwd: params.workdir,
+          agentId: prepared.agentId,
+          loginOperation: prepared.plan.loginOperation,
+          command: login ? prepared.plan.commandText : params.command,
+          nodeArgv: prepared.plan.argv,
+          cwd: login ? prepared.cwd : params.workdir,
           warningText,
           approvalId,
           approvalSlug,
@@ -687,6 +744,7 @@ async function reviewNodeHostCommand(
         target,
         prepared,
         request: params,
+        requireLoginAllowlist: requireLoginAllowlist(inlineDispatchAuthority, inlineFallbackPolicy),
         approved: inlineApprovalSource ? undefined : inlineApprovedByAsk,
         approvalDecision: inlineApprovalSource ? null : inlineApprovalDecision,
         approvalSource: inlineApprovalSource,

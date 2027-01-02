@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
@@ -227,6 +228,109 @@ describe("Control UI refresh nudge", () => {
 });
 
 describe("application approval overlays", () => {
+  it.each(["queued", "projected"])(
+    "requires the displayed %s login offer even when a replacement reuses the ID",
+    async (source) => {
+      const request = successfulRequest();
+      const { harness, overlays } = fixture(request, ["operator.approvals"]);
+      await flushMicrotasks();
+      const initial = {
+        ...approval("login", 1),
+        request: {
+          command: "echo ok",
+          warningText: LOGIN_APPROVAL_WARNING,
+          host: "node",
+          nodeId: "node-lab-east",
+          cwd: "/work",
+        },
+      };
+      harness.emitEvent("exec.approval.requested", initial);
+      const displayed = overlays.snapshot.approvalQueue[0]!;
+      const decide = () =>
+        source === "queued"
+          ? overlays.decideApproval("allow-once", initial.id, undefined, displayed)
+          : overlays.decideApproval("allow-once", initial.id, displayed);
+      const pending = decide();
+      harness.emitEvent("exec.approval.requested", {
+        ...initial,
+        request: { ...initial.request, cwd: "/changed" },
+      });
+      await pending;
+      await decide();
+      await overlays.decideApproval("allow-always", initial.id);
+      expect(request.mock.calls.filter(([method]) => isDecision(method))).toHaveLength(0);
+      expect(readsSent(request)).toBe(0);
+      expectError(overlays, initial.id, "The approval changed. Review the current request.");
+      expectQueue(overlays, initial.id);
+      harness.emitEvent("exec.approval.resolved", { id: initial.id });
+      if (source === "queued") {
+        await decide();
+        expect(request.mock.calls.filter(([method]) => isDecision(method))).toHaveLength(0);
+        harness.emitEvent("exec.approval.requested", initial);
+      }
+      await decide();
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
+        id: initial.id,
+        kind: "exec",
+        decision: "allow-once",
+      });
+      expectQueue(overlays);
+    },
+  );
+
+  it("does not redirect a login denial to a different approval kind while loading", async () => {
+    const request = successfulRequest();
+    const { harness, overlays } = fixture(request);
+    await flushMicrotasks();
+    const initial = approval("login", 1);
+    harness.emitEvent("exec.approval.requested", {
+      ...initial,
+      request: { ...initial.request, warningText: LOGIN_APPROVAL_WARNING },
+    });
+    const pending = overlays.decideApproval("deny", initial.id);
+    harness.emitEvent("plugin.approval.requested", { ...initial, request: { title: "Plugin" } });
+    await pending;
+    expect(decisionsSent(request)).toBe(0);
+    expect(readsSent(request)).toBe(0);
+    expect(overlays.snapshot.approvalQueue).toMatchObject([{ id: initial.id, kind: "plugin" }]);
+  });
+
+  it("reads the recorded denial after losing a reviewed login reply without resending", async () => {
+    vi.mocked(showToast).mockClear();
+    const request = vi.fn<RequestFn>(async (method) => {
+      if (method === "approval.resolve") {
+        throw new Error("request timed out");
+      }
+      return method === "approval.get" ? record("login", "denied", "deny") : [];
+    });
+    const { harness, overlays } = fixture(request);
+    await flushMicrotasks();
+    harness.emitEvent("exec.approval.requested", {
+      ...approval("login", 1),
+      request: {
+        command: "echo login",
+        warningText: LOGIN_APPROVAL_WARNING,
+        host: "gateway",
+        cwd: "/work",
+      },
+    });
+    const displayed = overlays.snapshot.approvalQueue[0]!;
+    harness.emitApproval("other", 2);
+    await overlays.decideApproval("allow-once", displayed.id, undefined, displayed);
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      id: "login",
+      kind: "exec",
+      decision: "allow-once",
+    });
+    expect(decisionsSent(request)).toBe(1);
+    expect(request).toHaveBeenCalledWith("approval.get", { id: "login" }, expect.anything());
+    expect(readsSent(request)).toBe(1);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+      "Denied: echo login",
+    ]);
+    expectQueue(overlays, "other");
+  });
+
   it("admits only the exact creator decision projected by the Gateway without broad approval scope", async () => {
     const request = successfulRequest();
     const { harness, overlays } = fixture(request, ["operator.sessions.read"], {

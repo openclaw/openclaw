@@ -14,6 +14,7 @@ import {
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
   matchSystemRunApprovalBinding,
+  prepareLoginOperation,
   prepareSystemRunMutableFileBinding,
   prepareSystemRunMutableFileApproval,
   prepareSystemRunExecutableIdentityBinding,
@@ -427,6 +428,9 @@ describe("mutable file operand binding", () => {
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed"],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; /usr/bin/env "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
+    ["php", "-l report.php", "report.php"],
+    ["php", "--syntax-check report.php", "report.php"],
+    ["php", "-nlfreport.php", "report.php"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
     await withTempDir("approval-options-", async (cwd) => {
@@ -896,11 +900,9 @@ describe("mutable file operand binding", () => {
         ]) {
           await fsp.writeFile(bash, "true\n");
           const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
-          expect(binding.operands.map((entry) => entry.snapshot.path).toSorted(), text).toEqual([
-            bash,
-            sh,
-            script,
-          ]);
+          const paths = binding.operands.map((entry) => entry.snapshot.path);
+          expect(paths, text).toHaveLength(3);
+          expect(paths, text).toEqual(expect.arrayContaining([bash, sh, script]));
           await fsp.writeFile(bash, "false\n");
           await expectRevalidation(binding, cwd, false);
         }
@@ -1532,6 +1534,86 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "binds the selected program independently of option values and data arguments",
+    async () => {
+      await withTempDir("lua-operand-", async (dir) => {
+        const cwd = fs.realpathSync(dir);
+        for (const name of ["math", "a=1", "report.lua", "input", "off", "-", "script"]) {
+          fs.writeFileSync(path.join(cwd, name), "print(1)");
+        }
+        for (const [runtime, args, file] of [
+          ["lua", "-e a=1 -l math report.lua input", "report.lua"],
+          ["lua-5.4", "-lmath -ea=1 -- report.lua -i", "report.lua"],
+          ["lua5.4", "-- -", "-"],
+          ["luajit", "-j off script input", "script"],
+          ["python3", "-m cProfile script input", "script"],
+          ["python3", "-umcProfile -o off script", "script"],
+          ["python3", "-m profile -s time script input", "script"],
+          ["irb", "-f script input", "script"],
+        ] as const) {
+          const argv = [runtime, ...args.split(" ")];
+          const binding = await bind({ kind: "argv", argv }, cwd);
+          expect(scriptPaths(binding)).toEqual([path.join(cwd, file)]);
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "checks the whole login chain before binding a script in the initial directory",
+    async () => {
+      await withTempDir("login-location-", async (dir) => {
+        const cwd = fs.realpathSync(dir);
+        fs.mkdirSync(path.join(cwd, "other"));
+        const first = path.join(cwd, "report.py");
+        const second = path.join(cwd, "other", "report.py");
+        fs.writeFileSync(first, "print(1)");
+        fs.writeFileSync(second, "print(2)");
+        fs.writeFileSync(`${second}_copy`, "print(4)");
+        const login = (text: string) => ({ kind: "shell" as const, text: `/bin/sh -lc '${text}'` });
+        for (const payload of [
+          "cd other && python3 report.py",
+          "command cd other && python3 report.py",
+          "command -p cd other && python3 report.py",
+          "cd other && command /usr/bin/python3 report.py",
+          "python3 report.py && command /usr/bin/python3 other/*.py",
+          "python3 report.py && source ./other/report.py",
+          "python3 report.py && . ./other/report.py",
+          "python3 report.py && builtin source ./other/report.py",
+          "python3 report.py && LANG=C command -- eval . ./other/report.py",
+          'python3 report.py && /usr/bin/env -S "/usr/bin/python3 other/report.py\\_copy"',
+          'cd other && command /usr/bin/env -S "/usr/bin/python3 report.py 1 2"',
+          'python3 report.py && /bin/sh -c "python3 other/report.py"',
+        ]) {
+          const command = login(payload);
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, payload).toBe(
+            false,
+          );
+        }
+        for (const runtime of ["gdb --batch --command=", "php --file="]) {
+          const absolute = await bind(login(`cd other && ${runtime}${first}`), cwd);
+          expect(scriptPaths(absolute)).toContain(first);
+          const command = login(`cd other && ${runtime}report.py`);
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        }
+        for (const next of [
+          "command -- /usr/bin/python3 -u other/report.py",
+          'command /usr/bin/env -S "/usr/bin/python3 other/report.py 1 2"',
+          '/usr/bin/env --split-string="/usr/bin/python3 other/report.py"',
+          '/usr/bin/env -S "/usr/bin/python3 other/report.py (data)"',
+        ]) {
+          fs.writeFileSync(second, "print(2)");
+          const binding = await bind(login(`python3 report.py && ${next}`), cwd);
+          expect(scriptPaths(binding)).toEqual([first, second]);
+          await expectRevalidation(binding, cwd);
+          fs.writeFileSync(second, "print(3)");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
       const cwd = fs.realpathSync(rawCwd);
@@ -1547,6 +1629,41 @@ describe("mutable file operand binding", () => {
 
       fs.writeFileSync(second, "print('changed')\n");
       await expectRevalidation(binding, cwd, false);
+    });
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["/usr/bin/env LANG=C", ["/usr/bin/env"]],
+    ["/usr/bin/env LANG=C FEATURE-X=on", ["/usr/bin/env"]],
+    ["/usr/bin/env -- FEATURE-X=on", ["/usr/bin/env"]],
+    ["/usr/bin/env /usr/bin/env LANG=C", ["/usr/bin/env", "/usr/bin/env"]],
+  ] as const)("binds each login launcher once for %s", async (prefix, wrappers) => {
+    await withTempDir("login-utility-", async (dir) => {
+      const cwd = fs.realpathSync(dir);
+      const env = { PATH: cwd };
+      const helper = path.join(cwd, "report");
+      const prepare = async () => {
+        const login = await prepareLoginOperation({
+          host: "node",
+          cwd,
+          env,
+          argv: ["/bin/sh", "-lc", `${prefix} report ok`],
+        });
+        assert(login?.ok);
+        expect(login.binding.operands.map(({ argv }) => argv[0])).toEqual([
+          "/bin/sh",
+          ...wrappers,
+          "report",
+        ]);
+        return login.binding;
+      };
+      const absent = await prepare();
+      fs.writeFileSync(helper, "original", { mode: 0o755 });
+      await expectRevalidation(absent, cwd, false);
+      const stable = await prepare();
+      await expectRevalidation(stable, cwd);
+      fs.writeFileSync(helper, "replacement");
+      await expectRevalidation(stable, cwd, false);
     });
   });
 
@@ -1738,6 +1855,8 @@ describe("mutable file operand binding", () => {
         "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
       const cases: Array<[input: string | string[], message: string | null, startupEnv?: boolean]> =
         [
+          [["python3", "-m", "cProfile", "-m", "loader", "job.sh"], null],
+          [["python3", "-m", "runner", "job.sh"], null],
           [["sh", "-s", "job.sh"], startup],
           [["zsh", "-o", "SHIN_STDIN", "-", "job.sh"], startup],
           [["zsh", "+o", "NO_STDIN", "--", "job.sh"], startup],

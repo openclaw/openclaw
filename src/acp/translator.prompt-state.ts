@@ -1,5 +1,6 @@
 import type { PromptResponse, ToolCallLocation, ToolKind } from "@agentclientprotocol/sdk";
 import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
+import type { ExecApprovalLookup } from "../infra/exec-approvals-core.js";
 import type { GatewayExecApprovalDecision } from "./permission-relay.js";
 
 export type AcpDisconnectContext = {
@@ -50,6 +51,7 @@ export type AcpPendingApprovalRelay = {
   resolving?: Promise<boolean>;
   permissionRequest?: AbortController;
   pendingDecision?: GatewayExecApprovalDecision;
+  review?: ExecApprovalLookup;
 };
 
 type AcpPendingToolCall = {

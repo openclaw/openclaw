@@ -16,31 +16,68 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
     );
 }
 
-function hasPhpUnbindableOption(argv: string[]): boolean {
-  return argv.slice(1).some((token) => {
-    const normalized = token.trim().toLowerCase();
-    return (
-      normalized === "-c" ||
-      normalized.startsWith("-c=") ||
-      normalized === "--php-ini" ||
-      normalized.startsWith("--php-ini=") ||
-      normalized.startsWith("-d")
-    );
-  });
+function resolvePhpFile(argv: string[]) {
+  let inline = false;
+  let lint = false;
+  let program: { index: number; file: string } | null = null;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--") {
+      if (lint) {
+        return "ambiguous" as const;
+      }
+      break;
+    }
+    if (!token.startsWith("-")) {
+      if (lint && (program || inline || (index + 1 < argv.length && argv[index + 1] !== "--"))) {
+        return "ambiguous" as const;
+      }
+      return program ?? (index > 1 && !inline ? { index, file: token } : null);
+    }
+    if (token === "--syntax-check" || /^-[nq]*l[nql]*$/u.test(token)) {
+      lint = true;
+      continue;
+    }
+    const match = /^(?:--file(?:=(.*))?|-([nql]*)f(.*))$/su.exec(token);
+    if (match) {
+      lint ||= match[2]?.includes("l") ?? false;
+      const file = match[1] ?? (match[3] || argv[++index]);
+      if (program || !file || file === "-") {
+        return "ambiguous" as const;
+      }
+      program = { index, file };
+      continue;
+    }
+    if (/^-[nq]*[rBER]/u.test(token)) {
+      inline = true;
+      if (/^-[nq]*[rBER]$/u.test(token)) {
+        index++;
+      }
+      continue;
+    }
+    if (/^(?:-[nq]*[dc]|--(?:php-ini|define)(?:=|$))/u.test(token)) {
+      return "unsafe" as const;
+    }
+    if (!/^(?:-[nqhvimsw]+|--(?:no-php-ini|version|help|info|modules))$/u.test(token)) {
+      return "ambiguous" as const;
+    }
+  }
+  return lint && (!program || inline) ? ("ambiguous" as const) : program;
 }
 
-export function hasUnbindableRuntimeApprovalOption(params: {
-  argv: string[];
-  executable: string;
-}): boolean {
-  if (params.executable === "bun") {
-    return hasListedOption(params.argv, BUN_UNBINDABLE_APPROVAL_OPTIONS);
+export function resolveRuntimeFileOptions(argv: string[], executable: string) {
+  if (executable === "php") {
+    return resolvePhpFile(argv);
   }
-  if (params.executable === "deno") {
-    return hasListedOption(params.argv, DENO_UNBINDABLE_APPROVAL_OPTIONS);
+  if (
+    (executable === "bun" && hasListedOption(argv, BUN_UNBINDABLE_APPROVAL_OPTIONS)) ||
+    (executable === "deno" && hasListedOption(argv, DENO_UNBINDABLE_APPROVAL_OPTIONS))
+  ) {
+    return "unsafe" as const;
   }
-  return params.executable === "php" && hasPhpUnbindableOption(params.argv);
+  return null;
 }
+
 export function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {
   for (let i = 1; i < argv.length; i += 1) {
     const token = normalizeNullableString(argv[i]) ?? "";

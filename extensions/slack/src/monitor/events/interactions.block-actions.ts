@@ -17,6 +17,8 @@ import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   decodeSlackApprovalAction,
+  slackLoginControls,
+  slackLoginKey,
   SLACK_APPROVAL_HEADER_BLOCK_ID,
   type SlackApprovalAction,
 } from "../../approval-actions.js";
@@ -213,16 +215,40 @@ async function handleSlackApprovalInteraction(
   }
 
   try {
-    const result = await resolveApprovalOverGateway({
-      cfg: params.ctx.cfg,
-      approvalId: params.approval.approvalId,
-      approvalKind: params.approval.approvalKind,
-      decision: params.approval.decision,
-      channel: "slack",
-      accountId: params.ctx.accountId,
-      senderId:
-        params.approval.approvalKind === "plugin" ? pluginSender.senderId : params.parsed.userId,
-    });
+    const resolve = (approvalId: string, loginGrant?: "startup" | "terminal") =>
+      resolveApprovalOverGateway({
+        cfg: params.ctx.cfg,
+        approvalId,
+        ...(loginGrant ? { loginGrant } : {}),
+        approvalKind: params.approval.approvalKind,
+        decision: params.approval.decision,
+        channel: "slack",
+        accountId: params.ctx.accountId,
+        senderId:
+          params.approval.approvalKind === "plugin" ? pluginSender.senderId : params.parsed.userId,
+      });
+    let result: ApprovalResolveResult;
+    if (params.approval.loginControl) {
+      const token = slackLoginKey(
+        params.approval.approvalId,
+        params.ctx.accountId,
+        params.parsed.channelId,
+        params.parsed.messageTs,
+        params.approval.decision,
+      );
+      const settled = await slackLoginControls.settle(token, (entry) =>
+        resolve(entry.approvalId, entry.loginGrant),
+      );
+      if (settled.kind !== "settled") {
+        if (settled.kind !== "in-flight") {
+          await respondEphemeral(params.respond, "Review the full request in OpenClaw to approve.");
+        }
+        return true;
+      }
+      result = settled.result;
+    } else {
+      result = await resolve(params.approval.approvalId);
+    }
     const terminalLabel = resolveSlackApprovalTerminalLabel(result.approval);
     const prefix = result.applied ? "Resolved" : "Already resolved";
     const { channelId, messageTs } = params.parsed;

@@ -12,16 +12,25 @@ import type {
   MessagePresentationButton,
 } from "../interactive/payload.js";
 import { formatHumanList } from "../shared/human-list.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
+import type { PendingApprovalView } from "./approval-view-model.types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
+import {
+  displayLoginDirectory,
+  displayLoginWarning,
+  hasLoginApprovalWarning,
+  LOGIN_STARTUP_WARNING,
+  hasCompleteLoginReview,
+  loginGrantForDecision,
+} from "./exec-approvals-core.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -50,6 +59,8 @@ export type TypedApprovalActionDescriptor = ExecApprovalActionDescriptor & {
 };
 
 export type ExecApprovalPendingReplyParams = {
+  loginOperation?: string;
+  loginInput?: "closed" | "terminal";
   warningText?: string;
   approvalId: string;
   approvalSlug: string;
@@ -65,6 +76,11 @@ export type ExecApprovalPendingReplyParams = {
   sessionKey?: string | null;
   expiresAtMs?: number;
   nowMs?: number;
+};
+
+type PendingReplyInput = Omit<ExecApprovalPendingReplyParams, "host"> & {
+  nativeActions?: PendingApprovalView["actions"];
+  host: string | null | undefined;
 };
 
 export type ExecApprovalUnavailableReplyParams = {
@@ -106,6 +122,7 @@ type BuildExecApprovalActionDescriptorsParams = {
   approvalCommandId: string;
   ask?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
+  loginInput?: "closed" | "terminal";
 };
 
 function buildApprovalActionDescriptors(
@@ -145,15 +162,21 @@ export function buildTypedApprovalActionDescriptors(
     return [];
   }
   return buildApprovalActionDescriptors(approvalId, resolveAllowedDecisions(params)).map(
-    (descriptor) =>
-      Object.assign(descriptor, {
+    (descriptor) => {
+      const loginGrant =
+        params.approvalKind === "exec" && params.loginInput
+          ? loginGrantForDecision(params.loginInput, descriptor.decision)
+          : undefined;
+      return Object.assign(descriptor, {
         action: {
           type: "approval",
           approvalId,
           approvalKind: params.approvalKind,
           decision: descriptor.decision,
+          ...(loginGrant ? { loginGrant } : {}),
         } satisfies TypedApprovalActionDescriptor["action"],
-      }),
+      });
+    },
   );
 }
 
@@ -289,31 +312,113 @@ export function getExecApprovalReplyMetadata(
   };
 }
 
+export function loginApprovalReplyHint(allowedDecisions: readonly ExecApprovalReplyDecision[]) {
+  return allowedDecisions.includes("allow-once")
+    ? "Open the full request in OpenClaw to save this permission."
+    : "Review the full request in OpenClaw to approve.";
+}
+
+export function resolveExecApprovalReplyOptions(
+  params: Parameters<typeof hasCompleteLoginReview>[0] & Pick<PendingReplyInput, "loginInput">,
+  requested: readonly ExecApprovalReplyDecision[],
+) {
+  if (!params.loginOperation) {
+    return { reviewed: false, allowedDecisions: requested };
+  }
+  const reviewed =
+    requested.some((decision) => decision !== "deny") && hasCompleteLoginReview(params);
+  const canRunOnce = reviewed && (params.host === "node" || params.loginInput === "closed");
+  return {
+    reviewed,
+    allowedDecisions: requested.filter(
+      (decision) => decision === "deny" || (canRunOnce && decision === "allow-once"),
+    ),
+  };
+}
+
+export function loginApprovalDisplay(view: PendingApprovalView, restricted = false) {
+  if (
+    view.approvalKind !== "exec" ||
+    !view.warningText ||
+    !hasLoginApprovalWarning(view.warningText)
+  ) {
+    return undefined;
+  }
+  const offersAlways =
+    !restricted &&
+    view.actions.some(
+      ({ decision, action }) =>
+        decision === "allow-always" && action?.type === "approval" && action.loginGrant,
+    );
+  const scope = view.scope;
+  return {
+    offersAlways,
+    startup: LOGIN_STARTUP_WARNING,
+    warningText: displayLoginWarning(view.warningText, offersAlways),
+    metadata:
+      !offersAlways && scope?.kind === "standing-grant"
+        ? view.metadata.map((field) =>
+            field.label === "Scope"
+              ? { ...field, value: summarizeApprovalScope(scope, false) }
+              : field,
+          )
+        : view.metadata,
+  };
+}
+
+export function buildExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload;
 export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
-): ReplyPayload {
-  const approvalCommandId = params.approvalCommandId?.trim() || params.approvalSlug;
-  const allowedDecisions = resolveAllowedDecisions(params);
+): ReplyPayload;
+export function buildExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload {
+  const requested = resolveAllowedDecisions(params);
+  const { reviewed: review, allowedDecisions } = resolveExecApprovalReplyOptions(params, requested);
   const descriptors = buildExecApprovalActionDescriptors({
-    approvalCommandId,
+    approvalCommandId: params.loginOperation
+      ? params.approvalId
+      : params.approvalCommandId?.trim() || params.approvalSlug,
     allowedDecisions,
   });
+  const savingOffered =
+    review && params.scope?.kind === "standing-grant" && requested.includes("allow-always");
+  const offersAlways =
+    savingOffered ||
+    descriptors.some((action) => action.decision === "allow-always") ||
+    Boolean(
+      params.nativeActions?.some(
+        ({ decision, action }) =>
+          decision === "allow-always" && action?.type === "approval" && action.loginGrant,
+      ),
+    );
   const primaryAction = descriptors[0] ?? null;
   const secondaryActions = descriptors.slice(1);
   const lines: string[] = [];
+  const agentId = normalizeOptionalString(params.agentId);
   const warningText = params.warningText?.trim();
   if (warningText) {
-    lines.push(warningText);
+    lines.push(displayLoginWarning(warningText, offersAlways));
   }
   lines.push("Approval required.");
+  if (params.loginOperation && agentId) {
+    lines.push(`Agent: ${agentId}`);
+  }
+  if (
+    params.loginOperation &&
+    (!review || (!params.nativeActions && allowedDecisions.length < requested.length))
+  ) {
+    const hint = loginApprovalReplyHint(allowedDecisions);
+    if (!warningText?.endsWith(hint)) {
+      lines.push(hint);
+    }
+  }
+  const actions = review ? [] : lines;
   if (primaryAction) {
-    lines.push("Run:");
-    lines.push(formatFencedCodeBlock(primaryAction.command, "txt"));
+    actions.push("Run:", formatFencedCodeBlock(primaryAction.command, "txt"));
   }
   lines.push("Pending command:");
   lines.push(formatFencedCodeBlock(params.command, "sh"));
   if (secondaryActions.length > 0) {
-    lines.push(
+    actions.push(
       "Other options:",
       formatFencedCodeBlock(
         secondaryActions.map((descriptor) => descriptor.command).join("\n"),
@@ -321,19 +426,29 @@ export function buildExecApprovalPendingReplyPayload(
       ),
     );
   }
-  if (!allowedDecisions.includes("allow-always")) {
+  if (!params.loginOperation && !requested.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
   const info: string[] = [];
-  info.push(`Host: ${params.host}`);
+  const host =
+    params.host === "gateway" || params.host === "node" || params.host === "sandbox"
+      ? params.host
+      : params.loginOperation
+        ? "unknown"
+        : "gateway";
+  info.push(`Host: ${host}`);
   if (params.nodeId) {
     info.push(`Node: ${params.nodeId}`);
   }
   if (params.cwd) {
-    info.push(`CWD: ${formatApprovalDisplayPath(params.cwd)}`);
+    info.push(
+      `CWD: ${review ? formatInlineCodeSpan(displayLoginDirectory(params.cwd)) : formatApprovalDisplayPath(params.cwd)}`,
+    );
   }
   if (params.scope) {
-    info.push(`Scope: ${summarizeApprovalScope(params.scope)}`);
+    info.push(
+      `Scope: ${summarizeApprovalScope(params.scope, !params.loginOperation || offersAlways)}`,
+    );
   }
   if (typeof params.expiresAtMs === "number" && Number.isFinite(params.expiresAtMs)) {
     info.push(
@@ -342,6 +457,9 @@ export function buildExecApprovalPendingReplyPayload(
   }
   info.push(`Full id: \`${params.approvalId}\``);
   lines.push(info.join("\n"));
+  if (review) {
+    lines.push(...actions);
+  }
 
   return {
     text: lines.join("\n\n"),
@@ -354,7 +472,7 @@ export function buildExecApprovalPendingReplyPayload(
         approvalId: params.approvalId,
         approvalSlug: params.approvalSlug,
         approvalKind: "exec",
-        agentId: normalizeOptionalString(params.agentId),
+        agentId,
         allowedDecisions,
         sessionKey: normalizeOptionalString(params.sessionKey),
       },
@@ -362,16 +480,18 @@ export function buildExecApprovalPendingReplyPayload(
   };
 }
 
+export function buildTypedExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload;
 export function buildTypedExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
-): ReplyPayload {
+): ReplyPayload;
+export function buildTypedExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload {
   const payload = buildExecApprovalPendingReplyPayload(params);
   return {
     ...payload,
     presentation: buildTypedApprovalPresentation({
       approvalId: params.approvalId,
       approvalKind: "exec",
-      allowedDecisions: resolveAllowedDecisions(params),
+      allowedDecisions: getExecApprovalReplyMetadata(payload)?.allowedDecisions ?? [],
     }),
   };
 }
@@ -387,7 +507,7 @@ export function buildExecApprovalUnavailableReplyPayload(
   };
   const warningText = params.warningText?.trim();
   if (warningText) {
-    lines.push(warningText);
+    lines.push(displayLoginWarning(warningText, false));
   }
 
   if (params.sentApproverDms) {

@@ -365,6 +365,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     executionContext?: InvokeOptions["params"]["executionContext"];
     rawCommand?: string | null;
     systemRunPlan?: SystemRunApprovalPlan | null;
+    requireLoginAllowlist?: boolean;
     preparedPlan?: SystemRunApprovalPlan;
     cwd?: string;
     agentId?: string;
@@ -474,6 +475,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           executionContext: params.executionContext,
           rawCommand: dispatchRawCommand,
           systemRunPlan,
+          requireLoginAllowlist: params.requireLoginAllowlist,
           cwd: dispatchCwd,
           agentId: dispatchAgentId,
           approvalDecision: params.approvalDecision,
@@ -883,7 +885,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "rewrites nested safe-bin shell chains before execution in allowlist mode",
+    "rewrites nested safe-bin chains only for a non-login shell in allowlist mode",
     async () => {
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
         const expectedTrPath = fs.realpathSync(
@@ -892,11 +894,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const expectedHeadPath = fs.realpathSync(
           fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head",
         );
-        const { runCommand, sendInvokeResult } = await runLocal({
-          security: "allowlist",
-          command: ["/bin/sh", "-lc", "sh -c 'tr a b && head -c 16'"],
-          rawCommand: "sh -c 'tr a b && head -c 16'",
-        });
+        const rawCommand = "sh -c 'tr a b && head -c 16'";
+        const invoke = (flag: string) =>
+          runLocal({
+            security: "allowlist",
+            command: ["/bin/sh", flag, rawCommand],
+            rawCommand,
+          });
+        const login = await invoke("-lc");
+        expect(login.runCommand).not.toHaveBeenCalled();
+        expectError(login.sendInvokeResult, "login");
+        const { runCommand, sendInvokeResult } = await invoke("-c");
 
         const payload = runArgv(runCommand)[2] ?? "";
         expect(payload).not.toContain("tr a b && head -c 16");
@@ -1080,6 +1088,147 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         }
       } finally {
         resolutionSpy.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the launcher, login and child permissions separate during preparation and use",
+    async () => {
+      const cwd = fixtureDir("login-wrapper-");
+      const rawCommand = "/usr/bin/id";
+      const shell = ["/bin/sh", "-lc", rawCommand];
+      const command = ["/usr/bin/nice", ...shell];
+      const bound = (argv: string[]) => ({
+        pattern: fs.realpathSync(argv[0] ?? ""),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+      });
+      const launcher = bound(command);
+      const login = bound(shell);
+      const child = { pattern: fs.realpathSync(rawCommand) };
+      for (const allowlist of [
+        [launcher],
+        [launcher, login],
+        [launcher, child],
+        [login, child],
+        [launcher, login, child],
+      ]) {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const request = { command, rawCommand, cwd, agentId: "main" };
+        const plan = await buildSystemRunApprovalPlan(request, true, allowlist);
+        requireApprovalPlan(plan);
+        const covered = allowlist.length === 3;
+        expect(Boolean(plan.wholeLoginAllowed)).toBe(covered);
+        const result = await runLocal({ ...request, security: "allowlist", ask: "off" });
+        expect(result.runCommand).toHaveBeenCalledTimes(covered ? 1 : 0);
+        const stored = loadExecApprovals().agents?.main?.allowlist;
+        expect(stored?.map((entry) => entry.lastResolvedPath)).toEqual(
+          allowlist.map((entry) => (covered ? entry.pattern : undefined)),
+        );
+        if (covered) {
+          expect(runArgv(result.runCommand)).toEqual(command);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retains the matched shell alias with and without separate payload text",
+    async () => {
+      const cwd = fixtureDir("login-pair-");
+      const alias = path.join(cwd, "sh");
+      fs.symlinkSync("/bin/bash", alias);
+      const shell = [alias, "-lc", "/usr/bin/id"];
+      const command = ["/usr/bin/nice", ...shell];
+      const bind = (argv: string[]) => {
+        const rawExecutable = argv[0] ?? "";
+        const pattern = fs.realpathSync(rawExecutable);
+        return {
+          pattern,
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd, process.platform, {
+            kind: "executable",
+            rawExecutable,
+            executableName: path.basename(rawExecutable),
+            resolvedPath: rawExecutable,
+            resolvedRealPath: pattern,
+          }),
+        };
+      };
+      const launcher = bind(command);
+      const login = bind(shell);
+      const invoke = (argv: string[], allowlist: ExecAllowlistEntry[]) => {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        return runLocal({ command: argv, cwd, agentId: "main", security: "allowlist", ask: "off" });
+      };
+      const allowed = await invoke(command, [launcher, login]);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      const rawCommand = "/usr/bin/id";
+      const child = { pattern: fs.realpathSync(rawCommand) };
+      const request = { command, rawCommand, cwd, agentId: "main" };
+      for (const rule of [bind([login.pattern, ...shell.slice(1)]), login]) {
+        const allowlist = [{ pattern: launcher.pattern }, rule, child];
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const plan = await buildSystemRunApprovalPlan(request, true, allowlist);
+        requireApprovalPlan(plan);
+        expect(Boolean(plan.wholeLoginAllowed)).toBe(rule === login);
+        const result = await runLocal({ ...request, security: "allowlist", ask: "off" });
+        expect(result.runCommand).toHaveBeenCalledTimes(rule === login ? 1 : 0);
+      }
+      const changed = ["/usr/bin/nice", "/bin/bash", "-lc", "/usr/bin/id"];
+      expect((await invoke(changed, [bind(changed), login])).runCommand).not.toHaveBeenCalled();
+      expect((await invoke(command, [login])).runCommand).not.toHaveBeenCalled();
+      expect(
+        (await invoke(command, [launcher, { ...login, source: "allow-always" }])).runCommand,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rechecks skill trust at commit only when the wrapped login relies on it",
+    async () => {
+      const cwd = fixtureDir("login-skill-");
+      const report = executable(cwd, "report");
+      vi.stubEnv("PATH", cwd + path.delimiter + process.env.PATH);
+      const shell = ["/bin/sh", "-lc", "report"];
+      const command = ["/usr/bin/nice", ...shell];
+      const launcher = { pattern: fs.realpathSync("/usr/bin/nice") };
+      const login = {
+        pattern: fs.realpathSync("/bin/sh"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(shell, cwd),
+      };
+      for (const independent of [false, true]) {
+        const allowlist = independent ? [launcher, login, { pattern: report }] : [launcher, login];
+        const save = (autoAllowSkills: boolean) =>
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist, autoAllowSkills } }),
+          );
+        save(true);
+        const commit = vi.fn(async (input: Parameters<typeof commitExecAuthorizationLocked>[0]) => {
+          save(false);
+          return commitExecAuthorizationLocked(input);
+        });
+        const result = await runLocal({
+          command,
+          rawCommand: "report",
+          cwd,
+          agentId: "main",
+          security: "allowlist",
+          ask: "off",
+          skillBinsCurrent: async () => [{ name: "report", resolvedPath: report }],
+          commitExecAuthorization: commit,
+        });
+        expect(commit).toHaveBeenCalledOnce();
+        expect(result.runCommand).toHaveBeenCalledTimes(independent ? 1 : 0);
+        const stored = loadExecApprovals().agents?.main?.allowlist;
+        expect(stored?.map((entry) => entry.lastResolvedPath)).toEqual(
+          allowlist.map((entry) => (independent ? entry.pattern : undefined)),
+        );
       }
     },
   );
@@ -1291,7 +1440,374 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "replays a script grant only through a bound Linux node shell command",
+    "enforces restrictive login dispatch on a full node without restricting independent access",
+    async () => {
+      const cwd = fixtureDir("login-policy-");
+      const rawCommand = "/bin/echo ok";
+      const command = buildNodeShellCommand(rawCommand, "linux");
+      approvalsStore.saveExecApprovals(
+        policy("full", "off", "deny", {
+          main: { allowlist: [{ pattern: fs.realpathSync("/bin/echo") }] },
+        }),
+      );
+      const request = { security: "full", ask: "off", cwd, command, rawCommand } as const;
+      const restricted = await runLocal({ ...request, requireLoginAllowlist: true });
+      expect.soft(restricted.runCommand).not.toHaveBeenCalled();
+      const independent = await runLocal(request);
+      expect(runArgv(independent.runCommand)).toEqual(command);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a different directory at the same path after login preparation",
+    async () => {
+      const parent = fixtureDir("login-directory-");
+      const cwd = path.join(parent, "work");
+      fs.mkdirSync(cwd);
+      const rawCommand = "/bin/cat report.txt";
+      const prepared = await buildSystemRunApprovalPlan({
+        command: buildNodeShellCommand(rawCommand, "linux"),
+        rawCommand,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      fs.writeFileSync(path.join(cwd, "report.txt"), "original");
+      expectOk((await runLocal(request)).sendInvokeResult);
+      fs.renameSync(cwd, path.join(parent, "old"));
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, "report.txt"), "replacement");
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "review this login operation");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rechecks the executable selected on PATH after committing a login approval",
+    async () => {
+      const cwd = fixtureDir("login-work-");
+      const bin = fixtureDir("login-bin-");
+      const helper = path.join(bin, "report");
+      fs.writeFileSync(helper, "#!/bin/sh\necho original\n", { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand("report ok", "linux");
+      const request = {
+        command,
+        rawCommand: "report ok",
+        cwd,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(helper, "#!/bin/sh\necho changed\n");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "changed");
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["/bin/sh", "/usr/bin/env /bin/sh"])(
+    "dispatches the unchanged login payload %s after approval",
+    async (rawCommand) => {
+      const cwd = fixtureDir("login-shell-");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand(rawCommand, "linux");
+      const prepared = await buildSystemRunApprovalPlan({
+        command,
+        rawCommand,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.loginOperation).toBeDefined();
+      const result = await runLocal({
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      });
+      expectOk(result.sendInvokeResult);
+      expect(runArgv(result.runCommand)).toEqual(command);
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([{ prefix: [] }, { prefix: ["/usr/bin/env", "LANG=C"] }])(
+    "runs a reviewed login with $prefix until its PATH launcher stops selecting the shell",
+    async ({ prefix }) => {
+      const cwd = fixtureDir("login-target-");
+      const bin = fixtureDir("login-bin-");
+      const launcher = path.join(bin, "runner");
+      fs.symlinkSync("/bin/bash", launcher);
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = [...prefix, "runner", "-lc", "true"];
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd, agentId: "main" });
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      fs.unlinkSync(launcher);
+      fs.symlinkSync("/usr/bin/wc", launcher);
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "review this login operation again");
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
+    "checks the named %s in a login command at approval and immediately before use",
+    async (target) => {
+      const cwd = fixtureDir("login-nested-script-");
+      const shell = path.join(cwd, "sh");
+      fs.copyFileSync("/bin/sh", shell);
+      const script = path.join(cwd, "report.sh");
+      fs.writeFileSync(script, "echo first\n");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const text = shell + " " + script;
+      const command = buildNodeShellCommand(text, "linux");
+      const prepared = await buildSystemRunApprovalPlan({
+        command,
+        rawCommand: text,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(target === "script" ? script : shell, "echo replaced\n");
+          return assertCurrent;
+        },
+      });
+      expect.soft(changed.runCommand).not.toHaveBeenCalled();
+      expect((await runLocal(request)).runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "inspects the selected interpreter after successive environment assignments",
+    async () => {
+      const cwd = fixtureDir("env-runtime-");
+      const alias = path.join(cwd, "runner");
+      fs.symlinkSync(executable(cwd, "node"), alias);
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      const prefix = ["/usr/bin/env", "LANG=C", "/usr/bin/env", "LC_ALL=C", alias];
+      const inline = [...prefix, "-e", "0"];
+      for (const command of [inline, buildNodeShellCommand(inline.join(" "), "linux")]) {
+        const blocked = await runLocal({ cwd, command });
+        expectError(
+          blocked.sendInvokeResult,
+          "requires explicit approval in strictInlineEval mode",
+        );
+        expect(blocked.runCommand).not.toHaveBeenCalled();
+      }
+      const version = [...prefix, "--version"];
+      expect(runArgv((await runLocal({ cwd, command: version })).runCommand)).toEqual(version);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { text: "./bash -W ignore report.js", changed: "login" },
+    { text: "luajit -j off report.js", changed: "login" },
+    { text: "runtime -e 0", changed: "strictInlineEval" },
+    { text: "LANG=C runtime report.js", changed: "login" },
+    { text: "LANG=C command runtime report.js *.txt", changed: "login" },
+    { text: "gdb --batch -x report.js", changed: "login" },
+    { text: "gdb-multiarch --batch -x report.js", changed: "login" },
+    { text: "lldb -b -s report.js", changed: "login" },
+  ])(
+    "rechecks the selected program before reusing a login for $text",
+    async ({ text, changed }) => {
+      const cwd = fixtureDir("login-reuse-");
+      const bin = fixtureDir("login-bin-");
+      fs.symlinkSync(executable(bin, "node"), path.join(bin, "runtime"));
+      executable(bin, "gdb");
+      if (text.startsWith("luajit ")) {
+        executable(bin, "luajit");
+        fs.writeFileSync(path.join(cwd, "off"), "decoy");
+      }
+      if (text.startsWith("./bash ")) {
+        fs.symlinkSync(executable(bin, "python3"), path.join(cwd, "bash"));
+        fs.writeFileSync(path.join(cwd, "ignore"), "decoy");
+      }
+      executable(bin, "gdb-multiarch");
+      executable(bin, "lldb");
+      const script = path.join(cwd, "report.js");
+      fs.writeFileSync(script, "console.log(1)");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand(text, "linux");
+      const request = { command, cwd, security: "allowlist", ask: "on-miss" } as const;
+      await withEnvAsync({ PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` }, async () => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command,
+          rawCommand: text,
+          cwd,
+          agentId: "main",
+        });
+        requireApprovalPlan(prepared);
+        const approved = await runLocal({
+          ...request,
+          systemRunPlan: prepared.plan,
+          approvalDecision: "allow-always",
+        });
+        expect(runArgv(approved.runCommand)).toEqual(command);
+        expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+        if (changed === "login") {
+          fs.writeFileSync(script, "console.log(2)");
+        } else {
+          setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+        }
+        const blocked = await runLocal(request);
+        expect(blocked.runCommand).not.toHaveBeenCalled();
+        expectError(blocked.sendInvokeResult, changed);
+        if (changed === "login") {
+          const stale = await runLocal({
+            ...request,
+            systemRunPlan: prepared.plan,
+            approvalDecision: "allow-once",
+          });
+          expect(stale.runCommand).not.toHaveBeenCalled();
+          expectError(stale.sendInvokeResult, "review this login operation again");
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(['"$REPORT"', "*.py"])(
+    "does not bind a literal namesake of an expanded script %s",
+    async (word) => {
+      const cwd = fixtureDir("login-operand-");
+      const bin = fixtureDir("login-bin-");
+      fs.symlinkSync(executable(bin, "python3"), path.join(bin, "runner"));
+      fs.writeFileSync(path.join(cwd, word.replaceAll('"', "")), "print(1)");
+      const rawCommand = `LANG=C runner ${word}`;
+      await withEnvAsync({ PATH: `${bin}:${process.env.PATH ?? ""}` }, async () => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command: buildNodeShellCommand(rawCommand, "linux"),
+          rawCommand,
+          cwd,
+        });
+        expect(prepared).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reuses a direct login approval only for the reviewed script on a fresh request",
+    async () => {
+      const cwd = fixtureDir("login-script-");
+      const script = path.join(cwd, "report.sh");
+      fs.writeFileSync(script, "echo first\n");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = ["/bin/sh", "-l", script];
+      const request = { command, cwd, security: "allowlist", ask: "on-miss" } as const;
+      const first = await runLocal({ ...request, approvalDecision: "allow-always" });
+      expectOk(first.sendInvokeResult);
+      expect(runArgv(first.runCommand)).toEqual(command);
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const alias = path.join(cwd, "sh");
+      fs.symlinkSync("/bin/sh", alias);
+      const renamed = await runLocal({ ...request, command: [alias, "-l", script] });
+      expect(renamed.runCommand).not.toHaveBeenCalled();
+      expectError(renamed.sendInvokeResult, "login");
+      fs.writeFileSync(script, "echo replacement\n");
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "login");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requires login consent independently of an executable rule and reuses only the reviewed operation",
+    async () => {
+      const cwd = fixtureDir("login-approval-");
+      const pattern = fs.realpathSync("/bin/echo");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [{ pattern }] } }),
+      );
+      const request = {
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        command: buildNodeShellCommand("/bin/echo ok", "linux"),
+        rawCommand: "/bin/echo ok",
+      } as const;
+      const missed = await runLocal(request);
+      expect(missed.runCommand).not.toHaveBeenCalled();
+      expectError(missed.sendInvokeResult, "exact command");
+      expectError(missed.sendInvokeResult, "openclaw approvals allowlist login");
+      expectError(missed.sendInvokeResult, "--revoke");
+      for (const approvalDecision of ["allow-once", "allow-always"] as const) {
+        const approved = await runLocal({ ...request, approvalDecision });
+        expectOk(approved.sendInvokeResult);
+        expect(runArgv(approved.runCommand)).toEqual(request.command);
+        const repeated = await runLocal(request);
+        expect(repeated.runCommand).toHaveBeenCalledTimes(
+          approvalDecision === "allow-always" ? 1 : 0,
+        );
+      }
+      for (const change of [
+        {
+          command: buildNodeShellCommand("/bin/echo changed", "linux"),
+          rawCommand: "/bin/echo changed",
+        },
+        { cwd: fixtureDir("other-cwd-") },
+        { env: { LANG: "C" } },
+        { agentId: "other" },
+      ]) {
+        expect((await runLocal({ ...request, ...change })).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await runLocal({ ...request, command: ["/bin/echo", "ok"] })).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps script and launcher grants on non-login commands and requires explicit login review",
     async () => {
       const cwd = fixtureDir("node-shell-script-");
       const pattern = executable(cwd, "job.sh");
@@ -1309,8 +1825,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const startup = await runLocal({ ...bound, command: ["/bin/bash", "-lc", text] });
       expect(startup.runCommand).not.toHaveBeenCalled();
       const replay = await runLocal(bound);
-      expectOk(replay.sendInvokeResult);
-      expect(runArgv(replay.runCommand)).toEqual(command);
+      expect(replay.runCommand).not.toHaveBeenCalled();
+      expectError(replay.sendInvokeResult, "login");
+      const direct = buildNodeShellCommand(text, "darwin");
+      expect(runArgv((await runLocal({ ...bound, command: direct })).runCommand)).toEqual(direct);
 
       const launcher = executable(cwd, "nice");
       const allowlist = [{ pattern, argPattern }, { pattern: launcher }];
@@ -1322,15 +1840,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: buildNodeShellCommand(relative, "linux"),
       });
       expect(denied.runCommand).not.toHaveBeenCalled();
-      expectError(denied.sendInvokeResult, "allowlist miss. Login startup can change directories.");
+      expectError(denied.sendInvokeResult, "login");
       const rawCommand = `'${launcher}' /bin/sh '${pattern}' report`;
       const wrapped = {
         ...request,
         rawCommand,
         command: buildNodeShellCommand(rawCommand, "linux"),
       };
+      expect((await runLocal(wrapped)).runCommand).not.toHaveBeenCalled();
+      const nonLogin = { ...wrapped, command: buildNodeShellCommand(rawCommand, "darwin") };
       const changed = await runLocal({
-        ...wrapped,
+        ...nonLogin,
         commitExecAuthorization: async (input) => {
           const assertCurrent = await commitExecAuthorizationLocked(input);
           fs.writeFileSync(launcher, "# changed");
@@ -1344,7 +1864,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         true,
       );
       fs.writeFileSync(launcher, "");
-      expectOk((await runLocal(wrapped)).sendInvokeResult);
+      expectOk((await runLocal(nonLogin)).sendInvokeResult);
     },
   );
 
@@ -1368,23 +1888,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const relative = `${prefix} ${prefix === "/bin/sh" ? "./-x" : "-x"} report`;
         const denied = await invoke(relative);
         expect(denied.runCommand).not.toHaveBeenCalled();
-        expectError(
-          denied.sendInvokeResult,
-          "Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
-        );
+        expectError(denied.sendInvokeResult, "Review this login operation");
         expectOk((await invoke(relative, "darwin")).sendInvokeResult);
-        expectOk((await invoke(`${prefix} '${pattern}' report`)).sendInvokeResult);
+        const absolute = `${prefix} '${pattern}' report`;
+        expect((await invoke(absolute)).runCommand).not.toHaveBeenCalled();
+        expectOk((await invoke(absolute, "darwin")).sendInvokeResult);
       }
       const bare = `bash -- '${pattern}' report`;
       for (const PATH of ["lookup:/usr/bin:/bin", ":/usr/bin:/bin"]) {
         await withEnvAsync({ PATH }, async () => {
           expect((await invoke(bare)).runCommand).not.toHaveBeenCalled();
-          expectOk((await invoke(`/bin/${bare}`)).sendInvokeResult);
+          expect((await invoke(`/bin/${bare}`)).runCommand).not.toHaveBeenCalled();
+          expectOk((await invoke(`/bin/${bare}`, "darwin")).sendInvokeResult);
           expectOk((await invoke(bare, "darwin")).sendInvokeResult);
         });
       }
       await withEnvAsync({ PATH: "/usr/bin:/bin:lookup" }, async () => {
-        expectOk((await invoke(bare)).sendInvokeResult);
+        expect((await invoke(bare)).runCommand).not.toHaveBeenCalled();
+        expectOk((await invoke(bare, "darwin")).sendInvokeResult);
       });
     },
   );
@@ -1473,6 +1994,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const inline = await invoke(command);
       expectOk(inline.sendInvokeResult);
       expect(runArgv(inline.runCommand)).toEqual(command);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves the restricted Bash rule and script check when profiles are disabled",
+    async () => {
+      const cwd = fixtureDir("bash-profile-");
+      const script = executable(cwd, "report.sh");
+      const pattern = fs.realpathSync("/bin/bash");
+      const command = [pattern, "--noprofile", "-l", "./report.sh"];
+      const argPattern = "^--noprofile -l [.]/report[.]sh$";
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+      );
+      const request = { security: "allowlist", ask: "off", cwd, command } as const;
+      const allowed = await runLocal(request);
+      expectOk(allowed.sendInvokeResult);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      const changed = await runLocal({ ...request, command: [...command, "other"] });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      fs.writeFileSync(script, "# changed");
+      const stale = await runLocal({ preparedPlan: prepared.plan, approved: true });
+      expect(stale.runCommand).not.toHaveBeenCalled();
+      expectError(stale.sendInvokeResult, "script operand changed");
     },
   );
 

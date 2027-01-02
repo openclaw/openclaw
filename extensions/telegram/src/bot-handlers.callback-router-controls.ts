@@ -14,7 +14,11 @@ import {
 import { isApprovalNotFoundError } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { TelegramApprovalCallback } from "./approval-callback-data.js";
+import {
+  telegramLoginControls,
+  telegramLoginKey,
+  type TelegramApprovalCallback,
+} from "./approval-callback-data.js";
 import {
   buildTelegramCanonicalApprovalTerminalText,
   buildTelegramInvalidApprovalTerminalText,
@@ -82,6 +86,8 @@ function isApprovalAlreadyResolvedError(error: unknown): boolean {
 type LegacyApprovalCallback = NonNullable<ReturnType<typeof parseExecApprovalCommandText>>;
 
 export function createTelegramCallbackApprovalRuntime(params: {
+  chatId: string;
+  messageId: string;
   accountId: RegisterTelegramHandlerParams["accountId"];
   runtimeCfg: OpenClawConfig;
   senderId: string;
@@ -145,12 +151,14 @@ export function createTelegramCallbackApprovalRuntime(params: {
 
   const resolveCanonicalApproval = async (
     approvalCallback: TelegramApprovalCallback,
+    loginGrant?: "startup" | "terminal",
   ): Promise<ApprovalResolveResult> =>
     await resolveApprovalOverGateway({
       cfg: runtimeCfg,
       approvalId: approvalCallback.approvalId,
       approvalKind: approvalCallback.approvalKind,
       decision: approvalCallback.decision,
+      ...(loginGrant ? { loginGrant } : {}),
       channel: "telegram",
       accountId,
       senderId,
@@ -176,6 +184,27 @@ export function createTelegramCallbackApprovalRuntime(params: {
       return;
     }
     try {
+      if (approvalCallback.loginControl) {
+        const token = telegramLoginKey(
+          approvalCallback.approvalId,
+          accountId,
+          params.chatId,
+          params.messageId,
+          approvalCallback.decision,
+        );
+        const settled = await telegramLoginControls.settle(token, ({ approvalId, loginGrant }) =>
+          resolveCanonicalApproval({ ...approvalCallback, approvalId }, loginGrant),
+        );
+        if (settled.kind === "settled") {
+          await terminalizeCanonicalApproval(
+            { ...approvalCallback, approvalId: settled.binding.approvalId },
+            settled.result,
+          );
+        } else if (settled.kind !== "in-flight") {
+          await replyToCallbackChat("Review the full request in OpenClaw to approve.");
+        }
+        return;
+      }
       const result = await resolveCanonicalApproval(approvalCallback);
       if (!result.applied) {
         logVerbose(

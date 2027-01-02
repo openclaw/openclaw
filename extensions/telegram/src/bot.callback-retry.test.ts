@@ -11,12 +11,14 @@ import { createTelegramCallbackContext } from "./bot.test-helpers.js";
 import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
 
 const {
+  resolveExecApprovalSpy,
   answerCallbackQuerySpy,
   editMessageReplyMarkupSpy,
   getLoadConfigMock,
   getOnHandler,
   sendMessageSpy,
 } = await import("./bot.create-telegram-bot.test-harness.js");
+const { telegramApprovalNativeRuntime } = await import("./approval-handler.runtime.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
 const { runWithTelegramSpooledReplayUpdate, runWithTelegramUpdateProcessingFrame } =
   await import("./bot-processing-outcome.js");
@@ -132,4 +134,129 @@ it.each([
     "This action is no longer available.",
     undefined,
   );
+});
+
+it("requires a current matching Telegram receipt and authorized sender for disclosed login", async () => {
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + 60_000;
+  const warningText =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+  const id = "req-123";
+  const request = {
+    id,
+    createdAtMs: nowMs,
+    expiresAtMs,
+    request: {
+      command: "/bin/sh -lc 'echo ok'",
+      agentId: "reports-east",
+      warningText,
+      cwd: "/home/dev/work",
+      loginOperation: "a".repeat(64),
+    },
+  };
+  const view = {
+    approvalId: id,
+    approvalKind: "exec" as const,
+    phase: "pending" as const,
+    title: "Exec approval",
+    metadata: [],
+    commandText: request.request.command,
+    host: "gateway" as const,
+    agentId: request.request.agentId,
+    warningText,
+    expiresAtMs,
+    actions: (["allow-once", "deny"] as const).map((decision) => ({
+      decision,
+      label: decision === "deny" ? "Deny" : "Allow once",
+      style: decision === "deny" ? ("danger" as const) : ("success" as const),
+      command: "/approve " + id + " " + decision,
+      action: {
+        type: "approval" as const,
+        approvalId: id,
+        approvalKind: "exec" as const,
+        decision,
+        ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
+      },
+    })),
+  };
+  const params = {
+    cfg: {},
+    accountId: "default",
+    context: { token: "test" },
+    request,
+    view,
+    approvalKind: "exec" as const,
+    nowMs,
+  };
+  const pendingPayload =
+    await telegramApprovalNativeRuntime.presentation.buildPendingPayload(params);
+  expect(JSON.stringify(pendingPayload)).not.toContain("even if what runs at startup changes.");
+  expect(pendingPayload.text).toContain("Agent: reports-east");
+  expect(pendingPayload.text).toContain(warningText.split("\n\n")[0]);
+  expect(pendingPayload.text).not.toContain("lets this agent repeat");
+
+  const data = JSON.stringify(pendingPayload.buttons).match(/tga1:l:o:[a-zA-Z0-9_-]+/)?.[0];
+  expect(data).toBeDefined();
+  expect(Buffer.byteLength(data!)).toBeLessThanOrEqual(64);
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig({
+      allowFrom: ["800"],
+      dmPolicy: "allowlist",
+      execApprovals: { enabled: true, approvers: ["800"] },
+    }),
+  );
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
+  const callback = getOnHandler("callback_query");
+  let sequence = 0;
+  const press = async (chat = 1234, message = 42, sender = 800) =>
+    callback(
+      createTelegramCallbackContext({
+        id: "cbq-login-" + sequence++,
+        data: data!,
+        from: { id: sender, first_name: "Member" },
+        message: {
+          chat: { id: chat, type: "private" },
+          message_id: message,
+          reply_markup: { inline_keyboard: [[{ text: "Allow once", callback_data: data! }]] },
+        },
+      }),
+    );
+  await press();
+  const bind = async () =>
+    telegramApprovalNativeRuntime.interactions?.bindPending?.({
+      ...params,
+      pendingPayload,
+      entry: { chatId: "1234", messageId: "42" },
+    });
+  await bind();
+  await press(1235);
+  await press(1234, 43);
+  await press(1234, 42, 9);
+  expect(resolveExecApprovalSpy).not.toHaveBeenCalled();
+  await press();
+  await press();
+  expect(resolveExecApprovalSpy).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      approvalId: id,
+      loginGrant: "terminal",
+      decision: "allow-once",
+    }),
+  );
+  await bind();
+  vi.spyOn(Date, "now").mockReturnValue(expiresAtMs);
+  await press();
+  expect(resolveExecApprovalSpy).toHaveBeenCalledOnce();
+  const cut = await telegramApprovalNativeRuntime.presentation.buildPendingPayload({
+    ...params,
+    view: { ...view, commandText: "a".repeat(4200) },
+  });
+  expect(cut.text).toContain("Review the full request");
+  expect(cut.text).toContain(warningText.split("\n\n")[0]);
+  expect(cut.text).not.toContain("lets this agent repeat");
+  expect(JSON.stringify(cut.buttons)).not.toContain("tga1:l:");
+  expect(JSON.stringify(cut.buttons)).toContain("tga1:e:d:");
 });

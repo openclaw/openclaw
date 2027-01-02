@@ -1,4 +1,5 @@
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
+import { createNativeApprovalControlRegistry } from "openclaw/plugin-sdk/approval-runtime";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ComponentData } from "./internal/components.base.js";
 
@@ -49,7 +50,11 @@ export function buildExecApprovalCustomId(
   approvalId: string,
   approvalKind: DiscordApprovalAction["approvalKind"],
   decision: DiscordApprovalAction["decision"],
+  loginNonce?: string,
 ): string {
+  if (loginNonce && approvalKind === "exec" && decision !== "deny") {
+    return `execapproval:kind=login;id=${loginNonce};action=${decision}`;
+  }
   return encodeBoundedDiscordApprovalCustomId({
     type: "approval",
     approvalId,
@@ -62,6 +67,7 @@ export function parseExecApprovalData(data: ComponentData): {
   approvalId: string;
   approvalKind: DiscordApprovalAction["approvalKind"];
   action: DiscordApprovalAction["decision"];
+  loginControl?: true;
 } | null {
   if (!data || typeof data !== "object") {
     return null;
@@ -71,6 +77,13 @@ export function parseExecApprovalData(data: ComponentData): {
   const rawId = coerce(data.id);
   const rawKind = coerce(data.kind);
   const rawAction = coerce(data.action);
+  if (
+    rawKind === "login" &&
+    /^[a-zA-Z0-9_-]{24}$/.test(rawId) &&
+    (rawAction === "allow-once" || rawAction === "allow-always")
+  ) {
+    return { approvalId: rawId, approvalKind: "exec", action: rawAction, loginControl: true };
+  }
   if (!rawId || (rawKind !== "exec" && rawKind !== "plugin" && rawKind !== "system-agent")) {
     return null;
   }
@@ -92,3 +105,6 @@ export function parseExecApprovalData(data: ComponentData): {
     action: rawAction,
   };
 }
+
+export const discordLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const discordLoginKey = discordLoginControls.key;

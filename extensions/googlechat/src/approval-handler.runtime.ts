@@ -6,6 +6,7 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { resolveExecApprovalReviewUrl } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   formatChannelApprovalResolvedLabel,
@@ -46,6 +47,7 @@ type GoogleChatApprovalHandlerContext = {
 type GoogleChatApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
+  loginGrant?: "startup" | "terminal";
 };
 
 type PreparedGoogleChatTarget = {
@@ -81,9 +83,13 @@ function resolveHandlerAccount(
   return account;
 }
 
-function buildPendingSections(view: PendingApprovalView) {
+function buildPendingSections(
+  view: PendingApprovalView,
+  warning?: ReturnType<typeof buildTextWidget>,
+) {
   if (view.approvalKind === "exec") {
     return [
+      ...(warning ? [{ header: "Review", widgets: [warning] }] : []),
       { header: "Command", widgets: [buildCodeWidget(view.commandText)] },
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [{ header: "Preview", widgets: [buildCodeWidget(view.commandPreview)] }]
@@ -108,22 +114,16 @@ function buildPendingSections(view: PendingApprovalView) {
   return [{ header: "Change", widgets: [buildTextWidget(view.operationSummary)] }];
 }
 
-function buildMetadataSection(
-  view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView,
-) {
+function buildMetadata(view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView) {
+  const text = [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
+    .map(
+      (item) => `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
+    )
+    .join("<br>");
+  const widget = buildTextWidget(text, "html");
   return {
-    header: "Details",
-    widgets: [
-      buildTextWidget(
-        [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
-          .map(
-            (item) =>
-              `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
-          )
-          .join("<br>"),
-        "html",
-      ),
-    ],
+    section: { header: "Details", widgets: [widget] },
+    shortened: widget.textParagraph.text !== text,
   };
 }
 
@@ -131,13 +131,49 @@ function buildPendingPayload(params: {
   actionFunction: string;
   nowMs: number;
   view: PendingApprovalView;
-  reviewUrl?: string;
+  cfg: ChannelApprovalCapabilityHandlerContext["cfg"];
 }) {
-  const { actionFunction, nowMs, view, reviewUrl } = params;
+  const { actionFunction, nowMs, view, cfg } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
-  const buttons = view.actions.map((action) => {
+  let metadata = buildMetadata(view);
+  const reviewed = view.actions.some(
+    ({ action }) => action?.type === "approval" && action.loginGrant,
+  );
+  const warningHtml =
+    view.approvalKind === "exec" && view.warningText
+      ? escapeGoogleChatText(view.warningText)
+          .replace("\n\nAlways allow ", reviewed ? "\n\n<b>Always allow</b> " : "$&")
+          .replaceAll("\n", "<br>")
+      : undefined;
+  let warning = warningHtml ? buildTextWidget(warningHtml, "html") : undefined;
+  const shortened =
+    view.approvalKind === "exec" &&
+    (metadata.shortened ||
+      warning?.textParagraph.text !== warningHtml ||
+      view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+      (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
+  const display = loginApprovalDisplay(view, shortened);
+  if (display && !display.offersAlways) {
+    warning = buildTextWidget(
+      escapeGoogleChatText(display.warningText).replaceAll("\n", "<br>"),
+      "html",
+    );
+    metadata = buildMetadata({ ...view, metadata: display.metadata });
+  }
+  const reviewUrl = shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined;
+  const actions = view.actions.filter(
+    ({ action }) =>
+      !shortened || !display || action?.type !== "approval" || action.decision === "deny",
+  );
+  const buttons = actions.map((action) => {
     const token = googleChatApprovalControls.createToken();
-    actionTokens.push({ token, decision: action.decision });
+    actionTokens.push({
+      token,
+      decision: action.decision,
+      ...(action.action?.type === "approval" && action.action.loginGrant
+        ? { loginGrant: action.action.loginGrant }
+        : {}),
+    });
     return {
       text: action.label,
       onClick: {
@@ -161,8 +197,11 @@ function buildPendingPayload(params: {
     card: {
       header: { title, subtitle },
       sections: [
-        ...buildPendingSections(view),
-        buildMetadataSection(view),
+        ...buildPendingSections(view, warning),
+        ...(actions.length < view.actions.length && !reviewUrl
+          ? [{ widgets: [buildTextWidget("Review the full request in OpenClaw to approve.")] }]
+          : []),
+        metadata.section,
         ...(reviewUrl
           ? [
               {
@@ -186,7 +225,7 @@ function buildPendingPayload(params: {
     expiresAtMs: view.expiresAtMs,
     cardsV2: [card],
     actionTokens,
-    allowedDecisions: view.actions.map((action) => action.decision),
+    allowedDecisions: actions.map((action) => action.decision),
   };
 }
 
@@ -216,7 +255,7 @@ function buildFinalPayload(
         cardId: GOOGLECHAT_APPROVAL_CARD_ID,
         card: {
           header: { title: `${kindLabel} Approval${outcome}`, subtitle },
-          sections: [buildMetadataSection(view)],
+          sections: [buildMetadata(view).section],
         },
       },
     ],
@@ -241,12 +280,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         actionFunction: resolveApprovalActionFunction({ cfg, accountId, context }),
         nowMs,
         view,
-        reviewUrl:
-          view.approvalKind === "exec" &&
-          (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
-            (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT)
-            ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
-            : undefined,
+        cfg,
       }),
     buildResolvedResult: ({ view }) => {
       const resolvedBy = normalizeOptionalString(view.resolvedBy);
@@ -338,6 +372,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           approvalId: request.id,
           approvalKind,
           decision: actionToken.decision,
+          ...(actionToken.loginGrant ? { loginGrant: actionToken.loginGrant } : {}),
           allowedDecisions: pendingPayload.allowedDecisions,
           spaceName: entry.spaceName,
           messageName: entry.messageName,

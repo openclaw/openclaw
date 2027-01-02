@@ -38,6 +38,9 @@ async function buildExecApprovalPayloadText(
   cfg: Parameters<
     typeof discordApprovalNativeRuntime.presentation.buildPendingPayload
   >[0]["cfg"] = {},
+  warningText?: string,
+  login = false,
+  cwd?: string,
 ): Promise<string> {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
@@ -52,8 +55,29 @@ async function buildExecApprovalPayloadText(
       title: "Exec Approval Required",
       commandText,
       expiresAtMs: 1_000,
-      metadata: [],
-      actions: [approvalAction("allow-once")],
+      metadata: cwd ? [{ label: "CWD", value: cwd }] : [],
+      warningText: login
+        ? [
+            "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+            warningText,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : warningText,
+      actions: login
+        ? [
+            {
+              ...approvalAction("allow-once"),
+              action: {
+                type: "approval",
+                approvalId: "approval-1",
+                approvalKind: "exec",
+                decision: "allow-once",
+              },
+            },
+            approvalAction("deny"),
+          ]
+        : [approvalAction("allow-once")],
     },
   });
   expect(pending.body).not.toHaveProperty("nonce");
@@ -149,6 +173,41 @@ describe("discordApprovalNativeRuntime", () => {
     },
   );
 
+  it("keeps the full literal directory in a reviewed login", async () => {
+    const root = "/work/" + "a".repeat(210);
+    const cwd = root + "/![report](prod)";
+    const login = await buildExecApprovalPayloadText("echo ok", {}, undefined, true, cwd);
+    expect(login).toContain(JSON.stringify(root + "/\\!\\[report\\]\\(prod\\)").slice(1, -1));
+    const ordinary = await buildExecApprovalPayloadText("echo ok", {}, undefined, false, cwd);
+    expect(ordinary).toContain(cwd);
+  });
+
+  it("drops approval controls when the escaped directory overflows the message", async () => {
+    const cwd = ("/" + "_".repeat(200)).repeat(11);
+    const payload = await buildExecApprovalPayloadText("echo ok", {}, undefined, true, cwd);
+    expect(payload).toContain("Review the full request");
+    expect(payload).toContain("action=deny");
+    expect(payload).not.toContain("action=allow-once");
+    expect(payload).not.toContain("loginNonce");
+    expect(payload.length).toBeLessThan(4000);
+  });
+
+  it.each([false, true])(
+    "bounds long exec warnings and keeps only usable actions (login %s)",
+    async (login) => {
+      const payload = await buildExecApprovalPayloadText("echo ok", {}, "x".repeat(8000), login);
+      expect(payload).toContain(
+        login ? "Review the full request" : "A command needs your approval.",
+      );
+      expect(payload.length).toBeLessThan(4000);
+      if (login) {
+        expect(payload).toContain("action=deny");
+        expect(payload).not.toContain("action=allow-once");
+      } else {
+        expect(payload).toContain("action=allow-once");
+      }
+    },
+  );
   it("encodes the explicit owner kind in exec and plugin approval buttons", async () => {
     const execPayload = await buildExecApprovalPayloadText("hostname");
     expect(execPayload).toContain("execapproval:kind=exec;id=approval-1;action=allow-once");

@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Command } from "commander";
 import JSON5 from "json5";
+import { Value } from "typebox/value";
 import {
   isWellFormedApprovalId,
   type ApprovalDecision,
@@ -13,6 +14,7 @@ import {
   type ApprovalKind,
   type ApprovalResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { ApprovalScopeSchema } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalGrantsRevokeResult,
@@ -28,9 +30,17 @@ import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
+import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { loginApprovalDisplay } from "../infra/exec-approval-reply.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
+import {
+  displayLoginDirectory,
+  hasLoginApprovalWarning,
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_STARTUP_WARNING,
+} from "../infra/exec-approvals-core.js";
 import {
   collectExecPolicyScopeSnapshots,
   SESSION_EXEC_OVERRIDES_NOTE,
@@ -48,6 +58,9 @@ import {
   requiresExecApprovalRenewal,
 } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
+import { sanitizeSystemRunEnvOverrides } from "../infra/host-env-security.js";
+import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { parsePreparedSystemRunPayload } from "../infra/system-run-approval-context.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -342,12 +355,56 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   const description =
     typeof request.description === "string" && request.description ? request.description : null;
   const prose = title && description ? `${title}: ${description}` : (title ?? description);
+  const warningText = typeof request.warningText === "string" ? request.warningText : undefined;
+  const loginOperation = normalizeOptionalString(request.loginOperation);
+  const isLogin = kind === "exec" && (loginOperation || hasLoginApprovalWarning(warningText));
+  const scope =
+    isLogin && Value.Check(ApprovalScopeSchema, request.scope) ? request.scope : undefined;
+  const login = isLogin
+    ? buildPendingApprovalView({
+        id,
+        createdAtMs,
+        expiresAtMs,
+        request: {
+          command: command ?? "",
+          agentId,
+          warningText,
+          loginOperation,
+          loginInput:
+            request.loginInput === "closed" || request.loginInput === "terminal"
+              ? request.loginInput
+              : undefined,
+          ask: normalizeOptionalString(request.ask),
+          unavailableDecisions:
+            Array.isArray(request.unavailableDecisions) &&
+            request.unavailableDecisions.includes("allow-always")
+              ? ["allow-always"]
+              : [],
+          host: normalizeOptionalString(request.host),
+          nodeId: normalizeOptionalString(request.nodeId),
+          cwd: typeof request.cwd === "string" && request.cwd.trim() ? request.cwd : undefined,
+          envKeys: Array.isArray(request.envKeys)
+            ? request.envKeys.filter((key): key is string => typeof key === "string")
+            : undefined,
+          scope,
+        },
+      })
+    : undefined;
+  const completeLogin = Boolean(
+    login?.approvalKind === "exec" &&
+    login.cwd &&
+    (!request.scope || scope) &&
+    login.actions.some(({ decision }) => decision !== "deny"),
+  );
+  const display = login && loginApprovalDisplay(login, !completeLogin);
   const summarySource =
-    kind === "exec"
-      ? command
-      : kind === "plugin" && command
-        ? `${prose ? `${prose} — ` : ""}Command: ${command}`
-        : prose;
+    login?.approvalKind === "exec"
+      ? login.commandText
+      : kind === "exec"
+        ? command
+        : kind === "plugin" && command
+          ? `${prose ? `${prose} — ` : ""}Command: ${command}`
+          : prose;
   return {
     id,
     kind,
@@ -356,6 +413,15 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
     createdAtMs,
     expiresAtMs,
     summary: summarySource ?? "(summary unavailable)",
+    ...(login?.approvalKind === "exec"
+      ? {
+          warningText: display?.warningText ?? warningText,
+          metadata: (display?.metadata ?? login.metadata).map((field) =>
+            field.label === "CWD" && login.cwd ? { label: field.label, value: login.cwd } : field,
+          ),
+          completeLogin,
+        }
+      : {}),
   };
 }
 
@@ -524,6 +590,7 @@ function renderApprovalsSnapshot(
     LastUsed: string;
   }> = [];
   const now = Date.now();
+  let broadApplet = false;
   for (const [agentId, agent] of Object.entries(agents)) {
     const allowlist = Array.isArray(agent.allowlist) ? agent.allowlist : [];
     for (const entry of allowlist) {
@@ -532,15 +599,21 @@ function renderApprovalsSnapshot(
         continue;
       }
       const lastUsedAt = typeof entry.lastUsedAt === "number" ? entry.lastUsedAt : null;
+      const scope = requiresExecApprovalRenewal(entry, platform ?? "")
+        ? platform
+          ? "renew"
+          : "renew on POSIX"
+        : classifyExecAllowlistScope(entry);
+      broadApplet ||=
+        scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(pattern);
+      const login = entry.loginStartup;
       allowlistRows.push({
         Target: targetLabel,
         Agent: agentId,
         Pattern: pattern,
-        Scope: requiresExecApprovalRenewal(entry, platform ?? "")
-          ? platform
-            ? "renew"
-            : "renew on POSIX"
-          : classifyExecAllowlistScope(entry),
+        Scope: login
+          ? `${scope}, ${login.expiresAt && login.expiresAt <= now ? "login expired" : "login configured"}`
+          : scope,
         LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
@@ -588,12 +661,7 @@ function renderApprovalsSnapshot(
         rows: allowlistRows,
       }).trimEnd(),
     );
-    if (
-      allowlistRows.some(
-        (row) =>
-          row.Scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(row.Pattern),
-      )
-    ) {
+    if (broadApplet) {
       defaultRuntime.log(
         theme.warn(
           "Warning: Path-only BusyBox or Toybox rules can allow shell applets. To restrict arguments, replace the broad rule with an argPattern using openclaw approvals set.",
@@ -762,6 +830,31 @@ export function registerExecApprovalsCli(program: Command) {
           defaultRuntime.log(
             `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
           );
+          if (entry.metadata) {
+            for (const { label, value } of entry.metadata) {
+              const text = label === "CWD" ? displayLoginDirectory(value) : value;
+              defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(text)}`);
+            }
+            const recovery = "Review the full request in OpenClaw to approve.";
+            const warning = entry.warningText;
+            if (warning) {
+              const notice = hasLoginApprovalWarning(warning)
+                ? LOGIN_APPROVAL_WARNING
+                : LOGIN_STARTUP_WARNING;
+              if (warning === notice || warning.startsWith(notice + "\n")) {
+                defaultRuntime.log(notice.replace("Always allow", (label) => theme.heading(label)));
+                const extra = warning.slice(notice.length + 1);
+                if (extra) {
+                  defaultRuntime.log(escapeApprovalTextForTerminal(extra));
+                }
+              } else {
+                defaultRuntime.log(escapeApprovalTextForTerminal(warning));
+              }
+            }
+            if (!entry.completeLogin && !warning?.endsWith(recovery)) {
+              defaultRuntime.log(recovery);
+            }
+          }
         }
       });
     });
@@ -1243,6 +1336,179 @@ export function registerExecApprovalsCli(program: Command) {
         ])}\n${formatDocsHelp("/cli/approvals")}`,
     );
   applyParentDefaultHelpAction(allowlist.helpCommand(true));
+
+  const login = allowlist
+    .command("login <pattern>")
+    .description("Review or revoke live login startup for one executable rule on a Linux node")
+    .requiredOption("--node <node>", "Target node id/name/IP")
+    .requiredOption("--agent <id>", "Agent that owns the rule")
+    .option(
+      "--example <command>",
+      "Example with an absolute executable and literal arguments, never run",
+    )
+    .option("--cwd <path>", "Initial working directory on the node")
+    .option("--env <pairs...>", "Explicit environment overrides as KEY=VALUE")
+    .option("--expires-in-days <days>", "Expire this permission after 1 to 3650 days")
+    .option("--pty", "Review startup with a terminal instead of pipes")
+    .option("--revoke", "Remove login permission and keep the executable rule")
+    .action(
+      async (
+        pattern: string,
+        opts: ExecApprovalsCliOpts & {
+          example?: string;
+          cwd?: string;
+          env?: string[];
+          pty?: boolean;
+          revoke?: boolean;
+        },
+      ) => {
+        await runApprovalsAction(opts, async () => {
+          const context = await loadWritableAllowlistAgent(opts);
+          const { nodeId, agentKey, allowlistEntries } = context;
+          if (!nodeId || agentKey === "*") {
+            throw new Error("Select an individual node and agent.");
+          }
+          const matches = allowlistEntries.filter(
+            (entry) => entry.pattern === pattern && !entry.source,
+          );
+          const revokeRule = (id?: string) => {
+            const node = id ? shellEscape(nodeId) : "NODE";
+            const rule = id
+              ? `rule ${JSON.stringify(id)} for agent ${JSON.stringify(agentKey)}`
+              : "the intended agent's rule";
+            return `Run openclaw approvals get --node ${node} --json. Save only .file as approvals.json. Remove only loginStartup from ${rule}. Review the policy, then run openclaw approvals set --node ${node} --file approvals.json.`;
+          };
+          if (opts.revoke) {
+            const selected = matches.filter((entry) => entry.loginStartup);
+            if (selected.length > 1) {
+              throw new Error(`Several rules have login permission. ${revokeRule()}`);
+            }
+            const entry = selected[0];
+            if (!entry?.id) {
+              throw new Error(
+                "No visible login permission for this rule. Check the agent and path. If you rolled back the Gateway, update it and retry.",
+              );
+            }
+            delete entry.loginStartup;
+            await saveSnapshotTargeted({ ...context, opts });
+            return;
+          }
+          const platform = context.platform?.toLowerCase();
+          if (platform !== "linux") {
+            throw new Error(
+              "Login startup permissions require a Linux node. Use --revoke to remove an existing permission.",
+            );
+          }
+          const example = opts.example;
+          if (!example || !opts.cwd?.startsWith("/")) {
+            throw new Error(
+              "Provide --example and an absolute --cwd to review the login operation.",
+            );
+          }
+          const days = parseStrictPositiveInteger(opts.expiresInDays);
+          if (opts.expiresInDays !== undefined && (!days || days > 3650)) {
+            throw new Error("--expires-in-days must be between 1 and 3650.");
+          }
+          const env = Object.fromEntries(
+            (opts.env ?? []).map((pair) => {
+              const split = pair.indexOf("=");
+              if (split <= 0) {
+                throw new Error("Use --env KEY=VALUE.");
+              }
+              return [pair.slice(0, split), pair.slice(split + 1)];
+            }),
+          );
+          const effective = sanitizeSystemRunEnvOverrides({ overrides: env, shellWrapper: true });
+          for (const [key, value] of Object.entries(env)) {
+            if (effective?.[key] !== value) {
+              throw new Error(
+                `The login shell filters ${JSON.stringify(key)}. Remove that --env override before reviewing this rule.`,
+              );
+            }
+          }
+          const command = buildNodeShellCommand(example, platform);
+          const response = await callGatewayFromCli("node.invoke", opts, {
+            nodeId,
+            command: "system.run.prepare",
+            idempotencyKey: crypto.randomUUID(),
+            params: {
+              command,
+              rawCommand: example,
+              ...(opts.pty ? { pty: true } : {}),
+              cwd: opts.cwd,
+              env,
+              agentId: agentKey,
+              security: "allowlist",
+              ask: "on-miss",
+            },
+          });
+          const prepared = parsePreparedSystemRunPayload(
+            isRecord(response) ? response.payload : undefined,
+          );
+          const rule = prepared?.loginRule;
+          const selected = matches.filter((entry) => entry.id === rule?.id);
+          const entry = selected[0];
+          if (
+            !rule ||
+            Boolean(prepared.pty) !== Boolean(opts.pty) ||
+            !entry ||
+            selected.length !== 1 ||
+            (matches.length > 1 && !rule.unique) ||
+            prepared.plan.agentId !== agentKey ||
+            !prepared.plan.cwd ||
+            prepared.plan.argv.length !== command.length ||
+            command.some((word, i) => word !== prepared.plan.argv[i]) ||
+            prepared.execHost === "app" ||
+            prepared.execPolicy?.ask === "always" ||
+            prepared.execPolicy?.security === "deny" ||
+            prepared.plan.policySnapshot?.allowAlways === false
+          ) {
+            throw new Error(
+              "No eligible login permission. Check node support, approval policy and the rule. Use an absolute executable with plain words or review the exact command.",
+            );
+          }
+          const summary = [
+            `Allow ${example.split(" ")[0]} on ${nodeId} for agent ${agentKey} in ${displayLoginDirectory(prepared.plan.cwd)} ${days ? "for " + days + " days" : "until revoked"}.`,
+            `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
+            ...(rule.scriptPath
+              ? [
+                  `Only the script at ${displayLoginDirectory(rule.scriptPath)} with unchanged contents qualifies. Keep the same script spelling and argument position as in the example. Review any change to the script separately, even if the arguments match.`,
+                ]
+              : []),
+            `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
+            prepared.pty
+              ? "Only commands with a terminal qualify. Startup files can detect it. The node closes input after launch."
+              : "Only commands run without a terminal qualify.",
+            ...(entry.loginStartup && !rule.active
+              ? ["This replaces the previous login permission on this rule."]
+              : []),
+            "Startup files and helpers the agent can edit may change the directory, environment, code and arguments, including what runs instead.",
+            matches.some((other) => other !== entry && other.loginStartup)
+              ? revokeRule(entry.id)
+              : `Revoke with openclaw approvals allowlist login ${shellEscape(pattern)} --node ${shellEscape(nodeId)} --agent ${shellEscape(agentKey)} --revoke`,
+          ]
+            .map((line) => escapeApprovalReviewJson(JSON.stringify(line).slice(1, -1)))
+            .join("\n");
+          if (opts.json) {
+            defaultRuntime.writeJson({ preview: summary, active: rule.active }, 0);
+            return;
+          }
+          defaultRuntime.log(summary);
+          const { promptText } = await import("./prompt.js");
+          if (
+            !/^(?:y|yes)$/iu.test((await promptText("Allow this login startup? [y/N] ")).trim())
+          ) {
+            return;
+          }
+          entry.loginStartup = {
+            binding: rule.binding,
+            ...(days ? { expiresAt: Date.now() + days * 86_400_000 } : {}),
+          };
+          await saveSnapshotTargeted({ ...context, opts });
+        });
+      },
+    );
+  nodesCallOpts(login);
 
   registerAllowlistMutationCommand({
     allowlist,

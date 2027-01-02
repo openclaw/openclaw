@@ -170,6 +170,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
     | {
         ok: true;
         requiresOneShot: boolean;
+        writableLoginArgv?: readonly string[];
         revalidate: () => Promise<{ ok: true } | { ok: false; message: string }>;
       }
     | { ok: false; message: string }

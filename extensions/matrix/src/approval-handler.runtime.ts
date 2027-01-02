@@ -7,6 +7,7 @@ import {
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
 import {
   buildExecApprovalPendingReplyPayload,
+  getExecApprovalReplyMetadata,
   buildPluginApprovalPendingReplyPayload,
   type ExecApprovalReplyDecision,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
@@ -14,6 +15,7 @@ import {
   buildApprovalPendingReplyPayload,
   buildPluginApprovalResolvedReplyPayload,
   formatChannelApprovalResolvedLabel,
+  type SystemAgentApprovalRequest,
   type ExecApprovalRequest,
   type PluginApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
@@ -134,12 +136,14 @@ function buildMatrixApprovalMetadata(params: {
     expiresAtMs: params.view.expiresAtMs,
     metadata: params.view.metadata,
     allowedDecisions: Array.from(params.allowedDecisions),
-    actions: params.view.actions.map((action) => ({
-      decision: action.decision,
-      label: action.label,
-      style: action.style,
-      command: action.command,
-    })),
+    actions: params.view.actions
+      .filter(({ decision }) => params.allowedDecisions.includes(decision))
+      .map((action) => ({
+        decision: action.decision,
+        label: action.label,
+        style: action.style,
+        command: action.command,
+      })),
     ...(params.view.description != null ? { description: params.view.description } : {}),
   };
 
@@ -180,10 +184,18 @@ function buildMatrixApprovalMetadata(params: {
 }
 
 function buildPendingApprovalContent(params: {
+  request: ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
   view: PendingApprovalView;
   nowMs: number;
 }): PendingApprovalContent {
-  const allowedDecisions = params.view.actions.map((action) => action.decision);
+  const req =
+    params.view.approvalKind === "exec" &&
+    ("loginOperation" in params.request.request || "systemRunPlan" in params.request.request)
+      ? params.request.request
+      : undefined;
+  const loginOperation = req?.loginOperation ?? req?.systemRunPlan?.loginOperation;
+  const choices = params.view.actions.map((action) => action.decision);
+  let allowedDecisions: readonly ExecApprovalReplyDecision[] = choices;
   let payload;
   if (params.view.approvalKind === "plugin") {
     payload = buildPluginApprovalPendingReplyPayload({
@@ -222,16 +234,20 @@ function buildPendingApprovalContent(params: {
       approvalCommandId: params.view.approvalId,
       ask: params.view.ask ?? undefined,
       agentId: params.view.agentId ?? undefined,
-      allowedDecisions,
+      allowedDecisions: choices,
+      loginOperation,
+      loginInput: req?.loginInput,
+      warningText: params.view.warningText ?? undefined,
       command: params.view.commandText,
       cwd: params.view.cwd ?? undefined,
-      host: params.view.host === "node" ? "node" : "gateway",
+      host: params.view.host,
       nodeId: params.view.nodeId ?? undefined,
       scope: params.view.scope ?? undefined,
       sessionKey: params.view.sessionKey ?? undefined,
       expiresAtMs: params.view.expiresAtMs,
       nowMs: params.nowMs,
     });
+    allowedDecisions = getExecApprovalReplyMetadata(payload)?.allowedDecisions ?? [];
   }
   const hint = buildMatrixApprovalReactionHint(allowedDecisions);
   const text = payload.text ?? "";
@@ -356,6 +372,9 @@ export const matrixApprovalNativeRuntime = createChannelApprovalNativeRuntimeAda
         ...resolved.clientOptions,
         threadId: preparedTarget.threadId,
         extraContent: pendingPayload.extraContent,
+        emphasizeLoginChoice:
+          view.approvalKind === "exec" &&
+          view.actions.some(({ action }) => action?.type === "approval" && action.loginGrant),
       };
       let result;
       try {

@@ -24,6 +24,7 @@ import {
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
 } from "../../infra/exec-approvals.js";
+import { isWindowsNodePlatform } from "../../infra/node-shell.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import type { NodeSession } from "../node-registry.js";
@@ -113,6 +114,13 @@ function isMacAppNode(session: NodeSession | undefined): boolean {
   );
 }
 
+function nodeApprovalFields(session: NodeSession | undefined) {
+  return session?.clientId === GATEWAY_CLIENT_IDS.NODE_HOST &&
+    session.clientMode === GATEWAY_CLIENT_MODES.NODE
+    ? { includeLoginStartup: true }
+    : {};
+}
+
 function execApprovalsNodeHandler<
   TParams extends { nodeId: string; file?: { agents?: unknown } },
 >(definition: {
@@ -123,7 +131,6 @@ function execApprovalsNodeHandler<
     parsedParams: TParams,
     nodeSession: NodeSession | undefined,
   ) => Record<string, unknown>;
-  validatePayload?: (payload: unknown) => boolean;
 }) {
   return defineValidatedGatewayHandler(
     definition.method,
@@ -161,20 +168,17 @@ function execApprovalsNodeHandler<
           return;
         }
       }
-      await respondUnavailableOnThrow(respond, async () => {
+      const target = {
+        nodeId,
+        expectedConnId: nodeSession?.connId,
+        expectedPairingGeneration: nodeSession?.pairingGeneration,
+        command: definition.command,
+      };
+      const invoke = async (fields: Record<string, unknown>) => {
         let nodeCommandDispatched = false;
         const res = await context.nodeRegistry.invoke({
-          nodeId,
-          ...(nodeSession
-            ? {
-                expectedConnId: nodeSession.connId,
-                ...(nodeSession.pairingGeneration
-                  ? { expectedPairingGeneration: nodeSession.pairingGeneration }
-                  : {}),
-              }
-            : {}),
-          command: definition.command,
-          params: definition.commandParams(params, nodeSession),
+          ...target,
+          params: fields,
           onDispatchReady: () => {
             nodeCommandDispatched = true;
           },
@@ -184,18 +188,35 @@ function execApprovalsNodeHandler<
             nodeCommandDispatched,
           })
         ) {
-          return;
+          return null;
         }
         const payload = res.payloadJSON ? parseGatewayPayload(res.payloadJSON) : res.payload;
-        if (definition.validatePayload && !definition.validatePayload(payload)) {
+        if (definition.command === "system.execApprovals.set") {
+          return { payload };
+        }
+        if (!validateExecApprovalsNodeSnapshot(payload)) {
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,
             "node returned invalid exec approvals payload",
           );
-          return;
+          return null;
         }
-        respond(true, payload, undefined);
+        return { payload, file: payload.file };
+      };
+      await respondUnavailableOnThrow(respond, async () => {
+        const fields = definition.commandParams(params, nodeSession);
+        const checkNativePolicy =
+          definition.command === "system.execApprovals.get" &&
+          fields.includeLoginStartup === true &&
+          isWindowsNodePlatform(nodeSession?.platform);
+        let result = await invoke(checkNativePolicy ? {} : fields);
+        if (checkNativePolicy && result?.file) {
+          result = await invoke(fields);
+        }
+        if (result) {
+          respond(true, result.payload, undefined);
+        }
       });
     },
   );
@@ -315,16 +336,21 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     validate: validateExecApprovalsNodeGetParams,
     command: "system.execApprovals.get",
     commandParams: (_parsedParams, nodeSession) =>
-      isMacAppNode(nodeSession) ? { includeResolvedDefaults: true } : {},
-    validatePayload: validateExecApprovalsNodeSnapshot,
+      isMacAppNode(nodeSession)
+        ? { includeResolvedDefaults: true }
+        : nodeApprovalFields(nodeSession),
   }),
   "exec.approvals.node.set": execApprovalsNodeHandler({
     method: "exec.approvals.node.set",
     validate: validateExecApprovalsNodeSetParams,
     command: "system.execApprovals.set",
-    commandParams: (parsedParams) =>
+    commandParams: (parsedParams, nodeSession) =>
       "native" in parsedParams
         ? { ...parsedParams.native, baseHash: parsedParams.baseHash }
-        : { file: parsedParams.file, baseHash: parsedParams.baseHash },
+        : {
+            file: parsedParams.file,
+            baseHash: parsedParams.baseHash,
+            ...nodeApprovalFields(nodeSession),
+          },
   }),
 };

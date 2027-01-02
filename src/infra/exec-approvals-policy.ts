@@ -77,9 +77,14 @@ export function resolveExecApprovalUnavailableDecisions(params?: {
 }
 
 export function resolveExecApprovalRequestAllowedDecisions(params?: {
+  loginOperation?: string | null;
+  cwd?: string | null;
   ask?: string | null;
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[] | readonly string[] | null;
 }): readonly ExecApprovalDecision[] {
+  if (params?.loginOperation && !params.cwd?.trim()) {
+    return ["deny"];
+  }
   const policyDecisions = resolveExecApprovalAllowedDecisions({ ask: params?.ask });
   const unavailableDecisions = new Set<string>(
     normalizeExecApprovalUnavailableDecisions(params?.unavailableDecisions),

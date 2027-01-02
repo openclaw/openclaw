@@ -2,8 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { applyAllowAlwaysDecision } from "./exec-approvals-allow-always.js";
+import {
+  applyAllowAlwaysDecision,
+  hasWholeLoginRule,
+  matchLoginApproval,
+} from "./exec-approvals-allow-always.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import { applyExecAuthorizationCommit } from "./exec-approvals-authorization.kernel.js";
+import { currentPolicyExec } from "./exec-approvals-current-policy.test-support.js";
 import {
   makeExecutable,
   makeMockCommandResolution,
@@ -21,8 +27,91 @@ import {
   resolveExecApprovalAllowedDecisions,
   resolveSafeBins,
 } from "./exec-approvals.js";
-import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import {
+  buildCwdBoundHashedArgPattern,
+  matchAllowlist,
+  LOGIN_APPROVAL_PREFIX,
+} from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
+
+it("keeps inline program boundaries when checking independent login permission", () => {
+  const pattern = "/bin/sh";
+  const execution = makeMockExecutableResolution({
+    rawExecutable: pattern,
+    resolvedPath: pattern,
+    resolvedRealPath: pattern,
+    executableName: "sh",
+  });
+  const original = [pattern, "-lc", "echo sample", "more"];
+  const changed = [pattern, "-lc", "echo sample more"];
+  const bound = { pattern, argPattern: buildCwdBoundHashedArgPattern(original, "/work") };
+  expect(hasWholeLoginRule([bound], original, execution, "/work")).toBe(true);
+  expect(hasWholeLoginRule([bound], changed, execution, "/work")).toBe(false);
+  expect(hasWholeLoginRule([{ pattern: "*" }], changed, execution, "/work")).toBe(true);
+  const joined = { pattern, argPattern: "^-lc echo sample more$" };
+  expect(hasWholeLoginRule([joined], changed, execution, "/work")).toBe(false);
+});
+
+it("commits only current login permissions and accounts for the exact grant used", () => {
+  const usage = currentPolicyExec("/bin/echo hello");
+  const binding = "a".repeat(64);
+  const rule = {
+    id: "echo",
+    pattern: "/usr/bin/echo",
+    argPattern: "^hello$",
+    loginStartup: { binding },
+  };
+  const exact = {
+    id: "exact",
+    pattern: LOGIN_APPROVAL_PREFIX + binding,
+    source: "allow-always" as const,
+  };
+  const commit = (matched: ExecAllowlistEntry, ...current: ExecAllowlistEntry[]) =>
+    applyExecAuthorizationCommit(
+      { version: 1, agents: { main: { allowlist: current } } },
+      {
+        ...usage,
+        matches: [matched],
+        authorization: {
+          ...usage.authorization,
+          ...(matched === rule
+            ? { loginRule: { id: rule.id, binding } }
+            : { requireDurableAllowlistApproval: true }),
+        },
+      },
+    )?.agents?.main?.allowlist;
+  expect(commit(rule, rule)).toMatchObject([
+    { lastUsedCommand: usage.command, lastUsedAt: expect.any(Number) },
+  ]);
+  const scoped = (main: ExecAllowlistEntry[]) =>
+    applyExecAuthorizationCommit(
+      { version: 1, agents: { "*": { allowlist: [rule] }, main: { allowlist: main } } },
+      {
+        ...usage,
+        matches: [rule],
+        authorization: { ...usage.authorization, loginRule: { id: rule.id, binding } },
+      },
+    );
+  expect(scoped([rule])?.agents?.["*"]?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
+  expect(() => scoped([])).toThrow("Exec approval changed");
+  const saved = commit(exact, exact)?.[0];
+  expect(saved?.lastUsedAt).toEqual(expect.any(Number));
+  expect(saved?.lastUsedCommand).toBeUndefined();
+  for (const changed of [
+    { ...rule, id: "other" },
+    { ...rule, argPattern: "^other$" },
+    { ...rule, loginStartup: undefined },
+    { ...rule, loginStartup: { binding: "b".repeat(64) } },
+    { ...rule, loginStartup: { binding, expiresAt: 1 } },
+  ]) {
+    expect(() => commit(rule, changed)).toThrow("Exec approval changed");
+  }
+  expect(() => commit(exact)).toThrow("Exec approval changed");
+  expect(() => commit(exact, { pattern: exact.pattern })).toThrow("Exec approval changed");
+  expect(() => commit(exact, { ...exact, argPattern: ".*" })).toThrow("Exec approval changed");
+  expect(matchLoginApproval([{ ...exact, commandText: usage.command }], binding)).toBeUndefined();
+});
 
 it.each(["win32", "linux"])(
   "uses the node platform for older prepared approval rules on %s",

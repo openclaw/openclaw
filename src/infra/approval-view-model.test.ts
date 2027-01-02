@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveApprovalRequestKind } from "./approval-types.js";
 import { buildPendingApprovalView } from "./approval-view-model.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 import type { PluginApprovalRequest } from "./plugin-approvals.js";
 
@@ -26,6 +27,62 @@ function approvalAction(
 }
 
 describe("buildPendingApprovalView", () => {
+  it("marks only affirmative actions for a disclosed login offer", () => {
+    const view = (
+      warningText?: string,
+      expiresAtMs = Date.now() + 60_000,
+      nodeId = "node-1",
+      cwd: string | null = "/work",
+    ) =>
+      buildPendingApprovalView({
+        ...approvalRequestBase,
+        expiresAtMs,
+        request: {
+          command: "/bin/echo ok",
+          loginOperation: "a".repeat(64),
+          host: "node",
+          nodeId,
+          cwd,
+          warningText,
+        },
+      });
+    for (const nodeId of ["node-1", "node-2"]) {
+      expect.soft(view(LOGIN_APPROVAL_WARNING, undefined, nodeId).metadata).toContainEqual({
+        label: "Node",
+        value: nodeId,
+      });
+    }
+    expect
+      .soft(view(LOGIN_APPROVAL_WARNING, undefined, "").actions.map((a) => a.decision))
+      .toEqual(["deny"]);
+    for (const cwd of ["/work/report dev", "/work/report  dev", "/work/report dev "]) {
+      const pending = view(LOGIN_APPROVAL_WARNING, undefined, "node-1", cwd);
+      expect(pending).toMatchObject({ cwd });
+      expect(pending.metadata).toContainEqual({ label: "CWD", value: JSON.stringify(cwd) });
+    }
+    const [once, always, deny] = view(LOGIN_APPROVAL_WARNING).actions;
+    expect(once?.action).not.toHaveProperty("loginGrant");
+    expect(always?.action).toHaveProperty("loginGrant", "startup");
+    expect(deny?.action).not.toHaveProperty("loginGrant");
+    expect(once?.command).toBe("/approve approval-id allow-once");
+    expect(view(LOGIN_APPROVAL_WARNING + "\nExtra").actions[0]?.action).not.toHaveProperty(
+      "loginGrant",
+    );
+    for (const limited of [
+      view(),
+      view("changed"),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, null),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, "   "),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, "/home/dev/…[truncated]"),
+      view(LOGIN_APPROVAL_WARNING.split("\n\n")[0]),
+      view(LOGIN_APPROVAL_WARNING.slice(0, -1)),
+      view(LOGIN_APPROVAL_WARNING + "\nOther…[truncated]"),
+      view(LOGIN_APPROVAL_WARNING, Date.now() - 1),
+    ]) {
+      expect(limited.actions.map((a) => a.decision)).toEqual(["deny"]);
+    }
+    expect(view("different").actions[0]?.action).not.toHaveProperty("loginGrant");
+  });
   it("passes command analysis through exec approval views", () => {
     const request: ExecApprovalRequest = {
       ...approvalRequestBase,

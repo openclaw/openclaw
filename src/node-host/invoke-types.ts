@@ -16,6 +16,8 @@ export type SystemRunParams = {
   command: string[];
   rawCommand?: string | null;
   systemRunPlan?: SystemRunApprovalPlan | null;
+  requireLoginAllowlist?: boolean;
+  strictInlineEval?: boolean;
   cwd?: string | null;
   env?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;

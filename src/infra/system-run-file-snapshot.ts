@@ -1,6 +1,6 @@
+import { createHash } from "node:crypto";
 import type fs from "node:fs";
 import fsp from "node:fs/promises";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SystemRunApprovalFileOperand } from "./exec-approvals-core.js";
 import { realpathForExec } from "./exec-command-resolution.js";
 
@@ -27,7 +27,22 @@ export async function snapshotFileOperandAtPath(params: {
   }
   let sha256: string;
   try {
-    sha256 = sha256Hex(await fsp.readFile(realPath));
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fsp.constants;
+    await using file = await fsp.open(realPath, O_RDONLY | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+    const opened = await file.stat();
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      throw new Error("Script operand changed while opening");
+    }
+    const hash = createHash("sha256");
+    const buffer = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const { bytesRead } = await file.read(buffer);
+      if (bytesRead === 0) {
+        break;
+      }
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    sha256 = hash.digest("hex");
   } catch {
     return {
       ok: false,

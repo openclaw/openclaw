@@ -8,7 +8,19 @@ const enApprovals = {
     startWatcher: "Start watching",
     saveWatcher: "Save watcher change",
     cancelWatcher: "Cancel",
-    scope: en.execApproval.scope,
+    scope: {
+      standingGrant:
+        'Always allow runs this exact command for "{automation}" without asking, until revoked (revocable)',
+      jobTerm: "Job “{automation}” · Standing grant term: until revoked",
+      jobTermDays: "Job “{automation}” · Standing grant term: {count} days (revocable)",
+      standingGrantDays:
+        'Always allow runs this exact command for "{automation}" without asking, for {count} days (revocable)',
+      messageSend: "Sends to {count} recipient(s) via {target}",
+      payment: "Pays {amount} {currency} to {target}",
+      externalPost: "Posts externally to {target}",
+      participantSessionGrant:
+        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
+    },
     expiresIn: "expires in {time}",
     expired: "expired",
     execApprovalNeeded: "Command approval needed",
@@ -181,9 +193,10 @@ export const registerApprovalsEnglish = Object.assign(
     Object.assign(en.approvalPage, enApprovals.approvalPage);
     Object.assign(en.standingGrants, enApprovals.standingGrants);
     Object.assign(en.approvalHistory, enApprovals.approvalHistory);
-    const { labels, ...execApproval } = enApprovals.execApproval;
+    const { labels, scope, ...execApproval } = enApprovals.execApproval;
     Object.assign(en.execApproval, execApproval);
     Object.assign(en.execApproval.labels, labels);
+    Object.assign(en.execApproval.scope, scope);
   },
   { catalog: enApprovals },
 );

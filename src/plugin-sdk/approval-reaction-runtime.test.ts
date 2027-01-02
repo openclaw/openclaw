@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { buildPendingApprovalView } from "../infra/approval-view-model.js";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import type { ExecApprovalRequest } from "../infra/exec-approvals.js";
 import type { PluginApprovalRequest } from "../infra/plugin-approvals.js";
 import {
@@ -311,6 +312,83 @@ it("builds canonical exec reaction prompts without presentation controls", () =>
   expect(payload.channelData?.execApproval).toMatchObject({
     sessionKey: "main:signal:+15555550123",
   });
+});
+
+it.each([undefined, "other"])("withholds login approval for destination %s", (host) => {
+  const nowMs = Date.now();
+  const request = {
+    ...exec({
+      host,
+      loginOperation: "a".repeat(64),
+      loginInput: "closed",
+      warningText: LOGIN_APPROVAL_WARNING,
+    }),
+    expiresAtMs: nowMs + 60_000,
+  };
+  const { reactionPayload, manualFallbackPayload } =
+    reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
+  for (const payload of [reactionPayload, manualFallbackPayload]) {
+    expect(payload.text).toContain("/approve exec-approval-123 deny");
+    expect(payload.text).not.toMatch(/allow-once|allow-always/);
+  }
+  expect(manualFallbackPayload.text).toContain("Host: unknown");
+});
+
+it.each([LOGIN_APPROVAL_WARNING, "partial"])(
+  "separates reviewed replies from reaction choices for %s",
+  (warningText) => {
+    const nowMs = Date.now();
+    const request = {
+      ...exec({ loginOperation: "a".repeat(64), loginInput: "closed", warningText }),
+      expiresAtMs: nowMs + 60_000,
+    };
+    const { reactionPayload, manualFallbackPayload } =
+      reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
+    const allowed = warningText === LOGIN_APPROVAL_WARNING ? onceAndDeny : ["deny"];
+    expect(reactionPayload.allowedDecisions).toEqual(allowed);
+    expect(reactionPayload.reactionBindings.map((item) => item.decision)).toEqual(allowed);
+    for (const payload of [manualFallbackPayload, reactionPayload]) {
+      expect(payload.text).toContain(warningText.split("\n\n")[0]);
+      expect(payload.text).toContain("/approve exec-approval-123 deny");
+      expect(payload.text).not.toContain("/approve exec-approval-123 allow-always");
+      if (warningText === LOGIN_APPROVAL_WARNING) {
+        expect(payload.text).toContain("/Users/test/project");
+        expect(payload.text).toContain("/approve exec-approval-123 allow-once");
+        expect(payload.text).not.toContain("Allow Always is unavailable");
+      } else {
+        expect(payload.text).not.toContain("allow-once");
+        expect(payload.text).toContain("Review the full request");
+      }
+    }
+  },
+);
+
+it("shows only the one-time notice alongside a one-time reply and deny reaction", () => {
+  const nowMs = Date.now();
+  const request = {
+    ...exec({
+      loginOperation: "a".repeat(64),
+      loginInput: "closed",
+      warningText: LOGIN_APPROVAL_WARNING,
+      ask: "always",
+      scope: {
+        kind: "standing-grant",
+        automation: "Daily report",
+        command: "echo ok",
+        expiresInDays: 7,
+      },
+    }),
+    expiresAtMs: nowMs + 60_000,
+  };
+  const { reactionPayload, manualFallbackPayload } =
+    reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
+  for (const payload of [reactionPayload, manualFallbackPayload]) {
+    expect(payload.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0]);
+    expect(payload.text).toContain("Daily report");
+    expect(payload.text).toContain("7 days");
+    expect(payload.text).toContain("/approve exec-approval-123 allow-once");
+    expect(payload.text).not.toMatch(/always allow|allow always|allow-always/i);
+  }
 });
 
 it("sanitizes cwd before embedding it in reaction prompts", () => {

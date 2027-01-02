@@ -4,8 +4,10 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
+  prepareLoginOperation,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
 } from "../infra/system-run-approval-binding.js";
@@ -15,6 +17,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
   hardenApprovedExecutionPaths,
+  revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
 import {
   canMutateNativeBinaryFixturePath,
@@ -466,6 +469,10 @@ describe("hardenApprovedExecutionPaths", () => {
   });
 
   const mutableOperandCases = [
+    runtimeFixture("Node syntax check", ["node", "-c", "./run.js"], 2, { binName: "node" }),
+    runtimeFixture("Node long syntax check", ["node", "--check", "./run.js"], 2, {
+      binName: "node",
+    }),
     runtimeFixture("python flagged file", ["python3", "-B", "./run.py"], 2, { binName: "python3" }),
     runtimeFixture("lua direct file", ["lua", "./run.lua"], 1, { binName: "lua" }),
     runtimeFixture("versioned node alias file", ["node20", "./run.js"], 1, { binName: "node20" }),
@@ -606,6 +613,501 @@ describe("hardenApprovedExecutionPaths", () => {
           fs.realpathSync(path.join(cwd, "search/rules.awk")),
         );
       });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "offers login renewal only for direct calls covered by the named executable rule",
+    async () => {
+      const { tmp } = makeScriptFixture("login-rule-");
+      const allowlist: ExecAllowlistEntry[] = ["/bin/echo", "/bin/sh"].map((name) => ({
+        id: path.basename(name),
+        pattern: fs.realpathSync(name),
+      }));
+      const glob = {
+        id: "other",
+        pattern: path.join(path.dirname(fs.realpathSync("/bin/echo")), "*"),
+        argPattern: "^two$",
+      };
+      const request = (text: string, pty = false) =>
+        buildSystemRunApprovalPlan(
+          { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main", pty },
+          true,
+          allowlist,
+          "node-1",
+          { allowlist, file: { version: 1, agents: { main: { allowlist } } } },
+        );
+      const prepare = async (text: string, pty = false) => {
+        const prepared = await request(text, pty);
+        requireSuccess(prepared);
+        expect(prepared.plan.loginOperation).toBeDefined();
+        return prepared.loginRule;
+      };
+      const preview = await prepare("/bin/echo ok");
+      if (process.platform !== "linux") {
+        expect(preview).toBeUndefined();
+        expect(await prepare("/bin/sh")).toBeUndefined();
+        return;
+      }
+      expect(preview?.id).toBe("echo");
+      const echo = allowlist[0];
+      if (!echo || !preview) {
+        throw new Error("missing login preview");
+      }
+      echo.loginStartup = { binding: preview.binding };
+      const terminal = await prepare("/bin/echo two", true);
+      expect(terminal?.active).toBe(false);
+      for (const pattern of [glob.pattern, echo.pattern]) {
+        allowlist.push({ ...glob, pattern });
+        for (let i = 0; i < 2; i++) {
+          allowlist.reverse();
+          expect.soft(await prepare("/bin/echo two")).toMatchObject({
+            id: "echo",
+            active: true,
+            unique: pattern !== echo.pattern,
+          });
+          expect.soft(await prepare("/bin/echo three")).toMatchObject({ id: "echo", unique: true });
+        }
+        allowlist.pop();
+      }
+      echo.loginStartup = { binding: preview.binding, expiresAt: Date.now() - 1 };
+      allowlist.push({ ...glob, pattern: echo.pattern });
+      expect((await prepare("/bin/echo two"))?.active).toBe(false);
+      expect.soft(await prepare("/usr/bin/env /bin/echo ok")).toBeUndefined();
+      expect.soft(await prepare("/bin/sh ./run.sh")).toBeUndefined();
+      const shell = allowlist.find((entry) => entry.id === "sh");
+      const bare = await prepare("/bin/sh");
+      if (!shell || !bare) {
+        throw new Error("missing bare shell rule");
+      }
+      shell.loginStartup = { binding: bare.binding };
+      const script = path.join(tmp, "report.sh");
+      fs.writeFileSync(script, "echo report\n");
+      const rule: ExecAllowlistEntry = {
+        id: "script",
+        pattern: shell.pattern,
+        argPattern: "^.*report[.]sh( [a-z]+)?$",
+      };
+      allowlist.push(rule);
+      for (let i = 0; i < 2; i++) {
+        allowlist.reverse();
+        expect.soft(await prepare(`/bin/sh ${script}`)).toMatchObject({
+          id: "script",
+          scriptPath: fs.realpathSync(script),
+          active: false,
+          unique: true,
+        });
+      }
+      const enrollment = await prepare(`/bin/sh ${script} one`);
+      if (!enrollment) {
+        throw new Error("missing script preview");
+      }
+      rule.loginStartup = { binding: enrollment.binding };
+      const alias = path.join(tmp, "other", "report.sh");
+      fs.mkdirSync(path.dirname(alias));
+      fs.symlinkSync(script, alias);
+      expect((await prepare(`/bin/sh ${script} two`))?.active).toBe(true);
+      expect((await prepare(`/bin/sh ${alias} two`))?.active).toBe(false);
+      expect((await prepare(`/bin/sh -e ${script} two`))?.active).toBe(false);
+
+      const shellAlias = path.join(tmp, "shell-alias");
+      fs.symlinkSync("/bin/sh", shellAlias);
+      expect(await request(`${shellAlias} -lc true`)).toEqual(DENIED_RUNTIME_APPROVAL);
+      expect(await prepare("/bin/sh -lc true")).toBeUndefined();
+
+      for (const [name, ext] of [
+        ["lua5.4", "lua"],
+        ["node", "js"],
+        ["perl", "pl"],
+        ["julia", "jl"],
+      ] as const) {
+        const runtime = path.join(tmp, name);
+        writeFakeRuntimeBin(tmp, name);
+        const runtimeRule: ExecAllowlistEntry = { id: name, pattern: fs.realpathSync(runtime) };
+        allowlist.push(runtimeRule);
+        const other = `other.${ext}`;
+        const report = `report.${ext}`;
+        fs.writeFileSync(path.join(tmp, other), "print(2)");
+        const runner = path.join(tmp, `runner-${ext}`);
+        fs.symlinkSync(runtime, runner);
+        const second = name === "lua5.4" ? runtime : path.join(tmp, `alternate-${ext}`);
+        if (second !== runtime) {
+          fs.symlinkSync(runtime, second);
+        }
+        for (const executable of [runner, second]) {
+          fs.writeFileSync(path.join(tmp, report), "print(1)");
+          const enrolled = await prepare(`${executable} ${report} one`);
+          if (!enrolled) {
+            throw new Error(`missing ${executable} preview`);
+          }
+          runtimeRule.loginStartup = { binding: enrolled.binding };
+          expect(await prepare(`${executable} ${report} ${other}`)).toMatchObject({
+            active: true,
+            scriptPath: fs.realpathSync(path.join(tmp, report)),
+          });
+          expect((await prepare(`${executable} ${other} one`))?.active).toBe(false);
+          const alternate = executable === runner ? second : runner;
+          expect((await prepare(`${alternate} ${report} one`))?.active).toBe(false);
+          fs.writeFileSync(path.join(tmp, report), "print(3)");
+          expect((await prepare(`${executable} ${report} one`))?.active).toBe(false);
+        }
+      }
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([{ prefix: [] }, { prefix: ["/usr/bin/env", "LANG=C"] }])(
+    "preserves a login shell alias without classifying its ordinary calls as login with $prefix",
+    async ({ prefix }) => {
+      const { tmp } = makeScriptFixture("login-alias-");
+      const shell = path.join(tmp, "launcher");
+      fs.symlinkSync("/bin/bash", shell);
+      const command = [...prefix, shell, "-lc", "true"];
+      const direct = await buildSystemRunApprovalPlan({ command, cwd: tmp });
+      requireSuccess(direct);
+      expect(direct.plan.argv).toEqual(command);
+      expect(direct.plan.loginOperation).toBeDefined();
+      const failure = await revalidateApprovedExecutionPaths({
+        ...direct.plan,
+        cwd: direct.plan.cwd ?? undefined,
+        env: direct.env,
+      });
+      expect(failure).toBeUndefined();
+      const hidden = await buildSystemRunApprovalPlan({
+        command: [...prefix, shell, "-lc", "! /bin/sh ./run.sh"],
+        cwd: tmp,
+      });
+      expect(hidden.ok).toBe(false);
+      const plain = await buildSystemRunApprovalPlan({
+        command: [...prefix, shell, "-c", "true"],
+        cwd: tmp,
+      });
+      requireSuccess(plain);
+      expect(plain.plan.loginOperation).toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    ["node", "-r ./init.js report.js"],
+    ["jshell", "first.jsh second.jsh"],
+    ["julia", "-L init.jl report.jl"],
+    ["julia", "-t"],
+  ])("keeps rejected %s inputs out of simple and chained login approvals", async (name, args) => {
+    const { tmp } = makeScriptFixture("login-files-");
+    writeFakeRuntimeBin(tmp, name);
+    const cwd = path.join(tmp, "work");
+    fs.mkdirSync(cwd);
+    fs.symlinkSync(path.join(tmp, name), path.join(tmp, "runner"));
+    await withEnvAsync({ PATH: `${tmp}:/usr/bin:/bin` }, async () => {
+      for (const prefix of ["", "true && "]) {
+        const rawCommand = `${prefix}runner ${args}`;
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-lc", rawCommand],
+          rawCommand,
+          cwd,
+        });
+        expect(prepared.ok).toBe(false);
+      }
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "binds the script behind env and a Node alias",
+    async () => {
+      const { tmp } = makeScriptFixture("env-node-");
+      writeFakeRuntimeBin(tmp, "node");
+      const alias = path.join(tmp, "runner");
+      fs.symlinkSync(path.join(tmp, "node"), alias);
+      const rawCommand = `/usr/bin/env ${alias} report.js`;
+      const prepare = async (body: string) => {
+        fs.writeFileSync(path.join(tmp, "report.js"), body);
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-lc", rawCommand],
+          rawCommand,
+          cwd: tmp,
+        });
+        requireSuccess(prepared);
+        return prepared.plan.loginOperation;
+      };
+      const first = await prepare("1");
+      expect(first).toBeDefined();
+      expect(await prepare("2")).not.toBe(first);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses PHP startup options through a versioned target",
+    async () => {
+      const { tmp } = makeScriptFixture("php-link-");
+      writeFakeRuntimeBin(tmp, "php8.2");
+      const php = path.join(tmp, "php");
+      fs.symlinkSync(path.join(tmp, "php8.2"), php);
+      fs.writeFileSync(path.join(tmp, "report.php"), "1");
+      const command = [php, "-d", "auto_prepend_file=init.php", "report.php"];
+      expect(await buildSystemRunApprovalPlan({ command, cwd: tmp })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("runtime code-loading"),
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "distinguishes login startup inside the non-login Node transport",
+    async () => {
+      const { tmp } = makeScriptFixture("login-inner-");
+      const prepare = async (text: string) => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-c", text],
+          rawCommand: text,
+          cwd: tmp,
+          agentId: "main",
+        });
+        requireSuccess(prepared);
+        return prepared.plan.loginOperation;
+      };
+      expect(await prepare("/bin/sh -c 'echo ok'")).toBeUndefined();
+      const operation = await prepare("/bin/sh -lc 'echo ok'");
+      expect(operation).toBeDefined();
+      expect(await prepare("/bin/sh -lc 'echo next'")).not.toBe(operation);
+      const shell = path.join(tmp, "sh");
+      fs.copyFileSync("/bin/sh", shell);
+      const wrapped = `/usr/bin/env ${shell} -lc 'echo ok'`;
+      const before = await prepare(wrapped);
+      expect(before).toBeDefined();
+      fs.appendFileSync(shell, "changed");
+      expect(await prepare(wrapped)).not.toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "only returns a raw argument index for a separately supplied script",
+    async () => {
+      const { tmp } = makeScriptFixture("env-split-");
+      const file = path.join(tmp, "report.py");
+      fs.writeFileSync(file, "print(1)");
+      const env = ["/usr/bin/env", "-S"];
+      const embedded = [...env, "/usr/bin/python3 report.py a b"];
+      expect(
+        await resolveMutableFileOperandSnapshot({ argv: embedded, cwd: tmp, shellCommand: null }),
+      ).toMatchObject({ ok: false });
+      await expectSnapshotRejectsRewrite(
+        [...env, "/usr/bin/python3 -u", "report.py"],
+        tmp,
+        file,
+        3,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "never uses a first script to cover an unresolved nested script",
+    async () => {
+      const { tmp } = makeScriptFixture("login-chain-");
+      fs.writeFileSync(path.join(tmp, "first.py"), "print(1)");
+      const second = path.join(tmp, "second.py");
+      fs.writeFileSync(second, "print(2)");
+      const prepare = (next: string) => {
+        const text = `/bin/bash -lc 'python3 first.py && ${next}'`;
+        return buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-c", text],
+          rawCommand: text,
+          cwd: tmp,
+        });
+      };
+      for (const next of [
+        '/bin/sh -c "python3 second.py"',
+        "source ./second.py",
+        ". ./second.py",
+        "command . ./second.py",
+        "eval . ./second.py",
+        "command eval . ./second.py",
+        '/bin/sh -c "eval . ./second.py"',
+      ]) {
+        expect((await prepare(next)).ok, next).toBe(false);
+      }
+      for (const next of [
+        "python3 second.py",
+        "command /usr/bin/python3 second.py",
+        'command /usr/bin/env -S "/usr/bin/python3 second.py a b"',
+        '/usr/bin/env --split-string="/usr/bin/python3 -u" second.py',
+      ]) {
+        fs.writeFileSync(second, "print(2)");
+        const before = await prepare(next);
+        requireSuccess(before);
+        expect(before.plan.loginOperation).toBeDefined();
+        fs.writeFileSync(second, "print(3)");
+        const after = await prepare(next);
+        requireSuccess(after);
+        expect(after.plan.loginOperation).not.toBe(before.plan.loginOperation);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "sends a direct script once with its launcher and binds later dispatched scripts",
+    async () => {
+      const { tmp } = makeScriptFixture("login-executable-");
+      const file = path.join(tmp, "report.sh");
+      fs.writeFileSync(file, "#!/bin/sh\necho first", { mode: 0o700 });
+      fs.writeFileSync(path.join(tmp, "next.py"), "print(1)");
+      const prepare = () =>
+        prepareLoginOperation({
+          host: "node",
+          argv: [
+            "/bin/sh",
+            "-c",
+            "/bin/bash -lc './report.sh && command /usr/bin/python3 -u next.py'",
+          ],
+          cwd: tmp,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+      const before = await prepare();
+      expect(before).toMatchObject({
+        ok: true,
+        loginScripts: [{ position: 1, launcher: 2, argument: 2 }],
+      });
+      fs.writeFileSync(file, "#!/bin/sh\necho second");
+      const after = await prepare();
+      expect(after?.ok).toBe(true);
+      if (before?.ok && after?.ok) {
+        expect(after.operation).not.toBe(before.operation);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "agrees with the Mac companion on the ordered launchers for a nested login",
+    async () => {
+      const cwd = "/private/tmp";
+      const stat = fs.statSync(cwd, { bigint: true });
+      stat.dev = 17n;
+      stat.ino = 9_007_199_254_740_993n;
+      stat.birthtimeNs = 1_731_000_000_987_654_321n;
+      const prepared = await prepareLoginOperation({
+        host: "node",
+        argv: ["/bin/sh", "-c", "/bin/bash -lc '/bin/echo ok'"],
+        env: { PATH: "/usr/bin:/bin" },
+        cwd,
+        approvedCwdSnapshot: { cwd, stat },
+        overrides: { Z: "2", A: "1" },
+        agentId: "main",
+        nodeId: "node-1",
+      });
+      expect(prepared).toMatchObject({
+        ok: true,
+        operation: "14d206bdecebcacea77a18991aa9b4f654665e0a53365f05f5408b1113a7c588",
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      '"report " ok',
+      '/usr/bin/env LANG=C "report " ok',
+      'command " report" ok',
+      `/bin/bash -lc '"report " ok'`,
+    ])(
+    "refuses login approval when the executable name would change in lookup: %s",
+    async (rawCommand) => {
+      const cwd = createFixtureDir("login-literal-");
+      const result = await buildSystemRunApprovalPlan(
+        { command: ["/bin/sh", "-lc", rawCommand], rawCommand, cwd, agentId: "main" },
+        true,
+        [],
+        "node-1",
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("cannot safely bind"),
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["report ok", "/usr/bin/env LANG=C report ok", "/bin/bash -lc 'report ok'"])(
+    "binds a login helper selected on PATH outside the working directory before review for %s",
+    async (rawCommand) => {
+      const cwd = createFixtureDir("login-work-");
+      const bin = createFixtureDir("login-bin-");
+      const helper = path.join(bin, "report");
+      fs.writeFileSync(helper, "#!/bin/sh\necho one\n", { mode: 0o755 });
+      const prepare = async () => {
+        const result = await buildSystemRunApprovalPlan(
+          { command: ["/bin/sh", "-lc", rawCommand], rawCommand, cwd, agentId: "main" },
+          true,
+          [],
+          "node-1",
+        );
+        requireSuccess(result);
+        return result.plan.loginOperation;
+      };
+      await withEnvAsync({ PATH: `${bin}:${process.env.PATH}` }, async () => {
+        const first = await prepare();
+        expect(first).toBeDefined();
+        expect(await prepare()).toBe(first);
+        fs.writeFileSync(helper, "#!/bin/sh\necho two\n");
+        expect(await prepare()).not.toBe(first);
+        fs.unlinkSync(helper);
+        const absent = await prepare();
+        expect(absent).not.toBe(first);
+        fs.writeFileSync(helper, "#!/bin/sh\necho one\n", { mode: 0o755 });
+        expect(await prepare()).toBe(first);
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "binds a literal script in the login operation without changing the outer argv",
+    async () => {
+      const { tmp } = makeScriptFixture("login-script-");
+      const prefix = "#".repeat(300_000) + "\n";
+      fs.writeFileSync(path.join(tmp, "run.sh"), prefix + "echo original\n");
+      const text = "/bin/sh ./run.sh 'two words' ''";
+      const command = ["/bin/sh", "-lc", text];
+      const prepared = await buildSystemRunApprovalPlan(
+        { command, rawCommand: text, cwd: tmp, agentId: "main" },
+        true,
+        [],
+        "node-1",
+      );
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      expect(prepared.plan.loginOperation).toMatch(/^[a-f0-9]{64}$/u);
+      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      fs.writeFileSync(path.join(tmp, "run.sh"), prefix + "echo replaced\n");
+      const changed = await buildSystemRunApprovalPlan(
+        { command, rawCommand: text, cwd: tmp, agentId: "main" },
+        true,
+        [],
+        "node-1",
+      );
+      requireSuccess(changed);
+      expect(changed.plan.loginOperation).not.toBe(prepared.plan.loginOperation);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "binds the actual login shell behind an env dispatcher before startup",
+    async () => {
+      const { tmp } = makeScriptFixture("login-dispatch-");
+      const shell = path.join(tmp, "sh");
+      fs.copyFileSync("/bin/sh", shell);
+      const text = "/bin/sh ./run.sh";
+      const command = ["/usr/bin/env", shell, "-lc", text];
+      const prepare = async () => {
+        const result = await buildSystemRunApprovalPlan({ command, rawCommand: text, cwd: tmp });
+        requireSuccess(result);
+        expect(result.plan.argv).toEqual(command);
+        return result.plan.loginOperation;
+      };
+      const initial = await prepare();
+      expect(initial).toBeDefined();
+      expect(await prepare()).toBe(initial);
+      fs.appendFileSync(shell, "changed");
+      expect(await prepare()).not.toBe(initial);
     },
   );
 

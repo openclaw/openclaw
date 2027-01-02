@@ -156,6 +156,15 @@ final class ExecApprovalsGatewayPrompter {
                 return
             }
             var params = ["id": AnyCodable(request.id), "decision": AnyCodable(decision.rawValue)]
+            if kind == .exec, decision != .deny,
+               request.request.loginDetails != nil
+            {
+                if request.request.loginInput == "terminal" {
+                    params["loginGrant"] = AnyCodable("terminal")
+                } else if decision == .allowAlways {
+                    params["loginGrant"] = AnyCodable("startup")
+                }
+            }
             if kind == .systemAgent { params["kind"] = AnyCodable("system-agent") }
             let method: GatewayConnection.Method = kind == .systemAgent ? .approvalResolve : .execApprovalResolve
             hasLocalDecision = true

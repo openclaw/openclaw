@@ -2,6 +2,7 @@ import type { ApprovalResolveResult } from "openclaw/plugin-sdk/approval-gateway
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildExecApprovalCustomId, parseExecApprovalData } from "../approval-custom-id.js";
+import { discordApprovalNativeRuntime } from "../approval-handler.runtime.js";
 import { parseCustomId } from "../internal/components.base.js";
 import type { BaseComponentInteraction, ComponentData } from "../internal/discord.js";
 
@@ -122,6 +123,98 @@ describe("discord exec approval monitor helpers", () => {
       content: "This approval is no longer valid.",
       ephemeral: true,
     });
+  });
+
+  it("resolves a disclosed login only from its delivered Discord control", async () => {
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + 60_000;
+    const warningText =
+      "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+    const id = "req-123";
+    const request = {
+      id,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      request: { command: "/bin/sh -lc 'echo ok'", warningText, loginOperation: "a".repeat(64) },
+    };
+    const view = {
+      approvalId: id,
+      approvalKind: "exec" as const,
+      phase: "pending" as const,
+      title: "Exec approval",
+      metadata: [],
+      commandText: request.request.command,
+      warningText,
+      expiresAtMs,
+      actions: (["allow-once", "deny"] as const).map((decision) => ({
+        decision,
+        label: decision === "deny" ? "Deny" : "Allow once",
+        style: decision === "deny" ? ("danger" as const) : ("success" as const),
+        command: "/approve " + id + " " + decision,
+        action: {
+          type: "approval" as const,
+          approvalId: id,
+          approvalKind: "exec" as const,
+          decision,
+          ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
+        },
+      })),
+    };
+    const params = {
+      cfg: {},
+      accountId: "default",
+      context: { token: "test", config: { enabled: true, approvers: ["123"] } },
+      request,
+      view,
+      approvalKind: "exec" as const,
+      nowMs,
+    };
+    const pendingPayload =
+      await discordApprovalNativeRuntime.presentation.buildPendingPayload(params);
+    expect(JSON.stringify(pendingPayload)).toContain(warningText.split("\n\n")[0]);
+    expect(JSON.stringify(pendingPayload)).not.toContain("lets this agent repeat");
+
+    const customId = JSON.stringify(pendingPayload.body).match(
+      /execapproval:kind=login;id=[^"]+;action=allow-once/,
+    )?.[0];
+    expect(customId).toBeDefined();
+    const data = parseCustomId(customId!).data;
+    const ctx = createDiscordExecApprovalButtonContext({
+      cfg: buildConfig(params.context.config),
+      accountId: "default",
+      config: params.context.config,
+    });
+    const button = createExecApprovalButton(ctx);
+    const press = async (channelId: string, userId = "123") => {
+      const interaction = createInteraction({ userId });
+      Object.assign(interaction.message!, { channelId });
+      await button.run(interaction, data);
+    };
+    resolveApprovalOverGatewayMock.mockResolvedValue(createApprovalResolution());
+    await press("channel");
+    await discordApprovalNativeRuntime.interactions?.bindPending?.({
+      ...params,
+      pendingPayload,
+      entry: { discordChannelId: "channel", discordMessageId: "message-1" },
+    });
+    await press("wrong");
+    await press("channel", "999");
+    expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
+    await press("channel");
+    await press("channel");
+    expect(resolveApprovalOverGatewayMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        approvalId: id,
+        loginGrant: "terminal",
+        decision: "allow-once",
+      }),
+    );
+    const cut = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
+      ...params,
+      view: { ...view, commandText: "a".repeat(1500) },
+    });
+    expect(JSON.stringify(cut.body)).not.toContain("action=allow-once");
+    expect(JSON.stringify(cut.body)).toContain("action=deny");
   });
 
   it.each(["exec", "plugin", "system-agent"] as const)(

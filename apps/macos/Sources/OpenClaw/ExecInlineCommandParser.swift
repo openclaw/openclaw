@@ -6,9 +6,8 @@ enum ExecShellMultiplexer {
         case validation
     }
 
-    private static let shellNames: Set<String> = [
-        "ash", "bash", "dash", "fish", "ksh", "powershell", "pwsh", "sh", "zsh",
-    ]
+    static let posixShellNames: Set<String> = ["ash", "bash", "dash", "fish", "ksh", "sh", "zsh"]
+    private static let shellNames = posixShellNames.union(["powershell", "pwsh"])
 
     static func normalizedExecutable(_ token: String) -> String {
         let base = ExecCommandToken.basenameLower(token)
@@ -68,13 +67,54 @@ enum ExecInlineCommandParser {
         guard shell == "bash" || shell == "sh" else { return 1 }
         var index = 1
         while index < argv.count {
-            let token = argv[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = argv[index]
             let name = token.hasPrefix("--") ? String(token.dropFirst(2)) :
                 token.hasPrefix("-") ? String(token.dropFirst()) : ""
             guard self.bashLongOptions.contains(name) else { break }
             index += name == "init-file" || name == "rcfile" ? 2 : 1
         }
         return index
+    }
+
+    static func posixLoginStartup(
+        _ argv: [String],
+        flags: Set<String>) -> (applies: Bool, scriptIndex: Int?, readsCommands: Bool)
+    {
+        let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
+        var login = false
+        var noProfile = false
+        var interactive = false
+        var fromStdin = false
+        var informational = false
+        var scriptIndex: Int?
+        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, index in
+            if token == "--" || token == "-" || (!token.hasPrefix("-") && !token.hasPrefix("+")) {
+                scriptIndex = index + (token == "--" || token == "-" ? 1 : 0)
+                return
+            }
+            if shell == "bash", token == "--noprofile" { noProfile = true }
+            var switches = token
+            var named = token
+            if shell == "zsh" || shell == "ksh",
+               !token.hasPrefix("--"), let option = token.firstIndex(of: "o")
+            {
+                switches = String(token[..<option])
+                let value = token[token.index(after: option)...]
+                if shell == "zsh" {
+                    let name = value.isEmpty ? argv.dropFirst(index + 1).first ?? "" : String(value)
+                    named = name.lowercased().filter { $0 != "-" && $0 != "_" }
+                    named = token.hasPrefix("+") && named.hasPrefix("no") ? "--" + named.dropFirst(2)
+                        : token.hasPrefix("-") ? "--" + named : ""
+                }
+                if !value.isEmpty, index + 1 < argv.count { scriptIndex = index + 1 }
+            }
+            fromStdin = fromStdin || named == "--stdin" || self.isPosixShortOption(switches, containing: "s")
+            informational = informational || named == "--version" || named == "--help"
+            login = login || named == "--login" || self.isPosixShortOption(switches, containing: "l")
+            interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
+        }
+        let script = match == nil && !fromStdin ? scriptIndex.flatMap { argv.indices.contains($0) ? $0 : nil } : nil
+        return (login && !interactive && !noProfile, script, match == nil && script == nil && !informational)
     }
 
     static func hasPosixInteractiveStartupBeforeInlineCommand(
@@ -101,7 +141,7 @@ enum ExecInlineCommandParser {
         matchesStartupOption: (String) -> Bool) -> Bool
     {
         var sawStartupOption = false
-        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token in
+        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, _ in
             if matchesStartupOption(token) {
                 sawStartupOption = true
             }
@@ -134,20 +174,20 @@ enum ExecInlineCommandParser {
         _ argv: [String],
         flags: Set<String>,
         allowCombinedC: Bool,
-        visitOption: (String) -> Void = { _ in }) -> Match?
+        visitOption: (String, Int) -> Void = { _, _ in }) -> Match?
     {
         let longOptionPrefixEnd = allowCombinedC ? self.bashLongOptionPrefixEnd(argv) : 1
         var idx = 1
         while idx < argv.count {
-            let rawToken = argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawToken = allowCombinedC ? argv[idx] : argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
             let token = idx < longOptionPrefixEnd && rawToken.hasPrefix("-") && !rawToken.hasPrefix("--")
                 ? "-" + rawToken : rawToken
-            if token.isEmpty {
+            if !allowCombinedC, token.isEmpty {
                 idx += 1
                 continue
             }
-            if token == "--" { break }
-            visitOption(token)
+            visitOption(token, idx)
+            if token == "--" || (allowCombinedC && token == "-") { break }
             let comparableToken = allowCombinedC ? token : token.lowercased()
             if flags.contains(comparableToken) {
                 return Match(valueTokenIndex: idx + 1, inlineCommand: nil)

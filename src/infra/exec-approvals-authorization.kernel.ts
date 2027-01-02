@@ -14,6 +14,7 @@ import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import {
   isGeneratedHashedArgPattern,
+  LOGIN_APPROVAL_PREFIX,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 
@@ -93,14 +94,32 @@ export function assertCurrentUsageAuthorization(params: {
     return;
   }
   const durable = params.authorization.requireDurableAllowlistApproval;
-  if (!params.authorization.allowlistSatisfied || (durable && params.matchKeys.size === 0)) {
+  const login = params.authorization.loginRule;
+  if (
+    !params.authorization.allowlistSatisfied ||
+    ((durable || login) && params.matchKeys.size === 0)
+  ) {
     throw new Error("Exec approval changed before execution");
   }
+  const entries = login
+    ? (current.file.agents?.[params.agentId ?? ""]?.allowlist ?? [])
+    : current.allowlist;
   const currentKeys = new Set(
-    current.allowlist
+    entries
       .filter(
         (entry) =>
-          (!durable || entry.source === "allow-always") && !requiresExecApprovalRenewal(entry),
+          (!login ||
+            (!entry.source &&
+              entry.id === login.id &&
+              entry.loginStartup?.binding === login.binding &&
+              (entry.loginStartup.expiresAt === undefined ||
+                entry.loginStartup.expiresAt > Date.now()))) &&
+          (!entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX) ||
+            (entry.source === "allow-always" &&
+              entry.argPattern === undefined &&
+              entry.commandText === undefined)) &&
+          (!durable || entry.source === "allow-always") &&
+          !requiresExecApprovalRenewal(entry),
       )
       .map(buildAllowlistEntryMatchKey),
   );
@@ -114,6 +133,7 @@ export function assertCurrentUsageAuthorization(params: {
 
 function applyRecordedAllowlistMetadata(params: {
   file: ExecApprovalsFile;
+  authorization: ExecApprovalUsageAuthorization;
   agentId: string | undefined;
   keys: ReadonlySet<string>;
   command: string;
@@ -136,14 +156,19 @@ function applyRecordedAllowlistMetadata(params: {
   const agents = params.file.agents ?? {};
   let changed = false;
   const nextAgents = { ...agents };
-  for (const key of target === "*" ? [target] : ["*", target]) {
+  const login = params.authorization.loginRule;
+  for (const key of login || target === "*" ? [target] : ["*", target]) {
     const existing = agents[key];
     if (!existing?.allowlist) {
       continue;
     }
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
-      if (requiresExecApprovalRenewal(entry) || !keys.has(buildAllowlistEntryMatchKey(entry))) {
+      if (
+        (login && entry.id !== login.id) ||
+        requiresExecApprovalRenewal(entry) ||
+        !keys.has(buildAllowlistEntryMatchKey(entry))
+      ) {
         return entry;
       }
       changed = true;
@@ -151,7 +176,11 @@ function applyRecordedAllowlistMetadata(params: {
       return Object.assign({}, entry, {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
-        lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
+        lastUsedCommand:
+          isGeneratedHashedArgPattern(entry.argPattern) ||
+          entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX)
+            ? undefined
+            : params.command,
         lastResolvedPath:
           matchedPaths.get(buildAllowlistEntryMatchKey(entry)) ?? params.resolvedPath,
       });

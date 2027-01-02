@@ -1,4 +1,5 @@
 import OpenClawChatUI
+import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import UIKit
@@ -20,6 +21,40 @@ struct SystemApprovalReviewButton: View {
         } else {
             Text("Open OpenClaw on an authorized device to review this approval.")
                 .font(OpenClawType.footnote)
+        }
+    }
+}
+
+struct ApprovalOrigin: View {
+    let rows: [(title: String, value: String)]
+
+    init(prompt: NodeAppModel.ExecApprovalPrompt) {
+        let missing = prompt.requiresLoginReview && prompt.loginDestination == nil
+        self.rows = [
+            (String(localized: "Host"), prompt.host),
+            (String(localized: "Node"), prompt.nodeId),
+            (String(localized: "Agent"), prompt.agentId),
+            (String(localized: "Directory"), prompt.loginCwd.map(ExecLoginReview.displayDirectory)),
+            (String(localized: "Plugin"), prompt.pluginId),
+            (String(localized: "Tool"), prompt.toolName),
+            (String(localized: "Severity"), prompt.pluginSeverity),
+            (String(localized: "Destination"), missing ? String(localized: "Unavailable") : nil),
+        ].compactMap { title, value in
+            guard let value, !value.isEmpty else { return nil }
+            return (title, value)
+        }
+    }
+
+    var body: some View {
+        ForEach(self.rows, id: \.title) { row in
+            LabeledContent {
+                Text(verbatim: row.value)
+                    .foregroundStyle(OpenClawBrand.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } label: {
+                Text(verbatim: row.title).foregroundStyle(OpenClawBrand.textStrong)
+            }
+            .font(OpenClawType.body)
         }
     }
 }
@@ -54,9 +89,9 @@ struct ApprovalReviewSheet: View {
                     self.status(Text("This approval is no longer available."))
                 } else if self.isSelected, let outcome = self.appModel.pendingExecApprovalPromptOutcome {
                     // Same request, same profile: keep who asked and what, swap the decision for its result.
-                    self.review { self.result(outcome) }
+                    self.review(offersAlways: false) { self.result(outcome) }
                 } else if let item = self.appModel.approvalReviewItem(for: self.prompt) {
-                    self.review { self.decisions(item) }
+                    self.review(offersAlways: self.prompt.allowsAllowAlways) { self.decisions(item) }
                 } else if let end = self.prompt.expiresAtMs, Double(end) <= Date.now.timeIntervalSince1970 * 1000 {
                     self.status(Text("This approval has expired."))
                 } else {
@@ -109,12 +144,12 @@ struct ApprovalReviewSheet: View {
             .accessibilityIdentifier("approval-system-status")
     }
 
-    private func review(@ViewBuilder actions: () -> some View) -> some View {
+    private func review(offersAlways: Bool, @ViewBuilder actions: () -> some View) -> some View {
         let actions = actions()
         return Form {
             Section {
                 self.request
-                ApprovalScopeDetails(prompt: self.prompt)
+                ApprovalScopeDetails(prompt: self.prompt, offersAlways: offersAlways)
             } header: {
                 HStack {
                     Text(self.isExec ? "Command" : "Request")
@@ -134,21 +169,13 @@ struct ApprovalReviewSheet: View {
                 .textCase(nil)
             } footer: {
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(verbatim: warning).font(OpenClawType.footnote)
+                    Text(ExecLoginReview.attributedWarning(warning, offersAlways: offersAlways))
+                        .font(OpenClawType.footnote)
                 }
             }
-            let origin = self.origin
-            if !origin.isEmpty {
-                Section {
-                    ForEach(origin, id: \.title) { row in
-                        LabeledContent {
-                            Text(verbatim: row.value).foregroundStyle(OpenClawBrand.textTertiary)
-                        } label: {
-                            Text(verbatim: row.title).foregroundStyle(OpenClawBrand.textStrong)
-                        }
-                        .font(OpenClawType.body)
-                    }
-                }
+            let origin = ApprovalOrigin(prompt: self.prompt)
+            if !origin.rows.isEmpty {
+                Section { origin }
             }
         }
         .contentMargins(.top, 4, for: .scrollContent)
@@ -185,21 +212,6 @@ struct ApprovalReviewSheet: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("approval-review-request")
-        }
-    }
-
-    /// Where the request came from, in the Gateway's words.
-    private var origin: [(title: String, value: String)] {
-        [
-            (String(localized: "Host"), self.prompt.host),
-            (String(localized: "Node"), self.prompt.nodeId),
-            (String(localized: "Agent"), self.prompt.agentId),
-            (String(localized: "Plugin"), self.prompt.pluginId),
-            (String(localized: "Tool"), self.prompt.toolName),
-            (String(localized: "Severity"), self.prompt.pluginSeverity),
-        ].compactMap { title, value in
-            guard let value, !value.isEmpty else { return nil }
-            return (title, value)
         }
     }
 
@@ -267,7 +279,7 @@ struct ApprovalReviewSheet: View {
         self.decided = true
         Task {
             defer { self.submitting = false }
-            await self.appModel.resolveSessionApproval(item, decision: decision)
+            await self.appModel.resolveSessionApproval(item, decision: decision, reviewedPrompt: self.prompt)
         }
     }
 }

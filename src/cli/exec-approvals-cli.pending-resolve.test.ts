@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
 
 const mocks = await vi.hoisted(async () => {
@@ -50,7 +51,7 @@ async function runWidePendingCommand() {
 
 function pendingEntry(
   id: string,
-  request: Record<string, string>,
+  request: Record<string, unknown>,
   createdAgo: number,
   expiresIn = 60_000,
 ) {
@@ -74,7 +75,7 @@ function approvalDisplayId(id: string): string {
 
 function pendingApprovalSnapshot(params: {
   id: string;
-  kind?: "exec" | "system-agent";
+  kind?: "exec" | "system-agent" | "plugin";
   allowedDecisions?: string[];
   expiresAtMs?: number;
 }) {
@@ -251,6 +252,16 @@ describe("exec approvals pending and resolve CLI", () => {
     },
   );
 
+  it("submits a one-time decision using the existing syntax", async () => {
+    mockResolution("reviewed", "allow-once");
+    await runApprovalsCommand(resolveArgs("reviewed", "allow-once"));
+    expect(callGatewayFromCli.mock.calls[1]?.[2]).toEqual({
+      id: "reviewed",
+      kind: "exec",
+      decision: "allow-once",
+    });
+  });
+
   it.each(["3650"])("preserves the maximum grant lifetime (%s)", async (expiresInDays) => {
     mockResolution("lifetime-valid", "allow-always");
 
@@ -268,6 +279,59 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(writtenJson()).toMatchObject({ applied: true, alreadyResolved: false });
   });
 
+  it("identifies each login target and standing scope before offering a reviewed reply", async () => {
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "exec.approval.list"
+        ? ["node-1", "node-2", null].map((nodeId, index) =>
+            pendingEntry(
+              "case-" + index,
+              {
+                command: "PGPASSWORD=private /bin/echo ok",
+                warningText:
+                  index === 1
+                    ? LOGIN_APPROVAL_WARNING + "\nAdditional check"
+                    : LOGIN_APPROVAL_WARNING,
+                loginOperation: "a".repeat(64),
+                host: "node",
+                nodeId,
+                unavailableDecisions: index === 1 ? ["allow-always"] : [],
+                cwd: ["/work/report dev", "/work/report  dev ", "/work"][index],
+                envKeys: ["LANG"],
+                scope: { kind: "standing-grant", automation: "Nightly report", command: "private" },
+              },
+              5000,
+            ),
+          )
+        : [],
+    );
+    await runApprovalsCommand(["approvals", "pending"]);
+    const output = runtimeOutput().split("Full request text").at(-1);
+    expect(output).toContain("Node: node-1");
+    expectOutput(
+      "Node: node-2",
+      "Host: node",
+      'CWD: "/work/report dev"',
+      'CWD: "/work/report  dev "',
+      "LANG",
+      "Nightly report",
+      "PGPASSWORD=***",
+      "Review the full request",
+    );
+    expect(output).not.toContain("--reviewed-login");
+    expect(output?.match(/The same command can behave/g)).toHaveLength(3);
+    expect(output?.match(/lets this agent repeat/g)).toHaveLength(1);
+    expect(output?.match(/Review the full request/g)).toHaveLength(1);
+    await runApprovalsCommand(["approvals", "pending", "--json"]);
+    expect(writtenJson().approvals).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.arrayContaining([{ label: "CWD", value: "/work/report  dev " }]),
+      }),
+    );
+    expect(output).toContain("startup.\nAdditional check");
+    expect(output).not.toContain("\\u{A}");
+    expect(runtimeOutput()).not.toContain("private");
+  });
+
   it("renders pending approvals from all three approval kinds", async () => {
     callGatewayFromCli.mockImplementation(async (method: string) => {
       if (method === "exec.approval.list") {
@@ -275,6 +339,11 @@ describe("exec approvals pending and resolve CLI", () => {
           pendingEntry(
             "exec-\u202E1",
             {
+              warningText: LOGIN_APPROVAL_WARNING,
+              loginOperation: "a".repeat(64),
+              host: "node",
+              nodeId: "node-1",
+              cwd: "/work",
               command: `printf '${"x".repeat(120)}' \u001B]52;c;--osc-hidden-action\u0007 --full-command-tail`,
               agentId: "m\u202Ea",
               sessionKey: "agent:main:discord:dm:1",
@@ -343,6 +412,7 @@ describe("exec approvals pending and resolve CLI", () => {
       "--osc-hidden-action",
       "\\u{1B}]52;c;",
       "--full-command-tail",
+      LOGIN_APPROVAL_WARNING,
       "Agent / Session",
       "Expires In",
     );

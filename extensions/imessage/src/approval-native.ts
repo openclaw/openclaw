@@ -85,13 +85,16 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
           approvalId: request.id,
           approvalSlug: request.id.slice(0, 8),
           approvalCommandId: request.id,
+          loginInput: request.request.loginInput,
+          loginOperation:
+            request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation,
           warningText: request.request.warningText ?? undefined,
           ask: request.request.ask ?? null,
           agentId: request.request.agentId ?? null,
           allowedDecisions,
           command,
           cwd: request.request.cwd ?? undefined,
-          host: request.request.host === "node" ? "node" : "gateway",
+          host: request.request.host,
           nodeId: request.request.nodeId ?? undefined,
           scope: request.request.scope ?? undefined,
           sessionKey: request.request.sessionKey ?? null,
@@ -102,7 +105,7 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
           ...payload,
           text: addApprovalReactionHintToText({
             text: replaceApprovalIdPlaceholder(payload.text, request.id),
-            allowedDecisions,
+            allowedDecisions: getExecApprovalReplyMetadata(payload)?.allowedDecisions ?? [],
           }),
         };
       },

@@ -158,6 +158,7 @@ export async function sendMessageMatrix(
             content,
             markdown,
             preparedBody: markdown === convertedText ? singleEventBody : undefined,
+            emphasizeLoginChoice: opts.emphasizeLoginChoice && events.length === 0,
             tableMode,
           });
           events.push({
@@ -409,6 +410,7 @@ export async function sendSingleTextMessageMatrix(
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
     extraContent?: MatrixExtraContentFields;
+    emphasizeLoginChoice?: boolean;
     live?: boolean;
   },
 ): Promise<MatrixSendResult> {
@@ -453,6 +455,7 @@ export async function sendSingleTextMessageMatrix(
         content,
         markdown: convertedText,
         preparedBody,
+        emphasizeLoginChoice: opts.emphasizeLoginChoice,
         includeMentions: opts.includeMentions,
         tableMode,
       });

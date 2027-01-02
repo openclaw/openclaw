@@ -4,7 +4,9 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.ui.commandApprovalDirectory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -254,6 +256,257 @@ class GatewayExecApprovalRuntimeTest {
         runtime.execApprovalInbox.value.approvals
           .isEmpty(),
       )
+    }
+
+  @Test
+  fun loginNoticeFollowsTheLocalCardAndSheetChoices() {
+    val warning = LOGIN_REVIEW_WARNING + "\nExtra warning"
+    val offer =
+      approvalSummary().copy(
+        host = "gateway",
+        allowedDecisions = listOf("allow-once", "allow-always", "deny"),
+        warningText = warning,
+        cwd = "/work/dev",
+      )
+    val once = LOGIN_REVIEW_WARNING.substringBefore("\n\n") + "\nExtra warning"
+    assertEquals(once, offer.displayWarning(offersAlways = false))
+    assertEquals(warning, offer.displayWarning(offersAlways = "allow-always" in offer.localDecisions))
+    val restricted = offer.copy(externalResolutionDecisions = listOf("allow-always"))
+    assertEquals(once, restricted.displayWarning(offersAlways = "allow-always" in restricted.localDecisions))
+    assertEquals(once, offer.displayWarning(offersAlways = false))
+    assertEquals(warning, offer.warningText)
+    assertFalse(offer.copy(warningText = once).reviewsLogin())
+    val incomplete = offer.copy(warningText = warning + "…[truncated]")
+    assertEquals(once + "…[truncated]", incomplete.displayWarning(offersAlways = false))
+    assertFalse(incomplete.reviewsLogin())
+  }
+
+  @Test
+  fun idOnlyUnifiedGatewayReadsPendingAndReconcilesAnUncertainDecision() =
+    runBlocking {
+      val gateway = createGateway(allApprovalMethods)
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
+      var resolved = false
+      gateway.respond = { request ->
+        when (request.method) {
+          "approval.get" -> {
+            if (request.params.keys != setOf("id")) {
+              throw rejected("INVALID_REQUEST", "invalid approval.get params")
+            }
+            if (resolved) unifiedGet("denied", "deny") else unifiedGet("pending", null)
+          }
+
+          "approval.resolve" -> {
+            resolved = true
+            awaitCancellation()
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
+      gateway.await {
+        runtime.execApprovalInbox.value.approvals
+          .isNotEmpty()
+      }
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
+      assertEquals(verbatimText("echo ok"), offer.commandText)
+      assertTrue("allow-once" in offer.localDecisions)
+      runtime.resolveExecApproval(offer.id, "deny")
+      gateway.request("approval.resolve")
+      gateway.clock.advanceTimeBy(15_000)
+      gateway.await { runtime.execApprovalInbox.value.notice != null }
+      assertTrue(
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty(),
+      )
+      assertEquals(
+        listOf("approval.get", "approval.get", "approval.resolve", "approval.get", "approval.get"),
+        approvalRequests(gateway).map { it.method },
+      )
+    }
+
+  @Test
+  fun reviewsLoginFromTheCanonicalResponseWithoutALegacyLookup() =
+    runBlocking {
+      val gateway = createGateway(unifiedMethods)
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive("$LOGIN_REVIEW_WARNING\nThis command runs in a writable terminal. The agent can send input while it runs.")
+      val paths = mapOf("approval-1" to "/work/report  dev ", "approval-2" to "/work/prod")
+      gateway.respond = { request ->
+        when (request.method) {
+          "approval.get" -> {
+            val id =
+              request.params
+                .getValue("id")
+                .jsonPrimitive.content
+            unifiedGet("pending", null, id)
+              .replace("\"warningText\":null", "\"warningText\":$warning")
+              .replaceFirst("{", """{"loginInput":"terminal","reviewEvidence":"${paths.getValue(id)}",""")
+          }
+
+          "approval.resolve" -> {
+            unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      for (id in paths.keys) {
+        invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"$id"}""")
+        waitUntil {
+          runtime.execApprovalInbox.value.approvals
+            .any { it.id == id }
+        }
+      }
+      val offers = runtime.execApprovalInbox.value.approvals
+      assertEquals(paths, offers.associate { it.id to it.cwd })
+      assertTrue(approvalRequests(gateway).all { it.params["includeReviewEvidence"].toString() == "true" })
+      val offer = offers.single { it.id == "approval-1" }
+      assertTrue("allow-once" in offer.localDecisions)
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil { runtime.execApprovalInbox.value.approvals.size == 1 }
+      assertEquals(
+        "/work/prod",
+        runtime.execApprovalInbox.value.approvals
+          .single()
+          .cwd,
+      )
+      assertEquals(listOf("approval.get", "approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
+      val params = gateway.request("approval.resolve").params
+      assertEquals(offer.id, params.getValue("id").jsonPrimitive.content)
+      assertEquals("terminal", params["loginGrant"]?.jsonPrimitive?.content)
+    }
+
+  @Test
+  fun missingCanonicalLoginEvidenceNeverSwitchesMethods() =
+    runBlocking {
+      val gateway = createGateway(allApprovalMethods)
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
+      val replies =
+        listOf(
+          pending,
+          pending.replaceFirst("{", """{"reviewEvidence":"  ","""),
+          pending.replaceFirst("{", """{"reviewEvidence":"/work/…[truncated]","""),
+          pending.replaceFirst("{", """{"canDecide":false,"reviewEvidence":"/work/private","""),
+        )
+      for (reply in replies) {
+        gateway.respond = { request -> if (request.method == "approval.get") reply else null }
+        seedApprovals(runtime, emptyList())
+        invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
+        waitUntil {
+          runtime.execApprovalInbox.value.approvals
+            .isNotEmpty()
+        }
+        val offer =
+          runtime.execApprovalInbox.value.approvals
+            .single()
+        assertNull(offer.cwd)
+        assertEquals(listOf("deny"), offer.localDecisions)
+      }
+      assertEquals(List(replies.size) { "approval.get" }, approvalRequests(gateway).map { it.method })
+    }
+
+  @Test
+  fun legacyOnlyLoginUsesTheVerifiedDirectoryFromItsOwnRequest() =
+    runBlocking {
+      val gateway = createGateway(legacyMethods)
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val automation = "Nightly \$DATE"
+      val scope = """{"kind":"standing-grant","automation":"$automation","command":"echo ok","expiresInDays":7}"""
+      val details =
+        legacyGet().replace(
+          "\"id\":\"approval-1\",",
+          """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/report dev ","scope":$scope,""",
+        )
+      gateway.respond = { request ->
+        when (request.method) {
+          "exec.approval.list" -> """[{"id":"approval-1","createdAtMs":100,"expiresAtMs":4000000000000}]"""
+          "exec.approval.get" -> details
+          "exec.approval.resolve" -> """{"ok":true}"""
+          else -> null
+        }
+      }
+      runtime.refreshExecApprovals()
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isNotEmpty()
+      }
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
+      assertEquals("/work/report dev ", offer.cwd)
+      assertEquals("\"/work/report dev \"", commandApprovalDirectory(offer))
+      assertEquals("Job “$automation” · Standing grant term: 7 days (revocable)", offer.scope?.jobSummary?.resolveNativeText())
+      assertEquals("Always allow runs this exact command for \"$automation\" without asking, for 7 days (revocable)", offer.scope?.summary?.resolveNativeText())
+      assertNull(parseLegacyGatewayExecApprovalGetPayload(details.replace(automation, " "), Json, offer.id, 100))
+      val unlimited = parseLegacyGatewayExecApprovalGetPayload(details.replace(",\"expiresInDays\":7", ""), Json, offer.id, 100)
+      assertEquals(
+        "Job “$automation” · Standing grant term: until revoked",
+        unlimited
+          ?.summary
+          ?.scope
+          ?.jobSummary
+          ?.resolveNativeText(),
+      )
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty()
+      }
+      assertEquals(listOf("exec.approval.list", "exec.approval.get", "exec.approval.resolve"), approvalRequests(gateway).map { it.method })
+      assertFalse(gateway.request("exec.approval.resolve").params.containsKey("loginGrant"))
+    }
+
+  @Test
+  fun onlyTheCurrentDisclosedLoginOfferCanBeAcknowledged() =
+    runBlocking {
+      val login = approvalSummary().copy(host = "node", nodeId = "node-lab-east", warningText = LOGIN_REVIEW_WARNING, cwd = "/work/dev")
+      assertEquals(listOf("deny"), login.copy(nodeId = null).localDecisions)
+      assertEquals(listOf("deny"), login.copy(cwd = null).localDecisions)
+      assertEquals(listOf("deny"), login.copy(host = null).localDecisions)
+      assertEquals(login.allowedDecisions, login.copy(host = "gateway", nodeId = null).localDecisions)
+      assertEquals(login.allowedDecisions, login.copy(nodeId = null, warningText = null).localDecisions)
+      val gateway = createGateway(approvals = listOf(login))
+      val runtime = gateway.runtime
+      val offer =
+        runtime.execApprovalInbox.value.approvals
+          .single()
+      gateway.respond = { request ->
+        if (request.method == "approval.resolve") unifiedResolve(applied = true, status = "allowed", decision = "allow-once") else null
+      }
+      runtime.resolveExecApproval(offer.id, "allow-once")
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(nodeId = "node-lab-west"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(cwd = "/work/prod"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(warningText = "A separate warning"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil {
+        runtime.execApprovalInbox.value.approvals
+          .isEmpty()
+      }
+      val response = approvalRequests(gateway).single()
+      assertFalse(response.params.containsKey("loginGrant"))
+      val saved = buildGatewayExecApprovalResolveParams(offer.id, "allow-always", reviewed = offer)
+      assertEquals("startup", saved["loginGrant"]?.jsonPrimitive?.content)
+      assertFalse(offer.copy(warningText = "Review the whole login operation.").reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.substringBeforeLast("\n\n")).reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING.dropLast(1)).reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\n…[truncated]\nMore").reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "...").reviewsLogin())
+      assertFalse(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore…[truncated]").reviewsLogin())
+      assertTrue(offer.copy(warningText = LOGIN_REVIEW_WARNING + "\nMore").reviewsLogin())
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "deny", reviewed = offer).containsKey("loginGrant"))
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "allow-once").containsKey("loginGrant"))
     }
 
   @Test

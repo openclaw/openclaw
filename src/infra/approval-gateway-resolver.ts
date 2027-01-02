@@ -18,6 +18,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   cfg: OpenClawConfig;
   approvalId: string;
   decision: ApprovalDecision;
+  loginGrant?: ApprovalResolveParams["loginGrant"];
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
@@ -128,10 +129,15 @@ export async function resolveApprovalOverGateway(
     (channelLabel
       ? `${channelLabel} approval (${senderId ?? "unknown"})`
       : `Approval (${senderId ?? "unknown"})`);
+  const grant = params.decision !== "deny" ? params.loginGrant : undefined;
+  if (grant && (canonicalKind ?? legacyMethod ?? "exec") !== "exec") {
+    throw new Error("login permissions require an exec approval");
+  }
   const canonicalResolveParams = (kind: ChannelApprovalKind): ApprovalResolveParams => ({
     id: approvalId,
     kind,
     decision: params.decision,
+    ...(grant ? { loginGrant: grant } : {}),
     ...(reviewer ? { reviewer } : {}),
   });
 
@@ -162,17 +168,21 @@ export async function resolveApprovalOverGateway(
       await gatewayClient.request(method, {
         id: approvalId,
         decision: params.decision,
+        ...(grant ? { loginGrant: grant } : {}),
         ...(reviewer ? { reviewer } : {}),
       });
     };
-    if (legacyMethod === "plugin" || (!legacyMethod && approvalId.startsWith("plugin:"))) {
+    if (
+      !grant &&
+      (legacyMethod === "plugin" || (!legacyMethod && approvalId.startsWith("plugin:")))
+    ) {
       await requestLegacyResolve("plugin.approval.resolve");
       return undefined;
     }
     try {
       await requestLegacyResolve("exec.approval.resolve");
     } catch (error) {
-      if (allowPluginFallback !== true || !isApprovalNotFoundError(error)) {
+      if (grant || allowPluginFallback !== true || !isApprovalNotFoundError(error)) {
         throw error;
       }
       await requestLegacyResolve("plugin.approval.resolve");

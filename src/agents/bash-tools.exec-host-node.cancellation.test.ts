@@ -23,17 +23,12 @@ const callGatewayToolMock = vi.hoisted(() =>
 );
 
 vi.mock("./tools/gateway.js", () => ({ callGatewayTool: callGatewayToolMock }));
-vi.mock("./tools/nodes-utils.js", () => ({
-  listNodes: async () => [
-    {
-      nodeId: "node-1",
-      connected: true,
-      platform: process.platform,
-      commands: ["system.run", "system.run.prepare"],
-    },
-  ],
-  resolveNodeIdFromList: () => "node-1",
-}));
+
+function dispatchedSystemRun() {
+  return callGatewayToolMock.mock.calls.some(
+    ([method, , params]) => method === "node.invoke" && params?.command === "system.run",
+  );
+}
 
 function createPolicy(security: ExecSecurity, ask: ExecAsk): NodeApprovalPolicy {
   nodePolicy = { security, ask };
@@ -49,6 +44,8 @@ function createPolicy(security: ExecSecurity, ask: ExecAsk): NodeApprovalPolicy 
   };
 }
 
+const autoReviewPlatform = process.platform === "win32" ? "win32" : "darwin";
+let nodePlatform: string;
 let executable: string;
 let workdir: string;
 let nodePolicy: PreparedRunExecPolicy;
@@ -81,6 +78,7 @@ describe("node-host dispatch cancellation", () => {
   });
 
   beforeEach(() => {
+    nodePlatform = autoReviewPlatform;
     controller = new AbortController();
     reviewer = vi.fn<ExecAutoReviewer>(async () => ({
       decision: "allow-once",
@@ -90,6 +88,18 @@ describe("node-host dispatch cancellation", () => {
     nodePolicy = { security: "full", ask: "off" };
     policySpy = vi.spyOn(execHostShared, "resolveExecHostApprovalContext");
     callGatewayToolMock.mockReset().mockImplementation(async (method, _options, params) => {
+      if (method === "node.list") {
+        return {
+          nodes: [
+            {
+              nodeId: "node-1",
+              connected: true,
+              platform: nodePlatform,
+              commands: ["system.run", "system.run.prepare"],
+            },
+          ],
+        };
+      }
       if (method === "exec.approvals.node.get") {
         return {
           file: {
@@ -127,6 +137,7 @@ describe("node-host dispatch cancellation", () => {
   ] as const)(
     "never dispatches %s/%s after cancellation during final policy",
     async (security, ask, autoReview) => {
+      nodePlatform = autoReview ? autoReviewPlatform : process.platform;
       const reason = new Error("cancelled during final node dispatch policy");
       const policy = createPolicy(security, ask);
       const checkpoint = createDeferred<NodeApprovalPolicy>();
@@ -143,11 +154,7 @@ describe("node-host dispatch cancellation", () => {
         checkpoint.resolve(policy);
 
         await expect(result).rejects.toBe(reason);
-        expect(
-          callGatewayToolMock.mock.calls.some(
-            ([method, , params]) => method === "node.invoke" && params?.command === "system.run",
-          ),
-        ).toBe(false);
+        expect(dispatchedSystemRun()).toBe(false);
         expect(
           callGatewayToolMock.mock.calls.filter(([method]) => method === "exec.approval.request"),
         ).toHaveLength(autoReview ? 1 : 0);
@@ -159,6 +166,18 @@ describe("node-host dispatch cancellation", () => {
       }
     },
   );
+
+  it("refuses unreviewed Linux login startup before auto-review or dispatch", async () => {
+    nodePlatform = "linux";
+    policySpy.mockResolvedValue(createPolicy("allowlist", "on-miss"));
+    await expect(
+      executeNodeHostCommand(
+        createRequest({ security: "allowlist", ask: "on-miss", autoReview: true }),
+      ),
+    ).rejects.toThrow("Update the node and reconnect");
+    expect(reviewer).not.toHaveBeenCalled();
+    expect(dispatchedSystemRun()).toBe(false);
+  });
 
   it("forwards cancellation without removing auto-reviewed execution scopes", async () => {
     policySpy.mockResolvedValue(createPolicy("allowlist", "on-miss"));

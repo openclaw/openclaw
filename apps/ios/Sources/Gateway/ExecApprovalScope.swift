@@ -39,18 +39,26 @@ enum ExecApprovalScope: Codable, Equatable {
     }
 
     var summary: String {
+        self.summary(offersAlways: true)
+    }
+
+    func summary(offersAlways: Bool) -> String {
         switch self {
         case let .standingGrant(automation, _, expiresInDays):
             if let expiresInDays {
                 String(
-                    format: String(localized:
-                        "Always allow runs this exact command for \"%@\" without asking, for %lld days (revocable)"),
+                    format: offersAlways
+                        ? String(localized:
+                            "Always allow runs this exact command for \"%@\" without asking, for %lld days (revocable)")
+                        : String(localized: "Job “%@” · Standing grant term: %lld days (revocable)"),
                     automation,
                     Int64(expiresInDays))
             } else {
                 String(
-                    format: String(localized:
-                        "Always allow runs this exact command for \"%@\" without asking, until revoked (revocable)"),
+                    format: offersAlways
+                        ? String(localized:
+                            "Always allow runs this exact command for \"%@\" without asking, until revoked (revocable)")
+                        : String(localized: "Job “%@” · Standing grant term: until revoked"),
                     automation)
             }
         case let .messageSend(target, recipientCount):

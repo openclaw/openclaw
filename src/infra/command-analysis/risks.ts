@@ -198,11 +198,18 @@ export function detectInlineEvalInSegments(
   segments: readonly ExecCommandSegment[],
 ): InterpreterInlineEvalHit | null {
   for (const segment of segmentsForInspection(segments)) {
-    const effective = segment.resolution?.effectiveArgv ?? segment.argv;
+    const { resolution } = segment;
+    const effective = resolution?.effectiveArgv ?? segment.argv;
+    const receiver = resolution?.envCommand ?? resolution?.execution;
+    const argv = resolution?.envCommand?.argv ?? effective;
+    const selected = receiver?.resolvedRealPath;
     const hit =
       detectInlineEvalArgv(effective) ??
       detectInlineEvalArgv(segment.argv) ??
       segment.nestedInlineEval ??
+      (selected && receiver.rawExecutable === argv[0] && selected !== argv[0]
+        ? detectInterpreterInlineEvalArgv(argv.with(0, selected))
+        : null) ??
       (segment.firstExpansion === undefined
         ? null
         : uncertainInterpreter(segment.argv, segment.firstExpansion));

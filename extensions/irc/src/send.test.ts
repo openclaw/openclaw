@@ -211,6 +211,22 @@ describe("IRC outbound and probing", () => {
     expect(client.quit).toHaveBeenCalledOnce();
   });
 
+  it("keeps requested paragraphs on one connection without changing ordinary text", async () => {
+    const text = "First.\n\nSecond.\n\nThird.\n\nDetails.\nReply.";
+    const results = await formatted({ ...context, text, formatting: { preserveParagraphs: true } });
+    expect(mocks.connectIrcClient).toHaveBeenCalledOnce();
+    expect(client.sendPrivmsg.mock.calls.map(([, part]) => part)).toEqual([
+      "First.",
+      "Second.",
+      "Third.",
+      "Details.\nReply.",
+    ]);
+    expect(results).toHaveLength(4);
+    await formatted({ ...context, text, formatting: { chunkMode: "newline" } });
+    expect(client.sendPrivmsg).toHaveBeenCalledTimes(5);
+    expect(client.sendPrivmsg).toHaveBeenLastCalledWith("#room", text, undefined);
+  });
+
   it("stops before recording another chunk after the connection closes", async () => {
     const onDeliveryResult = vi.fn(() => {
       client.isReady.mockReturnValue(false);

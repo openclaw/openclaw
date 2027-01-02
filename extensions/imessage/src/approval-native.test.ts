@@ -96,3 +96,39 @@ it.each([
 });
 
 it("filters local prompts by agent and session", local.checks.sessionFilters);
+
+it("offers ordinary one-time text and reactions for a complete fixed login command", () => {
+  const request = approval.buildExecRequest(DIRECT_TARGET);
+  const forward = (host?: string, nodeId?: string) =>
+    imessageApprovalCapability.render?.exec?.buildPendingPayload?.({
+      cfg: approval.buildConfig(),
+      target,
+      nowMs: 0,
+      request: {
+        ...request,
+        expiresAtMs: 60_000,
+        request: {
+          ...request.request,
+          host,
+          nodeId,
+          cwd: "/home/dev/work",
+          loginOperation: "a".repeat(64),
+          loginInput: "closed",
+          warningText:
+            "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+        },
+      },
+    });
+  for (const host of [undefined, "other", "node"]) {
+    const incomplete = forward(host);
+    expect(incomplete?.text).toContain("👎 Deny");
+    expect(incomplete?.text).toContain("Review the full request in OpenClaw");
+    expect(incomplete?.text).not.toContain("Host: gateway");
+    expect(incomplete?.text).not.toContain("allow-once");
+  }
+  expect(forward("gateway")?.text).toContain("/approve exec-1 allow-once");
+  const payload = forward("node", "east");
+  expect(payload?.text).toContain("/approve exec-1 allow-once");
+  expect(payload?.text).toContain("👎 Deny");
+  expect(payload?.text).toContain("👍 Allow Once");
+});

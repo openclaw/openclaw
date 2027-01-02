@@ -82,6 +82,11 @@
   gap: 12px;
 }
 
+.exec-approval-cwd,
+.exec-approval-meta-row span:last-child {
+  white-space: break-spaces;
+}
+
 .exec-approval-meta-row span:last-child {
   min-width: 0;
   color: var(--text);
@@ -103,6 +108,11 @@
 
 .exec-approval-details .exec-approval-meta {
   margin-top: 8px;
+}
+
+.exec-approval-warning--request {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .exec-approval-warning {
@@ -197,42 +207,24 @@
   }
 }
 
-.exec-approval-sentence {
-  min-width: 0;
-  max-width: 100%;
-}
-
 .exec-approval-identity {
   display: inline-flex;
   align-items: baseline;
   max-width: 100%;
   gap: 6px;
-  vertical-align: baseline;
 }
 
-.exec-approval-identity .exec-approval-agent,
-.exec-approval-request > .exec-approval-fallback-icon {
+.exec-approval-identity .exec-approval-agent {
   align-self: flex-start;
 }
 
 .exec-approval-request {
-  display: inline-flex;
-  align-items: baseline;
-  min-width: 0;
-  max-width: 100%;
-  gap: 6px;
   color: color-mix(in srgb, var(--text) 90%, transparent);
 
   svg {
-    flex: 0 0 14px;
     width: 14px;
     height: 14px;
   }
-}
-
-.exec-approval-sentence.exec-approval-request,
-.exec-approval-sentence .exec-approval-request {
-  display: inline;
 }
 
 .exec-approval-agent-name,
@@ -421,12 +413,24 @@
   min-width: 0;
   flex-shrink: 0;
   padding: 12px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   background: var(--composer-attached-surface, var(--chat-composer-surface, var(--card)));
   border-color: var(--chat-composer-hairline, var(--border));
   border-radius: 22px;
   font-family: var(--font-body);
+}
+
+.exec-approval-card--mobile,
+.exec-approval-card.exec-approval-card--login {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.exec-approval-card.exec-approval-card--login {
+  max-block-size: 8.5rem;
+
+  > * {
+    flex-shrink: 0;
+  }
 }
 
 .exec-approval-mobile-disclosure {
@@ -549,16 +553,12 @@
 }
 
 .exec-approval-list__agent {
-  grid-column: 1;
-  grid-row: 1;
   width: 20px;
   height: 20px;
   font-size: 10px;
 }
 
 .exec-approval-list__request {
-  grid-column: 2;
-  grid-row: 1;
   display: grid;
   min-width: 0;
   font-size: 12px;
@@ -576,8 +576,6 @@
 }
 
 .exec-approval-list__expiry {
-  grid-column: 3;
-  grid-row: 1;
   justify-self: end;
   color: var(--warn);
   font: 11px/1.2 var(--mono);

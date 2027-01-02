@@ -10,6 +10,7 @@ import {
   hasFishInitCommandOption,
   hasPowerShellProfileStartupBeforeInlineCommand,
   hasPosixInteractiveStartupBeforeInlineCommand,
+  hasPosixLoginProfileStartup,
   hasPosixLoginStartupBeforeInlineCommand,
   isPowerShellInlineEncodedCommandFlag,
   isPowerShellInlineFileCommandFlag,
@@ -175,6 +176,39 @@ export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean
     POSIX_SHELL_WRAPPER_CANONICAL.has(normalizeExecutableToken(candidate.token0)) &&
     (hasPosixLoginStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS) ||
       hasPosixInteractiveStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS)),
+  );
+}
+
+type ShellSegment = {
+  argv: string[];
+  resolution: {
+    effectiveArgv?: string[];
+    execution: { resolvedRealPath?: string };
+    envCommand?: { argv: string[]; resolvedRealPath?: string };
+  } | null;
+};
+
+export function hasSegmentLoginStartup(segment: ShellSegment): boolean {
+  return hasPosixLoginStartup(resolveSegmentShell(segment).argv);
+}
+
+export function resolveSegmentShell({ argv, resolution }: ShellSegment) {
+  const invocation = resolution?.envCommand?.argv ?? resolution?.effectiveArgv ?? argv;
+  const selected = (resolution?.envCommand ?? resolution?.execution)?.resolvedRealPath;
+  return selected &&
+    POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(selected)) &&
+    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(invocation[0] ?? ""))
+    ? { argv: invocation.with(0, selected), alias: true }
+    : { argv: invocation, alias: false };
+}
+
+export function hasPosixLoginStartup(argv: string[]): boolean {
+  const candidate = resolveShellWrapperCandidate(argv);
+  return Boolean(
+    candidate &&
+    POSIX_SHELL_WRAPPER_CANONICAL.has(normalizeExecutableToken(candidate.token0)) &&
+    hasPosixLoginProfileStartup(candidate.argv) &&
+    !hasPosixInteractiveStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS),
   );
 }
 

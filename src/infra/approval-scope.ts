@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
 import type { ApprovalScopeSchema } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import {
@@ -7,7 +8,36 @@ import {
 
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
 
-export function summarizeApprovalScope(scope: ApprovalScope): string {
+export type StandingGrantScope = Extract<ApprovalScope, { kind: "standing-grant" }>;
+
+export function readStandingGrantScope(value: unknown): StandingGrantScope | undefined {
+  if (!isRecord(value) || value.kind !== "standing-grant") {
+    return undefined;
+  }
+  const { automation, command, expiresInDays } = value;
+  if (
+    typeof automation !== "string" ||
+    !automation.trim() ||
+    typeof command !== "string" ||
+    !command.trim() ||
+    (expiresInDays !== undefined &&
+      (typeof expiresInDays !== "number" ||
+        !Number.isInteger(expiresInDays) ||
+        expiresInDays < 1 ||
+        expiresInDays > 3650))
+  ) {
+    return undefined;
+  }
+  const scope = sanitizeApprovalScope({
+    kind: "standing-grant",
+    automation,
+    command,
+    expiresInDays,
+  });
+  return scope?.kind === "standing-grant" ? scope : undefined;
+}
+
+export function summarizeApprovalScope(scope: ApprovalScope, offersAlways = true): string {
   switch (scope.kind) {
     case "message-send": {
       const recipientLabel = scope.recipientCount === 1 ? "recipient" : "recipients";
@@ -24,8 +54,12 @@ export function summarizeApprovalScope(scope: ApprovalScope): string {
     case "external-post":
       return `Post ${scope.visibility === "public" ? "publicly" : "restricted"} to ${scope.target}`;
     case "standing-grant": {
-      const term =
-        scope.expiresInDays !== undefined ? `for ${scope.expiresInDays} days` : "until revoked";
+      const days = scope.expiresInDays;
+      const duration = days === undefined ? "until revoked" : `${days} days`;
+      if (!offersAlways) {
+        return `Job “${scope.automation}” · Standing grant term: ${duration}${days === undefined ? "" : " (revocable)"}`;
+      }
+      const term = days === undefined ? duration : `for ${duration}`;
       return `Always allow runs this exact command for "${scope.automation}" without asking, ${term} (revocable)`;
     }
   }

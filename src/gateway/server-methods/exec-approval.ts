@@ -1,4 +1,12 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -19,11 +27,25 @@ import {
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
 import {
   boundExecApprovalVisibleText,
+  escapeStandingGrantDirectory,
+  EXEC_APPROVAL_MAX_INPUT,
+  EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+  sanitizeExecApprovalDirectory,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalDisplayTextWithStatus,
   sanitizeExecApprovalWarningText,
 } from "../../infra/exec-approval-text-sanitize.js";
-import { normalizeExecAsk, normalizeExecSecurity } from "../../infra/exec-approvals-core.js";
+import {
+  hasCompleteLoginApprovalWarning,
+  hasLoginApprovalWarning,
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_WARNING_INCOMPLETE,
+  LOGIN_OPEN_TERMINAL_WARNING,
+  LOGIN_TERMINAL_WARNING,
+  loginAuthorizationError,
+  normalizeExecAsk,
+  normalizeExecSecurity,
+} from "../../infra/exec-approvals-core.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   normalizeExecApprovalUnavailableDecisions,
@@ -79,6 +101,54 @@ type ExecApprovalIosPushDelivery = NonNullable<
   GatewayRequestContext["execApprovalIosPushDelivery"]
 >;
 
+function grantDirectoryPreview(text: string, differences: Set<number>, budget: number) {
+  const offsets = differences.size ? [...differences].toSorted((a, b) => a - b) : [0];
+  const width = Math.max(1, Math.floor(budget / offsets.length) - 1);
+  let preview = "";
+  let end = 0;
+  for (const offset of offsets) {
+    const start = Math.max(0, Math.min(offset - Math.floor(width / 3), text.length - width));
+    if (start > end) {
+      preview += "…";
+    }
+    preview += sliceUtf16Safe(text, Math.max(start, end), start + width);
+    end = start + width;
+  }
+  return sliceUtf16Safe(preview, 0, budget);
+}
+
+function grantDirectoryLabels(paths: string[]) {
+  const labels = new Map<string, string>();
+  const long: { path: string; text: string }[] = [];
+  for (const path of new Set(paths)) {
+    const text = escapeStandingGrantDirectory(path);
+    if (text.length > 512 || path.length > EXEC_APPROVAL_MAX_INPUT) {
+      long.push({ path, text });
+    } else {
+      labels.set(path, text);
+    }
+  }
+  long.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  const shared = long.slice(1).map(({ text }, i) => commonPrefixLength(long[i]?.text ?? "", text));
+  for (const [index, { path, text }] of long.entries()) {
+    const differences = new Set<number>();
+    for (const step of [-1, 1]) {
+      let common = text.length;
+      for (let i = step < 0 ? index - 1 : index; i >= 0 && i < shared.length; i += step) {
+        common = Math.min(common, shared[i] ?? 0);
+        differences.add(common);
+        if (common === 0) {
+          break;
+        }
+      }
+    }
+    const suffix = ` …#${sha256Hex(JSON.stringify(path)).slice(0, 16)}`;
+    const preview = grantDirectoryPreview(text, differences, 512 - suffix.length);
+    labels.set(path, preview + suffix);
+  }
+  return labels;
+}
+
 export function createExecApprovalHandlers(
   manager: ExecApprovalManager,
   opts?: { forwarder?: ExecApprovalForwarder; iosPushDelivery?: ExecApprovalIosPushDelivery },
@@ -104,19 +174,30 @@ export function createExecApprovalHandlers(
         respondPendingApprovalLookupError({ respond, response: resolved.response });
         return;
       }
-      const { commandText, commandPreview } = resolveExecApprovalCommandDisplay(
-        resolved.snapshot.request,
-      );
+      const { request } = resolved.snapshot;
+      const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request);
+      const { commandText, commandPreview } = resolveExecApprovalCommandDisplay(request);
       respond(
         true,
         {
           id: resolved.approvalId,
           commandText,
           commandPreview,
-          allowedDecisions: resolveExecApprovalRequestAllowedDecisions(resolved.snapshot.request),
-          host: resolved.snapshot.request.host ?? null,
-          nodeId: resolved.snapshot.request.nodeId ?? null,
-          agentId: resolved.snapshot.request.agentId ?? null,
+          ...(request.loginOperation
+            ? {
+                loginOperation: request.loginOperation,
+                loginInput: request.loginInput,
+                warningText: request.warningText,
+                cwd: request.cwd,
+                sessionKey: request.sessionKey,
+                runId: request.runId,
+                scope: request.scope ?? null,
+              }
+            : {}),
+          allowedDecisions,
+          host: request.host ?? null,
+          nodeId: request.nodeId ?? null,
+          agentId: request.agentId ?? null,
           expiresAtMs: resolved.snapshot.expiresAtMs,
         },
         undefined,
@@ -200,7 +281,31 @@ export function createExecApprovalHandlers(
           return;
         }
         const envBinding = buildSystemRunApprovalEnvBinding(p.env);
-        const warningText = normalizeOptionalString(p.warningText);
+        const loginOperation =
+          host === "gateway" ? p.loginOperation : approvalContext.plan?.loginOperation;
+        const warning = normalizeOptionalString(p.warningText);
+        const loginInput = host === "gateway" ? p.loginInput : "closed";
+        const needsTerminalWarning =
+          loginOperation &&
+          loginInput === "terminal" &&
+          !warning?.includes(LOGIN_OPEN_TERMINAL_WARNING) &&
+          !warning?.includes(LOGIN_TERMINAL_WARNING);
+        const noticeText = [
+          loginOperation && !hasLoginApprovalWarning(warning) ? LOGIN_APPROVAL_WARNING : null,
+          warning,
+          needsTerminalWarning ? LOGIN_TERMINAL_WARNING : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const notice = noticeText ? sanitizeExecApprovalWarningText(noticeText) : null;
+        const warningText =
+          loginOperation && !hasCompleteLoginApprovalWarning(notice)
+            ? [
+                LOGIN_APPROVAL_WARNING,
+                EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+                LOGIN_WARNING_INCOMPLETE,
+              ].join("\n\n")
+            : notice;
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -208,7 +313,10 @@ export function createExecApprovalHandlers(
         });
         // Enforce admission on the original as well: masking must not make an
         // over-limit command admissible or hide a suffix by expanding short values.
-        const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
+        const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(
+          effectiveCommandText,
+          loginOperation,
+        );
         const maskedCommand = maskExecApprovalCommand(
           effectiveCommandText,
           approvalContext.plan?.argv,
@@ -216,7 +324,7 @@ export function createExecApprovalHandlers(
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay
-            : sanitizeExecApprovalDisplayTextWithStatus(maskedCommand);
+            : sanitizeExecApprovalDisplayTextWithStatus(maskedCommand, loginOperation);
         if (
           originalDisplay.truncated ||
           originalDisplay.oversized ||
@@ -273,50 +381,79 @@ export function createExecApprovalHandlers(
         ]);
         const cronRunExecSource =
           host === "gateway" && requestRunId ? lookupCronRunExecSource(requestRunId) : undefined;
-        const cronExecutionSource =
+        const cronOperationBinding =
           cronRunExecSource && effectiveAgentId && cronRunExecSource.agentId === effectiveAgentId
+            ? buildCronExecOperationBinding({
+                command: effectiveCommandText,
+                loginOperation,
+                cwd: effectiveCwd,
+                env: p.env,
+              })
+            : null;
+        const pendingLogin = explicitId
+          ? cronRunExecSource?.pendingLoginApprovals?.get(explicitId)
+          : undefined;
+        const cronExecutionSource =
+          cronRunExecSource && cronOperationBinding
             ? {
                 jobId: cronRunExecSource.jobId,
                 jobConfigRevision: cronRunExecSource.jobConfigRevision,
+                ...(pendingLogin?.operationBinding === cronOperationBinding
+                  ? { legacyScratchEnvHash: pendingLogin.legacyScratchEnvHash }
+                  : {}),
               }
             : null;
         const grantDefaultExpiryDays = cronExecutionSource
           ? resolveGrantExpiryDaysConfig(context.getRuntimeConfig())
           : null;
-        const standingGrantScope: ApprovalScope | null =
-          cronExecutionSource && cronRunExecSource && effectiveCommandText
+        const grant =
+          cronExecutionSource && cronRunExecSource
             ? {
-                kind: "standing-grant",
                 automation: boundExecApprovalVisibleText(cronRunExecSource.jobName, 128),
-                command: boundExecApprovalVisibleText(effectiveCommandText, 256),
                 ...(grantDefaultExpiryDays !== null
                   ? { expiresInDays: grantDefaultExpiryDays }
                   : {}),
               }
-            : null;
+            : p.scope?.kind === "standing-grant"
+              ? p.scope
+              : null;
+        const scope: ApprovalScope | undefined = grant
+          ? {
+              ...grant,
+              kind: "standing-grant",
+              command: boundExecApprovalVisibleText(sanitizedCommandText, 256),
+            }
+          : p.scope;
+        const cwd = effectiveCwd
+          ? sanitizeExecApprovalDirectory(effectiveCwd, loginOperation)
+          : null;
         const request = {
           command: sanitizedCommandText,
           commandPreview:
             host === "node" || !approvalContext.commandPreview
               ? undefined
-              : sanitizeExecApprovalDisplayText(
+              : sanitizeExecApprovalDisplayTextWithStatus(
                   maskExecApprovalCommand(approvalContext.commandPreview),
-                ),
+                  loginOperation,
+                ).text,
           commandArgv: host === "node" ? undefined : effectiveCommandArgv,
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,
-          cwd: effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null,
+          ...(loginOperation ? { loginOperation, loginInput } : {}),
+          cwd,
           nodeId: host === "node" ? nodeId : null,
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
-          warningText: warningText ? sanitizeExecApprovalWarningText(warningText) : null,
-          scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
+          warningText,
+          scope: scope ? sanitizeApprovalScope(scope) : null,
           commandAnalysis,
           commandSpans,
           unavailableDecisions: unavailableDecisions.length > 0 ? unavailableDecisions : undefined,
           allowedDecisions: resolveExecApprovalRequestAllowedDecisions({
+            cwd,
+            loginOperation,
             ask: p.ask ?? null,
             unavailableDecisions,
           }),
@@ -339,13 +476,7 @@ export function createExecApprovalHandlers(
             ? (trustedAgentRuntime.turnSourceThreadId ?? null)
             : (p.turnSourceThreadId ?? null),
           cronExecutionSource,
-          cronOperationBinding: cronExecutionSource
-            ? buildCronExecOperationBinding({
-                command: effectiveCommandText,
-                cwd: effectiveCwd,
-                env: p.env,
-              })
-            : null,
+          cronOperationBinding,
         };
         let record: ReturnType<typeof manager.create>;
         try {
@@ -450,8 +581,17 @@ export function createExecApprovalHandlers(
       }
       const records = await listCronStandingGrants({ limit: params.limit, guard: authority.guard });
       authority.assertCurrent();
-      const grants = records.map((grant) => {
-        const operation = parseCronExecOperationBinding(grant.operationBinding);
+      const operations = records.map((grant) =>
+        parseCronExecOperationBinding(grant.operationBinding),
+      );
+      const connect = options.client?.connect;
+      const directories =
+        isControlUiClient(connect?.client) &&
+        hasGatewayClientCap(connect?.caps, GATEWAY_CLIENT_CAPS.APPROVAL_GRANT_DIRECTORY_DISPLAY)
+          ? grantDirectoryLabels(operations.flatMap((op) => (op?.cwd ? [op.cwd] : [])))
+          : undefined;
+      const grants = records.map((grant, index) => {
+        const operation = operations[index];
         return {
           grantId: grant.grantId,
           mintedByApprovalId: grant.mintedByApprovalId,
@@ -459,7 +599,9 @@ export function createExecApprovalHandlers(
           cronJobId: grant.cronJobId,
           cronJobName: grant.cronJobName,
           command: boundExecApprovalVisibleText(operation?.command ?? "(unreadable)", 512),
-          cwd: operation?.cwd ? boundExecApprovalVisibleText(operation.cwd, 512) : null,
+          cwd: operation?.cwd
+            ? (directories?.get(operation.cwd) ?? boundExecApprovalVisibleText(operation.cwd, 512))
+            : null,
           createdAtMs: grant.createdAtMs,
           expiresAtMs: grant.expiresAtMs,
           revokedAtMs: grant.revokedAtMs,
@@ -524,6 +666,21 @@ export function createExecApprovalHandlers(
         reviewer,
         exposeAmbiguousPrefixError: true,
         validateDecision: (snapshot) => {
+          if (params.loginGrant && !snapshot.request.loginOperation) {
+            return { message: "unknown or expired approval id" };
+          }
+          if (snapshot.request.loginOperation && decision !== "deny") {
+            const message = loginAuthorizationError(
+              snapshot.request,
+              decision,
+              params.loginGrant,
+              client?.internal?.approvalRuntime !== true ||
+                (Boolean(reviewer) && !client.internal.agentRuntimeIdentity),
+            );
+            if (message) {
+              return { message };
+            }
+          }
           const autoReviewIdentity =
             client?.internal?.approvalRuntime === true
               ? client.internal.agentRuntimeIdentity

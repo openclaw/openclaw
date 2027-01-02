@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isPosixScriptShell } from "../infra/exec-command-resolution.js";
 import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -8,41 +9,53 @@ import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { readGitHubExecToken } from "./github-exec-credential.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
-import { getShellConfig } from "./shell-utils.js";
+import { getShellConfig, type ShellConfig } from "./shell-utils.js";
 
-export async function prepareHostExecSpawn(params: {
-  command: string;
-  execCommand?: string;
-  shellArgv?: readonly [string, ...string[]];
-  workdir: string;
+type HostShellEnvironment = {
   env: Record<string, string>;
-  shellPathBaseline?: string;
   pathPrepend?: string[];
   githubProfileDir?: string;
-  usePty: boolean;
-  acceptsInput?: boolean;
-}) {
+};
+
+export function prepareHostShellEnvironment(params: HostShellEnvironment) {
+  const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
+  const pathPrepend = githubBinDir
+    ? [githubBinDir, ...(params.pathPrepend ?? [])]
+    : params.pathPrepend;
+  const env = omitGatewayCredentialEnv(params.env);
+  if (process.platform !== "win32" && pathPrepend?.length) {
+    const key = findPathKey(env);
+    const shellPath = removePathPrepend(env[key], pathPrepend);
+    if (shellPath !== undefined) {
+      return { env: { ...env, [key]: shellPath }, githubBinDir, pathPrepend };
+    }
+  }
+  return { env, githubBinDir, pathPrepend };
+}
+
+export async function prepareHostExecSpawn(
+  params: HostShellEnvironment & {
+    command: string;
+    execCommand?: string;
+    shellArgv?: readonly [string, ...string[]];
+    reviewedShell?: ShellConfig;
+    workdir: string;
+    shellPathBaseline?: string;
+    usePty: boolean;
+    durable?: boolean;
+  },
+) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = params.shellArgv
-      ? { shell: params.shellArgv[0], args: params.shellArgv.slice(1) }
-      : await getShellConfig();
-    const env = omitGatewayCredentialEnv(params.env);
+    const { shell, args: shellArgs } =
+      params.reviewedShell ??
+      (params.shellArgv
+        ? { shell: params.shellArgv[0], args: params.shellArgv.slice(1) }
+        : await getShellConfig());
+    const { env, githubBinDir, pathPrepend } = prepareHostShellEnvironment(params);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
-    const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
-    const pathPrepend = githubBinDir
-      ? [githubBinDir, ...(params.pathPrepend ?? [])]
-      : params.pathPrepend;
-    if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
+    if (process.platform !== "win32" && pathPrepend?.length) {
       shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
-      const pathKey = findPathKey(env);
-      const currentPath = env[pathKey];
-      if (currentPath) {
-        const newPath = removePathPrepend(currentPath, pathPrepend);
-        if (newPath !== undefined) {
-          env[pathKey] = newPath;
-        }
-      }
       commandWithPathPrepend = prependShellPath(
         commandWithPathPrepend,
         env,
@@ -59,8 +72,18 @@ export async function prepareHostExecSpawn(params: {
       shellPathBaseline,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
+    const argv0 = params.reviewedShell?.argv0;
+    if (
+      argv0 &&
+      (params.usePty || params.githubProfileDir || params.durable) &&
+      shellArgs.at(-1) === "-c" &&
+      argv0 !== "fish" &&
+      isPosixScriptShell(argv0)
+    ) {
+      shellArgv.push(argv0);
+    }
     const tokenProfileDir =
-      params.acceptsInput && !params.usePty && process.platform !== "win32"
+      params.durable === false && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
         : undefined;
     return {

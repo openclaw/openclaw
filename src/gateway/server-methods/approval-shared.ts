@@ -61,6 +61,9 @@ const APPROVAL_ALREADY_RESOLVED_DETAILS = {
 } as const;
 
 type ApprovalTurnSourceFields = {
+  cronExecutionSource?: ExecApprovalRequestPayload["cronExecutionSource"];
+  scope?: ExecApprovalRequestPayload["scope"];
+  loginOperation?: string;
   turnSourceChannel?: string | null;
   turnSourceAccountId?: string | null;
 };
@@ -502,6 +505,12 @@ export async function handlePendingApprovalRequest<
         {
           status: "accepted",
           id: params.record.id,
+          ...(params.approvalKind === "exec" &&
+          params.record.request.loginOperation &&
+          params.record.request.cronExecutionSource &&
+          params.record.request.scope?.kind === "standing-grant"
+            ? { scope: params.record.request.scope }
+            : {}),
           deliveryRoute,
           createdAtMs: params.record.createdAtMs,
           expiresAtMs: params.record.expiresAtMs,
@@ -593,9 +602,8 @@ export async function handleApprovalResolve<
     respondUnknownOrExpiredApproval(params.respond);
     return;
   }
-  const recordFilter = custody
-    ? (record: ExecApprovalRecord<TPayload>) => custody.authorizes(record)
-    : undefined;
+  const recordFilter = (record: ExecApprovalRecord<TPayload>) =>
+    custody?.authorizes(record) ?? true;
   const lookup = {
     manager: params.manager,
     authority: params.authority,
@@ -606,6 +614,10 @@ export async function handleApprovalResolve<
     recordFilter,
     resolving: true,
   };
+  const matchesRequest = (record: ExecApprovalRecord<TPayload>) =>
+    params.inputId === record.id ||
+    params.decision === "deny" ||
+    !("loginOperation" in record.request && record.request.loginOperation);
   let resolved: ApprovalRecordLookupResult<TPayload>;
   try {
     resolved = await resolvePendingApprovalRecord(lookup);
@@ -629,7 +641,7 @@ export async function handleApprovalResolve<
       respondUnknownOrExpiredApproval(params.respond);
       return;
     }
-    if (resolvedRepeat.ok) {
+    if (resolvedRepeat.ok && matchesRequest(resolvedRepeat.snapshot)) {
       respondRepeatedApprovalResolution(resolvedRepeat.snapshot, params.decision, params.respond);
       return;
     }
@@ -650,6 +662,7 @@ export async function handleApprovalResolve<
   }
   using retainedSessionAccess = sessionAccess;
   if (
+    !matchesRequest(resolved.snapshot) ||
     !params.authority.isCurrent() ||
     !(
       canResolveParticipationExecApproval(resolved.snapshot, params.client) ??

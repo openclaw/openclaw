@@ -319,3 +319,44 @@ it("uses the named Chat action when app-url add-on principal binding is absent",
     "https://chat-app.example.test/googlechat",
   );
 });
+
+it("carries review only for the complete Google Chat command", async () => {
+  const view = createPendingView();
+  view.warningText =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+  const action = view.actions[0]?.action;
+  if (action?.type !== "approval") {
+    throw new Error("Expected an approval");
+  }
+  action.loginGrant = "terminal";
+  const { pendingPayload } = await preparePendingDelivery(view);
+  expect(getTextParagraphText(pendingPayload, "Review")).toBe(view.warningText.split("\n\n")[0]);
+  expect(pendingPayload.actionTokens[0]).toHaveProperty("loginGrant", "terminal");
+  expect(pendingPayload.actionTokens[1]).not.toHaveProperty("loginGrant");
+  view.actions.push({
+    ...view.actions[0]!,
+    decision: "allow-always",
+    label: "Always allow",
+    action: { ...action, decision: "allow-always" },
+  });
+  const extended = await preparePendingDelivery(view);
+  expect(getTextParagraphText(extended.pendingPayload, "Review")).toBe(
+    view.warningText.replace("\n\nAlways allow", "<br><br><b>Always allow</b>"),
+  );
+  for (const cwd of ["x".repeat(1800), "&".repeat(360)]) {
+    view.metadata = [
+      { label: "CWD", value: cwd },
+      { label: "Node", value: "node-lab-east" },
+    ];
+    const { pendingPayload: limited } = await preparePendingDelivery(view);
+    expect(getTextParagraphText(limited, "Details")).not.toContain("node-lab-east");
+    expect(limited.actionTokens.map(({ decision }) => decision)).toEqual(["deny"]);
+    expect(JSON.stringify(limited.cardsV2)).toContain("Review the full request");
+    expect(JSON.stringify(limited.cardsV2)).not.toContain("Allow Once");
+    expect(getTextParagraphText(limited, "Review")).toBe(view.warningText.split("\n\n")[0]);
+  }
+  view.metadata = [];
+  view.commandText = "x".repeat(2000);
+  const cut = await preparePendingDelivery(view);
+  expect(cut.pendingPayload.allowedDecisions).toEqual(["deny"]);
+});

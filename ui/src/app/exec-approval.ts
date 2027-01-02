@@ -9,12 +9,16 @@ import type {
   PluginApprovalPresentationScope,
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
+import {
+  hasLoginApprovalWarning,
+  type ExecApprovalCommandSpan,
+} from "../../../src/infra/exec-approvals-core.ts";
 
 export type ExecApprovalRequestPayload = {
   command: string;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
+  loginInput?: "terminal" | "closed";
   streamProposal?: StreamApprovalProposal;
   scope?: PluginApprovalPresentationScope | null;
   cwd?: string | null;
@@ -126,15 +130,16 @@ function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | n
   if (!isRecord(value)) {
     return null;
   }
-  switch (value.kind) {
+  const { kind } = value;
+  switch (kind) {
     case "participant-session-grant":
       return typeof value.participant === "string" && typeof value.tool === "string"
-        ? { kind: "participant-session-grant", participant: value.participant, tool: value.tool }
+        ? { kind, participant: value.participant, tool: value.tool }
         : null;
     case "standing-grant":
       return typeof value.automation === "string" && typeof value.command === "string"
         ? {
-            kind: "standing-grant",
+            kind,
             automation: value.automation,
             command: value.command,
             ...(typeof value.expiresInDays === "number"
@@ -145,7 +150,7 @@ function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | n
     case "message-send":
       return typeof value.target === "string" && typeof value.recipientCount === "number"
         ? {
-            kind: "message-send",
+            kind,
             target: value.target,
             recipientCount: value.recipientCount,
             ...(isStringArray(value.recipients) ? { recipients: value.recipients } : {}),
@@ -158,12 +163,12 @@ function parseApprovalScope(value: unknown): PluginApprovalPresentationScope | n
       return typeof value.amount === "string" &&
         typeof value.currency === "string" &&
         typeof value.target === "string"
-        ? { kind: "payment", amount: value.amount, currency: value.currency, target: value.target }
+        ? { kind, amount: value.amount, currency: value.currency, target: value.target }
         : null;
     case "external-post":
       return typeof value.target === "string" &&
         (value.visibility === "public" || value.visibility === "restricted")
-        ? { kind: "external-post", target: value.target, visibility: value.visibility }
+        ? { kind, target: value.target, visibility: value.visibility }
         : null;
     default:
       return null;
@@ -179,7 +184,7 @@ function parseStreamProposal(value: unknown): ExecApprovalRequestPayload["stream
     : undefined;
 }
 
-function parseApprovalRequested(
+export function parseApprovalRequested(
   kind: ExecApprovalRequest["kind"],
   payload: unknown,
 ): ExecApprovalRequest | null {
@@ -215,6 +220,9 @@ function parseApprovalRequested(
             ...source,
             command,
             warningText: readStringValue(request.warningText) ?? null,
+            ...(request.loginInput === "terminal" || request.loginInput === "closed"
+              ? { loginInput: request.loginInput }
+              : {}),
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
             envKeys: isStringArray(request.envKeys) ? request.envKeys : undefined,
@@ -296,28 +304,10 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
-export async function loadSystemAgentApprovalEvidence(
-  client: NonNullable<ExecApprovalPromptState["client"]>,
-  id: string,
-  proposalHash: string,
-): Promise<string | null> {
-  const pending = await client.request("openclaw.approval.list", {});
-  if (!Array.isArray(pending)) {
-    return null;
-  }
-  for (const value of pending) {
-    if (
-      !isRecord(value) ||
-      (value.approvalKind !== undefined && value.approvalKind !== "system-agent")
-    ) {
-      continue;
-    }
-    const approval = parseApprovalRequested("system-agent", value);
-    if (approval?.id === id && approval.proposalHash === proposalHash) {
-      return approval.pluginDescription ?? null;
-    }
-  }
-  return null;
+export class ApprovalChangedError extends Error {}
+
+export function requiresLoginReview(kind: string, warningText: string | null | undefined) {
+  return kind === "exec" && hasLoginApprovalWarning(warningText);
 }
 
 function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalRequest[] {

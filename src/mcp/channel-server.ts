@@ -231,7 +231,7 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
       inputSchema: z.object({}),
     },
     async () => {
-      const approvals = bridge.listPendingApprovals();
+      const approvals = await bridge.listPendingApprovals();
       return {
         ...summarizeResult("approvals", approvals.length),
         structuredContent: { approvals },

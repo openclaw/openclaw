@@ -16,12 +16,16 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { parseTelegramApprovalCallbackData } from "./approval-callback-data.js";
 import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
+import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forwarding.js";
 import { markdownToTelegramHtml, resolveTelegramHtmlVisibleText } from "./format.js";
 import { parseTelegramTarget } from "./targets.js";
+import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
+import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
 
 const sentChat = (to: string) => parseTelegramTarget(to).chatId;
 
@@ -55,6 +59,171 @@ const base = { cfg: {}, accountId: "default", context: { token: "tg-token" } };
 function execRequest(id: string) {
   return { id, request: { command: "echo hi" }, createdAtMs: 0, expiresAtMs: 60_000 };
 }
+const startupWarning =
+  "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+const login = {
+  cwd: "/home/dev/work",
+  agentId: "reports-west",
+  loginOperation: "a".repeat(64),
+  loginInput: "closed" as const,
+  warningText: startupWarning,
+};
+
+it("offers reviewed forwarding commands only with the complete login request", () => {
+  const forward = (command: string, host?: string, nodeId?: string) =>
+    buildTelegramExecApprovalPendingPayload({
+      request: {
+        ...execRequest("req-1"),
+        request: { ...login, command, host, nodeId },
+      },
+      nowMs: 100,
+    });
+  const command = "sh -lc 'echo hi'";
+  for (const host of [undefined, "other", "node"]) {
+    const incomplete = forward(command, host);
+    expect(incomplete.text).toContain("/approve req-1 deny");
+    expect(incomplete.text).toContain("Review the full request in OpenClaw");
+    expect(incomplete.text).not.toContain("Host: gateway");
+    expect(incomplete.text).not.toContain("allow-once");
+  }
+  expect(forward(command, "node", "east").text).toContain("/approve req-1 allow-once");
+  const offer = forward(command, "gateway");
+  expect(offer.text).toContain("Agent: reports-west");
+  const pages = planTelegramTextDeliveryPages({
+    text: offer.text ?? "",
+    maxChars: resolveTelegramTextChunkLimit({ cfg: {} }),
+  });
+  expect(pages).toHaveLength(1);
+  expect(pages[0]?.htmlText).not.toContain("Always allow");
+  expect(pages[0]?.plainText).not.toContain("Always allow");
+  expect(pages[0]?.plainText).toContain("/approve req-1 allow-once");
+  expect(JSON.stringify(offer.presentation)).toContain("allow-once");
+  expect(JSON.stringify(offer.presentation)).not.toContain("allow-always");
+  const oversized = forward("x".repeat(4096), "gateway");
+  expect(JSON.stringify(oversized)).not.toContain("allow-once");
+  const fallback = oversized.text;
+  expect(fallback).toContain("Review the full request in OpenClaw to approve. ID: req-1");
+  expect(fallback).toContain("The same command can behave differently");
+  expect(fallback).not.toContain("Always allow");
+});
+
+it.each([
+  { limit: 4000, oversized: false, actionable: true },
+  { limit: 4000, oversized: true, actionable: false },
+  { limit: 500, oversized: false, actionable: false },
+])(
+  "keeps login actions with the complete review at $limit (oversized=$oversized)",
+  async ({ limit, oversized, actionable }) => {
+    const cfg: OpenClawConfig = {
+      channels: {
+        telegram: { accounts: { reports: limit === 500 ? { textChunkLimit: limit } : {} } },
+      },
+    };
+    const accountId = "reports";
+    const maxChars = resolveTelegramTextChunkLimit({ cfg, accountId });
+    expect(maxChars).toBe(limit);
+    const id = "req-1";
+    const host = "gateway";
+    const forward = (command: string) =>
+      buildTelegramExecApprovalPendingPayload({
+        cfg,
+        target: { accountId },
+        request: { ...execRequest(id), request: { ...login, host, command } },
+        nowMs: 100,
+      });
+    const short = "sh -lc 'echo hi'";
+    const command = !oversized
+      ? short
+      : short + "x".repeat(4080 - (forward(short).text?.length ?? 0));
+    const request = { ...execRequest(id), request: { ...login, host, command } };
+    const action = approvalAction("exec", id, "allow-once", "Allow Once", "success");
+    const view: PendingApprovalView = {
+      ...login,
+      host,
+      approvalKind: "exec",
+      approvalId: id,
+      phase: "pending",
+      title: "Exec approval",
+      metadata: [],
+      commandText: command,
+      expiresAtMs: 60_000,
+      actions: [
+        {
+          ...action,
+          action: {
+            type: "approval",
+            approvalKind: "exec",
+            approvalId: id,
+            decision: "allow-once",
+          },
+        },
+        approvalAction("exec", id, "deny", "Deny", "danger"),
+      ],
+    };
+    sendTyping.mockResolvedValue(undefined);
+    sendMessage.mockResolvedValue({ chatId: "1234", messageId: "m1" });
+    const entry = await deliver({
+      ...base,
+      cfg,
+      accountId,
+      request,
+      approvalKind: "exec",
+      view,
+      plannedTarget: { surface: "approver-dm", reason: "preferred", target: { to: "1234" } },
+    });
+    expect(entry).toMatchObject({ chatId: "1234", messageId: "m1" });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    const [to, native, options] = sendMessage.mock.calls[0] ?? [];
+    expect(to).toBe("telegram:1234");
+    expect(options.accountId).toBe(accountId);
+    const buttons: { text: string; callback_data: string }[] = options.buttons.flat();
+    const decision = (label: string) =>
+      parseTelegramApprovalCallbackData(
+        buttons.find((button) => button.text === label)?.callback_data,
+      );
+    expect(buttons.map((button) => button.text)).toEqual(
+      actionable ? ["Allow Once", "Deny"] : ["Deny"],
+    );
+    expect(decision("Deny")).toEqual({
+      type: "approval",
+      approvalKind: "exec",
+      approvalId: id,
+      decision: "deny",
+    });
+    if (actionable) {
+      expect(decision("Allow Once")).toEqual({
+        type: "approval",
+        approvalKind: "exec",
+        approvalId: expect.stringMatching(/^[\w-]{24}$/),
+        decision: "allow-once",
+        loginControl: true,
+      });
+    }
+    const [onceWarning] = startupWarning.split("\n\n");
+    for (const [text, warning] of [
+      [native, onceWarning],
+      [forward(command).text, onceWarning],
+    ] as const) {
+      const pages = planTelegramTextDeliveryPages({ text, maxChars });
+      expect(pages).toHaveLength(1);
+      const visible = pages[0]?.plainText;
+      expect(visible).toContain(onceWarning);
+      if (actionable) {
+        expect(visible).toContain(warning);
+        expect(visible).toContain("Host: gateway");
+        expect(visible).toContain(`Agent: ${login.agentId}`);
+        expect(visible).toContain(command);
+        expect(visible).toContain(`CWD: ${login.cwd}`);
+        expect(visible).toContain("/approve req-1 deny");
+        expect(visible).toContain("/approve req-1 allow-once");
+      } else {
+        expect(visible).toContain("Review the full request in OpenClaw to approve. ID: req-1");
+        expect(visible).not.toContain("allow-once");
+      }
+    }
+  },
+);
+
 function systemRequest(
   id: string,
   request: Partial<SystemAgentApprovalRequest["request"]> = {},

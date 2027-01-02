@@ -10,6 +10,21 @@ import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
+export const EXEC_APPROVAL_TRUNCATION_MARKER = "…[truncated]";
+export const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
+  "[exec approval warning exceeds display size limit; full text suppressed]";
+export const LOGIN_STARTUP_WARNING =
+  "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.";
+export const LOGIN_APPROVAL_WARNING =
+  LOGIN_STARTUP_WARNING +
+  "\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+export const LOGIN_TERMINAL_WARNING =
+  "This command runs in a writable terminal. The agent can send input while it runs.";
+export const LOGIN_OPEN_TERMINAL_WARNING =
+  "This login shell opens a writable terminal. The agent can enter additional commands during this session.";
+export const LOGIN_GRANT_REQUIRED =
+  "This request is still pending. Open the approval in OpenClaw to authorize terminal input or save a permission.";
+
 export type ExecHost = "sandbox" | "gateway" | "node";
 export type ExecTarget = "auto" | ExecHost;
 export type ExecSecurity = "deny" | "allowlist" | "full";
@@ -162,6 +177,7 @@ export type ExecApprovalCommandSpan = NonNullable<
 type ExecApprovalCronExecutionSource = {
   jobId: string;
   jobConfigRevision: string;
+  legacyScratchEnvHash?: string;
 };
 
 export type ExecApprovalRequestPayload = {
@@ -171,6 +187,8 @@ export type ExecApprovalRequestPayload = {
   envKeys?: string[];
   systemRunBinding?: SystemRunApprovalBinding | null;
   systemRunPlan?: SystemRunApprovalPlan | null;
+  loginOperation?: string;
+  loginInput?: ExecApprovalRequestParams["loginInput"];
   cwd?: string | null;
   nodeId?: string | null;
   host?: string | null;
@@ -198,6 +216,128 @@ export type ExecApprovalRequestPayload = {
   cronExecutionSource?: ExecApprovalCronExecutionSource | null;
   cronOperationBinding?: string | null;
 };
+
+function completeApprovalText(value: string | null | undefined) {
+  return Boolean(
+    value?.trim() &&
+    !value.endsWith(EXEC_APPROVAL_TRUNCATION_MARKER) &&
+    !value.startsWith("[exec approval command exceeds display size limit;"),
+  );
+}
+
+export function hasLoginApprovalWarning(value: string | null | undefined): boolean {
+  return (
+    value === LOGIN_APPROVAL_WARNING || value?.startsWith(LOGIN_APPROVAL_WARNING + "\n") === true
+  );
+}
+
+export function displayLoginDirectory(value: string): string {
+  return value.includes(" ") ? JSON.stringify(value) : value;
+}
+
+export function displayLoginWarning(text: string, offersAlways: boolean): string {
+  return !offersAlways && hasLoginApprovalWarning(text)
+    ? LOGIN_STARTUP_WARNING + text.slice(LOGIN_APPROVAL_WARNING.length)
+    : text;
+}
+
+export function hasCompleteLoginApprovalWarning(value: string | null | undefined): boolean {
+  return (
+    value != null &&
+    hasLoginApprovalWarning(value) &&
+    !value.includes(EXEC_APPROVAL_TRUNCATION_MARKER) &&
+    !value.includes(EXEC_APPROVAL_WARNING_OVERSIZED_MARKER)
+  );
+}
+
+export const LOGIN_WARNING_INCOMPLETE =
+  "Deny this request and ask for a shorter warning for full review.";
+
+export function loginGrantForDecision(
+  input: ExecApprovalRequestPayload["loginInput"],
+  decision: string,
+) {
+  if (decision === "deny") {
+    return undefined;
+  }
+  if (input === "terminal") {
+    return "terminal";
+  }
+  return decision === "allow-always" ? "startup" : undefined;
+}
+
+export function loginAuthorizationError(
+  request: ExecApprovalRequestPayload,
+  decision: string,
+  grant: unknown,
+  humanReviewer: boolean,
+) {
+  if (!humanReviewer) {
+    return "An authorized reviewer is required for this login operation.";
+  }
+  if (
+    !request.cwd?.trim() ||
+    !request.loginInput ||
+    (request.host !== "gateway" && !(request.host === "node" && request.nodeId?.trim()))
+  ) {
+    return "Cannot establish the login operation. Deny this request and start a new one.";
+  }
+  return grant === loginGrantForDecision(request.loginInput, decision)
+    ? null
+    : LOGIN_GRANT_REQUIRED;
+}
+
+export function hasCompleteLoginReview(params: {
+  command: string;
+  cwd?: string | null;
+  host?: string | null;
+  nodeId?: string | null;
+  loginOperation?: string | null;
+  warningText?: string | null;
+  expiresAtMs?: number;
+  nowMs?: number;
+}) {
+  return Boolean(
+    params.loginOperation &&
+    (params.host === "gateway" ||
+      (params.host === "node" && completeApprovalText(params.nodeId))) &&
+    completeApprovalText(params.command) &&
+    completeApprovalText(params.cwd) &&
+    hasCompleteLoginApprovalWarning(params.warningText) &&
+    params.expiresAtMs !== undefined &&
+    params.expiresAtMs > (params.nowMs ?? Date.now()),
+  );
+}
+
+export type ExecApprovalLookup = Pick<
+  ExecApprovalRequestPayload,
+  | "host"
+  | "nodeId"
+  | "agentId"
+  | "sessionKey"
+  | "runId"
+  | "cwd"
+  | "loginOperation"
+  | "loginInput"
+  | "scope"
+  | "warningText"
+  | "commandPreview"
+> & {
+  id?: string;
+  commandText?: string;
+  expiresAtMs?: number;
+  allowedDecisions?: unknown;
+};
+
+export function canReviewLogin(details: ExecApprovalLookup, id: string) {
+  return (
+    details.id === id &&
+    Number.isFinite(details.expiresAtMs) &&
+    Array.isArray(details.allowedDecisions) &&
+    details.allowedDecisions.includes("deny") &&
+    hasCompleteLoginReview({ ...details, command: details.commandText ?? "" })
+  );
+}
 
 export type ExecApprovalRequest = {
   approvalKind?: "exec";

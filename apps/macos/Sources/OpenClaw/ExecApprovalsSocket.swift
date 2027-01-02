@@ -1,9 +1,73 @@
 import Darwin
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import OSLog
 
 let execApprovalsSocketTimeoutMs = 15000
+
+struct ExecLoginDetails {
+    let target: String?
+    let directory: String?
+    private let host: String?
+    private let nodeId: String?
+    private let identity: String
+    private let scope: ApprovalScope?
+
+    init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?, cwd: String?) {
+        guard ExecLoginReview.matches(warning) else { return nil }
+        self.host = host
+        self.nodeId = nodeId
+        self.directory = ExecLoginReview.directory(cwd).map(ExecApprovalCommandDisplaySanitizer.sanitize)
+        switch self.directory == nil ? nil : host {
+        case "node":
+            self.target = ExecApprovalsPromptPresenter.sanitizedContextValue(nodeId).map {
+                String(format: String(localized: "Node %@"), $0)
+            }
+        case "gateway":
+            self.target = String(localized: "Gateway")
+        default:
+            self.target = nil
+        }
+        var text = self.target ?? String(localized: "Destination unavailable. Review this request in the Control UI.")
+        if let agent = ExecApprovalsPromptPresenter.agentLabel(agentId) {
+            text += " · " + agent
+        }
+        self.identity = text
+        self.scope = scope
+    }
+
+    func matches(host: String?, nodeId: String?) -> Bool {
+        self.host == host && self.nodeId == nodeId
+    }
+
+    func summary(offersAlways: Bool) -> String {
+        var text = self.identity
+        if case let .standingGrant(grant) = self.scope {
+            let name = ExecApprovalCommandDisplaySanitizer.sanitize(grant.automation)
+            let duration = if let days = grant.expiresindays {
+                String(
+                    format: offersAlways
+                        ? String(localized: "Always allow runs this command for “%@” without asking for %lld days.")
+                        : String(localized: "Job “%@” · Standing grant term: %lld days (revocable)"),
+                    name,
+                    Int64(days))
+            } else {
+                String(
+                    format: offersAlways
+                        ? String(localized: "Always allow runs this command for “%@” without asking until revoked.")
+                        : String(localized: "Job “%@” · Standing grant term: until revoked"),
+                    name)
+            }
+            text += "\n" + duration
+        }
+        return text
+    }
+
+    func available(_ decisions: [ExecApprovalDecision]) -> [ExecApprovalDecision] {
+        self.target == nil ? decisions.filter { $0 == .deny } : decisions
+    }
+}
 
 struct ExecApprovalPromptRequest: Codable {
     var command: String
@@ -15,6 +79,20 @@ struct ExecApprovalPromptRequest: Codable {
     var resolvedPath: String?
     var sessionKey: String?
     var allowedDecisions: [ExecApprovalDecision]?
+    var warningText: String?
+    var loginInput: String?
+    var nodeId: String?
+    var scope: ApprovalScope?
+
+    var loginDetails: ExecLoginDetails? {
+        ExecLoginDetails(
+            warning: self.warningText,
+            host: self.host,
+            nodeId: self.nodeId,
+            agentId: self.agentId,
+            scope: self.scope,
+            cwd: self.cwd)
+    }
 
     static func allowedDecisions(
         forAsk ask: String?,
@@ -41,6 +119,12 @@ extension ExecApprovalPromptRequest {
         self.agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
         self.resolvedPath = try container.decodeIfPresent(String.self, forKey: .resolvedPath)
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
+        self.warningText = try container.decodeIfPresent(String.self, forKey: .warningText)
+        self.loginInput = try container.decodeIfPresent(String.self, forKey: .loginInput)
+        self.nodeId = try container.decodeIfPresent(String.self, forKey: .nodeId)
+        if ExecLoginReview.matches(self.warningText) {
+            self.scope = try container.decodeIfPresent(ApprovalScope.self, forKey: .scope)
+        }
         let decodedDecisions = (try? container.decodeIfPresent(
             [DecodedExecApprovalDecision].self,
             forKey: .allowedDecisions)) ?? []
@@ -79,6 +163,12 @@ struct ExecHostSocketRequest: Codable {
     var requestJson: String
 }
 
+struct ExecHostLoginScript: Codable, Sendable {
+    let position: Int
+    let launcher: Int
+    let argument: Int
+}
+
 struct ExecHostRequest: Codable {
     var command: [String]
     var requestedExecutables: [Int: String]?
@@ -92,6 +182,9 @@ struct ExecHostRequest: Codable {
     var approvalDecision: ExecApprovalDecision?
     var approvalSource: String?
     var policySnapshot: OpenClawSystemRunApprovalPolicySnapshot?
+    var nodeId: String?
+    var loginOperation: String?
+    var loginScripts: [ExecHostLoginScript]?
 }
 
 struct ExecHostRunResult: Codable {

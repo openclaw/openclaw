@@ -29,6 +29,7 @@ import {
 import { createExecApprovalPresentation } from "../gateway/operator-approval-store.test-support.js";
 import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
+import { evaluateShellAllowlistWithAuthorization } from "../infra/exec-approvals-allowlist.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
@@ -57,33 +58,44 @@ const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
-const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
+const allowlistSegment = vi.hoisted<{ argv?: string[] }>(() => ({}));
 const callGatewayToolMock = vi.hoisted(() =>
-  vi.fn(async (method: string) => {
-    if (method === "exec.approval.request") {
-      return { status: "accepted" };
-    }
-    if (method !== "exec.approval.waitDecision") {
-      throw new Error(`Unexpected Gateway method: ${method}`);
-    }
-    const decision = await approvalDecisionMock();
-    if (decision === undefined) {
-      throw new Error("approval request failed");
-    }
-    return { decision };
-  }),
+  vi.fn(
+    async (
+      method: string,
+      _options?: unknown,
+      _request?: { loginOperation?: string; unavailableDecisions?: string[]; warningText?: string },
+    ) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted" };
+      }
+      if (method !== "exec.approval.waitDecision") {
+        throw new Error(`Unexpected Gateway method: ${method}`);
+      }
+      const decision = await approvalDecisionMock();
+      if (decision === undefined) {
+        throw new Error("approval request failed");
+      }
+      return { decision };
+    },
+  ),
 );
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
-  evaluateShellAllowlistWithAuthorization: ({ command }: { command: string }) => ({
-    allowlistMatches: [],
-    analysisOk: true,
-    allowlistSatisfied: true,
-    segments: [{ raw: command, resolution: null, argv: allowlistSegment.argv }],
-    segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
-    segmentSatisfiedBy: [],
-  }),
+  evaluateShellAllowlistWithAuthorization: (
+    params: Parameters<typeof evaluateShellAllowlistWithAuthorization>[0],
+  ) =>
+    allowlistSegment.argv
+      ? {
+          allowlistMatches: [],
+          analysisOk: true,
+          allowlistSatisfied: true,
+          segments: [{ raw: params.command, resolution: null, argv: allowlistSegment.argv }],
+          segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
+          segmentSatisfiedBy: [],
+        }
+      : evaluateShellAllowlistWithAuthorization(params),
   hasDurableExecApproval: () => false,
   hasExactCommandDurableExecApproval: () => false,
   buildEnforcedShellCommand: () => ({ ok: false, reason: "segment execution plan unavailable" }),
@@ -201,10 +213,12 @@ async function mintStandingGrant(
   expiresAtMs: number | null,
   env?: Record<string, string>,
   command = grantCommand,
+  loginOperation?: string,
 ): Promise<void> {
+  const id = loginOperation ? "cron-renewal" : "cron-approval-1";
   await insertOperatorApproval({
     approval: {
-      id: "cron-approval-1",
+      id,
       kind: "exec",
       presentation: createExecApprovalPresentation(command),
       source: {
@@ -221,7 +235,7 @@ async function mintStandingGrant(
     databaseOptions: databaseOptions(),
   });
   const resolved = await resolveOperatorApproval({
-    id: "cron-approval-1",
+    id,
     decision: "allow-always",
     resolver: { kind: "device", id: "reviewer-1" },
     databaseOptions: databaseOptions(),
@@ -232,6 +246,7 @@ async function mintStandingGrant(
       jobConfigRevision: revision,
       operationBinding: buildCronExecOperationBinding({
         command,
+        loginOperation,
         cwd: workdir,
         env,
       }),
@@ -296,7 +311,7 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand) {
+async function runCron(command = grantCommand, nonInteractiveApproval = false) {
   const result = await processGatewayAllowlist({
     env: process.env as Record<string, string>,
     pty: false,
@@ -309,6 +324,7 @@ async function runCron(command = grantCommand) {
     maxOutput: 1000,
     pendingMaxOutput: 1000,
     command,
+    nonInteractiveApproval,
     workdir,
     agentId: "main",
     runId: "cron-run-1",
@@ -403,7 +419,7 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
-  "keeps a standing grant for a login-shell script running without a prompt",
+  "keeps an existing login script grant until a reviewed binding supersedes it",
   async () => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);
@@ -411,13 +427,67 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
       mode: 0o755,
     });
-    allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
-    await prepareCronRun(true, null, undefined, command);
+    allowlistSegment.argv = undefined;
+    const { job } = await prepareCronRun(false);
+    const revision = resolveCronJobConfigRevision(job);
+    approvalDecisionMock.mockResolvedValue("deny");
     const result = await runCron(command);
-    expectApproved(result);
+    expect(result.deniedResult?.details.status).toBe("failed");
+    const [method, , request] = callGatewayToolMock.mock.calls[0]!;
+    expect(method).toBe("exec.approval.request");
+    expect(request?.loginOperation).toMatch(/^[0-9a-f]{64}$/u);
+    expect(request?.warningText).toContain("even if what runs at startup changes.");
+    expect(request?.unavailableDecisions).toEqual(["allow-always"]);
+    callGatewayToolMock.mockClear();
+    await mintStandingGrant(revision, null, undefined, command);
+    const script = path.join(workdir, "report.sh");
+    const original = fs.readFileSync(script);
+    for (const [input, count] of [
+      [command + " ", 1],
+      [command, 2],
+      [" \t" + command + "\t", 3],
+      [command + "\n", 4],
+    ] as const) {
+      const scheduled = await runCron(input, true);
+      expectApproved(scheduled);
+      await expect(scheduled.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+      scheduled.initiateSpawn?.(() => {});
+      expect(await readGrantUseCounts()).toEqual([count]);
+      fs.appendFileSync(script, "echo edited\n");
+    }
+    expect((await runCron(command + "\u00a0", true)).deniedResult?.details.status).toBe("failed");
+    fs.writeFileSync(script, original);
+    const racing = await runCron(command, true);
+    expectApproved(racing);
+    await mintStandingGrant(revision, null, undefined, command, request?.loginOperation);
+    expect((await racing.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    const granted = await runCron(command);
+    expectApproved(granted);
     expect(callGatewayToolMock).not.toHaveBeenCalled();
-    await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
-    expect(await readGrantUseCounts()).toEqual([1]);
+    await expect(granted.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    granted.initiateSpawn?.(() => {});
+    const used = await listCronStandingGrants();
+    const old = used.find((grant) => grant.mintedByApprovalId === "cron-approval-1");
+    expect(old?.useCount).toBe(4);
+    const current = used.find((grant) => grant.mintedByApprovalId === "cron-renewal");
+    expect(current?.useCount).toBe(1);
+
+    expect((await runCron(command + " ", true)).deniedResult?.details.status).toBe("failed");
+    const pending = await runCron(command);
+    expectApproved(pending);
+    fs.appendFileSync(script, "echo changed\n");
+    expect((await pending.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    expect((await runCron(command, true)).deniedResult?.details.status).toBe("failed");
+    expect(await listCronStandingGrants()).toEqual(used);
+    fs.writeFileSync(script, original);
+    await revokeCronStandingGrant({ grantId: current!.grantId, revokedBy: "operator" });
+    const stopped = await runCron(command, true);
+    const explanation = stopped.deniedResult?.content[0];
+    expect(explanation).toMatchObject({ text: expect.stringContaining("one run") });
+    expect(explanation).not.toMatchObject({ text: expect.stringContaining("Always allow") });
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await runCron(command);
+    expect(callGatewayToolMock.mock.calls[0]?.[2]?.unavailableDecisions).toEqual(["allow-always"]);
   },
 );
 
@@ -574,6 +644,44 @@ it.each([
       expect(order).toEqual(["revoked", "launch"]);
     }
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "releases a consumed login grant when the directory changes during consumption",
+  async () => {
+    const command = "/bin/sh -lc '/bin/echo ok'";
+    allowlistSegment.argv = ["/bin/sh", "-lc", "/bin/echo ok"];
+    const { job } = await prepareCronRun(false);
+    const prepare = vi.spyOn(cronGrant, "prepareCronStandingGrantConsumption");
+    approvalDecisionMock.mockResolvedValue("deny");
+    await runCron(command);
+    const operation = prepare.mock.calls[0]?.[3];
+    prepare.mockRestore();
+    expect(operation).toBeDefined();
+    await mintStandingGrant(resolveCronJobConfigRevision(job), null, undefined, command, operation);
+    const result = await runCron(command);
+    expectApproved(result);
+    const store = await import("../gateway/operator-approval-store.js");
+    const consume = store.consumeCronStandingGrant;
+    const original = path.join(grantTempDirs.make("cron-before-"), "original");
+    const replacement = vi
+      .spyOn(store, "consumeCronStandingGrant")
+      .mockImplementationOnce(async (...args) => {
+        const receipt = await consume(...args);
+        fs.renameSync(workdir, original);
+        fs.mkdirSync(workdir);
+        return receipt;
+      });
+    try {
+      expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+      const launch = vi.fn();
+      expect(() => result.initiateSpawn?.(launch)).toThrow();
+      expect(launch).not.toHaveBeenCalled();
+      expect(await readGrantUseCounts()).toEqual([1]);
+    } finally {
+      replacement.mockRestore();
+    }
   },
 );
 

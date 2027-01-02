@@ -985,7 +985,7 @@ internal fun ChatScreen(
       agentName = viewModel.chatComposerAgentName(composerOwner),
       gatewayName = settingsGatewayName(viewModel),
       chatTitle = activeSessionTitle,
-      onResolve = { viewModel.resolveExecApproval(approval.request.id, it) },
+      onResolve = { viewModel.resolveExecApproval(approval.request, it) },
       onDismiss = { reviewedApproval = null },
     )
   }
@@ -1001,7 +1001,7 @@ internal fun ChatScreen(
             agentName = viewModel.chatComposerAgentName(composerOwner),
             gatewayName = settingsGatewayName(viewModel),
             onReview = { reviewedApproval = pendingApproval.id },
-            onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+            onResolve = { viewModel.resolveExecApproval(pendingApproval, it) },
           )
         } else {
           ChatApprovalWaitingRow(pendingApproval.commandText.resolveNativeTextResource(), activeSession.ownerName)

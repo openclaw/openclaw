@@ -1265,13 +1265,132 @@ describe("executeNodeHostCommand", () => {
     );
   });
 
+  it.each([
+    { flag: "-lc", command: "/bin/echo ok", payload: ["/bin/echo", "ok"] },
+    { flag: "-c", command: "/bin/bash -lc 'echo ok'", payload: ["/bin/bash", "-lc", "echo ok"] },
+  ])(
+    "stops before requesting login consent from an older node for $command",
+    async ({ flag, command, payload }) => {
+      usePlan(nodePlan(["/bin/sh", flag, command], `/bin/sh ${flag} "${command}"`, command));
+      allowlistMock.mockReturnValue(matchAnalysis(false, segment(payload, command)));
+      requireUnmatchedApproval();
+      setHostPolicy("allowlist", "on-miss");
+      await expect(reviewNode(allowReviewer(), { command })).rejects.toThrow("Update the node");
+      expect(registerApprovalMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { capable: true, confirmed: true },
+    { capable: true, confirmed: false },
+    { capable: false, confirmed: false },
+  ])(
+    "matches login terminal preparation and dispatch (capable=$capable confirmed=$confirmed)",
+    async ({ capable, confirmed }) => {
+      const command = "/bin/echo ok";
+      listNodesMock.mockResolvedValue([
+        nodeInfo({ platform: "linux", caps: capable ? ["system.run.pty.v1"] : [] }),
+      ]);
+      const plan = nodePlan(["/bin/sh", "-lc", command], `/bin/sh -lc "${command}"`, command);
+      preparedMock.mockReturnValue({
+        plan: { ...plan, loginOperation: "a".repeat(64) },
+        pty: confirmed || undefined,
+        execPolicy: { security: "allowlist", ask: "on-miss" },
+      });
+      setHostPolicy("allowlist", "on-miss");
+      const result = runNode({ command, pty: true });
+      if (capable && !confirmed) {
+        await expect(result).rejects.toThrow("Update the node");
+        expect(registerApprovalMock).not.toHaveBeenCalled();
+      } else {
+        await result;
+      }
+      expect(requireRunParams(requireGatewayCommand("system.run.prepare")).pty).toBe(
+        capable || undefined,
+      );
+      if (!capable || confirmed) {
+        expect(requireRunParams(requireGatewayCommand("system.run")).pty).toBe(true);
+      }
+    },
+  );
+
+  it("shows the masked Node invocation and resolved directory in a detached login request", async () => {
+    const command = "PGPASSWORD=private /bin/echo ok";
+    const plan = nodePlan(
+      ["/bin/sh", "-lc", command],
+      '/bin/sh -lc "PGPASSWORD=private /bin/echo ok"',
+      command,
+    );
+    usePlan({ ...plan, cwd: "/srv/reports", loginOperation: "a".repeat(64) });
+    setHostPolicy("full", "always");
+    const { buildExecApprovalPendingToolResult } = await vi.importActual<
+      typeof import("./bash-tools.exec-host-shared.js")
+    >("./bash-tools.exec-host-shared.js");
+    pendingResultMock.mockImplementationOnce(buildExecApprovalPendingToolResult);
+    const result = await runNode({ command, workdir: undefined, approvalFollowupMode: "agent" });
+    expect(result.details).toMatchObject({
+      command: '/bin/sh -lc "PGPASSWORD=*** /bin/echo ok"',
+      cwd: "/srv/reports",
+    });
+    expect(JSON.stringify(result)).not.toContain("PGPASSWORD=private");
+  });
+
+  it.each([false, true])(
+    "retains the login allowlist on timeout (detached=%s)",
+    async (detached) => {
+      const command = "/bin/echo ok";
+      const loginOperation = "a".repeat(64);
+      const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);
+      preparedMock.mockReturnValue({
+        plan: { ...plan, loginOperation },
+        execPolicy: { security: "full", ask: "off" },
+      });
+      setHostPolicy("allowlist", "always", "allowlist");
+      approvalDecisionMock.mockResolvedValue(null);
+      nodeApprovalsMock.mockReturnValue(
+        createNodeApprovals(
+          [{ pattern: "=command:login:v1:" + loginOperation, source: "allow-always" }],
+          fullNodePolicy,
+        ),
+      );
+      await runNode({
+        command,
+        security: "allowlist",
+        ask: "always",
+        approvalFollowupMode: detached ? "agent" : undefined,
+      });
+      await vi.waitFor(() =>
+        expect(getRunParams()).toMatchObject({
+          approvalSource: "ask-fallback",
+          requireLoginAllowlist: true,
+        }),
+      );
+    },
+  );
+
+  it("uses the Node's whole login match without a local payload match", async () => {
+    const command = "/bin/echo ok";
+    const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);
+    preparedMock.mockReturnValue({
+      plan: { ...plan, loginOperation: "a".repeat(64) },
+      execPolicy: { security: "allowlist", ask: "on-miss" },
+      wholeLoginAllowed: true,
+    });
+    allowlistMock.mockReturnValue(matchAnalysis(false, segment(["/bin/echo", "ok"], command)));
+    setHostPolicy("allowlist", "on-miss");
+    const result = await reviewNode(allowReviewer(), { command });
+    expect(result.details?.status).toBe("completed");
+    expect(getRunParams().requireLoginAllowlist).toBe(true);
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+  });
+
   it("does not let transport wrapper allowlist matches approve shell payloads", async () => {
     const wrapperPlan = nodePlan(
       ["/bin/sh", "-lc", "./scripts/untrusted.sh"],
       `/bin/sh -lc "./scripts/untrusted.sh"`,
       "./scripts/untrusted.sh",
     );
-    usePlan(wrapperPlan);
+    usePlan({ ...wrapperPlan, loginOperation: "a".repeat(64) });
     const nodeAllowlist = [{ pattern: "/bin/sh" }];
     nodeApprovalsMock.mockReturnValue(createNodeApprovals(nodeAllowlist, fullNodePolicy));
     allowlistMock.mockImplementation((params?: { command?: string; allowlist?: unknown[] }) => {
@@ -1314,7 +1433,7 @@ describe("executeNodeHostCommand", () => {
       `/bin/sh -lc "${loginCommand.replaceAll('"', '\\"')}"`,
       loginCommand,
     );
-    usePlan(loginPlan);
+    usePlan({ ...loginPlan, loginOperation: "a".repeat(64) });
     allowlistMock.mockImplementation((params?: { command?: string }) => {
       const command = params?.command ?? "";
       return analysis([

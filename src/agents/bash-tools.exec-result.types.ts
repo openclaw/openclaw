@@ -1,4 +1,5 @@
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
+import type { StandingGrantScope } from "../infra/approval-scope.js";
 import type { ExecApprovalDecision, ExecHost } from "../infra/exec-approvals.js";
 import type { TerminationReason } from "../process/supervisor/types.js";
 import type { ToolApprovalReview } from "../shared/tool-approval-reviews.js";
@@ -62,6 +63,10 @@ export type ExecToolDetails = {
     }
   | {
       status: "approval-pending";
+      agentId?: string;
+      loginOperation?: string;
+      loginInput?: "closed" | "terminal";
+      scope?: StandingGrantScope;
       approvalId: string;
       approvalSlug: string;
       expiresAtMs: number;

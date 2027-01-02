@@ -3125,12 +3125,13 @@ class NodeRuntime internal constructor(
   fun resolveExecApproval(
     id: String,
     decision: String,
+    reviewed: GatewayExecApprovalSummary? = null,
   ) {
     val exactId = id.takeIf(::isWellFormedGatewayApprovalId)
     val normalizedDecision = normalizeGatewayExecApprovalDecision(decision)
     if (exactId == null || normalizedDecision == null) return
     scope.launch {
-      resolveExecApprovalOnGateway(id = exactId, decision = normalizedDecision)
+      resolveExecApprovalOnGateway(id = exactId, decision = normalizedDecision, reviewed = reviewed)
     }
   }
 
@@ -9004,14 +9005,33 @@ class NodeRuntime internal constructor(
     createdAtMs: Long?,
   ): GatewayExecApprovalSnapshot {
     val method = methodsSnapshot.approvalRpcFamily.method("get")
-    val response =
+    val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
+
+    suspend fun read(includeReviewEvidence: Boolean) =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,
         methodsSnapshot = methodsSnapshot,
         method = method,
-        paramsJson = buildGatewayExecApprovalGetParams(id).toString(),
+        paramsJson = buildGatewayExecApprovalGetParams(id, includeReviewEvidence).toString(),
       )
-    return if (methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical) {
+    val response =
+      try {
+        read(canonical)
+      } catch (err: GatewayRequestRejected) {
+        val error = err.gatewayError
+        if (
+          !canonical ||
+          error.code != "INVALID_REQUEST" ||
+          error.message != "invalid approval.get params" ||
+          error.details != null ||
+          error.retryable ||
+          error.retryAfterMs != null
+        ) {
+          throw err
+        }
+        read(false)
+      }
+    return if (canonical) {
       parseGatewayExecApprovalGetPayload(response, json, expectedId = id)
     } else {
       parseLegacyGatewayExecApprovalGetPayload(response, json, expectedId = id, createdAtMs = createdAtMs)
@@ -9021,6 +9041,7 @@ class NodeRuntime internal constructor(
   private suspend fun resolveExecApprovalOnGateway(
     id: String,
     decision: String,
+    reviewed: GatewayExecApprovalSummary?,
   ) {
     val gatewayScope = captureGatewayDataScope() ?: return
     val methodsSnapshot = captureGatewayMethods()
@@ -9032,11 +9053,13 @@ class NodeRuntime internal constructor(
           val currentRows = mutableExecApprovalInbox.value.approvals
           if (currentRows.none { it.id == id && it.resolvingDecision == null }) return@synchronized
           val selected = currentRows.first { it.id == id }
+          if (reviewed != null && reviewed !== selected) return@synchronized
           if (methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Unavailable) {
             mutableExecApprovalInbox.update { inbox -> inbox.copy(approvals = inbox.approvals.map { if (it.id == id) it.copy(errorText = execApprovalResolveFailureMessage()) else it }) }
             return@synchronized
           }
-          if (decision !in selected.allowedDecisions || decision in selected.externalResolutionDecisions || selected.isExpiredExecApproval()) return@synchronized
+          if (decision !in selected.localDecisions || selected.isExpiredExecApproval()) return@synchronized
+          if (decision != "deny" && selected.reviewsLogin() && reviewed == null) return@synchronized
           if (selected.kind != GatewayApprovalKind.Exec && methodsSnapshot.approvalRpcFamily != GatewayApprovalRpcFamily.Canonical) return@synchronized
           if (pendingExecApprovalWrites.containsKey(id)) return@synchronized
           val pendingWrite =
@@ -9067,7 +9090,15 @@ class NodeRuntime internal constructor(
     val pendingWrite = registeredWrite
     if (!scopeCurrent || pendingWrite == null) return
     try {
-      val resolution = submitExecApprovalResolution(gatewayScope, methodsSnapshot, id, decision, pendingWrite.kind)
+      val resolution =
+        submitExecApprovalResolution(
+          gatewayScope,
+          methodsSnapshot,
+          id,
+          decision,
+          pendingWrite.kind,
+          reviewed,
+        )
       markExecApprovalWriteRequestFinished(pendingWrite)
       publishGatewayApprovalData(gatewayScope, methodsSnapshot) {
         synchronized(execApprovalsStateLock) {
@@ -9118,18 +9149,11 @@ class NodeRuntime internal constructor(
     id: String,
     decision: String,
     kind: GatewayApprovalKind,
+    reviewed: GatewayExecApprovalSummary?,
   ): GatewayExecApprovalResolution {
     val method = methodsSnapshot.approvalRpcFamily.method("resolve")
     val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
-    val params =
-      if (canonical) {
-        buildGatewayExecApprovalResolveParams(id, decision, kind)
-      } else {
-        buildJsonObject {
-          put("id", JsonPrimitive(id))
-          put("decision", JsonPrimitive(decision))
-        }
-      }
+    val params = buildGatewayExecApprovalResolveParams(id, decision, kind, canonical, reviewed)
     val response =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,

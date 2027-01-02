@@ -3,6 +3,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
@@ -866,6 +867,93 @@ describe("sidebar attention refresh ownership", () => {
   );
 
   it.each([
+    ["none", {}],
+    ["node", { nodeId: "node-lab-west" }],
+    ["agent", { agentId: "reports-west" }],
+    ["directory", { cwd: "/home/prod/work" }],
+    ["environment", { envKeys: ["REPORT_DATE"] }],
+  ] as const)(
+    "keeps the displayed sidebar login offer when replaced=%s",
+    async (replace, replacement) => {
+      const request = respond({
+        "approval.resolve": { ok: true },
+        "update.status": { sentinel: null, updateAvailable: null },
+        "cron.list": cronResponse(),
+        "exec.approval.list": [],
+        "plugin.approval.list": [],
+        "openclaw.approval.list": [],
+      });
+      const harness = createGatewayHarness(mockClient(request));
+      harness.update({ selfUser: { id: "alice", name: "Alice" } });
+      const overlays = createApplicationOverlays(harness.gateway);
+      const decide = overlays.decideApproval;
+      const offer = {
+        id: "login",
+        createdAtMs: 1,
+        expiresAtMs: Date.now() + 60_000,
+        request: {
+          command: `echo "first  line
+${"detail".repeat(60)}  end"`,
+          warningText: LOGIN_APPROVAL_WARNING,
+          host: "node",
+          nodeId: "node-lab-east",
+          cwd: "/home/dev/report  dev ",
+          envKeys: ["REGION", "REPORT_DATE"],
+          agentId: "reports-east",
+          scope: {
+            kind: "standing-grant",
+            automation: "Nightly report",
+            command: "echo masked",
+            expiresInDays: 7,
+          },
+        },
+      };
+      try {
+        const { element, trigger } = await mountAttention({ gateway: harness.gateway, overlays });
+        harness.emitEvent("exec.approval.requested", offer);
+        trigger.click();
+        const selector = '[data-approval-id="login"] .sidebar-approval-row__action--allow-once';
+        await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
+        expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
+        expect(element.querySelector(".exec-approval-warning--request strong")?.textContent).toBe(
+          "Always allow",
+        );
+        expect(element.textContent).toContain("node-lab-east");
+        expect(element.textContent).toContain(`"/home/dev/report  dev "`);
+        expect(element.textContent).toContain("REGION, REPORT_DATE");
+        expect(element.textContent).toContain("reports-east");
+        expect(element.textContent).toContain("Nightly report");
+        expect(element.textContent).not.toContain("echo masked");
+        const shown = element.querySelector(".sidebar-approval-row__command");
+        expect(shown?.textContent).toContain(offer.request.command);
+        expect(getComputedStyle(shown!).whiteSpace).toBe("pre-wrap");
+        const action = vi.spyOn(overlays, "decideApproval").mockImplementationOnce((...args) => {
+          if (replace !== "none") {
+            harness.emitEvent("exec.approval.requested", {
+              ...offer,
+              request: { ...offer.request, ...replacement },
+            });
+          }
+          return decide(...args);
+        });
+        element.querySelector<HTMLButtonElement>(selector)!.click();
+        await action.mock.results[0]!.value;
+        if (replace !== "none") {
+          expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
+          expect(overlays.snapshot.approvalQueue[0]?.request).toMatchObject(replacement);
+        } else {
+          expect(request).toHaveBeenCalledWith("approval.resolve", {
+            id: "login",
+            kind: "exec",
+            decision: "allow-once",
+          });
+        }
+      } finally {
+        overlays.dispose();
+      }
+    },
+  );
+  it.each([
     { name: "same panel", reopen: false },
     { name: "reopened panel", reopen: true },
   ])("restores approval focus only within the initiating panel ($name)", async ({ reopen }) => {
@@ -891,7 +979,12 @@ describe("sidebar attention refresh ownership", () => {
         '[data-approval-id="selected"] .sidebar-approval-row__action--allow-once';
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
-      expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
+      expect(decideApproval).toHaveBeenCalledExactlyOnceWith(
+        "allow-once",
+        "selected",
+        undefined,
+        expect.objectContaining({ id: "selected" }),
+      );
       await waitForFast(() =>
         expect(request).toHaveBeenCalledWith("approval.resolve", {
           id: "selected",

@@ -105,6 +105,7 @@ export async function maybeHandleGoogleChatApprovalCardClick(params: {
       approvalId: consumed.approvalId,
       approvalKind: consumed.approvalKind,
       decision: consumed.decision,
+      ...(consumed.loginGrant ? { loginGrant: consumed.loginGrant } : {}),
       channel: "googlechat",
       accountId: params.target.account.accountId,
       senderId: actor,

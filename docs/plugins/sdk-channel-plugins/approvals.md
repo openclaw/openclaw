@@ -103,6 +103,19 @@ Keep the approval kind with every button and reaction, including after a restart
 `approvalKind` to `resolveApprovalOverGateway`, and never infer it from an ID. When another surface
 answered first, the call returns that recorded decision.
 
+### Review login shell commands
+
+Show the command, destination, working directory, and startup warning together. A one-time
+approval for a fixed command uses the usual `allow-once` decision and full approval ID.
+
+For writable terminal input or a saved permission, explain what the agent can do before
+offering the choice. Keep the action bound to the request, account, conversation, message,
+and authorized sender. Pass `loginGrant` to `resolveApprovalOverGateway` only from the
+matching action. Never derive a grant from warning text or a callback parameter.
+
+If the channel cuts off the details or cannot verify the action, keep **Deny** available
+and direct the reviewer to the full request in OpenClaw.
+
 ### Other approval helpers
 
 | Helper                                                                       | Subpath                     | Use                                                                                                                                                                                        |

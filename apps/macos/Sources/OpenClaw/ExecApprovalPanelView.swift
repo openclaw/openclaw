@@ -1,4 +1,5 @@
 import AppKit
+import OpenClawKit
 import SwiftUI
 
 struct ExecApprovalPanelView: View {
@@ -16,6 +17,24 @@ struct ExecApprovalPanelView: View {
         VStack(spacing: 0) {
             self.header
             VStack(alignment: .leading, spacing: 18) {
+                if let warning = self.request.warningText, !warning.isEmpty {
+                    ScrollView {
+                        if let details = self.request.loginDetails {
+                            Text(verbatim: details.summary(offersAlways: self.decisions.contains(.allowAlways)))
+                                .font(.callout.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(ExecLoginReview
+                            .attributedWarning(
+                                ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning),
+                                offersAlways: self.decisions.contains(.allowAlways)))
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: 56, maxHeight: self.request.loginDetails == nil ? 72 : 132)
+                }
                 self.commandCard
                 self.context
             }
@@ -41,13 +60,12 @@ struct ExecApprovalPanelView: View {
                     .font(.system(size: 13, weight: .semibold))
                 Text("Allow this command?")
                     .font(.system(size: 23, weight: .semibold))
-                let agent = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.agentId)
                 let host = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.host)
                 let summary = [
-                    agent.map { String(format: String(localized: "Agent %@"), $0) },
+                    ExecApprovalsPromptPresenter.agentLabel(self.request.agentId),
                     host.map { String(format: String(localized: "Host %@"), $0) },
                 ].compactMap(\.self).joined(separator: " · ")
-                if !summary.isEmpty {
+                if self.request.loginDetails == nil, !summary.isEmpty {
                     Text(verbatim: summary)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -91,9 +109,16 @@ struct ExecApprovalPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
     }
 
+    private var workingDirectory: String? {
+        guard let login = self.request.loginDetails else {
+            return ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.cwd)
+        }
+        return login.directory.map(ExecLoginReview.displayDirectory)
+    }
+
     private var context: some View {
         HStack(alignment: .top, spacing: 10) {
-            if let cwd = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.cwd) {
+            if let cwd = self.workingDirectory {
                 Image(systemName: "folder")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)

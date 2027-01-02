@@ -4,12 +4,19 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { normalizeOptionalString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { summarizeApprovalScope } from "../infra/approval-scope.js";
+import {
+  displayLoginDirectory,
+  displayLoginWarning,
+  type ExecApprovalLookup,
+} from "../infra/exec-approvals-core.js";
 import { formatToolTitle } from "./event-mapper.js";
 
 export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type GatewayExecApprovalEvent = {
   approvalId: string;
+  loginOperation?: string;
   runId?: string;
   command?: string;
   host?: string;
@@ -17,12 +24,7 @@ export type GatewayExecApprovalEvent = {
   toolCallId?: string;
 };
 
-export type GatewayExecApprovalDetails = {
-  allowedDecisions?: unknown;
-  commandPreview?: unknown;
-  commandText?: unknown;
-  host?: unknown;
-};
+export type GatewayExecApprovalDetails = ExecApprovalLookup;
 
 const FALLBACK_EXEC_APPROVAL_DECISIONS = ["allow-once", "deny"] as const;
 const EXEC_APPROVAL_OPTIONS: readonly PermissionOption[] = [
@@ -64,6 +66,7 @@ export function parseGatewayExecApprovalEventData(
   }
   return {
     approvalId,
+    loginOperation: readNonEmptyString(data.loginOperation),
     command: readNonEmptyString(data.command),
     host: readNonEmptyString(data.host),
     title: readNonEmptyString(data.title),
@@ -82,6 +85,7 @@ export function parseGatewayExecApprovalRequestEventPayload(
   const requestRecord = request as Record<string, unknown>;
   return {
     approvalId,
+    loginOperation: readNonEmptyString(requestRecord.loginOperation),
     command:
       readNonEmptyString(requestRecord.command) ?? readNonEmptyString(requestRecord.commandPreview),
     host: readNonEmptyString(requestRecord.host),
@@ -94,11 +98,16 @@ export function buildAcpPermissionRequest(params: {
   sessionId: string;
   event: GatewayExecApprovalEvent;
   details?: GatewayExecApprovalDetails | null;
+  review?: ExecApprovalLookup;
 }): RequestPermissionRequest {
-  const command =
-    readNonEmptyString(params.details?.commandText) ??
-    readNonEmptyString(params.details?.commandPreview) ??
-    params.event.command;
+  const { review } = params;
+  const limited = !review && (params.event.loginOperation || params.details?.loginOperation);
+  const command = limited
+    ? undefined
+    : (review?.commandText ??
+      readNonEmptyString(params.details?.commandText) ??
+      readNonEmptyString(params.details?.commandPreview) ??
+      params.event.command);
   const host = readNonEmptyString(params.details?.host) ?? params.event.host;
   const rawInput: Record<string, string> = {
     name: "exec",
@@ -115,7 +124,19 @@ export function buildAcpPermissionRequest(params: {
     ...(command ? { command } : {}),
     ...(host ? { host } : {}),
   };
-  const description = [command && `Command: ${command}`, host && `Host: ${host}`]
+  const options = buildAcpPermissionOptions(limited ? ["deny"] : params.details?.allowedDecisions);
+  const offersAlways = options.some((option) => option.optionId === "allow-always");
+  const description = [
+    limited && "Review the full request in OpenClaw to approve.",
+    review?.warningText && displayLoginWarning(review.warningText, offersAlways),
+    command && `Command: ${command}`,
+    host && `Host: ${host}`,
+    review?.cwd && `CWD: ${displayLoginDirectory(review.cwd)}`,
+    review?.agentId && `Agent: ${review.agentId}`,
+    review?.nodeId && `Node: ${review.nodeId}`,
+    review?.scope && `Scope: ${summarizeApprovalScope(review.scope, offersAlways)}`,
+    review?.expiresAtMs && `Expires: ${new Date(review.expiresAtMs).toISOString()}`,
+  ]
     .filter(Boolean)
     .join("\n");
 
@@ -137,7 +158,7 @@ export function buildAcpPermissionRequest(params: {
         approvalId: params.event.approvalId,
       },
     },
-    options: buildAcpPermissionOptions(params.details?.allowedDecisions),
+    options,
   };
 }
 

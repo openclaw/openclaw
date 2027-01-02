@@ -120,6 +120,18 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+test("drops expired login offers and keeps raw plans out of MCP events", async () => {
+  const bridge = makeBridge();
+  const id = "expired";
+  await requestApproval(bridge, {
+    id,
+    expiresAtMs: Date.now() - 1,
+    request: { loginOperation: "a".repeat(64), systemRunPlan: { argv: ["private-value"] } },
+  });
+  expect(JSON.stringify(bridge.queue)).not.toContain("private-value");
+  expect(await bridge.listPendingApprovals()).toEqual([]);
+});
+
 test.each([
   { kind: "exec", decision: "allow-once" },
   { kind: "plugin", decision: "deny" },
@@ -279,7 +291,7 @@ describe("OpenClawChannelBridge", () => {
       kind === "early" ? 2 * ONE_MINUTE_MS : SWEEP_INTERVAL_MS + ONE_MINUTE_MS,
     );
     if (kind === "early") {
-      expect(subject.listPendingApprovals()).toHaveLength(0);
+      expect(await subject.listPendingApprovals()).toHaveLength(0);
     }
     expectDrained(subject);
     expect(vi.getTimerCount()).toBe(0);

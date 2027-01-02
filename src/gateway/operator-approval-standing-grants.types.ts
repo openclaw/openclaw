@@ -1,19 +1,24 @@
 import type { CronRunReceiptHandle } from "../cron/store/run-receipt.types.js";
 
-export type CronStandingGrantMintSpec = {
+type CronStandingGrantKey = {
   agentId: string;
   cronJobId: string;
   jobConfigRevision: string;
   operationBinding: string;
 };
 
-export type CronStandingGrantLookupInput = CronStandingGrantMintSpec & {
+export type CronStandingGrantMintSpec = CronStandingGrantKey & {
+  legacyScratchEnvHash?: string;
+};
+
+export type CronStandingGrantLookupInput = CronStandingGrantKey & {
   handle: CronRunReceiptHandle;
+  legacyLoginBindings?: readonly string[];
   expectedGrant?: { grantId: string; mintedByApprovalId: string };
   nowMs?: number;
 };
 
-export type CronStandingGrantRecord = CronStandingGrantMintSpec & {
+export type CronStandingGrantRecord = CronStandingGrantKey & {
   grantId: string;
   mintedByApprovalId: string;
   createdAtMs: number;

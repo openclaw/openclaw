@@ -850,7 +850,7 @@ export function trustedCwdSegmentCount(segments: readonly ExecCommandSegment[]):
   return firstChange === -1 ? segments.length : firstChange + 1;
 }
 
-async function evaluateAuthorizationPlan(params: {
+export async function evaluateAuthorizationPlan(params: {
   plan: Extract<ExecAuthorizationPlan, { ok: true }>;
   context: ExecAllowlistContext;
 }): Promise<ExecAllowlistAnalysis> {

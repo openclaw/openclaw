@@ -149,7 +149,7 @@ final class ExecApprovalsSocketServer: @unchecked Sendable {
             return ExecHostResponse(
                 type: "exec-approval-format-res",
                 id: request.id,
-                ok: format == ExecCommandResolution.cwdBoundArgPatternPrefix,
+                ok: format == ExecCommandResolution.cwdBoundArgPatternPrefix || format == ExecLoginApproval.prefix,
                 payload: nil,
                 error: nil)
         }

@@ -4,6 +4,454 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `settings preserve login consent without granting legacy entries`() throws {
+        let binding = String(repeating: "a", count: 64)
+        let input = """
+        [{"id":"one","pattern":"/bin/echo","loginStartup":{"binding":"\(binding)","expiresAt":4242}},"/bin/date"]
+        """
+        let decoder = JSONDecoder()
+        var entries = try decoder.decode([ExecAllowlistEntry].self, from: Data(input.utf8))
+        entries[1].lastUsedAt = 900
+        let restored = try decoder.decode([ExecAllowlistEntry].self, from: JSONEncoder().encode(entries))
+        #expect(restored[0].loginStartup?.binding == binding)
+        #expect(restored[0].loginStartup?.expiresAt == 4242)
+        #expect(restored[1].loginStartup == nil)
+    }
+
+    @Test func `login approval matches the Node operation including argv and initial context`() {
+        let command = ["/bin/sh", "-lc", "/bin/echo ok"]
+        #expect(ExecLoginApproval.applies(to: command))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l"]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-l"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il"]))
+        let script = "/private/tmp/report.sh"
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-l", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "--login", "--", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-lc", "true"]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script, "--noprofile"]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login", "--", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/sh", "-el", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/zsh", "-o", "login", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/zsh", "-ologin", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/zsh", "-o", "interactive", "-l", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", script, "-l"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--rcfile", "-l", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/sh", "-c", "/bin/echo ok"]))
+        func operation(
+            _ argv: [String],
+            node: String = "node-1",
+            inode: UInt64 = 9_007_199_254_740_993,
+            birthtimeNs: Int64 = 1_731_000_000_987_654_321) -> String?
+        {
+            ExecLoginApproval.operation(
+                command: argv,
+                launchers: ExecLoginApproval.launchers(
+                    command: argv, cwd: "/private/tmp", env: ["PATH": "/usr/bin:/bin"]) ?? [],
+                directory: ExecApprovalCwdSnapshot(
+                    path: "/private/tmp",
+                    device: 17,
+                    inode: inode,
+                    birthtimeNs: birthtimeNs),
+                env: ["Z": "2", "A": "1"],
+                agentId: "main",
+                nodeId: node)?.identifier
+        }
+        #expect(operation(command) == "48b261f4f8f6752081eb58be97864bc7ad82c641438031698ec3b92947a3ad5c")
+        #expect(operation(["/bin/sh", "-lc", "/bin/bash -lc '/bin/echo ok'"]) ==
+            "447d06a35e0ada012d722abb449f011d2ef6f00cdad544e8461a2d095b9641f5")
+        #expect(operation(["/bin/sh", "-c", "/bin/bash -lc '/bin/echo ok'"]) ==
+            "14d206bdecebcacea77a18991aa9b4f654665e0a53365f05f5408b1113a7c588")
+        #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
+            "c069b4ba521b40b860c23406c847ee75b0d17675924ccfe885090da5b57da0eb")
+        #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
+            "1082b888c4b57766c8b9ce2be3347a749b081f6003c97f38bc0d72f9dc97f7cb")
+        for prefix in ["command", "command -p --", "exec --"] {
+            #expect(operation(["/bin/sh", "-c", "\(prefix) /bin/bash -lc true"]) != nil)
+        }
+        #expect(operation(["/bin/sh", "-c", "command -v /bin/bash -lc true"]) == nil)
+        #expect(operation(["command", "/bin/bash", "-lc", "true"]) == nil)
+        let nested = ["/bin/sh", "-c", "/bin/sh -c '/bin/bash -lc true'"]
+        #expect(ExecLoginApproval.launchers(command: nested, cwd: "/", env: [:])?.map(\.rawExecutable) ==
+            ["/bin/sh", "true", "/bin/sh", "/bin/bash"])
+        #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
+        #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
+        for prefix in ["/usr/bin/env LANG=C", "/usr/bin/env /usr/bin/env LANG=C"] {
+            let envCommand = ["/bin/sh", "-lc", "\(prefix) /bin/echo ok"]
+            let launchers = ExecLoginApproval.launchers(command: envCommand, cwd: "/", env: [:])
+            let wrappers = prefix.split(separator: " ").filter { $0 == "/usr/bin/env" }.map(String.init)
+            #expect(launchers?.map(\.rawExecutable) == ["/bin/sh"] + wrappers + ["/bin/echo"])
+        }
+        func launchers(_ child: String) -> [ExecCommandResolution]? {
+            ExecLoginApproval.launchers(
+                command: ["/usr/bin/env", "PATH=/bin", child, "-lc", "/bin/echo ok"],
+                cwd: "/",
+                env: ["PATH": "/usr/bin:/bin"])
+        }
+        #expect(launchers("sh")?.isEmpty == true)
+        #expect(launchers("/bin/sh")?.last?.resolvedRealPath == "/bin/echo")
+        #expect(ExecLoginApproval.launchers(
+            command: ["/usr/bin/env", "PATH=/bin", "echo", "ok"], cwd: "/", env: [:]) == nil)
+        #expect(ExecLoginApproval.launchers(
+            command: ["/usr/bin/env", "-i", "LANG=C"], cwd: "/", env: [:]) == nil)
+        #expect(ExecLoginApproval.launchers(
+            command: ["/bin/sh", "-c", "command -v echo"], cwd: "/", env: [:]) == nil)
+        for options in [["-v"], ["-P", "/bin"], ["-P/bin"], ["-vP/bin"]] {
+            let prefix = ["/usr/bin/env"] + options
+            #expect(ExecLoginApproval.launchers(command: prefix + ["/bin/echo", "ok"], cwd: "/", env: [:]) == nil)
+            #expect(operation(prefix + ["/bin/sh", "-lc", "/bin/echo ok"]) != nil)
+        }
+        #expect(operation(["/usr/bin/env", "-v", "sh", "-lc", "/bin/echo ok"]) != nil)
+        for options in [["-P"], ["-P", "/bin", "sh", "-lc", "true"], ["-vS", "sh -lc true"], ["-p", "/bin/echo"]] {
+            #expect(ExecLoginApproval.launchers(command: ["/usr/bin/env"] + options, cwd: "/", env: [:])?
+                .isEmpty == true)
+        }
+        let wrapped = ["/usr/bin/env"] + command
+        #expect(operation(wrapped) == "31d7c5e0415c22aac14245e14bc63138a375ceff2bd30fcb0084b801c1da8b9b")
+        #expect(operation(["/usr/bin/env"] + wrapped) ==
+            "5f0cf7b4b8a3077a71a9ec77344a74fd909c471276f9df689f945e3fd31905c7")
+        #expect(operation(command) != operation(command, birthtimeNs: 1_731_000_000_987_654_322))
+        #expect(operation(command) != operation(command, inode: 9_007_199_254_740_992))
+        #expect(operation(command) != operation(command, node: "node-2"))
+        #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))
+    }
+
+    @Test func `only complete login warnings preserve trusted line breaks`() {
+        let warning = ExecLoginReview.warning
+        let sanitize = ExecApprovalCommandDisplaySanitizer.sanitizeWarning
+        let display = ExecLoginReview.attributedWarning(warning + "\n**Always allow**", offersAlways: true)
+        let once = ExecLoginReview.attributedWarning(warning + "\nOther warning", offersAlways: false)
+        #expect(String(once.characters) == warning.components(separatedBy: "\n\n")[0] + "\nOther warning")
+        #expect(!ExecLoginReview.matches(String(once.characters)))
+        #expect(String(display.characters) == warning + "\n**Always allow**")
+        let emphasized = display.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+        #expect(emphasized.map { String(display[$0.range].characters) } == ["Always allow"])
+        #expect(sanitize(warning) == warning)
+        let incomplete = sanitize(warning + "\nMore…[truncated]")
+        #expect(incomplete.contains("More…[truncated]"))
+        #expect(!incomplete.contains("Always allow"))
+        #expect(!ExecLoginReview.matches(incomplete))
+        #expect(sanitize(warning + "\nMore\ntext") == warning + "\nMore\\u{A}text")
+        #expect(!sanitize(warning + "...").contains("\n"))
+        #expect(!sanitize("Ordinary\ntext").contains("\n"))
+        #expect(!ExecApprovalCommandDisplaySanitizer.sanitize(warning).contains("\n"))
+    }
+
+    @Test func `local login directories distinguish invisible characters from literal escapes`() throws {
+        var context = Self.makeContext(security: .allowlist, ask: .onMiss, allowlistSatisfied: false)
+        context.requiresLoginReview = true
+        for (raw, shown) in [
+            ("/work/reports", "/work/reports"),
+            ("/work/…[truncated]/reports", #"/work/\u{2026}[truncated]/reports"#),
+            (#"/work/\u{2026}[truncated]"#, #"/work/\\u{2026}[truncated]"#),
+            ("/work/re\tports", #"/work/re\u{9}ports"#),
+            (#"/work/re\u{9}ports"#, #"/work/re\\u{9}ports"#),
+        ] {
+            var prompt = ExecApprovalPromptRequest(local: context, cwd: raw, sessionKey: nil, nodeId: "test")
+            #expect(prompt.loginDetails?.directory == shown)
+            prompt.cwd = shown
+            let decoded = try JSONDecoder().decode(ExecApprovalPromptRequest.self, from: JSONEncoder().encode(prompt))
+            #expect(decoded.loginDetails?.directory == shown)
+            prompt.cwd = "/work/…[truncated]"
+            #expect(prompt.loginDetails?.directory == nil)
+        }
+    }
+
+    @Test func `login queue and prompt use the same destination and standing scope`() throws {
+        let decoder = JSONDecoder()
+        let warning = try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))
+        let notice = String(ExecLoginReview.warning.dropLast())
+        #expect(!ExecLoginReview.matches(notice))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "\n…[truncated]\nMore"))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "..."))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "\nMore…[truncated]"))
+        #expect(ExecLoginReview.matches(ExecLoginReview.warning + "\nMore"))
+        for node in ["node-lab-east", "node-lab-west", ""] {
+            let request = """
+            {"command":"echo shown","cwd":"/work/dev","host":"node","nodeId":"\(node)","warningText":\(warning),
+             "scope":{"kind":"standing-grant","command":"hidden","automation":"Nightly report","expiresInDays":7},
+             "allowedDecisions":["allow-once","allow-always","deny"]}
+            """
+            let prompt = try decoder.decode(ExecApprovalPromptRequest.self, from: Data(request.utf8))
+            let envelope = """
+            {"id":"request","createdAtMs":1,"expiresAtMs":2,"request":\(request)}
+            """
+            let item = try decoder.decode(ExecApprovalQueueItem.self, from: Data(envelope.utf8))
+            let summary = try #require(item.loginDetails?.summary(offersAlways: false))
+            #expect(prompt.loginDetails?.summary(offersAlways: false) == summary)
+            #expect(!summary.contains("Always allow"))
+            #expect(prompt.loginDetails?.summary(offersAlways: !node.isEmpty).contains("Always allow") == !node.isEmpty)
+            #expect(!summary.contains("hidden"))
+            if !node.isEmpty {
+                #expect(summary.contains(node))
+                #expect(summary.contains("Nightly report"))
+                #expect(summary.contains("7"))
+            }
+            let choices = ExecApprovalsPromptPresenter.allowedPromptDecisions(prompt)
+            #expect(choices == (node.isEmpty ? [.deny] : [.allowOnce, .allowAlways, .deny]))
+            #expect(item.allowedDecisions == (node.isEmpty ? [.deny] : [.allowOnce, .deny]))
+        }
+    }
+
+    @Test(arguments: [
+        "direct",
+        "nested",
+        "inline",
+        "nested-inline",
+        "nested-dispatch",
+        "nested-python",
+        "local-python",
+        "alias",
+    ])
+    func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
+        let dir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("report.sh")
+        let shell = dir.appendingPathComponent(mode == "alias" ? "runner" : "bash")
+        if mode == "alias" {
+            try FileManager.default.createSymbolicLink(atPath: shell.path, withDestinationPath: "/bin/bash")
+        }
+        if mode.contains("inline") || mode == "nested-dispatch" {
+            try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        }
+        let command = switch mode {
+        case "alias": [shell.path, "-l", file.path]
+        case "local-python": ["/bin/sh", "-lc", "/usr/bin/python3 -u report.sh"]
+        case "nested-python": ["/bin/sh", "-c", "/bin/bash -lc '/usr/bin/python3 -u report.sh'"]
+        case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
+        case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]
+        case "nested-inline": ["/bin/sh", "-c", "/bin/bash -lc '\(shell.path) \(file.path)'"]
+        case "nested-dispatch": ["/bin/sh", "-c", "/bin/bash -lc 'command \(shell.path) \(file.path)'"]
+        default: ["/bin/bash", "-l", file.path]
+        }
+        let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
+        func operation(scripts: [ExecHostLoginScript]? = nil) -> ExecLoginApproval.Operation? {
+            ExecLoginApproval.operation(
+                command: command,
+                launchers: launchers,
+                directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1",
+                loginScripts: mode == "nested-python" ? [ExecHostLoginScript(position: 2, launcher: 1, argument: 2)] :
+                    scripts)
+        }
+        #expect(operation() == nil)
+        try Data("echo first".utf8).write(to: file)
+        let reviewed = try #require(operation())
+        #expect(operation() == reviewed)
+        if mode == "nested-inline" {
+            #expect(operation(scripts: [ExecHostLoginScript(position: 2, launcher: 1, argument: 1)]) == reviewed)
+        }
+        try Data("echo second".utf8).write(to: file)
+        #expect(operation() != reviewed)
+        if mode.contains("inline") || mode == "nested-dispatch" {
+            try Data("echo first".utf8).write(to: file)
+            #expect(operation() == reviewed)
+            try Data("echo replacement".utf8).write(to: shell)
+            #expect(operation() != reviewed)
+        }
+    }
+
+    @Test func `local login approval checks each script in the reviewed directory`() throws {
+        let dir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func operation(
+            _ payload: String,
+            scripts: [ExecHostLoginScript]? = nil,
+            terminal: Bool = false,
+            prefix: [String] = []) -> ExecLoginApproval.Operation?
+        {
+            let command = prefix + ["/bin/sh", "-lc", payload]
+            guard let chain = ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]) else { return nil }
+            return ExecLoginApproval.operation(
+                command: command,
+                launchers: chain,
+                directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1",
+                loginScripts: scripts,
+                inputIsTerminal: terminal)
+        }
+        let files = ["first.sh", "second.sh"].map { dir.appendingPathComponent($0) }
+        let original = Data("echo original".utf8)
+        for file in files {
+            try original.write(to: file)
+        }
+        #expect(operation(#"echo "$0""#) != nil)
+        try FileManager.default.createSymbolicLink(
+            atPath: dir.appendingPathComponent("bash").path,
+            withDestinationPath: "/usr/bin/python3")
+        #expect(operation("./bash -W first.sh second.sh") == nil)
+        #expect(operation("PATH=./bin sh first.sh") == nil)
+        #expect(operation(#""MODE=weekly" /bin/sh first.sh"#) == nil)
+        #expect(operation(#"/bin/sh "fi\rst.sh""#) == nil)
+        #expect(operation("/usr/bin/env PATH=./bin:/bin echo ok") == nil)
+        #expect(operation("/usr/bin/env PATH=./bin:/bin /bin/echo ok") != nil)
+        #expect(operation("/usr/bin/env PATH=./bin /bin/sh -c daily-report") == nil)
+        #expect(operation("/usr/bin/env PATH=./bin /bin/sh -c '/bin/echo ok'") != nil)
+        #expect(operation("/usr/bin/env -S '/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("/usr/bin/env -S'/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("/usr/bin/env --split-string='/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("if true; then . first.sh; fi") == nil)
+        #expect(operation("while true; do . first.sh; done") == nil)
+        #expect(operation("/bin/echo if then . first.sh") != nil)
+        #expect(operation("source first.sh") == nil)
+        #expect(operation("command . first.sh") == nil)
+        let chain = "/bin/sh first.sh && /bin/sh second.sh"
+        let reviewed = try #require(operation(chain))
+        for file in files {
+            try Data("echo edited".utf8).write(to: file)
+            #expect(operation(chain) != reviewed)
+            try original.write(to: file)
+            #expect(operation(chain) == reviewed)
+        }
+        let sub = dir.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        try Data("echo other".utf8).write(to: sub.appendingPathComponent("first.sh"))
+        let move = ["/usr/bin/env", "-C", "sub"]
+        #expect(operation("/bin/sh ./first.sh", prefix: move) == nil)
+        #expect(operation("/bin/sh \(files[0].path)", prefix: move) != nil)
+        for option in ["-C sub", "-Csub", "--chdir=sub", "-vCsub", "-P /bin -C sub"] {
+            #expect(operation("/usr/bin/env \(option) /bin/sh ./first.sh") == nil)
+        }
+        #expect(operation("/usr/bin/env -C sub /bin/sh -c '/bin/sh first.sh'") == nil)
+        #expect(operation("/usr/bin/env -C sub /bin/sh \(files[0].path)") != nil)
+        #expect(operation("/usr/bin/env PATH=/bin /bin/sh first.sh") != nil)
+        #expect(operation("/usr/bin/env -u -C /bin/sh first.sh") != nil)
+        #expect(operation("/usr/bin/env -C sub /bin/echo ok && /bin/sh first.sh") != nil)
+        #expect(operation("/bin/sh first.sh && cd sub && /bin/sh second.sh") == nil)
+        #expect(operation("cd sub && /bin/echo ok") != nil)
+        for name in ["report", "env", "php", "gdb", "lldb", "irb"] {
+            try FileManager.default.copyItem(atPath: "/bin/echo", toPath: dir.appendingPathComponent(name).path)
+        }
+        for payload in [
+            "./irb", "./irb -f", "/bin/bash --login", "/bin/bash -ls data",
+            "./lldb -x", "./lldb -s first.sh", "./lldb -b", "./gdb -q -x first.sh",
+        ] {
+            let console = try #require(operation(payload, terminal: true))
+            #expect(console.marker == nil)
+            #expect(operation(payload)?.marker != nil)
+            #expect(operation(payload) != console)
+            var context = Self.makeContext(security: .allowlist, ask: .onMiss, allowlistSatisfied: false)
+            context.loginOperation = console
+            guard case let .deny(error) = ExecHostRequestEvaluator.evaluate(
+                context: context, approvalDecision: .allowAlways)
+            else {
+                Issue.record("unexpected permanent approval for an interactive console")
+                return
+            }
+            #expect(error.reason == "allow-always-disabled")
+        }
+        for payload in ["/bin/bash --login --version", "./lldb --version", "./gdb --help", "/bin/bash -lc true"] {
+            #expect(operation(payload, terminal: true)?.marker != nil)
+        }
+        for payload in [
+            "exec -a worker /bin/sh first.sh", "./irb first.sh", "./irb -f first.sh",
+            "/bin/bash -l first.sh", "./lldb -b -s first.sh", "./gdb --batch -x first.sh",
+        ] {
+            let before = try #require(operation(payload))
+            #expect(operation(payload, terminal: true) == before)
+            try Data("echo changed".utf8).write(to: files[0])
+            #expect(operation(payload) != before)
+            try original.write(to: files[0])
+            #expect(operation(payload) == before)
+        }
+        #expect(operation("cd sub && ./report") == nil)
+        #expect(operation("cd sub && /bin/sh -c './report'") == nil)
+        #expect(operation("cd sub && /bin/sh -c '/bin/sh first.sh'") == nil)
+        let nonBatch = try #require(operation("./lldb -s first.sh", terminal: true))
+        try Data("echo other".utf8).write(to: files[0])
+        #expect(operation("./lldb -s first.sh", terminal: true) != nonBatch)
+        try original.write(to: files[0])
+        #expect(operation("./gdb -x first.sh -iex 'cd sub'") == nil)
+        #expect(operation("./gdb -x first.sh -ex 'echo done'") != nil)
+        #expect(operation("./php --file=first.sh --define precision=7") == nil)
+        #expect(operation("cd sub && ./env /bin/echo ok") == nil)
+        #expect(operation("cd sub && /usr/bin/env ./report") == nil)
+        for (payload, argument) in [
+            ("MODE=weekly /bin/sh first.sh", 1),
+            ("/bin/sh -c '/bin/sh first.sh'", 1),
+            ("./lldb -b -s first.sh", 3),
+            ("./gdb --batch --command=first.sh", 2),
+            ("./php --file=first.sh -- --define", 1),
+            ("./php -ffirst.sh", 1),
+        ] {
+            let local = try #require(operation(payload))
+            let scripts = [ExecHostLoginScript(position: 1, launcher: 1, argument: argument)]
+            let paired = try #require(operation(payload, scripts: scripts))
+            try Data("echo edited".utf8).write(to: files[0])
+            #expect(operation(payload) != local)
+            #expect(operation(payload, scripts: scripts) != paired)
+            try original.write(to: files[0])
+            #expect(operation(payload, scripts: scripts) == paired)
+        }
+    }
+
+    @Test func `login scripts named like options stay selected after a shell terminator`() throws {
+        let dir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let flags = ExecShellWrapperParser.posixInlineFlags
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-", "-c", "-i"], flags: flags).scriptIndex == 2)
+        #expect(ExecInlineCommandParser.posixLoginStartup(["sh", "-"], flags: flags).scriptIndex == nil)
+        #expect(ExecInlineCommandParser.extractInlineCommand(
+            ["bash", "-o", "nounset", "-c", "echo ok", "-"], flags: flags, allowCombinedC: true) == "echo ok")
+        let data = dir.appendingPathComponent("report")
+        for command in [
+            ["/bin/bash", "-l", "-", "-x", "report"],
+            ["/bin/bash", "-l", " -x", "report"],
+            ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh - -x report'"],
+            ["/bin/sh", "-c", "/bin/bash -lc '/bin/sh -- -x report'"],
+        ] {
+            let script = dir.appendingPathComponent(command.contains(" -x") ? " -x" : "-x")
+            let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]))
+            func operation() -> ExecLoginApproval.Operation? {
+                ExecLoginApproval.operation(
+                    command: command,
+                    launchers: launchers,
+                    directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                    env: nil,
+                    agentId: "main",
+                    nodeId: "node-1")
+            }
+            try Data("echo first".utf8).write(to: script)
+            try Data("one".utf8).write(to: data)
+            let reviewed = try #require(operation())
+            try Data("two".utf8).write(to: data)
+            #expect(operation() == reviewed)
+            try Data("one".utf8).write(to: data)
+            try Data("echo second".utf8).write(to: script)
+            #expect(operation() != reviewed)
+            try Data("echo first".utf8).write(to: script)
+            #expect(operation() == reviewed)
+        }
+    }
+
+    @Test func `cancelled login reviews do not issue a script identity`() async throws {
+        let file = temporaryDirectoryForTests().appendingPathComponent(UUID().uuidString)
+        try Data("echo report".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let command = ["/bin/bash", "-l", file.path]
+        let directory = try #require(ExecCommandResolution.captureApprovalCwdSnapshot("/"))
+        let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ExecLoginApproval.operation(
+                command: command,
+                launchers: launchers,
+                directory: directory,
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1")
+        }.value
+        #expect(cancelled == nil)
+    }
+
     @Test func `wrapper selectors must bind to the pinned invocation`() throws {
         let pinned = ["/usr/bin/nice", "-n", "1", "/usr/bin/printf", "ok"]
         let request = ExecHostRequest(command: pinned, requestedExecutables: [0: "nice"])
@@ -42,6 +490,23 @@ struct ExecHostRequestEvaluatorTests {
         let positions = ExecCommandResolution.resolveForAllowlist(
             command: command, rawCommand: nil, cwd: cwd.path, env: nil)
         let snapshots = ExecCommandResolution.captureApprovalExecutables(positions)
+        let wrapper = "/usr/bin/env -C other /usr/bin/sandbox-exec -f"
+        for path in ["job.sb", file.path] {
+            let payload = ["/bin/sh", "-lc", "\(wrapper) \(path) /bin/echo ok"]
+            let selection = try #require(ExecLoginApproval.launchers(command: payload, cwd: cwd.path, env: [:]))
+            let approval = ExecLoginApproval.operation(
+                command: payload, launchers: selection, directory: cwd, env: nil, agentId: "main", nodeId: "node-1")
+            #expect((approval != nil) == (path == file.path))
+        }
+        let login = ["/bin/bash", "-lc", "/usr/bin/nice /usr/bin/sandbox-exec -f job.sb /bin/echo ok"]
+        func operation() throws -> ExecLoginApproval.Operation {
+            let chain = try #require(ExecLoginApproval.launchers(command: login, cwd: cwd.path, env: [:]))
+            #expect(chain.map(\.rawExecutable) == ["/bin/bash", "/usr/bin/nice", "/usr/bin/sandbox-exec", "/bin/echo"])
+            return try #require(ExecLoginApproval.operation(
+                command: login, launchers: chain, directory: cwd, env: nil, agentId: "main", nodeId: "node-1"))
+        }
+        let reviewed = try operation()
+        #expect(try operation() == reviewed)
         try "(version 1)(allow default)".write(to: file, atomically: false, encoding: .utf8)
         let result = await ExecHostExecutor.runApprovedCommand(
             authorization: .currentPolicy(evaluatedSecurity: .full, evaluatedAsk: .off, basis: nil),
@@ -51,6 +516,7 @@ struct ExecHostRequestEvaluatorTests {
             timeout: 2,
             executableSnapshots: snapshots,
             profiles: positions.compactMap(\.sandboxProfile))
+        #expect(try operation() != reviewed)
         #expect(result.preflightError?.contains("sandbox profile changed") == true)
         #expect(!files.fileExists(atPath: marker.path))
     }

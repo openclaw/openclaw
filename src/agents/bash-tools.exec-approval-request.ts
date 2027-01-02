@@ -5,6 +5,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
+import { readStandingGrantScope } from "../infra/approval-scope.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
@@ -32,6 +33,8 @@ type RequestExecApprovalDecisionParams = {
   command?: string;
   commandArgv?: string[];
   systemRunPlan?: SystemRunApprovalPlan;
+  loginOperation?: string;
+  loginInput?: "closed" | "terminal";
   env?: Record<string, string>;
   cwd: string | undefined;
   nodeId?: string;
@@ -92,6 +95,11 @@ async function registerExecApprovalRequest(
   transport?: ExecApprovalTransport,
 ): Promise<ExecApprovalRegistration> {
   if (transport) {
+    if (params.loginOperation || params.systemRunPlan?.loginOperation) {
+      throw new Error(
+        "This worker cannot review shell startup. Retry the command in a Gateway session.",
+      );
+    }
     const registration = await transport.request(params);
     markToolDecisionRecorded();
     return registration;
@@ -114,7 +122,16 @@ async function registerExecApprovalRequest(
     registrationResult?.status === "accepted" &&
     (registrationResult.deliveryRoute === "approval-client" ||
       registrationResult.deliveryRoute === "forwarder");
-  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
+  const scope =
+    params.loginOperation && registrationResult?.status === "accepted"
+      ? readStandingGrantScope(registrationResult.scope)
+      : undefined;
+  return {
+    id,
+    expiresAtMs,
+    ...(scope ? { scope } : {}),
+    ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}),
+  };
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {
@@ -226,6 +243,9 @@ async function buildHostApprovalDecisionParams(
     ...(params.command ? { command: params.command } : {}),
     ...(params.commandArgv ? { commandArgv: params.commandArgv } : {}),
     systemRunPlan: params.systemRunPlan,
+    ...(params.loginOperation
+      ? { loginOperation: params.loginOperation, loginInput: params.loginInput }
+      : {}),
     env: params.env,
     cwd: params.workdir,
     nodeId: params.nodeId,

@@ -12,6 +12,12 @@ const ExecApprovalsAllowlistEntrySchema = closedObject({
   commandText: Type.Optional(Type.String()),
   argPattern: Type.Optional(Type.String()),
   lastUsedAt: Type.Optional(Type.Number({ minimum: 0 })),
+  loginStartup: Type.Optional(
+    closedObject({
+      binding: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+      expiresAt: Type.Optional(Type.Integer({ minimum: 1 })),
+    }),
+  ),
   lastUsedCommand: Type.Optional(Type.String()),
   lastResolvedPath: Type.Optional(Type.String()),
 });
@@ -259,11 +265,14 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   command: Type.Optional(NonEmptyString),
   commandArgv: Type.Optional(Type.Array(Type.String())),
+  loginOperation: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+  loginInput: Type.Optional(Type.Union([Type.Literal("closed"), Type.Literal("terminal")])),
   systemRunPlan: Type.Optional(
     closedObject({
       argv: Type.Array(Type.String()),
       cwd: Type.Union([Type.String(), Type.Null()]),
       commandText: Type.String(),
+      loginOperation: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
       commandPreview: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       agentId: Type.Union([Type.String(), Type.Null()]),
       sessionKey: Type.Union([Type.String(), Type.Null()]),
@@ -336,6 +345,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
 export const ExecApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
+  loginGrant: Type.Optional(Type.Union([Type.Literal("terminal"), Type.Literal("startup")])),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });

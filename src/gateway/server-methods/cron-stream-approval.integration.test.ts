@@ -1,4 +1,4 @@
-import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
+import { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
@@ -634,44 +634,37 @@ describe("agent stream approval through the automation tool", () => {
   it("rechecks creator authority after asynchronous physical checks at commit", async () => {
     const scriptPath = path.join(stateDir, "stream-commit-source.js");
     await writeFile(scriptPath, 'console.log("approved source");\n');
-    await withStreamApprovalFixture(async ({ add, read, takeApproval, decide, revokeRun }) => {
-      const job = approvedStreamJob();
-      const create = add({
-        ...job,
-        schedule: { ...job.schedule, command: [process.execPath, scriptPath] },
-      });
-      const settled = create.then(
-        () => ({ ok: true }),
-        (error: unknown) => ({ ok: false, error }),
-      );
-      const request = await takeApproval(create);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const readFile = fsp.readFile;
-      let reads = 0;
-      using _ = vi.spyOn(fsp, "readFile").mockImplementation(async (...args) => {
-        if (args[0] === scriptPath && ++reads === 2) {
-          entered.resolve();
-          await release.promise;
-        }
-        return await readFile(...args);
-      });
-      try {
+    await withStreamApprovalFixture(
+      async ({ add, read, takeApproval, decide, manager, revokeRun }) => {
+        const originalAdd = cron.add.bind(cron);
+        let checks = 0;
+        using _ = vi.spyOn(cron, "add").mockImplementation((input, options) => {
+          const approval = options?.streamExecApproval;
+          const revalidate = approval?.revalidateExecution;
+          if (approval && revalidate) {
+            approval.revalidateExecution = async () => {
+              await revalidate();
+              if (checks === 1) {
+                revokeRun();
+              }
+              checks++;
+            };
+          }
+          return originalAdd(input, options);
+        });
+        const job = approvedStreamJob();
+        const create = add({
+          ...job,
+          schedule: { ...job.schedule, command: [process.execPath, scriptPath] },
+        });
+        const request = await takeApproval(create);
         await decide(request.id, "allow-once");
-        await Promise.race([
-          entered.promise,
-          create.then(() => {
-            throw new Error("Stream saved before commit physical checks");
-          }),
-        ]);
-        revokeRun();
-        release.resolve();
-        expect((await settled).ok).toBe(false);
+        await expect(create).rejects.toThrow();
+        expect(checks).toBe(2);
         expect(await read()).toEqual([]);
-      } finally {
-        release.resolve();
-      }
-    });
+        expect(manager.getLocalSnapshot(request.id)?.consumedDecision).toBeUndefined();
+      },
+    );
   });
 
   it("asks again when the reviewed policy changes before the approval is used", async () => {

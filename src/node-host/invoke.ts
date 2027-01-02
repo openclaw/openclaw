@@ -38,6 +38,7 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import {
+  LOGIN_APPROVAL_PREFIX,
   hasLauncherParent,
   preparedLauncherBinding,
   resolveExecutableRealPath,
@@ -110,6 +111,7 @@ type McpToolsCallParams = ReturnType<typeof decodeMcpToolsCallParams>;
 type SystemExecApprovalsSetParams = {
   file: ExecApprovalsFile;
   baseHash?: string | null;
+  includeLoginStartup?: boolean;
 };
 
 type SystemRunPrepareParams = Parameters<typeof buildSystemRunApprovalPlan>[0] & {
@@ -250,6 +252,55 @@ function resolveExecSecurity(value?: string): ExecSecurity {
 
 function resolveExecAsk(value?: string): ExecAsk {
   return value === "off" || value === "on-miss" || value === "always" ? value : DEFAULT_ASK;
+}
+
+function uniqueApprovalRules(entries: ExecAllowlistEntry[]) {
+  const rules = new Map<string, ExecAllowlistEntry | undefined>();
+  for (const entry of entries) {
+    if (entry.id) {
+      rules.set(entry.id, rules.has(entry.id) ? undefined : entry);
+    }
+  }
+  return rules;
+}
+
+function legacyApprovalFile(file: ExecApprovalsFile, stored?: ExecApprovalsFile) {
+  const legacy = structuredClone(file);
+  for (const [agent, { allowlist }] of Object.entries(legacy.agents ?? {})) {
+    if (!allowlist?.length) {
+      continue;
+    }
+    for (const entry of allowlist) {
+      delete entry.loginStartup;
+    }
+    const previous = stored?.agents?.[agent]?.allowlist;
+    if (!previous?.some((entry) => entry.loginStartup)) {
+      continue;
+    }
+    const next = uniqueApprovalRules(allowlist);
+    for (const [id, prior] of uniqueApprovalRules(previous)) {
+      const entry = next.get(id);
+      if (
+        prior?.loginStartup &&
+        entry &&
+        !prior.source &&
+        !entry.source &&
+        entry.pattern === prior.pattern &&
+        entry.argPattern === prior.argPattern
+      ) {
+        entry.loginStartup = prior.loginStartup;
+      }
+    }
+  }
+  return legacy;
+}
+
+function nodeApprovalsPayload(snapshot: ExecApprovalsSnapshot, includeLoginStartup: boolean) {
+  const payload = redactExecApprovals(snapshot);
+  if (!includeLoginStartup) {
+    payload.file = legacyApprovalFile(payload.file);
+  }
+  return payload;
 }
 
 function requireExecApprovalsBaseHash(
@@ -421,6 +472,7 @@ export async function handleInvoke(
     }
     if (command === "system.execApprovals.get") {
       let includeResolvedDefaults = false;
+      let includeLoginStartup = false;
       try {
         if (frame.paramsJSON != null) {
           const params = decodeParams<unknown>(frame.paramsJSON);
@@ -432,6 +484,7 @@ export async function handleInvoke(
             throw new Error("INVALID_REQUEST: includeResolvedDefaults must be boolean");
           }
           includeResolvedDefaults = params.includeResolvedDefaults === true;
+          includeLoginStartup = params.includeLoginStartup === true;
         }
       } catch (err) {
         await response.invalid(err);
@@ -440,7 +493,7 @@ export async function handleInvoke(
       try {
         const snapshot = await ensureExecApprovalsSnapshot(() => runtime.signal?.throwIfAborted());
         const payload = {
-          ...redactExecApprovals(snapshot),
+          ...nodeApprovalsPayload(snapshot, includeLoginStartup),
           ...(includeResolvedDefaults
             ? { resolvedDefaults: resolveExecApprovalsFromFile({ file: snapshot.file }).defaults }
             : {}),
@@ -485,6 +538,9 @@ export async function handleInvoke(
 
       try {
         requireExecApprovalsBaseHash(params, snapshot);
+        if (params.includeLoginStartup !== true) {
+          normalized = legacyApprovalFile(normalized, snapshot.file);
+        }
       } catch (err) {
         await response.invalid(err);
         return;
@@ -515,7 +571,7 @@ export async function handleInvoke(
 
       context.admission.assertCurrent();
       assertCurrent();
-      await response.json(redactExecApprovals(nextSnapshot));
+      await response.json(nodeApprovalsPayload(nextSnapshot, params.includeLoginStartup === true));
       return;
     }
 
@@ -644,21 +700,26 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
-        const bindApproval =
-          params.security === undefined ||
-          params.ask === undefined ||
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) !== "full" ||
-          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "off" ||
+        const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
+        const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
+        const strictInlineEval =
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
+        const bindApproval =
+          params.security === undefined ||
+          params.ask === undefined ||
+          security !== "full" ||
+          ask === "always" ||
+          (ask === "on-miss" && !preferMacAppExecHost) ||
+          execPolicy.autoReview ||
+          strictInlineEval;
         const prepared = await buildSystemRunApprovalPlan(
           params,
           bindApproval,
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
-            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
-            ? execPolicy.approvals.allowlist
-            : undefined,
+          security === "allowlist" && ask !== "always" ? execPolicy.approvals.allowlist : undefined,
+          frame.nodeId,
+          security === "deny" ? undefined : execPolicy.approvals,
         );
         if (!prepared.ok) {
           await response.error(
@@ -676,35 +737,63 @@ export async function handleInvoke(
             agentId: prepared.plan.agentId ?? undefined,
           }),
         };
+        if (
+          preferMacAppExecHost &&
+          plan.loginOperation &&
+          !(await supportsExecHostApprovalFormat(
+            execPolicy.approvals,
+            runtime.signal,
+            deadline,
+            undefined,
+            LOGIN_APPROVAL_PREFIX,
+          ))
+        ) {
+          await response.error(
+            "UNAVAILABLE",
+            "Update the macOS companion app before reviewing this login operation.",
+          );
+          return;
+        }
         await response.json({
           plan,
+          ...(strictInlineEval && prepared.loginInlineEval !== undefined
+            ? { loginInlineEval: prepared.loginInlineEval }
+            : {}),
+          ...(prepared.pty ? { pty: true } : {}),
+          ...(prepared.oneShotDirectory ? { oneShotDirectory: true } : {}),
+          ...(prepared.wholeLoginAllowed && !preferMacAppExecHost
+            ? { wholeLoginAllowed: true }
+            : {}),
+          ...(prepared.loginRule && !preferMacAppExecHost ? { loginRule: prepared.loginRule } : {}),
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",
                 appSupportsCwdArgvV2:
                   bindApproval &&
-                  (await supportsExecHostApprovalFormat(
-                    execPolicy.approvals,
-                    runtime.signal,
-                    deadline,
-                  )),
+                  (Boolean(plan.loginOperation) ||
+                    (await supportsExecHostApprovalFormat(
+                      execPolicy.approvals,
+                      runtime.signal,
+                      deadline,
+                    ))),
               }
             : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
           },
-          allowAlwaysCoverage: bindApproval
-            ? await buildSystemRunAllowAlwaysCoverage({
-                argv: prepared.plan.argv,
-                allowlist:
-                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
-                rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
-                cwd: prepared.plan.cwd,
-                env: prepared.env,
-                strictInlineEval: params.strictInlineEval === true,
-              })
-            : { complete: false, patterns: [] },
+          allowAlwaysCoverage:
+            bindApproval && !plan.loginOperation
+              ? await buildSystemRunAllowAlwaysCoverage({
+                  argv: prepared.plan.argv,
+                  allowlist:
+                    execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
+                  rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
+                  cwd: prepared.plan.cwd,
+                  env: prepared.env,
+                  strictInlineEval: params.strictInlineEval === true,
+                })
+              : { complete: false, patterns: [] },
         });
       } catch (err) {
         logWarn(
@@ -738,6 +827,7 @@ export async function handleInvoke(
 
     await handleSystemRunInvoke({
       params,
+      nodeId: frame.nodeId,
       skillBins,
       deadline,
       signal: runtime.signal,

@@ -79,7 +79,13 @@ function buildApprovalAction(
 }
 
 type PendingInput = (
-  | { approvalKind: "exec"; approvalId: string; commandText: string }
+  | {
+      approvalKind: "exec";
+      approvalId: string;
+      commandText: string;
+      warningText?: string;
+      login?: boolean;
+    }
   | {
       approvalKind: "plugin";
       approvalId: string;
@@ -118,6 +124,16 @@ async function buildPendingPayload(
       title: input.approvalKind === "exec" ? "Exec approval" : input.title,
       phase: "pending",
       metadata,
+      ...(input.approvalKind === "exec" && input.login
+        ? {
+            warningText: [
+              "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+              input.warningText,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          }
+        : {}),
       actions: decisions.map((decision) =>
         buildApprovalAction(input.approvalKind, input.approvalId, decision),
       ),
@@ -245,6 +261,67 @@ function findApprovalMrkdwn(payload: SlackPayload, prefix: string): string {
 }
 
 describe("slackApprovalNativeRuntime", () => {
+  it("keeps the directory literal in a reviewed login", async () => {
+    const cwd = "/work/`report`/<!here>";
+    const payload = await buildPendingPayload({
+      approvalKind: "exec",
+      approvalId: "req-directory",
+      commandText: "echo ok",
+      login: true,
+      metadata: [{ label: "CWD", value: cwd }],
+    });
+    const context = payload.blocks?.find((block) => block.type === "context");
+    expect(context?.elements).toContainEqual({
+      type: "plain_text",
+      text: "CWD: " + cwd,
+      emoji: false,
+    });
+    expect(payload.text).not.toContain("<!here>");
+  });
+
+  it.each(["x".repeat(4000), "&".repeat(1100)])(
+    "bounds the escaped warning when a missing directory leaves only Deny",
+    async (extra) => {
+      const warning =
+        "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-incomplete",
+        commandText: "echo ok",
+        warningText: warning + "\n" + extra,
+        decisions: ["deny"],
+      });
+      const header = findApprovalMrkdwn(payload, "*Exec approval required*");
+      expect(header.length).toBeLessThanOrEqual(3000);
+      expect(header).toContain(warning.split("\n\n")[0]);
+      expect(header).toContain("Review the full request in OpenClaw to approve.");
+      expectPendingActions(payload, "exec", ["Deny"], ["deny"]);
+    },
+  );
+
+  it.each([false, true])(
+    "bounds long exec warnings and keeps only usable actions (login %s)",
+    async (login) => {
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-warning",
+        commandText: "echo ok",
+        warningText: "x".repeat(8000),
+        login,
+        decisions: ["allow-once", "deny"],
+      });
+      expect(JSON.stringify(payload.blocks)).toContain(
+        login ? "Review the full request" : "A command needs your approval.",
+      );
+      expect(payload.text.length).toBeLessThan(3000);
+      expectPendingActions(
+        payload,
+        "exec",
+        login ? ["Deny"] : ["Allow Once", "Deny"],
+        login ? ["deny"] : ["allow-once", "deny"],
+      );
+    },
+  );
   it("keeps the command suffix and reports hidden characters without changing fallback text", async () => {
     const commandText = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
     const payload = await buildPendingPayload({

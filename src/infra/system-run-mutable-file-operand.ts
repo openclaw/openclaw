@@ -4,14 +4,32 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
-import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import {
+  interpreterNameVariants,
+  isLuaRuntime,
+  PYTHON_EXECUTABLE,
+  resolveJuliaInvocation,
+  resolveOptionFilteredPositionalIndex,
+  resolveProgramFile,
+  resolvePythonInvocation,
+} from "./command-analysis/inline-eval.js";
+import { detectCarriedShellBuiltinArgv, detectInlineEvalArgv } from "./command-analysis/risks.js";
+import {
+  inspectEnvInvocation,
+  isEnvAssignmentToken,
+  SOURCE_EXECUTABLES,
+} from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
-import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
+import {
+  isPosixScriptShell,
+  resolveCommandResolutionFromArgv,
+  resolveExternalLauncher,
+  type ExecutableResolution,
+} from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -50,7 +68,7 @@ import {
 } from "./system-run-mutable-file-policy.js";
 import {
   hasPerlUnsafeApprovalFlag,
-  hasUnbindableRuntimeApprovalOption,
+  resolveRuntimeFileOptions,
 } from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
@@ -63,16 +81,19 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
-const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
-const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+const JSHELL_EXIT_OPTIONS = new Set(["--version", "--help", "--help-extra", "-?", "-h", "-X"]);
+const JSHELL_VALUE_OPTIONS = new Set([
+  "--class-path",
+  "--module-path",
+  "--add-modules",
+  "--add-exports",
+  "--startup",
+  "--feedback",
+  "--execution",
+]);
+const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 
-const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
-  /^(?:node|nodejs)$/,
-  /^perl$/,
-  /^php$/,
-  PYTHON_EXECUTABLE,
-  /^ruby$/,
-] as const;
+const FIRST_ARGUMENT_INTERPRETERS = new Set(["irb", "perl", "php", "ruby"]);
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
   "esno",
@@ -94,20 +115,26 @@ function readTrimmedArgToken(argv: readonly string[], index: number): string {
 export function unwrapArgvForMutableOperand(argv: string[]): {
   argv: string[];
   baseIndex: number;
+  splitTail: number;
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
+  changedLookup: boolean;
+  pythonInspect?: boolean;
   powerShell: ReturnType<typeof resolvePowerShellInvocation>;
   launchers: string[];
 } {
   let current = argv;
   let baseIndex = 0;
+  let splitTail = 0;
+  let ambiguousSplit = false;
   let opaqueMultiplexerSeen = false;
   let uncertainCwd = false;
   let unboundLauncher = false;
   let unboundPosix = false;
   let unboundPowerShell = false;
   let changedLookup = false;
+  let pythonInspect: boolean | undefined;
   let ambiguousUtility = false;
   const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
@@ -115,9 +142,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     if (normalizeExecutableToken(current[0] ?? "") === "env") {
       const invocation = inspectEnvInvocation(current);
       uncertainCwd ||= invocation.uncertainCwd;
+      pythonInspect = invocation.pythonInspect ?? pythonInspect;
       const { prelude } = invocation;
       if (!prelude) {
         break;
+      }
+      if (prelude.splitArgv) {
+        ambiguousSplit ||= !prelude.literalSplit || splitTail !== 0;
+        splitTail = baseIndex + prelude.commandIndex;
       }
       next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
       if (prelude.usesModifiers) {
@@ -157,10 +189,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   return {
     argv: current,
     baseIndex,
+    splitTail,
     opaqueMultiplexerSeen,
     uncertainCwd,
+    changedLookup,
+    pythonInspect,
     unboundLauncher:
       ambiguousUtility ||
+      ambiguousSplit ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
       ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
     powerShell,
@@ -193,7 +229,13 @@ export function resolveMutableShellStep(command: string[]) {
   }
   const target = unwrapArgvForMutableOperand(policyArgv);
   const executable = normalizeExecutableToken(target.argv[0] ?? "");
-  return { ...target, executable, policyArgv, blockedCommand };
+  const raw = target.argv[0] ?? "";
+  const carried = detectCarriedShellBuiltinArgv(target.argv);
+  if (raw === "eval" || carried?.kind === "eval") {
+    blockedCommand = "unbound";
+  }
+  const source = SOURCE_EXECUTABLES.has(raw) || carried?.kind === "source";
+  return { ...target, executable, policyArgv, blockedCommand, source };
 }
 
 async function resolveOptionFilteredFileOperandIndex(params: {
@@ -209,40 +251,9 @@ async function resolveOptionFilteredFileOperandIndex(params: {
     : null;
 }
 
-function resolveOptionFilteredPositionalIndex(params: {
-  argv: string[];
-  startIndex: number;
-  optionsWithValue?: ReadonlySet<string>;
-}): number | null {
-  let afterDoubleDash = false;
-  for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = params.argv[i] ?? "";
-    if (afterDoubleDash || !token || token !== token.trim()) {
-      return i;
-    }
-    if (token === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (token === "-") {
-      return null;
-    }
-    if (token.startsWith("-")) {
-      if (!token.includes("=") && params.optionsWithValue?.has(token)) {
-        i += 1;
-      }
-      continue;
-    }
-    return i;
-  }
-  return null;
-}
-
 async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
-  optionsWithValue?: ReadonlySet<string>;
-  optionsWithFileValue?: ReadonlySet<string>;
 }): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
@@ -266,22 +277,6 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
-      if (params.optionsWithValue?.has(token)) {
-        i += 1;
-        continue;
-      }
-      const option = parseInlineOptionToken(token);
-      const flag = option.name;
-      const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
-      if (params.optionsWithFileValue?.has(normalizeLowercaseStringOrEmpty(flag))) {
-        if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
-          return null;
-        }
-        const nextToken = readTrimmedArgToken(params.argv, i + 1);
-        if (!inlineValue && nextToken && (await resolvesToExistingFile(nextToken, params.cwd))) {
-          return null;
-        }
-      }
       continue;
     }
     if (await resolvesToExistingFile(token, params.cwd)) {
@@ -380,32 +375,258 @@ function isInformationalInvocation(argv: string[]): boolean {
   );
 }
 
-export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
-  const unwrapped = unwrapArgvForMutableOperand(argv);
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
-  if (POSIX_SHELL_WRAPPERS.has(executable)) {
-    return false;
+function resolveCommandBinding(
+  argv: string[],
+  executable: string,
+  invocation: ReturnType<typeof resolveScriptInvocation>,
+): SystemRunBindingFailure["commandBinding"] {
+  if (
+    POSIX_SHELL_WRAPPERS.has(executable) ||
+    (isNodeRuntime(executable) && hasNodeFileLoadingOption(argv)) ||
+    (executable === "ruby" && hasRubyUnsafeApprovalFlag(argv)) ||
+    (executable === "perl" && hasPerlUnsafeApprovalFlag(argv))
+  ) {
+    return undefined;
+  }
+  if (isInformationalInvocation(argv) || detectInlineEvalArgv(argv.with(0, executable))) {
+    return "text";
+  }
+  if (isNodeRuntime(executable)) {
+    const { position } = resolveRuntimeScriptPosition(argv, executable);
+    const stdin = typeof position === "number" ? argv[position] === "-" : position.kind === "other";
+    return stdin ? "login" : undefined;
   }
   if (
-    (executable === "node" || executable === "nodejs") &&
-    hasNodeFileLoadingOption(unwrapped.argv)
+    (executable === "deno" && (argv[1] === "eval" || argv[1] === "repl")) ||
+    invocation?.script === null ||
+    (argv.length === 1 && isInterpreterLikeSafeBin(executable))
   ) {
-    return false;
+    return "login";
   }
-  if (
-    (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
-    (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv))
-  ) {
-    return false;
+  return undefined;
+}
+
+function isDebugger(executable: string) {
+  return executable === "gdb" || executable === "gdb-multiarch" || executable === "lldb";
+}
+
+function resolveDebuggerInvocation(argv: string[], executable: string) {
+  const lldb = executable === "lldb";
+  let batch = false;
+  let hasCommand = !lldb;
+  let firstCommandPhase = Infinity;
+  let relativeFilePhase = -1;
+  let informational = false;
+  let program: { index: number; file: string } | "ambiguous" | null = null;
+  let uncertain = false;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--" || (!lldb && /^--?args$/u.test(token))) {
+      break;
+    }
+    if (!token.startsWith("-")) {
+      continue;
+    }
+    if (lldb ? token === "-b" || token === "--batch" : /^--?batch(?:-silent)?$/u.test(token)) {
+      batch = true;
+      continue;
+    }
+    if (
+      /^-(?:[vh]|-(?:version|help))$/u.test(token) ||
+      (!lldb && /^-(-?configuration|version|help)$/u.test(token))
+    ) {
+      informational = true;
+      continue;
+    }
+    const option = parseInlineOptionToken(token);
+    const { name } = option;
+    const fileOption = lldb
+      ? /^-(?:[sSK]|-source(?:-before-file|-on-crash)?)$/u.test(name)
+      : /^--?(?:x|ix|eix|command|init-command|early-init-command)$/u.test(name);
+    const command = lldb
+      ? /^-(?:[oOk]|-one-line(?:-before-file|-on-crash)?)$/u.test(name)
+      : /^--?(?:ex|eval-command|iex|init-eval-command|eiex|early-init-eval-command)$/u.test(name);
+    if (fileOption || command) {
+      const value = option.hasInlineValue ? option.inlineValue : argv[++index];
+      const phase = /^--?e(?:i|arly-init-)/u.test(name)
+        ? 0
+        : /^-(?:[OS]|-.*-before-file|-?i)/u.test(name)
+          ? 1
+          : /^-(?:[kK]|-.*-on-crash)$/u.test(name)
+            ? 3
+            : 2;
+      hasCommand ||= Boolean(value && phase !== 3);
+      if (fileOption) {
+        if (value && !path.isAbsolute(value)) {
+          relativeFilePhase = phase;
+        }
+        program =
+          program || !value || value === "-" || firstCommandPhase <= relativeFilePhase
+            ? "ambiguous"
+            : { index, file: value };
+      } else {
+        firstCommandPhase = Math.min(firstCommandPhase, phase);
+        if (phase < relativeFilePhase) {
+          program = "ambiguous";
+        }
+      }
+      continue;
+    }
+    if (
+      lldb
+        ? /^-(?:[xQ]|-(?:no-lldbinit|source-quietly))$/u.test(token)
+        : /^--?(?:q|quiet|silent|nx|nh|nowindows|nw)$/u.test(token)
+    ) {
+      continue;
+    }
+    uncertain = true;
+    if (
+      lldb
+        ? /^-[sSK]/u.test(name)
+        : ["command", "init-command", "early-init-command"].some((flag) =>
+            flag.startsWith(name.replace(/^--?/u, "")),
+          )
+    ) {
+      program = "ambiguous";
+    }
   }
-  if (detectInlineEvalArgv(unwrapped.argv)) {
+  return {
+    terminal: uncertain || !(informational || (batch && hasCommand)),
+    program: uncertain && program ? ("ambiguous" as const) : program,
+  };
+}
+
+export function selectedInterpreter(realPath?: string): string | undefined {
+  if (!realPath) {
+    return undefined;
+  }
+  const name = normalizeExecutableToken(realPath);
+  const family = interpreterNameVariants(name).find(
+    (variant) =>
+      FIRST_ARGUMENT_INTERPRETERS.has(variant) ||
+      variant === "julia" ||
+      variant === "deno" ||
+      isDebugger(variant),
+  );
+  if (family) {
+    return family;
+  }
+  return isLuaRuntime(name) ||
+    PYTHON_EXECUTABLE.test(name) ||
+    name === "jshell" ||
+    (!OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(name) && isMutableScriptRunner(name)) ||
+    POSIX_SHELL_WRAPPERS.has(name)
+    ? name
+    : undefined;
+}
+
+function resolveScriptInvocation(argv: string[], executable: string, pythonInspect = false) {
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    return resolvePythonInvocation(argv, pythonInspect);
+  }
+  if (isLuaRuntime(executable)) {
+    return resolveLuaInvocation(argv, executable);
+  }
+  if (interpreterNameVariants(executable).includes("irb")) {
+    const options: string[] = [];
+    const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
+    if (index === null && isInformationalInvocation(argv)) {
+      return { script: null, terminal: false };
+    }
+    const script = options.every((option) => option === "-f") ? index : ("unbound" as const);
+    return { script, terminal: typeof script !== "number" };
+  }
+  return null;
+}
+
+function resolveLuaInvocation(argv: string[], executable: string) {
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: LUA_VALUE_OPTIONS,
+    takesValue: (option) =>
+      option === "-j" && interpreterNameVariants(executable).includes("luajit"),
+  });
+  const stdin = index !== null && argv[index] === "-" && argv[index - 1] !== "--";
+  return {
+    script: stdin ? null : index,
+    terminal:
+      options.includes("-i") ||
+      stdin ||
+      (index === null &&
+        !options.includes("-v") &&
+        !options.some((option) => option.startsWith("-e"))),
+  };
+}
+
+function resolveJShellInvocation(argv: string[]) {
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: JSHELL_VALUE_OPTIONS,
+  });
+  const terminal = !options.some((option) => JSHELL_EXIT_OPTIONS.has(option));
+  const extra = options.some((option) => option.split("=")[0] === "--startup");
+  const script = index !== null && argv[index] !== "-" ? index : null;
+  return { terminal, script, extra: extra || (index !== null && index + 1 < argv.length) };
+}
+
+export function interpreterReadsTerminalInput(
+  argv: string[],
+  executable: string,
+  pythonInspect = false,
+): boolean {
+  if (isNodeRuntime(executable)) {
+    const { position, sourceIndices, interactive } = resolveRuntimeScriptPosition(argv, executable);
+    return (
+      interactive ||
+      (typeof position === "number"
+        ? argv[position] === "-"
+        : sourceIndices.length === 0 && !isInformationalInvocation(argv))
+    );
+  }
+  const invocation = resolveScriptInvocation(argv, executable, pythonInspect);
+  if (invocation) {
+    return invocation.terminal;
+  }
+  if (executable === "jshell") {
+    return resolveJShellInvocation(argv).terminal;
+  }
+  if (executable === "julia") {
+    const { interactive, inline, script } = resolveJuliaInvocation(argv);
+    return interactive || (!inline && script === null && !isInformationalInvocation(argv));
+  }
+  if (isDebugger(executable)) {
+    return resolveDebuggerInvocation(argv, executable).terminal;
+  }
+  if (executable === "deno" && argv[1] === "repl") {
     return true;
   }
-  return isInformationalInvocation(unwrapped.argv);
+  if (!isInterpreterLikeSafeBin(executable)) {
+    return false;
+  }
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({ argv, startIndex: 1, options });
+  if (options.includes("--interactive")) {
+    return true;
+  }
+  return (
+    (index === null || argv[index] === "-") &&
+    !options.includes("-v") &&
+    !options.includes("--version") &&
+    !options.includes("--help") &&
+    !options.includes("-h") &&
+    !detectInlineEvalArgv([executable, ...options])
+  );
 }
 
 function isMutableScriptRunner(executable: string): boolean {
   return (
+    isNodeRuntime(executable) ||
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     isInterpreterLikeSafeBin(executable)
@@ -432,8 +653,9 @@ async function resolveMutableFileOperandIndex(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<number | null> {
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  executable = normalizeExecutableToken(unwrapped.argv[0] ?? ""),
+  invocation = resolveScriptInvocation(unwrapped.argv, executable),
+): Promise<number | null | "unbound"> {
   if (!executable) {
     return null;
   }
@@ -447,7 +669,30 @@ async function resolveMutableFileOperandIndex(
     const operand = resolvePosixShellScriptOperand(unwrapped.argv, executable);
     return operand === null ? null : unwrapped.baseIndex + operand.index;
   }
-  if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
+  if (isNodeRuntime(executable)) {
+    const { position, operands } = resolveRuntimeScriptPosition(unwrapped.argv, executable);
+    const options =
+      typeof position === "number" ? unwrapped.argv.slice(0, position) : unwrapped.argv;
+    if (operands.length || hasNodeFileLoadingOption(options)) {
+      return "unbound";
+    }
+    return typeof position === "number" && unwrapped.argv[position] !== "-"
+      ? unwrapped.baseIndex + position
+      : null;
+  }
+  if (invocation) {
+    const { script } = invocation;
+    return typeof script === "number" ? unwrapped.baseIndex + script : script;
+  }
+  if (executable === "jshell") {
+    const { script, extra } = resolveJShellInvocation(unwrapped.argv);
+    return extra ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
+  }
+  if (executable === "julia") {
+    const { script, unbound } = resolveJuliaInvocation(unwrapped.argv);
+    return unbound ? "unbound" : script === null ? null : unwrapped.baseIndex + script;
+  }
+  if (FIRST_ARGUMENT_INTERPRETERS.has(executable)) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
       return unwrapped.baseIndex + 1;
@@ -474,8 +719,23 @@ async function resolveMutableFileOperandIndex(
   if (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
     return null;
   }
-  if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
-    return null;
+  if (executable === "perl") {
+    if (hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
+      return null;
+    }
+    const options: string[] = [];
+    const index = resolveOptionFilteredPositionalIndex({
+      argv: unwrapped.argv,
+      startIndex: 1,
+      options,
+    });
+    if (
+      index !== null &&
+      unwrapped.argv[index] !== "-" &&
+      options.every((arg) => /^-[cwWtT]+$/u.test(arg))
+    ) {
+      return unwrapped.baseIndex + index;
+    }
   }
   if (!isMutableScriptRunner(executable)) {
     return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
@@ -483,9 +743,6 @@ async function resolveMutableFileOperandIndex(
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
     cwd,
-    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    optionsWithFileValue:
-      executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
@@ -503,7 +760,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
-    if (target.blockedCommand === "unbound" || target.unboundLauncher) {
+    if (target.blockedCommand === "unbound" || target.source || target.unboundLauncher) {
       return true;
     }
     if (!isPosixScriptShell(target.executable)) {
@@ -615,6 +872,7 @@ async function requiresStableInterpreterBinding(
   argv: string[],
   cwd: string | undefined,
   unwrapped: ReturnType<typeof unwrapArgvForMutableOperand>,
+  executable = normalizeExecutableToken(unwrapped.argv[0] ?? ""),
 ): Promise<boolean> {
   if (
     unwrapped.opaqueMultiplexerSeen ||
@@ -629,7 +887,6 @@ async function requiresStableInterpreterBinding(
   ) {
     return true;
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   return (
     Boolean(executable) &&
     !POSIX_SHELL_WRAPPERS.has(executable) &&
@@ -698,6 +955,8 @@ export type SystemRunBindingFailure = {
   ok: false;
   message: string;
   reason?: "unsupported-command-shape";
+  unboundScript?: true;
+  commandBinding?: "text" | "login";
 };
 
 export const UNBOUND_INTERPRETER = {
@@ -718,11 +977,14 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   parsedPayload?: boolean;
+  execution?: ExecutableResolution;
   expansions?: ReadonlySet<number>;
 }): Promise<
   | {
       ok: true;
       argvIndex: number | null;
+      scriptInterpreter?: string;
+      shellArgv?: string[];
       programFile?: string;
       powerShellFile?: string;
       powerShellReceiver?: string;
@@ -738,7 +1000,26 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const invoked = unwrapped.argv[0] ?? "";
+  let executable = normalizeExecutableToken(invoked);
+  if (
+    (params.shellCommand === null || params.execution?.rawExecutable === invoked) &&
+    unwrapped.argv.length > 1
+  ) {
+    const execution =
+      params.execution?.rawExecutable === invoked
+        ? params.execution
+        : await resolveExternalLauncher(unwrapped.argv, {
+            cwd: params.cwd,
+            env: params.env,
+            shellCommand: false,
+          });
+    const selected =
+      selectedInterpreter(execution.resolvedRealPath) ?? selectedInterpreter(invoked) ?? executable;
+    if (!POSIX_SHELL_WRAPPERS.has(executable) || !POSIX_SHELL_WRAPPERS.has(selected)) {
+      executable = selected;
+    }
+  }
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
       ok: false,
@@ -758,12 +1039,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
     };
   }
-  if (
-    hasUnbindableRuntimeApprovalOption({
-      argv: unwrapped.argv,
-      executable,
-    })
-  ) {
+  const runtimeFile = resolveRuntimeFileOptions(unwrapped.argv, executable);
+  if (runtimeFile === "unsafe") {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
@@ -817,41 +1094,69 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
-    env: params.env,
-  });
+  const program =
+    executable === "php"
+      ? runtimeFile
+      : isDebugger(executable)
+        ? resolveDebuggerInvocation(unwrapped.argv, executable).program
+        : resolveProgramFile(unwrapped.argv, executable, {
+            resolvedExecutable:
+              mawk && !mawk.policyBlocked
+                ? path.basename(mawk.execution.resolvedRealPath ?? "")
+                : undefined,
+            expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+            sourceArgv: params.argv,
+            env: params.env,
+          });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
     }
-    if (typeof program === "string" || unwrapped.opaqueMultiplexerSeen) {
+    if (
+      typeof program === "string" ||
+      unwrapped.opaqueMultiplexerSeen ||
+      unwrapped.baseIndex + program.index < unwrapped.splitTail
+    ) {
       return {
         ok: false,
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
       };
     }
-    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
+    return {
+      ok: true,
+      argvIndex: unwrapped.baseIndex + program.index,
+      programFile: program.file,
+      scriptInterpreter: executable === "php" || isDebugger(executable) ? executable : undefined,
+    };
   }
-  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  const invocation = resolveScriptInvocation(unwrapped.argv, executable);
+  const argvIndex = await resolveMutableFileOperandIndex(
+    params.argv,
+    params.cwd,
+    unwrapped,
+    executable,
+    invocation,
+  );
+  if (argvIndex === "unbound" || (argvIndex !== null && argvIndex < unwrapped.splitTail)) {
+    return { ...UNBOUND_INTERPRETER, unboundScript: true };
+  }
   if (argvIndex === null) {
     const unbound =
       params.shellCommand === null
-        ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
+        ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped, executable)
         : unwrapped.opaqueMultiplexerSeen ||
           (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable));
     if (unbound) {
       return {
         ok: false,
         reason: "unsupported-command-shape",
+        commandBinding: resolveCommandBinding(unwrapped.argv, executable, invocation),
         message:
           "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };
+    }
+    if (isPosixScriptShell(executable) && !isPosixScriptShell(invoked)) {
+      return { ok: true, argvIndex: null, shellArgv: unwrapped.argv.with(0, executable) };
     }
     return { ok: true, argvIndex: null };
   }
@@ -866,5 +1171,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return { ok: true, argvIndex };
+  return {
+    ok: true,
+    argvIndex,
+    scriptInterpreter: argvIndex > unwrapped.baseIndex ? executable : undefined,
+  };
 }

@@ -19,6 +19,7 @@ import type {
   ExecApprovalRecord,
 } from "./exec-approval-manager.types.js";
 import { InvalidApprovalIdError } from "./exec-approval-registration.js";
+import { prepareExecApprovalStandingGrant } from "./exec-approval-results.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
 import { cancelAgentRuntimeBoundApprovals } from "./server-methods/approval-run-cancellation.js";
 
@@ -59,6 +60,46 @@ describe("ExecApprovalManager", () => {
       readStored: () => getOperatorApproval({ id: "approval", databaseOptions }),
     };
   }
+
+  it.each([
+    { current: null, expected: 7 },
+    { current: 14, expected: 7 },
+    { current: 2, expected: 2 },
+    { current: null, override: 11, expected: 11 },
+    { current: 2, override: null, expected: null },
+    { current: 14, direct: true, expected: 14 },
+  ])("honors the reviewed scheduled login term and explicit overrides %j", (testCase) => {
+    const { manager } = createManager();
+    const day = 86_400_000;
+    const deadline = (days: number | null) => (days === null ? null : Date.now() + days * day);
+    const command = "report";
+    const record = manager.create(
+      {
+        command,
+        loginOperation: testCase.direct ? undefined : "a".repeat(64),
+        cronExecutionSource: { jobId: "nightly", jobConfigRevision: "v1" },
+        scope: { kind: "standing-grant", command, automation: "Nightly", expiresInDays: 7 },
+      },
+      60_000,
+      "approval",
+    );
+    const { standingGrant } = prepareExecApprovalStandingGrant({
+      record,
+      decision: "allow-always",
+      grantExpiresAtMs: testCase.override === undefined ? undefined : deadline(testCase.override),
+      options: {
+        resolveStandingGrantMint: () => ({
+          kind: "cron",
+          agentId: "main",
+          cronJobId: "nightly",
+          jobConfigRevision: "v1",
+          operationBinding: "report",
+        }),
+        resolveStandingGrantExpiresAtMs: () => deadline(testCase.current),
+      },
+    });
+    expect(standingGrant?.expiresAtMs).toBe(deadline(testCase.expected));
+  });
 
   async function register(
     manager: ExecApprovalManager,

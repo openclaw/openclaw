@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readStandingGrantScope } from "../infra/approval-scope.js";
 import type { ExecApprovalDecision } from "../infra/exec-approvals.js";
 import type {
   ExecApprovalForceDenyResult,
@@ -24,14 +26,21 @@ export function prepareExecApprovalStandingGrant<TPayload>(params: {
   if (standingGrantSpec?.kind === "mcp-tool" && params.record?.mcpToolApprovalActive?.() !== true) {
     standingGrantSpec = undefined;
   }
-  const standingGrant = standingGrantSpec
-    ? {
-        ...standingGrantSpec,
-        expiresAtMs:
-          params.grantExpiresAtMs !== undefined
-            ? params.grantExpiresAtMs
-            : (params.options.resolveStandingGrantExpiresAtMs?.(Date.now()) ?? null),
+  let expiresAtMs = params.grantExpiresAtMs;
+  if (standingGrantSpec && expiresAtMs === undefined) {
+    const now = Date.now();
+    expiresAtMs = params.options.resolveStandingGrantExpiresAtMs?.(now) ?? null;
+    const request = params.record?.request;
+    if (standingGrantSpec.kind === "cron" && isRecord(request) && request.loginOperation) {
+      const days = readStandingGrantScope(request.scope)?.expiresInDays;
+      if (days !== undefined) {
+        const reviewed = now + days * 86_400_000;
+        expiresAtMs = Math.min(expiresAtMs ?? reviewed, reviewed);
       }
+    }
+  }
+  const standingGrant = standingGrantSpec
+    ? { ...standingGrantSpec, expiresAtMs: expiresAtMs ?? null }
     : undefined;
   return { standingGrantSpec, standingGrant };
 }

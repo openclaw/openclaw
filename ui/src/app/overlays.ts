@@ -10,6 +10,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { showToast } from "../lib/toast.ts";
 import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
+  ApprovalChangedError,
   canDecideApproval,
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
@@ -403,18 +404,20 @@ export function createApplicationOverlays(
         publish();
       }
     },
-    async decideApproval(decision, approvalId, projectedApproval) {
-      const active = approvalId
-        ? (promptState.execApprovalQueue.find((entry) => entry.id === approvalId) ??
-          (projectedApproval?.id === approvalId ? projectedApproval : undefined))
+    async decideApproval(decision, approvalId, projectedApproval, presented = projectedApproval) {
+      const queued = approvalId
+        ? promptState.execApprovalQueue.find((entry) => entry.id === approvalId)
         : promptState.execApprovalQueue[0];
+      const selected =
+        queued ?? (projectedApproval?.id === approvalId ? projectedApproval : undefined);
       const client = gateway.snapshot.client;
-      if (!active || promptState.execApprovalBusy || readback?.has(active.id)) {
+      if (!selected || promptState.execApprovalBusy || readback?.has(selected.id)) {
         return;
       }
       if (disposed || !client || gateway.snapshot.phase !== "connected") {
         return;
       }
+      let active = selected;
       if (
         !canDecideApproval(active, readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals)
       ) {
@@ -455,11 +458,20 @@ export function createApplicationOverlays(
             },
             publish,
           });
+          const current = promptState.execApprovalQueue.find((entry) => entry.id === operation.id);
+          if (
+            (queued && !current && !operation.recorded) ||
+            (current && current.kind !== selected.kind)
+          ) {
+            return;
+          }
+          active = current ?? selected;
           if (!isCurrentOperation()) {
             return;
           }
         }
-        const outcome = operation.recorded ?? (await readback.send(client, active, decision));
+        const outcome =
+          operation.recorded ?? (await readback.send(client, active, decision, presented));
         if (!isCurrentOperation()) {
           return;
         }
@@ -474,7 +486,7 @@ export function createApplicationOverlays(
           if (readback && operation.recorded) {
             readback.present({ approval: active }, operation.recorded);
             publish();
-          } else if (readback) {
+          } else if (readback && !(error instanceof ApprovalChangedError)) {
             readBack = readback.track(active, error);
           } else {
             promptState.execApprovalErrors.set(active.id, formatUiError(error));

@@ -119,11 +119,17 @@ const sendFormattedIrcText: NonNullable<ChannelOutboundAdapter["sendFormattedTex
       abortSignal: ctx.abortSignal,
       onPlatformSendDispatch: ctx.onPlatformSendDispatch,
     },
-    (preparedText) =>
-      chunkTextWithMode(preparedText, textLimit, chunkMode).map((text) => ({
-        text,
-        replyTo: nextReplyToId(),
-      })),
+    (preparedText) => {
+      const blocks = ctx.formatting?.preserveParagraphs
+        ? preparedText.split(/\n{2,}/u)
+        : [preparedText];
+      return blocks
+        .flatMap((block) => chunkTextWithMode(block, textLimit, chunkMode))
+        .map((text) => ({
+          text,
+          replyTo: nextReplyToId(),
+        }));
+    },
     async (result) => {
       await ctx.onDeliveryResult?.(attachChannelToResult("irc", toIrcMessageResult(result)));
     },

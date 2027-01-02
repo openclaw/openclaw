@@ -289,7 +289,7 @@ export function buildReviewedShellCommandFromPlan(params: {
           entry.argv.length === operandArgv.length &&
           entry.argv.every((token, offset) => token === operandArgv[offset]),
       );
-      if (!operand?.executable || !operand.invocationPath.startsWith("/")) {
+      if (!operand?.executable || !operand.invocationPath?.startsWith("/")) {
         return { ok: false, reason: "bound executable unavailable" };
       }
       const replacement = validatedReplacement(

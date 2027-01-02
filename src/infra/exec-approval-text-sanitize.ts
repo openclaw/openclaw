@@ -1,13 +1,17 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  EXEC_APPROVAL_TRUNCATION_MARKER,
+  EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+} from "./exec-approvals-core.js";
+
+export { EXEC_APPROVAL_WARNING_OVERSIZED_MARKER };
+
 const EXEC_APPROVAL_INVISIBLE_CHAR_REGEX =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]/gu;
 export const EXEC_APPROVAL_MAX_INPUT = 256 * 1024;
 const EXEC_APPROVAL_MAX_OUTPUT = 16 * 1024;
-const EXEC_APPROVAL_TRUNCATION_MARKER = "…[truncated]";
 const EXEC_APPROVAL_OVERSIZED_MARKER =
   "[exec approval command exceeds display size limit; full text suppressed]";
-const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
-  "[exec approval warning exceeds display size limit; full text suppressed]";
 
 function escapeApprovalCodePoint(char: string): string {
   return `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`;
@@ -40,7 +44,7 @@ export type SanitizedExecApprovalDisplayText = {
 
 function sanitizeExecApprovalDisplayTextInternal(
   commandText: string,
-  options?: { preserveLineBreaks?: boolean; oversizedMarker?: string },
+  options?: { preserveLineBreaks?: boolean; oversizedMarker?: string; escapeBackslashes?: boolean },
 ): SanitizedExecApprovalDisplayText {
   if (commandText.length > EXEC_APPROVAL_MAX_INPUT) {
     return {
@@ -49,7 +53,12 @@ function sanitizeExecApprovalDisplayTextInternal(
       oversized: true,
     };
   }
-  const text = commandText.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+  const source = options?.escapeBackslashes
+    ? commandText
+        .replaceAll("\\", "\\\\")
+        .replaceAll(EXEC_APPROVAL_TRUNCATION_MARKER, "\\u{2026}[truncated]")
+    : commandText;
+  const text = source.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
     options?.preserveLineBreaks && char === "\n" ? "\n" : escapeApprovalCodePoint(char),
   );
   if (text.length <= EXEC_APPROVAL_MAX_OUTPUT) {
@@ -64,6 +73,17 @@ function sanitizeExecApprovalDisplayTextInternal(
 
 export function sanitizeExecApprovalDisplayText(commandText: string): string {
   return sanitizeExecApprovalDisplayTextInternal(commandText).text;
+}
+
+export function sanitizeExecApprovalDirectory(cwd: string, loginOperation?: string): string {
+  return sanitizeExecApprovalDisplayTextWithStatus(cwd, loginOperation).text;
+}
+
+export function escapeStandingGrantDirectory(cwd: string): string {
+  return sanitizeExecApprovalDisplayTextInternal(cwd, { escapeBackslashes: true })
+    .text.replaceAll('"', '\\"')
+    .replaceAll(" ", "\\u0020")
+    .replaceAll("…", "\\u{2026}");
 }
 
 export function boundExecApprovalVisibleText(text: string, maxChars: number): string {
@@ -92,8 +112,11 @@ export function truncateExecApprovalCommand(text: string, maxChars: number): str
 
 export function sanitizeExecApprovalDisplayTextWithStatus(
   commandText: string,
+  loginOperation?: string,
 ): SanitizedExecApprovalDisplayText {
-  return sanitizeExecApprovalDisplayTextInternal(commandText);
+  return sanitizeExecApprovalDisplayTextInternal(commandText, {
+    escapeBackslashes: Boolean(loginOperation),
+  });
 }
 
 export function sanitizeExecApprovalWarningText(warningText: string): string {

@@ -21,6 +21,7 @@ import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
+import { resolveCliNode } from "./nodes-cli/rpc.js";
 
 const {
   callGatewayFromCli,
@@ -223,11 +224,30 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it.each(["busybox", "/usr/bin/toybox"])(
-    "warns about broad %s grants in human output only",
-    async (pattern) => {
-      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+  it.each([
+    { pattern: "busybox", status: "", loginStartup: undefined },
+    {
+      pattern: "/usr/bin/toybox",
+      status: "login configured",
+      loginStartup: { binding: "a".repeat(64) },
+    },
+    {
+      pattern: "busybox",
+      status: "login expired",
+      loginStartup: { binding: "b".repeat(64), expiresAt: 1 },
+    },
+  ])(
+    "warns about broad $pattern grants in human output only ($status)",
+    async ({ pattern, status, loginStartup }) => {
+      localSnapshot.file = {
+        version: 1,
+        agents: { "*": { allowlist: [{ pattern, loginStartup }] } },
+      };
       await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("any args");
+      if (loginStartup) {
+        expect(loggedOutput()).toContain(status);
+      }
       expect(loggedOutput()).toContain("shell applets");
       expect(loggedOutput()).toContain("argPattern");
       await runApprovalsCommand(["approvals", "get", "--json"]);
@@ -242,7 +262,7 @@ describe("exec approvals CLI", () => {
       agents: {
         "*": {
           allowlist: [
-            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "busybox", argPattern: "^date$", loginStartup: { binding: "a".repeat(64) } },
             { pattern: "toybox", source: "allow-always" },
             { pattern: "mybusybox" },
           ],
@@ -912,6 +932,178 @@ describe("exec approvals CLI", () => {
     expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
     expect(runtimeErrors).toEqual([expect.stringContaining("File exceeds 1048576 bytes")]);
     expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("exec approvals login rule management", () => {
+  beforeEach(resetExecApprovalsCliMocks);
+  it("previews the live effects and saves or removes only the selected rule's consent", async () => {
+    let platform = "linux";
+    const node = vi
+      .mocked(resolveCliNode)
+      .mockImplementation(async () => ({ nodeId: "node-1", platform }));
+    const entry = { id: "echo", pattern: "/usr/bin/echo", argPattern: "^[a-z]+$" };
+    const snapshot = {
+      exists: true,
+      hash: "initial",
+      path: "/state",
+      file: { version: 1, agents: { main: { allowlist: [entry] } } },
+    };
+    const binding = "ab".repeat(32);
+    let example = "/bin/echo ok";
+    let scriptPath: string | undefined;
+    let unique = true;
+    const prompt = vi.spyOn(await import("./prompt.js"), "promptText");
+    const writes: unknown[] = [];
+    const choose = [
+      "approvals",
+      "allowlist",
+      "login",
+      entry.pattern,
+      "--agent",
+      "main",
+      "--node",
+      "linux",
+    ];
+    const review = [...choose, "--example", example, "--cwd", "/work"];
+    const mock = async (method: string, _opts: unknown, params?: unknown) => {
+      if (method === "config.get") {
+        return { config: {} };
+      }
+      if (method === "exec.approvals.node.get") {
+        return snapshot;
+      }
+      if (method === "node.invoke") {
+        expect(params).toMatchObject({
+          nodeId: "node-1",
+          command: "system.run.prepare",
+          params: { command: ["/bin/sh", "-lc", example], cwd: "/work", agentId: "main" },
+        });
+        return {
+          payload: {
+            plan: {
+              agentId: "main",
+              cwd: "/work",
+              commandText: example,
+              argv: ["/bin/sh", "-lc", example],
+              loginOperation: "aa".repeat(32),
+            },
+            loginRule: { id: entry.id, binding, active: false, unique, scriptPath },
+            execPolicy: { security: "allowlist", ask: "on-miss" },
+          },
+        };
+      }
+      if (method === "exec.approvals.node.set") {
+        const { file } = requireRecord(params, "write");
+        writes.push(params);
+        return { ...snapshot, file };
+      }
+      throw new Error(method);
+    };
+    try {
+      await callGatewayFromCli.withImplementation(mock, async () => {
+        await expect(runApprovalsCommand([...choose, "--revoke"])).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("No visible login permission");
+        expect(writes).toHaveLength(0);
+        await expect(
+          runApprovalsCommand([...review, "--env", "REPORT_MODE=summary"]),
+        ).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("REPORT_MODE");
+        expect(prompt).not.toHaveBeenCalled();
+        await expect(runApprovalsCommand([...review, "--pty"])).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("No eligible login permission");
+        expect(prompt).not.toHaveBeenCalled();
+        prompt.mockResolvedValueOnce("n");
+        await runApprovalsCommand([...review, "--env", "LANG=C"]);
+        expect(loggedOutput()).toContain("without a terminal");
+        expect(loggedOutput()).toContain("LANG");
+        expect(loggedOutput()).toContain("agent can edit");
+        expect(loggedOutput()).toContain("--revoke");
+        expect(writes).toHaveLength(0);
+        prompt.mockResolvedValueOnce("yes");
+        await runApprovalsCommand(review);
+        const allowed = { ...entry, loginStartup: { binding } };
+        expect(writes).toEqual([
+          {
+            nodeId: "node-1",
+            baseHash: "initial",
+            file: { version: 1, agents: { main: { allowlist: [allowed] } } },
+          },
+        ]);
+        const other = { ...entry, id: "narrow", argPattern: "^two$" };
+        snapshot.file.agents.main.allowlist = [allowed];
+        platform = "macos";
+        prompt.mockResolvedValue("yes");
+        await expect(runApprovalsCommand(review)).rejects.toThrow("__exit__:1");
+        expect(prompt).toHaveBeenCalledTimes(2);
+        platform = "linux";
+        expect(runtimeErrors.join(" ")).toContain("Linux node");
+        expect(writes).toHaveLength(1);
+        const ambiguous = [allowed, { ...other, loginStartup: { binding } }];
+        snapshot.file.agents.main.allowlist = ambiguous;
+        await expect(runApprovalsCommand([...choose, "--revoke"])).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("loginStartup");
+        expect(runtimeErrors.join(" ")).toContain(
+          "approvals set --node NODE --file approvals.json",
+        );
+        await runApprovalsCommand([...review, "--json"]);
+        expect(writtenJson().preview).toContain("approvals get");
+        expect(writtenJson().preview).toContain("approvals set");
+        expect(writtenJson().preview).not.toContain("--revoke");
+        expect(writes).toHaveLength(1);
+        snapshot.file.agents.main.allowlist = [other, allowed];
+        platform = "macos";
+        await runApprovalsCommand([...choose, "--revoke"]);
+        platform = "linux";
+        expect(writes[1]).toEqual({
+          nodeId: "node-1",
+          baseHash: "initial",
+          file: { version: 1, agents: { main: { allowlist: [other, entry] } } },
+        });
+        snapshot.file.agents.main.allowlist = [other, entry];
+        unique = false;
+        await expect(runApprovalsCommand(review)).rejects.toThrow("__exit__:1");
+        expect(writes).toHaveLength(2);
+        unique = true;
+        prompt.mockResolvedValueOnce("yes");
+        await runApprovalsCommand(review);
+        expect(writes[2]).toMatchObject({
+          file: { agents: { main: { allowlist: [other, allowed] } } },
+        });
+        defaultRuntime.writeJson.mockClear();
+        entry.pattern = "/usr/bin/dash";
+        entry.argPattern = "^.*report[.]sh$";
+        snapshot.file.agents.main.allowlist = [entry];
+        example = "/bin/sh ./report.sh";
+        scriptPath = "/work/report.sh";
+        const scriptArgs = [
+          "approvals",
+          "allowlist",
+          "login",
+          entry.pattern,
+          "--node",
+          "linux",
+          "--agent",
+          "main",
+          "--example",
+          example,
+          "--cwd",
+          "/work",
+        ];
+        prompt.mockResolvedValueOnce("n");
+        await runApprovalsCommand(scriptArgs);
+        await runApprovalsCommand([...scriptArgs, "--json"]);
+        for (const preview of [loggedOutput(), writtenJson().preview]) {
+          expect(preview).toContain("/work/report.sh");
+          expect(preview).toContain("unchanged contents");
+          expect(preview).toContain("same script spelling and argument position");
+        }
+        expect(writes).toHaveLength(3);
+      });
+    } finally {
+      node.mockReset();
+      prompt.mockRestore();
+    }
   });
 });
 

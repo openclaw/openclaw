@@ -635,12 +635,13 @@ export function ApplicationShell(props: {
                   .context.sessions.describe({ key, includeDerivedTitles: true })
                   .then(({ session }) => session),
               currentSessionKey: view().sessionRoute ? props.host.activeSessionKey : undefined,
-              onDecision: (
-                approvalId: string,
-                decision: Parameters<
-                  NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
-                >[0],
-              ) => view().context.overlays.decideApproval(decision, approvalId),
+              onDecision: (presented, decision) =>
+                view().context.overlays.decideApproval(
+                  decision,
+                  presented.id,
+                  undefined,
+                  presented,
+                ),
             }}
           />
         </ShellRequestedComponent>

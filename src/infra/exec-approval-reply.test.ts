@@ -19,6 +19,7 @@ import {
   getExecApprovalReplyMetadata,
   parseExecApprovalCommandText,
 } from "./exec-approval-reply.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 
 type PendingOptions = Partial<Parameters<typeof buildExecApprovalPendingReplyPayload>[0]>;
 const pendingOptions = (options: PendingOptions) => ({
@@ -47,6 +48,51 @@ function approvalButtons(approvalId: string, decisions: string[]) {
 }
 
 describe("exec approval reply helpers", () => {
+  it("offers only closed-input one-time decisions and denial in generic controls", () => {
+    const params = {
+      loginOperation: "a".repeat(64),
+      loginInput: "closed" as const,
+      warningText: LOGIN_APPROVAL_WARNING,
+      expiresAtMs: 200,
+      nowMs: 100,
+      approvalCommandId: "req-1",
+    };
+    const missing = typedPending(params);
+    expect(missing.text).not.toContain("allow-once");
+    expect(missing.text).toContain("Review the full request");
+    const offer = typedPending({ ...params, cwd: "/home/dev/work" });
+    expect(offer.text).toContain("/home/dev/work");
+    expect(offer.text).toContain("/approve req-1 allow-once");
+    expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["allow-once", "deny"]));
+    expect(offer.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0]);
+    expect(offer.text).not.toContain("allow-always");
+    expect(offer.text).toContain("Open the full request in OpenClaw to save this permission.");
+    const terminal = typedPending({ ...params, cwd: "/work", loginInput: "terminal" });
+    expect(terminal.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
+    expect(terminal.text).not.toContain("allow-once");
+    for (const limited of [{ allowedDecisions: ["allow-once", "deny"] } as const, { nowMs: 200 }]) {
+      const reply = typedPending({
+        ...params,
+        ...limited,
+        cwd: "/home/prod/work",
+        warningText: LOGIN_APPROVAL_WARNING + "\nExtra caution",
+        scope: {
+          kind: "standing-grant",
+          automation: "Nightly",
+          command: "echo ok",
+          expiresInDays: 7,
+        },
+      });
+      expect(reply.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0] + "\nExtra caution");
+      expect(reply.text).toContain("Nightly");
+      expect(reply.text).toContain("7 days");
+      expect(reply.text).not.toMatch(/always allow|allow always|allow-always/i);
+    }
+    expect(typedPending({ ...params, cwd: "/work", nowMs: 200 }).text).not.toContain("allow-once");
+    expect(typedPending({ ...params, cwd: "/work", warningText: "partial" }).text).toContain(
+      "Review the full request",
+    );
+  });
   beforeEach(() => {
     vi.mocked(describeNativeExecApprovalClientSetup).mockReset().mockReturnValue(null);
     vi.mocked(listNativeExecApprovalClientLabels)

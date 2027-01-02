@@ -8,11 +8,11 @@ import ai.openclaw.app.chat.ChatCommandReview
 import ai.openclaw.app.chat.ChatCommandReviewStatus
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.CommandApproval
+import ai.openclaw.app.ui.CommandApprovalNotes
 import ai.openclaw.app.ui.CommandApprovalText
 import ai.openclaw.app.ui.approvalClock
 import ai.openclaw.app.ui.approvalTimeLeft
 import ai.openclaw.app.ui.commandApprovalHost
-import ai.openclaw.app.ui.commandApprovalNotes
 import ai.openclaw.app.ui.commandApprovalOutcome
 import ai.openclaw.app.ui.commandApprovalTime
 import ai.openclaw.app.ui.design.ClawPrimaryButton
@@ -76,7 +76,7 @@ internal fun ChatApprovalCard(
   onReview: () -> Unit,
   onResolve: (String) -> Unit,
 ) {
-  val decisions = CommandApproval(approval).decisions
+  val review = CommandApproval(approval)
   Surface(
     modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
     shape = RoundedCornerShape(20.dp),
@@ -103,8 +103,8 @@ internal fun ChatApprovalCard(
         trailing = { TrailingIcon(R.drawable.ic_symbol_open_in_full, 16.dp, nativeString("Review command")) },
         onClick = onReview,
       )
-      commandApprovalNotes(approval.copy(commandPreview = null)).forEach { (text, warning) -> ApprovalNote(text, warning, horizontalPadding = 0.dp) }
-      DecisionButtons(approval, decisions, Modifier.padding(top = 4.dp), onResolve)
+      CommandApprovalNotes(review, offersAlways = false, showPreview = false) { text, warning -> ApprovalNote(text, warning, horizontalPadding = 0.dp) }
+      DecisionButtons(approval, review.decisions, Modifier.padding(top = 4.dp), onResolve)
     }
   }
 }
@@ -169,7 +169,7 @@ internal fun ChatCommandReviewSheet(
         ReviewRow(R.drawable.ic_symbol_schedule, if (expired) nativeString("Expired · Not run") else approvalTimeLeft(deadline, nowMs), if (expired) commandApprovalTime(context, deadline) else null)
       }
     }
-    commandApprovalNotes(request).forEach { (text, warning) -> ApprovalNote(text, warning && record == null) }
+    CommandApprovalNotes(approval, offersAlways = "allow-always" in decisions) { text, warning -> ApprovalNote(text, warning && record == null) }
     if ("allow-always" in decisions) FutureRuns(request.resolvingDecision == null) { onResolve("allow-always") }
   }
 }

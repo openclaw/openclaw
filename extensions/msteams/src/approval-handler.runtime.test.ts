@@ -325,11 +325,7 @@ describe("msTeamsApprovalNativeRuntime", () => {
     }
   });
 
-  it("preserves a named account through delivery, update, and fallback", async () => {
-    sendMessageMSTeams.mockResolvedValue({
-      messageId: "fallback-1",
-      conversationId: "19:channel@thread.tacv2",
-    });
+  it("preserves a named account through delivery and update", async () => {
     const scenario = await deliverScenario(createExecPendingView(), "support");
     const { entry } = scenario;
     expect(entry.accountId).toBe("support");
@@ -344,20 +340,43 @@ describe("msTeamsApprovalNativeRuntime", () => {
     expect(editAdaptiveCardMSTeams).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "support" }),
     );
-
-    msTeamsApprovalNativeRuntime.observe?.onDeliveryError?.({
-      ...scenario,
-      error: new Error("card send failed"),
-    });
-    await vi.waitFor(() => expect(sendMessageMSTeams).toHaveBeenCalledTimes(1));
-    expect(sendMessageMSTeams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        accountId: "support",
-        to: "msteams:conversation:19:channel@thread.tacv2",
-        text: expect.stringContaining("/approve exec-approval-1 <allow-once|deny>"),
-      }),
-    );
   });
+
+  it.each(["ordinary", "login", "incomplete login"])(
+    "recovers a failed %s card on the same account",
+    async (kind) => {
+      sendMessageMSTeams.mockResolvedValue({ messageId: "fallback-1" });
+      const view = createExecPendingView();
+      if (kind === "incomplete login") {
+        view.actions = view.actions.filter(({ decision }) => decision === "deny");
+      }
+      const scenario = await createPendingScenario(view);
+      msTeamsApprovalNativeRuntime.observe?.onDeliveryError?.({
+        ...scenario,
+        accountId: "support",
+        request: {
+          ...scenario.request,
+          approvalKind: "exec",
+          request: {
+            command: view.commandText,
+            ...(kind === "ordinary" ? {} : { loginOperation: "a".repeat(64) }),
+          },
+        },
+        error: new Error("card send failed"),
+      });
+      const reply =
+        kind === "ordinary"
+          ? 'Reply "/approve exec-approval-1 <allow-once|deny>" to resolve it.'
+          : 'Reply "/approve exec-approval-1 deny" to deny it. Review the full request in OpenClaw to approve.';
+      expect(sendMessageMSTeams).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          accountId: "support",
+          to: "msteams:conversation:19:channel@thread.tacv2",
+          text: `⚠️ Could not deliver the exec approval card for exec-approval-1. ${reply}`,
+        }),
+      );
+    },
+  );
 
   it.each(["unknown"])("rejects an unaddressable approval activity id: %s", async (messageId) => {
     sendAdaptiveCardMSTeams.mockResolvedValue({

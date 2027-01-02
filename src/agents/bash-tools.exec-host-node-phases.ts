@@ -8,16 +8,17 @@ import {
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
 import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
-import {
-  describeInterpreterInlineEval,
-  type InterpreterInlineEvalHit,
-} from "../infra/command-analysis/inline-eval.js";
+import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
 import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
+import {
+  hasExactCommandDurableExecApproval,
+  hasWholeLoginRule,
+  matchLoginApproval,
+} from "../infra/exec-approvals-allow-always.js";
 import {
   type ExecApprovalsFile,
   type ExecAllowlistEntry,
@@ -54,8 +55,10 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
+import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
+import { hasPosixLoginStartup, hasSegmentLoginStartup } from "../infra/shell-wrapper-resolution.js";
 import {
   parsePreparedSystemRunPayload,
   type NodeAllowAlwaysCoverage,
@@ -87,6 +90,7 @@ type NodeExecutionTarget = {
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
   supportsSystemRunPrepare: boolean;
+  pty?: true;
 };
 
 type PreparedNodeRun = {
@@ -99,11 +103,16 @@ type PreparedNodeRun = {
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
+  loginRuleActive?: boolean;
+  loginInlineEval?: boolean;
+  pty?: true;
+  oneShotDirectory?: boolean;
   unverifiedCompanion?: boolean;
   companionProbeMs?: number;
 };
 
 type NodeApprovalAnalysis = {
+  login: boolean;
   analysisOk: boolean;
   unverifiedLegacyLauncher?: "env" | "nice";
   unverifiedLauncherParent?: boolean;
@@ -114,7 +123,7 @@ type NodeApprovalAnalysis = {
   renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
-  inlineEvalHit: InterpreterInlineEvalHit | null;
+  inlineEvalHit: string | null;
   autoReviewBlockedByShellStartup: boolean;
   unboundExecutableLookup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
@@ -398,6 +407,7 @@ export async function resolveNodeExecutionTarget(
           ? { ...params.requestedEnv }
           : undefined,
     executionContext,
+    ...(params.pty && nodeInfo.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY) ? { pty: true } : {}),
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
   };
 }
@@ -406,6 +416,7 @@ export function buildNodeSystemRunInvoke(params: {
   target: NodeExecutionTarget;
   prepared: PreparedNodeRun;
   request: ExecuteNodeHostCommandParams;
+  requireLoginAllowlist?: boolean;
   approved?: boolean;
   approvalDecision?: "allow-once" | "allow-always" | null;
   approvalSource?: "ask-fallback";
@@ -418,7 +429,9 @@ export function buildNodeSystemRunInvoke(params: {
       request.timeoutSec,
       request.defaultTimeoutSec,
       prepared.execHost,
-      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+      prepared.plan.loginOperation || params.approvalDecision === "allow-always"
+        ? prepared.companionProbeMs
+        : undefined,
     );
   const machine = params.target.machine;
   if (machine) {
@@ -442,6 +455,8 @@ export function buildNodeSystemRunInvoke(params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
       ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
+      ...(request.strictInlineEval === true ? { strictInlineEval: true } : {}),
+      ...(params.requireLoginAllowlist ? { requireLoginAllowlist: true } : {}),
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
@@ -581,6 +596,7 @@ export async function prepareNodeSystemRun(params: {
       timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
+        ...(params.target.pty ? { pty: true } : {}),
         security: params.request.security,
         ask: params.request.ask,
         rawCommand: params.request.command,
@@ -600,6 +616,10 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    pty: prepared.pty,
+    oneShotDirectory: prepared.oneShotDirectory,
+    loginInlineEval: prepared.loginInlineEval,
+    loginRuleActive: prepared.wholeLoginAllowed || prepared.loginRule?.active,
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
     companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
@@ -687,6 +707,13 @@ export async function analyzeNodeApprovalRequirement(params: {
     bindingCommandEvals.find(
       (entry) => entry.command === autoReviewBindingCommand && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
+  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
+  const login =
+    !params.request.placementDispatch &&
+    (params.prepared.plan.loginOperation !== undefined ||
+      hasPosixLoginStartup(params.prepared.argv) ||
+      inspection.some(hasSegmentLoginStartup));
+  const loginOperation = login ? params.prepared.plan.loginOperation : undefined;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const sameArgv =
@@ -733,21 +760,27 @@ export async function analyzeNodeApprovalRequirement(params: {
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
   let renewalHint: string | undefined;
-  const inlineEvalHit =
-    params.request.strictInlineEval === true
-      ? (policyCommandEvals
-          .map((entry) => detectInlineEvalInSegments(entry.allowlistEval.segments))
-          .find((hit) => hit !== null) ?? null)
-      : null;
+  const strict = params.request.strictInlineEval === true;
+  const localHit = strict
+    ? policyCommandEvals
+        .map((entry) => detectInlineEvalInSegments(entry.allowlistEval.segments))
+        .find((hit) => hit !== null)
+    : null;
+  const inlineEvalHit = localHit
+    ? describeInterpreterInlineEval(localHit)
+    : params.prepared.loginInlineEval
+      ? "the inline program selected by the node"
+      : strict && loginOperation && params.prepared.loginInlineEval === undefined
+        ? "a login the node could not inspect for inline code. Update the node to enable verification"
+        : null;
   if (inlineEvalHit) {
     params.request.warnings.push(
-      `Warning: strict inline-eval mode requires reviewer or explicit approval for ${describeInterpreterInlineEval(
-        inlineEvalHit,
-      )}.`,
+      `Warning: strict inline-eval mode requires reviewer or explicit approval for ${inlineEvalHit}.`,
     );
   }
   if (params.target.machine) {
     return {
+      login: false,
       analysisOk,
       allowlistSatisfied: false,
       remoteAllowlistSatisfied: false,
@@ -766,7 +799,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       params.prepared.execPolicy?.security === "allowlist" ||
       params.prepared.execPolicy?.ask === "always" ||
       params.request.autoReview === true) &&
-    analysisOk &&
+    (analysisOk || login) &&
     !(preparedDispatch === null && params.prepared.allowAlwaysCoverage?.dispatch)
   ) {
     try {
@@ -788,6 +821,20 @@ export async function analyzeNodeApprovalRequirement(params: {
       if (allowlist) {
         nodeApprovalsFileKnown = true;
         obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovalRules(allowlist);
+      }
+      if (allowlist && login) {
+        durableApprovalSatisfied = Boolean(
+          !params.prepared.oneShotDirectory &&
+          loginOperation &&
+          matchLoginApproval(allowlist, loginOperation),
+        );
+        const evaluated = await evaluateCommand(autoReviewBindingCommand, approvalCwd, allowlist);
+        allowlistSatisfied =
+          params.prepared.loginRuleActive === true ||
+          (evaluated.allowlistSatisfied &&
+            hasWholeLoginRule(evaluated.allowlistMatches, params.prepared.argv));
+        analysisOk = evaluated.analysisOk;
+      } else if (allowlist) {
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEligible =
@@ -940,7 +987,6 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
-  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   const oneShotLauncher =
     (params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0) ||
     (!coversDispatch && dispatch.some(({ argv }) => sandboxProfileOperand(argv) !== undefined)) ||
@@ -956,6 +1002,7 @@ export async function analyzeNodeApprovalRequirement(params: {
           ?.rawExecutable
       : undefined;
   return {
+    login,
     analysisOk,
     unverifiedLegacyLauncher:
       legacyLauncher === "env" || legacyLauncher === "nice" ? legacyLauncher : undefined,
@@ -971,28 +1018,33 @@ export async function analyzeNodeApprovalRequirement(params: {
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
     inlineEvalHit,
-    autoReviewBlockedByShellStartup: inspection.some((segment) =>
-      hasPosixShellStartupBeforeInlineCommand(segment.argv),
-    ),
+    autoReviewBlockedByShellStartup:
+      login || inspection.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv)),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: oneShotLauncher
-      ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-      : await resolveAllowAlwaysPersistenceDecision({
-          agentId: params.prepared.agentId,
-          segments: baseAllowlistEval.segments,
-          commandText: approvalCommand,
-          cwd: approvalCwd,
-          env: analysisEnv,
-          platform: params.target.platform,
-          strictInlineEval: params.request.strictInlineEval,
-          authorizationPlan: baseAllowlistEval.authorizationPlan,
-          runtimePayload: inlineEvalHit !== null,
-          uncertainCwd,
-          preparedCoverage:
-            coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
-          unverifiedCompanion: params.prepared.unverifiedCompanion,
-        }),
+    allowAlwaysPersistence:
+      oneShotLauncher ||
+      (login &&
+        (params.prepared.oneShotDirectory ||
+          (params.prepared.execHost === "app" &&
+            params.prepared.plan.policySnapshot?.security !== "allowlist")))
+        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+        : await resolveAllowAlwaysPersistenceDecision({
+            loginOperation,
+            agentId: params.prepared.agentId,
+            segments: baseAllowlistEval.segments,
+            commandText: approvalCommand,
+            cwd: approvalCwd,
+            env: analysisEnv,
+            platform: params.target.platform,
+            strictInlineEval: params.request.strictInlineEval,
+            authorizationPlan: baseAllowlistEval.authorizationPlan,
+            runtimePayload: inlineEvalHit !== null,
+            uncertainCwd,
+            preparedCoverage:
+              coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+            unverifiedCompanion: params.prepared.unverifiedCompanion,
+          }),
     autoReviewArgv,
   };
 }

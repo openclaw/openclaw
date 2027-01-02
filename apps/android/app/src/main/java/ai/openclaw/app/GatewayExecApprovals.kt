@@ -28,6 +28,7 @@ enum class GatewayApprovalKind(
 data class GatewayApprovalScope(
   val summary: NativeText,
   val command: String? = null,
+  val jobSummary: NativeText? = null,
 )
 
 data class GatewayExecApprovalSummary(
@@ -49,6 +50,8 @@ data class GatewayExecApprovalSummary(
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
   val scope: GatewayApprovalScope? = null,
+  val cwd: String? = null,
+  val loginInput: String? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -264,17 +267,72 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
   return GatewayApprovalRpcFamily.Unavailable
 }
 
-internal fun buildGatewayExecApprovalGetParams(id: String): JsonObject = buildJsonObject { put("id", id) }
+internal fun buildGatewayExecApprovalGetParams(
+  id: String,
+  includeReviewEvidence: Boolean = false,
+): JsonObject =
+  buildJsonObject {
+    put("id", id)
+    if (includeReviewEvidence) put("includeReviewEvidence", true)
+  }
+
+internal const val LOGIN_REVIEW_CHOICE = "Always allow"
+private const val LOGIN_STARTUP_WARNING =
+  "The same command can behave differently if your shell configuration changes. This approval " +
+    "covers both the command shown and anything your shell runs automatically at startup."
+internal const val LOGIN_REVIEW_WARNING =
+  "$LOGIN_STARTUP_WARNING\n\n" +
+    "$LOGIN_REVIEW_CHOICE lets this agent repeat the exact command on this host without asking again, even " +
+    "if what runs at startup changes."
+
+private fun isLoginNotice(text: String?): Boolean = text == LOGIN_REVIEW_WARNING || text?.startsWith("$LOGIN_REVIEW_WARNING\n") == true
+
+internal fun GatewayExecApprovalSummary.hasLoginNotice(): Boolean = kind == GatewayApprovalKind.Exec && isLoginNotice(warningText)
+
+internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
+  hasLoginNotice() &&
+    warningText != null &&
+    !warningText.contains("…[truncated]") &&
+    !warningText.contains("[exec approval warning exceeds display size limit; full text suppressed]")
+
+internal fun GatewayExecApprovalSummary.displayWarning(offersAlways: Boolean): String? {
+  val text = warningText ?: return null
+  if (!hasLoginNotice() || offersAlways) return text
+  return LOGIN_STARTUP_WARNING + text.removePrefix(LOGIN_REVIEW_WARNING)
+}
+
+internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean
+  get() =
+    hasLoginNotice() &&
+      (!reviewsLogin() || cwd.isNullOrBlank() || (host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())))
+
+private fun String.loginDirectory(): String? =
+  takeIf {
+    it.isNotBlank() && !it.contains("…[truncated]") &&
+      it != "[exec approval command exceeds display size limit; full text suppressed]"
+  }
+
+internal val GatewayExecApprovalSummary.localDecisions: List<String>
+  get() = allowedDecisions.filterNot { it in externalResolutionDecisions || (it != "deny" && missingLoginTarget) }
 
 internal fun buildGatewayExecApprovalResolveParams(
   id: String,
   decision: String,
   kind: GatewayApprovalKind = GatewayApprovalKind.Exec,
+  canonical: Boolean = true,
+  reviewed: GatewayExecApprovalSummary? = null,
 ): JsonObject =
   buildJsonObject {
     put("id", id)
-    put("kind", kind.wireValue)
+    if (canonical) put("kind", kind.wireValue)
     put("decision", decision)
+    if (kind == GatewayApprovalKind.Exec && decision != "deny" && reviewed?.reviewsLogin() == true && reviewed.id == id) {
+      if (reviewed.loginInput == "terminal") {
+        put("loginGrant", "terminal")
+      } else if (decision == "allow-always") {
+        put("loginGrant", "startup")
+      }
+    }
   }
 
 internal fun parseGatewayExecApprovalListPayload(
@@ -337,9 +395,17 @@ internal fun parseGatewayExecApprovalGetPayload(
   parseApprovalObject(payloadJson, json) { root ->
     if (!root.containsKey("approval") || !root.hasOnlyKeys(APPROVAL_GET_RESULT_KEYS)) return null
     if (root.containsKey("canDecide") && root.strictBoolean("canDecide") == null) return null
-    if (root.containsKey("reviewEvidence") && root.strictString("reviewEvidence") == null) return null
-    parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
-      ?.takeIf { it.id == expectedId }
+    val evidence = root.strictString("reviewEvidence")
+    if (root.containsKey("reviewEvidence") && evidence == null) return null
+    val snapshot = parseGatewayExecApprovalSnapshot(root["approval"].asObjectOrNull() ?: return null)
+    if (snapshot?.id != expectedId) return null
+    if (snapshot is GatewayExecApprovalSnapshot.Pending && snapshot.summary.reviewsLogin() &&
+      evidence != null && root.strictBoolean("canDecide") != false
+    ) {
+      snapshot.copy(summary = snapshot.summary.copy(cwd = evidence.loginDirectory(), loginInput = root.strictString("loginInput")))
+    } else {
+      snapshot
+    }
   }
 
 internal fun parseGatewayExecApprovalResolvePayload(
@@ -374,8 +440,15 @@ internal fun parseLegacyGatewayExecApprovalGetPayload(
     if (id != expectedId) return null
     val normalizedCreatedAtMs = createdAtMs?.takeIf { it >= 0 } ?: return null
     val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
-    parseExecApprovalCommand(obj, id, normalizedCreatedAtMs, expiresAtMs, includeWarning = false)
-      ?.let(GatewayExecApprovalSnapshot::Pending)
+    val command = if (obj["scope"] is JsonNull) JsonObject(obj - "scope") else obj
+    val summary = parseExecApprovalCommand(command, id, normalizedCreatedAtMs, expiresAtMs) ?: return null
+    val directory =
+      if (summary.reviewsLogin() && command.strictString("loginOperation")?.matches(Regex("[a-f0-9]{64}")) == true) {
+        command.strictString("cwd")?.loginDirectory()
+      } else {
+        null
+      }
+    GatewayExecApprovalSnapshot.Pending(summary.copy(cwd = directory, loginInput = command.strictString("loginInput")))
   }
 
 internal fun parseLegacyGatewayExecApprovalResolvePayload(
@@ -502,7 +575,7 @@ private fun parseGatewayExecApprovalPresentation(
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
   if (!presentation.keys.containsAll(EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS)) return null
-  return parseExecApprovalCommand(presentation, id, createdAtMs, expiresAtMs, includeWarning = true)
+  return parseExecApprovalCommand(presentation, id, createdAtMs, expiresAtMs)
 }
 
 private fun parseExecApprovalCommand(
@@ -510,12 +583,11 @@ private fun parseExecApprovalCommand(
   id: String,
   createdAtMs: Long,
   expiresAtMs: Long,
-  includeWarning: Boolean,
 ): GatewayExecApprovalSummary? {
   val commandText = presentation.strictNonEmptyString("commandText") ?: return null
   val allowedDecisions = parseAllowedDecisions(presentation["allowedDecisions"] as? JsonArray) ?: return null
   val commandPreview = presentation.optionalString("commandPreview") ?: return null
-  val warningText = if (includeWarning) presentation.optionalString("warningText") ?: return null else OptionalString(null)
+  val warningText = presentation.optionalString("warningText") ?: return null
   val host = presentation.optionalString("host") ?: return null
   val nodeId = presentation.optionalString("nodeId", requireNonEmpty = true) ?: return null
   val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
@@ -524,7 +596,7 @@ private fun parseExecApprovalCommand(
     commandText = verbatimText(commandText),
     commandPreview = commandPreview.value?.takeIf { it != commandText },
     warningText = warningText.value,
-    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText) ?: return null },
+    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText, isLoginNotice(warningText.value)) ?: return null },
     allowedDecisions = allowedDecisions,
     host = host.value,
     nodeId = nodeId.value,
@@ -537,11 +609,13 @@ private fun parseExecApprovalCommand(
 private fun parseGatewayApprovalScope(
   value: JsonElement,
   execCommand: String? = null,
+  login: Boolean = false,
 ): GatewayApprovalScope? {
   val scope = value as? JsonObject ?: return null
   return when (scope.strictString("kind")) {
     "standing-grant" -> {
       val automation = scope.strictNonEmptyString("automation") ?: return null
+      if (login && automation.isBlank()) return null
       val command = scope.strictNonEmptyString("command") ?: return null
       val days = scope["expiresInDays"]?.let { scope.strictNonNegativeLong("expiresInDays")?.takeIf { it in 1..3650 } ?: return null }
       GatewayApprovalScope(
@@ -552,6 +626,12 @@ private fun parseGatewayApprovalScope(
             nativeText("Always allow runs this exact command for \"\${automation}\" without asking, for \${days} days (revocable)", automation, days)
           },
         command = execCommand ?: command,
+        jobSummary =
+          if (days == null) {
+            nativeText("Job “\${automation}” · Standing grant term: until revoked", automation)
+          } else {
+            nativeText("Job “\${automation}” · Standing grant term: \${days} days (revocable)", automation, days)
+          },
       )
     }
 
@@ -633,7 +713,7 @@ internal fun isWellFormedGatewayApprovalId(value: String): Boolean =
     // Valid UTF-16 pairs become supplementary code points; unmatched surrogates stay in this range.
     value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "canDecide")
+private val APPROVAL_GET_RESULT_KEYS = setOf("approval", "reviewEvidence", "loginInput", "canDecide")
 
 private val APPROVAL_RESOLVE_RESULT_KEYS = setOf("applied", "approval")
 

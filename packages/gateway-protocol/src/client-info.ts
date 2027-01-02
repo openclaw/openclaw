@@ -76,6 +76,7 @@ export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
+  APPROVAL_GRANT_DIRECTORY_DISPLAY: "approval-grant-directory-display",
   CHAT_CURSOR_COMMANDS_ON_DEMAND: "chat-cursor-commands-on-demand",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_SEND_TIMING: "chat-send-timing",

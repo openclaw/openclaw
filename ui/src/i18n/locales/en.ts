@@ -823,17 +823,7 @@ const startupEnglish = {
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
   },
   execApproval: {
-    scope: {
-      standingGrant:
-        'Always allow runs this exact command for "{automation}" without asking, until revoked (revocable)',
-      standingGrantDays:
-        'Always allow runs this exact command for "{automation}" without asking, for {count} days (revocable)',
-      messageSend: "Sends to {count} recipient(s) via {target}",
-      payment: "Pays {amount} {currency} to {target}",
-      externalPost: "Posts externally to {target}",
-      participantSessionGrant:
-        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
-    },
+    scope: {},
 
     reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",
 

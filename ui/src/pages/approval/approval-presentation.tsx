@@ -9,11 +9,14 @@ import {
   escapeApprovalReviewJson,
   escapeApprovalReviewText,
 } from "../../../../src/infra/exec-approval-text-sanitize.ts";
+import { grantsForSession } from "../../app/approval-presentation.ts";
+import { requiresLoginReview } from "../../app/exec-approval.ts";
 import {
   approvalHostLabel,
-  grantsForSession,
   summarizeApprovalScopeLabel,
-} from "../../app/approval-presentation.ts";
+  displayLoginDirectory,
+  renderApprovalWarning,
+} from "../../components/exec-approval-content.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
@@ -30,6 +33,7 @@ type ApprovalPageView = {
     requestError: "access" | "connection" | "unavailable" | null;
     decisionError?: string | null;
     canDecide?: boolean;
+    loginCwd?: string | null;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
@@ -163,7 +167,9 @@ function renderMetaRow(label: string, value?: string | null) {
     <div class="approval-page__meta-row">
       <dt>{label}</dt>
       <dd title={value}>
-        <bdi dir="ltr">{value}</bdi>
+        <bdi dir="ltr" style={{ "white-space": "break-spaces" }}>
+          {value}
+        </bdi>
       </dd>
     </div>
   ) : null;
@@ -171,8 +177,16 @@ function renderMetaRow(label: string, value?: string | null) {
 
 function renderApprovalPresentation(
   presentation: Exclude<ApprovalPresentation, { kind: "system-agent" }>,
+  canDecide: boolean,
+  loginCwd?: string | null,
 ) {
-  const scopeLabel = presentation.scope ? summarizeApprovalScopeLabel(presentation.scope) : null;
+  const offersAlways = canDecide && presentation.allowedDecisions.includes("allow-always");
+  const login =
+    presentation.kind === "exec" &&
+    requiresLoginReview(presentation.kind, presentation.warningText);
+  const scopeLabel = presentation.scope
+    ? summarizeApprovalScopeLabel(presentation.scope, !login || offersAlways)
+    : null;
   const scope = scopeLabel ? (
     <div class="approval-page__warning" role="note">
       {scopeLabel}
@@ -189,7 +203,7 @@ function renderApprovalPresentation(
         ) : null}
         {presentation.warningText ? (
           <div class="approval-page__warning" role="note">
-            {presentation.warningText}
+            {renderApprovalWarning(presentation.warningText, offersAlways)}
           </div>
         ) : null}
         {presentation.commandPreview ? (
@@ -207,6 +221,7 @@ function renderApprovalPresentation(
         <dl class="approval-page__meta">
           {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}
+          {renderMetaRow(t("execApproval.labels.directory"), displayLoginDirectory(loginCwd))}
         </dl>
       </>
     );
@@ -331,14 +346,27 @@ export function ApprovalContent(props: {
         )}
       </Show>
       <Show when={otherPresentation()}>
-        {(value) => <>{renderApprovalPresentation(value())}</>}
+        {(value) => (
+          <>
+            {renderApprovalPresentation(
+              value(),
+              pending() && props.page.canDecide(),
+              props.page.read().loginCwd,
+            )}
+          </>
+        )}
       </Show>
       <Show when={pluginPresentation() && props.page.read().pluginReviewEvidence !== null}>
         <pre class="approval-page__preview mono" dir="ltr" data-plugin-review-evidence>
           {escapeApprovalReviewText(props.page.read().pluginReviewEvidence ?? "")}
         </pre>
       </Show>
-      <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
+      <Show
+        when={
+          pending() &&
+          (props.page.read().systemAgentEvidenceUnavailable || props.page.read().loginCwd === null)
+        }
+      >
         <div class="approval-page__callout" role="alert">
           <div>
             <strong>{t("approvalPage.evidenceUnavailableTitle")}</strong>

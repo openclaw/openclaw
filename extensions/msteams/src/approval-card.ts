@@ -6,6 +6,7 @@ import type {
   PendingApprovalView,
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import {
   formatApprovalDecisionLabel,
   formatChannelApprovalResolvedLabel,
@@ -17,6 +18,7 @@ import { msTeamsApprovalControls } from "./approval-card-actions.js";
 export type MSTeamsApprovalActionToken = {
   token: string;
   decision: ExecApprovalDecision;
+  loginGrant?: "startup" | "terminal";
 };
 
 export type MSTeamsPendingApprovalCard = {
@@ -40,6 +42,7 @@ function buildCardHeading(title: string, subtitle: string): MSTeamsApprovalBodyI
 
 function buildApprovalSubject(
   view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView,
+  display?: ReturnType<typeof loginApprovalDisplay>,
 ): MSTeamsApprovalBodyItem[] {
   if (view.approvalKind === "system-agent") {
     return [
@@ -48,13 +51,29 @@ function buildApprovalSubject(
     ];
   }
   if (view.approvalKind === "exec") {
+    const warning = view.phase === "pending" ? (display?.warningText ?? view.warningText) : null;
+    const command = (text: string) =>
+      display
+        ? { type: "RichTextBlock", inlines: [{ type: "TextRun", text, fontType: "Monospace" }] }
+        : { type: "TextBlock", text, fontType: "Monospace", wrap: true };
     return [
+      ...(warning
+        ? [
+            {
+              type: "TextBlock",
+              text: display?.offersAlways
+                ? warning.replace("\n\nAlways allow ", "\n\n**Always allow** ")
+                : warning,
+              wrap: true,
+            },
+          ]
+        : []),
       { type: "TextBlock", text: "Command", weight: "Bolder", wrap: true },
-      { type: "TextBlock", text: view.commandText, fontType: "Monospace", wrap: true },
+      command(view.commandText),
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [
             { type: "TextBlock", text: "Preview", weight: "Bolder", wrap: true },
-            { type: "TextBlock", text: view.commandPreview, fontType: "Monospace", wrap: true },
+            command(view.commandPreview),
           ]
         : []),
     ];
@@ -95,22 +114,42 @@ export function buildMSTeamsPendingApprovalCard(params: {
   nowMs: number;
 }): MSTeamsPendingApprovalCard {
   const { view, nowMs } = params;
+  const display = loginApprovalDisplay(view);
   const kindLabel = formatMSTeamsApprovalKind(view.approvalKind);
   const actionTokens: MSTeamsApprovalActionToken[] = [];
-  const actions = view.actions.map(({ decision, label }) => {
+  const actions = view.actions.map(({ decision, label, action }) => {
     const token = msTeamsApprovalControls.createToken();
-    actionTokens.push({ token, decision });
+    actionTokens.push({
+      token,
+      decision,
+      ...(action?.type === "approval" && action.loginGrant
+        ? { loginGrant: action.loginGrant }
+        : {}),
+    });
     return {
       type: "Action.Submit",
       title: label,
       data: { openclawAction: "approval", token },
     };
   });
+  const metadata = display?.metadata ?? view.metadata;
+  const directory = display && metadata.find((field) => field.label === "CWD");
   const remainingSeconds = Math.max(0, Math.ceil((view.expiresAtMs - nowMs) / 1000));
   const body = [
     ...buildCardHeading(`${kindLabel} Approval Required`, `Expires in ${remainingSeconds}s`),
-    ...buildApprovalSubject(view),
-    buildApprovalMetadata(view.approvalId, view.metadata),
+    ...buildApprovalSubject(view, display),
+    buildApprovalMetadata(
+      view.approvalId,
+      metadata.filter((field) => field !== directory),
+    ),
+    ...(directory
+      ? [
+          {
+            type: "RichTextBlock",
+            inlines: [{ type: "TextRun", text: `CWD: ${directory.value}` }],
+          },
+        ]
+      : []),
   ];
   return {
     card: buildAdaptiveCard(body, actions),

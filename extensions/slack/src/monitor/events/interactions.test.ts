@@ -1141,6 +1141,85 @@ describe("registerSlackInteractionEvents", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
+  it("requires a matching disclosed Slack message before resolving a login", async () => {
+    const { slackApprovalNativeRuntime } = await import("../../approval-handler.runtime.js");
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + 60_000;
+    const warningText =
+      "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+    const id = "req-123";
+    const request = {
+      id,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      request: { command: "/bin/sh -lc 'echo ok'", warningText, loginOperation: "a".repeat(64) },
+    };
+    const view = {
+      approvalId: id,
+      approvalKind: "exec" as const,
+      phase: "pending" as const,
+      title: "Exec approval",
+      metadata: [],
+      commandText: request.request.command,
+      warningText,
+      expiresAtMs,
+      actions: (["allow-once", "deny"] as const).map((decision) => ({
+        decision,
+        label: decision === "deny" ? "Deny" : "Allow once",
+        style: decision === "deny" ? ("danger" as const) : ("success" as const),
+        command: "/approve " + id + " " + decision,
+        action: {
+          type: "approval" as const,
+          approvalId: id,
+          approvalKind: "exec" as const,
+          decision,
+          ...(decision === "allow-once" ? { loginGrant: "terminal" as const } : {}),
+        },
+      })),
+    };
+    const params = {
+      cfg: {},
+      accountId: "default",
+      context: {},
+      request,
+      view,
+      approvalKind: "exec" as const,
+      nowMs,
+    };
+    const pendingPayload =
+      await slackApprovalNativeRuntime.presentation.buildPendingPayload(params);
+    expect(JSON.stringify(pendingPayload)).toContain(warningText.split("\n\n")[0]);
+    expect(JSON.stringify(pendingPayload)).not.toContain("lets this agent repeat");
+
+    const value = JSON.stringify(pendingPayload.blocks).match(
+      /openclaw:approval:login:allow-once:[a-zA-Z0-9_-]+/,
+    )?.[0];
+    expect(value).toBeDefined();
+    const { ctx, approve } = setupInteractions(execApprovalOptions());
+    currentMessage([
+      actions("exec_actions", [{ ...control("openclaw:approval_button:1:1"), value }]),
+    ]);
+    await approve(value!);
+    await slackApprovalNativeRuntime.interactions?.bindPending?.({
+      ...params,
+      pendingPayload,
+      entry: { channelId: "C1", messageTs: "100.200" },
+    });
+    await approve(value!, { channelId: "C2" });
+    await approve(value!, { userId: "U333" });
+    expect(resolveApproval).not.toHaveBeenCalled();
+    await approve(value!);
+    await approve(value!);
+    expectApproval(ctx.cfg, { loginGrant: "terminal" });
+    expect(resolveApproval).toHaveBeenCalledOnce();
+    const cut = await slackApprovalNativeRuntime.presentation.buildPendingPayload({
+      ...params,
+      view: { ...view, commandText: "a".repeat(3600) },
+    });
+    expect(JSON.stringify(cut.blocks)).not.toContain("allow-once");
+    expect(JSON.stringify(cut.blocks)).toContain("deny");
+  });
+
   it("resolves typed exec approvals from Slack-private action data", async () => {
     const value =
       'openclaw:approval:v1:{"approvalId":"plugin:looks-plugin","approvalKind":"exec","decision":"allow-once"}';

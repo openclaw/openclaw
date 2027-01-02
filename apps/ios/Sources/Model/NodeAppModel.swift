@@ -219,6 +219,8 @@ final class NodeAppModel {
         fileprivate(set) var scope: ExecApprovalScope?
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
+        fileprivate(set) var loginCwd: String?
+        fileprivate(set) var loginInput: String?
         var attentionSource: ApprovalAttentionSource?
         var createdAtMs: Double?
 
@@ -229,24 +231,69 @@ final class NodeAppModel {
         }
 
         var allowsAllowOnce: Bool {
-            self.allowedDecisions.contains(ApprovalDecision.allowOnce.rawValue)
+            self.reviewDecisions.contains(.allowOnce)
         }
 
         var allowsAllowAlways: Bool {
-            self.allowedDecisions.contains(ApprovalDecision.allowAlways.rawValue)
+            self.reviewDecisions.contains(.allowAlways)
         }
 
         var allowsDeny: Bool {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
         }
 
-        /// The chat card answers once; a permanent rule takes the extra step of the review.
+        var showsLoginNotice: Bool {
+            self.kind == ApprovalKind.exec.rawValue &&
+                (self.warningText == ExecLoginReview.warning || self.warningText?
+                    .hasPrefix(ExecLoginReview.warning + "\n") == true)
+        }
+
+        var requiresLoginReview: Bool {
+            self.kind == ApprovalKind.exec.rawValue && ExecLoginReview.matches(self.warningText)
+        }
+
+        func withLoginDirectory(from data: Data) -> Self {
+            var prompt = self
+            prompt.loginCwd = nil
+            prompt.loginInput = nil
+            guard self.requiresLoginReview,
+                  let detail = try? JSONDecoder().decode(LegacyExecApprovalGetResult.self, from: data),
+                  ExecApprovalIdentifier.matches(detail.id, self.id),
+                  detail.expiresAtMs == self.expiresAtMs,
+                  detail.commandText.utf8.elementsEqual(self.commandText.utf8),
+                  detail.warningText == self.warningText,
+                  detail.scope.map({ ExecApprovalScope($0, execCommand: detail.commandText) }) == self.scope,
+                  detail.host == self.host, detail.nodeId == self.nodeId, detail.agentId == self.agentId,
+                  let operation = detail.loginOperation, operation.utf8.count == 64,
+                  operation.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return prompt }
+            prompt.loginCwd = ExecLoginReview.directory(detail.cwd)
+            prompt.loginInput = detail.loginInput
+            return prompt
+        }
+
+        var loginDestination: String? {
+            guard self.requiresLoginReview, self.loginCwd != nil else { return nil }
+            switch self.host {
+            case "gateway": return self.host
+            case "node": return self.nodeId?.isEmpty == false ? self.nodeId : nil
+            default: return nil
+            }
+        }
+
+        var watchDecisions: [OpenClawWatchExecApprovalDecision] {
+            self.allowedDecisions.compactMap(OpenClawWatchExecApprovalDecision.init(rawValue:))
+                .filter { !self.requiresLoginReview || $0 == .deny }
+        }
+
         var cardDecisions: [ApprovalDecision] {
-            [.deny, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+            let choices: [ApprovalDecision] = self.requiresLoginReview ? [.deny] : [.deny, .allowOnce]
+            return choices.filter { self.allowedDecisions.contains($0.rawValue) }
         }
 
         var reviewDecisions: [ApprovalDecision] {
-            [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+            if self.requiresLoginReview, self.loginDestination == nil { return self.cardDecisions }
+            return [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
         }
 
         func matches(approvalID: String, gatewayStableID: String) -> Bool {
@@ -335,6 +382,10 @@ final class NodeAppModel {
     }
 
     private struct LegacyExecApprovalGetResult: Decodable {
+        let cwd: String?
+        let loginOperation: String?
+        let loginInput: String?
+        let scope: ApprovalScope?
         let id: String
         let commandText: String
         let commandPreview: String?
@@ -6958,19 +7009,22 @@ extension NodeAppModel {
     }
 
     private static func makeWatchExecApprovalItem(from prompt: ExecApprovalPrompt) -> OpenClawWatchExecApprovalItem {
-        let decisions = prompt.allowedDecisions.compactMap(OpenClawWatchExecApprovalDecision.init(rawValue:))
+        let warning = Self.trimmedOrNil(prompt.warningText).map {
+            ExecLoginReview.displayWarning($0, offersAlways: false)
+        }
+        let instructions = prompt.requiresLoginReview ? String(localized: "Continue on iPhone") : nil
         let preview = Self.trimmedOrNil(prompt.commandPreview) ?? Self.trimmedOrNil(prompt.commandText)
         return OpenClawWatchExecApprovalItem(
             id: prompt.id,
             gatewayStableID: prompt.gatewayStableID,
             commandText: prompt.commandText,
             commandPreview: preview,
-            warningText: Self.trimmedOrNil(prompt.warningText),
+            warningText: instructions.map { [$0, warning].compactMap(\.self).joined(separator: "\n") } ?? warning,
             host: Self.trimmedOrNil(prompt.host),
             nodeId: Self.trimmedOrNil(prompt.nodeId),
             agentId: Self.trimmedOrNil(prompt.agentId),
             expiresAtMs: prompt.expiresAtMs,
-            allowedDecisions: decisions,
+            allowedDecisions: prompt.watchDecisions,
             // Prefer the watch's neutral/default presentation until approval.get
             // carries an explicit risk signal for exec approvals.
             risk: nil)
@@ -8059,7 +8113,7 @@ extension NodeAppModel {
                 return false
             }
         }
-        guard prompt.allowedDecisions.contains(routedEvent.decision.rawValue) else {
+        guard prompt.watchDecisions.contains(routedEvent.decision) else {
             self.markWatchResolutionAttemptResettable(routedEvent)
             let resetResolutionAttemptId = self.resettableWatchResolutionAttemptID(
                 for: prompt,
@@ -9446,7 +9500,8 @@ extension NodeAppModel {
             host: result.host,
             nodeId: result.nodeId,
             agentId: result.agentId,
-            expiresAtMs: result.expiresAtMs))
+            expiresAtMs: result.expiresAtMs,
+            scope: result.scope.map { ExecApprovalScope($0, execCommand: result.commandText) }))
     }
 
     private static func makeExecApprovalPrompt(_ input: ExecApprovalPrompt) -> ExecApprovalPrompt? {
@@ -9468,12 +9523,19 @@ extension NodeAppModel {
             return nil
         }
         var prompt = input
-        prompt.commandText = normalizedCommandText
         for keyPath in [
             \ExecApprovalPrompt.commandPreview, \.warningText, \.host, \.nodeId, \.agentId,
             \.descriptionText, \.pluginId, \.toolName, \.pluginSeverity,
         ] {
             prompt[keyPath: keyPath] = self.trimmedOrNil(prompt[keyPath: keyPath])
+        }
+        if prompt.requiresLoginReview, case let .standingGrant(automation, _, days) = prompt.scope,
+           self.trimmedOrNil(automation) == nil || !(1...3650).contains(days ?? 1)
+        {
+            return nil
+        }
+        if !prompt.requiresLoginReview {
+            prompt.commandText = normalizedCommandText
         }
         return prompt
     }
@@ -9785,13 +9847,31 @@ extension NodeAppModel {
         do {
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalGetParams(id: approvalId))
-                : Self.encodePayload(ApprovalGetParams(id: approvalId))
-            let response = try await operatorGateway.request(
-                method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
-                paramsJSON: payloadJSON,
-                timeoutSeconds: 12,
-                ifCurrentRoute: context.route)
-            guard await self.isCurrentGatewaySessionRoute(
+                : Self.encodePayload(ApprovalGetParams(id: approvalId, includereviewevidence: true))
+            func read(_ paramsJSON: String) async throws -> Data {
+                try await self.operatorGateway.request(
+                    method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
+                    paramsJSON: paramsJSON,
+                    timeoutSeconds: 12,
+                    ifCurrentRoute: context.route)
+            }
+            let response: Data
+            do {
+                response = try await read(payloadJSON)
+            } catch let error as GatewayResponseError
+                where rpcFamily == .unified && error.method == "approval.get" &&
+                error.code == "INVALID_REQUEST" && error.message == "invalid approval.get params" &&
+                error.retryable != true && Set(error.details.keys).isSubset(of: ["code", "message"])
+            {
+                guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
+                    context,
+                    shouldContinue: shouldContinue)
+                else {
+                    return .failed(message: "route_changed")
+                }
+                response = try await read(Self.encodePayload(ApprovalGetParams(id: approvalId)))
+            }
+            guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
                 context,
                 shouldContinue: shouldContinue)
             else {
@@ -9842,12 +9922,16 @@ extension NodeAppModel {
             let result = try JSONDecoder().decode(ApprovalGetResult.self, from: response)
             switch result.approval {
             case let .pending(snapshot):
-                guard let prompt = Self.makeExecApprovalPrompt(
+                guard var prompt = Self.makeExecApprovalPrompt(
                     from: snapshot,
                     expectedApprovalID: approvalId,
                     gatewayStableID: gatewayStableID)
                 else {
                     return .failed(message: "invalid_prompt_payload")
+                }
+                if prompt.requiresLoginReview {
+                    prompt.loginCwd = ExecLoginReview.directory(result.reviewevidence)
+                    prompt.loginInput = result.logininput
                 }
                 return .loaded(prompt)
             case .allowed, .denied, .expired, .cancelled:
@@ -9877,7 +9961,7 @@ extension NodeAppModel {
         else {
             return .failed(message: "invalid_prompt_payload")
         }
-        return .loaded(prompt)
+        return .loaded(prompt.requiresLoginReview ? prompt.withLoginDirectory(from: response) : prompt)
     }
 
     func dismissPendingExecApprovalPrompt() {
@@ -9919,7 +10003,11 @@ extension NodeAppModel {
         return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
     }
 
-    func resolveSessionApproval(_ item: ExecApprovalInboxItem, decision: ApprovalDecision) async {
+    func resolveSessionApproval(
+        _ item: ExecApprovalInboxItem,
+        decision: ApprovalDecision,
+        reviewedPrompt: ExecApprovalPrompt? = nil) async
+    {
         // The global review selection may change before the tap's task starts.
         guard self.currentApprovalSource(for: item.prompt) != nil,
               self.pendingExecApprovalInboxItems.contains(item)
@@ -9928,7 +10016,9 @@ extension NodeAppModel {
             self.presentPendingExecApprovalFromInbox(item.id)
         }
         guard Self.execApprovalInboxKey(self.pendingExecApprovalPrompt) == item.id else { return }
-        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue, reviewedPrompt: item.prompt)
+        await self.resolvePendingExecApprovalPrompt(
+            decision: decision.rawValue,
+            reviewedPrompt: reviewedPrompt ?? (item.prompt.requiresLoginReview ? nil : item.prompt))
     }
 
     func resolvePendingExecApprovalPrompt(decision: String, reviewedPrompt: ExecApprovalPrompt? = nil) async {
@@ -9938,12 +10028,15 @@ extension NodeAppModel {
             self.dismissPendingExecApprovalPrompt()
             return
         }
+        let loginReview = prompt.requiresLoginReview
+        if let reviewedPrompt, reviewedPrompt != prompt { return }
+        if loginReview, decision != "deny", reviewedPrompt == nil { return }
         let systemReview = prompt.kind == ApprovalKind.systemAgent.rawValue
         if systemReview {
             guard let reviewedPrompt,
                   self.systemApprovalReviewItem(for: reviewedPrompt)?.prompt == prompt else { return }
         }
-        guard prompt.allowedDecisions.contains(decision) else { return }
+        guard prompt.reviewDecisions.contains(where: { $0.rawValue == decision }) else { return }
         guard let resolutionAttempt = self.beginExecApprovalResolutionAttempt(
             approvalID: prompt.id,
             gatewayStableID: prompt.gatewayStableID)
@@ -9957,7 +10050,9 @@ extension NodeAppModel {
             approvalKind: prompt.kind,
             decision: decision,
             expectedGatewayStableID: prompt.gatewayStableID,
-            systemReviewGeneration: systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil,
+            loginPrompt: loginReview ? reviewedPrompt : nil,
+            systemReviewGeneration: loginReview ? self.operatorAuthorityGeneration :
+                (systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil),
             resolutionAttempt: resolutionAttempt)
         if case let .uncertain(message) = outcome {
             // A gateway switch invalidates this attempt mid-flight, but a lost write
@@ -9990,6 +10085,7 @@ extension NodeAppModel {
         decision: String,
         expectedGatewayStableID: String,
         sourceReason: String? = nil,
+        loginPrompt: ExecApprovalPrompt? = nil,
         systemReviewGeneration: UInt64? = nil,
         resolutionAttempt: ExecApprovalResolutionAttempt) async -> ExecApprovalResolutionOutcome
     {
@@ -10048,14 +10144,24 @@ extension NodeAppModel {
 
         let response: Result<Data, Error>
         do {
+            var loginGrant: AnyCodable?
+            if let loginPrompt, approvalKind == .exec, approvalDecision != .deny {
+                if loginPrompt.loginInput == "terminal" {
+                    loginGrant = AnyCodable("terminal")
+                } else if approvalDecision.rawValue == "allow-always" {
+                    loginGrant = AnyCodable("startup")
+                }
+            }
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalResolveParams(
                     id: approvalID,
-                    decision: approvalDecision.rawValue))
+                    decision: approvalDecision.rawValue,
+                    logingrant: loginGrant))
                 : Self.encodePayload(ApprovalResolveParams(
                     id: approvalID,
                     kind: approvalKind,
-                    decision: approvalDecision))
+                    decision: approvalDecision,
+                    logingrant: loginGrant))
             response = try await .success(self.operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.resolve" : "approval.resolve",
                 paramsJSON: payloadJSON,
@@ -11281,12 +11387,10 @@ extension NodeAppModel {
         approvalID: String,
         gatewayStableID: String = "test-gateway") throws -> ExecApprovalPrompt?
     {
-        let result = try JSONDecoder().decode(ApprovalGetResult.self, from: Data(json.utf8))
-        guard case let .pending(snapshot) = result.approval else { return nil }
-        return self.makeExecApprovalPrompt(
-            from: snapshot,
-            expectedApprovalID: approvalID,
-            gatewayStableID: gatewayStableID)
+        guard case let .loaded(prompt) = self.decodeUnifiedExecApprovalGet(
+            Data(json.utf8), approvalId: approvalID, gatewayStableID: gatewayStableID)
+        else { return nil }
+        return prompt
     }
 
     static func _test_decodeUnifiedExecApprovalResolution(

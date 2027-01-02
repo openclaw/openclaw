@@ -22,6 +22,7 @@ import {
   createForwarder,
   stopForwarderFixtures,
 } from "./exec-approval-forwarder.test-support.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 
 const { mockLogError } = vi.hoisted(() => ({ mockLogError: vi.fn() }));
@@ -634,6 +635,75 @@ describe("exec approval forwarder", () => {
       } else {
         expect(text).toContain("Reply with: /approve req-1 allow-once|allow-always|deny");
       }
+    },
+  );
+
+  it("preserves paragraph boundaries only for pending login requests to IRC", async () => {
+    vi.useFakeTimers();
+    const cfg = makeTargetsCfg([
+      { channel: "irc", to: "reviewer" },
+      { channel: "slack", to: "U123" },
+    ]);
+    const { deliver, forwarder } = createForwarder({ cfg });
+    const request = { ...baseRequest.request, warningText: LOGIN_APPROVAL_WARNING };
+    await forwarder.handleRequested({
+      ...baseRequest,
+      request: { ...request, loginOperation: "a".repeat(64) },
+    });
+    await flushPendingDelivery();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.find(([v]) => v.channel === "irc")?.[0].formatting).toEqual({
+      preserveParagraphs: true,
+    });
+    expect(deliver.mock.calls.find(([v]) => v.channel === "slack")?.[0].formatting).toBeUndefined();
+    deliver.mockClear();
+    await forwarder.handleRequested({ ...baseRequest, id: "ordinary", request });
+    await flushPendingDelivery();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls.every(([v]) => !v.formatting)).toBe(true);
+  });
+
+  it.each([
+    [LOGIN_APPROVAL_WARNING, "/home/dev/work"],
+    [LOGIN_APPROVAL_WARNING, undefined],
+    ["partial", "/work"],
+  ] as const)(
+    "separates login review instructions from generic buttons with warning %s and cwd %s",
+    async (warningText, cwd) => {
+      vi.useFakeTimers();
+      const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
+      await forwarder.handleRequested({
+        ...baseRequest,
+        request: {
+          ...baseRequest.request,
+          ask: "always",
+          host: "node",
+          nodeId: "device-west",
+          scope: { kind: "message-send", target: "email", recipientCount: 3, audience: "external" },
+          loginOperation: "a".repeat(64),
+          cwd,
+          warningText,
+        },
+      });
+      await flushPendingDelivery();
+      const text = getFirstDeliveryText(deliver);
+      expect(requireFirstPayload(deliver).channelData?.execApproval).toMatchObject({
+        allowedDecisions:
+          warningText === LOGIN_APPROVAL_WARNING && cwd ? ["allow-once", "deny"] : ["deny"],
+      });
+      expect(text).toContain(warningText.split("\n\n")[0]);
+      expect(text).not.toMatch(/always allow|allow always|allow-always/i);
+      if (warningText === LOGIN_APPROVAL_WARNING && cwd) {
+        expect(text).toContain(cwd);
+        expect(text).toContain("Scope: Send to 3 recipients via email (external)");
+        expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve req-1"));
+        expect(text).toContain("/approve req-1 allow-once|deny");
+      } else {
+        expect(text).not.toContain("allow-once");
+        expect(text).toContain("Review the full request");
+        expect(text).toContain("/approve req-1 deny");
+      }
+      expect(text).not.toContain("ask=off");
     },
   );
 

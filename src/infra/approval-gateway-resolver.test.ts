@@ -84,6 +84,35 @@ describe("resolveApprovalOverGateway", () => {
     expect(result).toEqual({ applied: true, approval: recordedApproval });
   });
 
+  it("passes authorization for writable input through both exec resolution APIs", async () => {
+    const params = {
+      cfg: {},
+      approvalId: "approval-1",
+      decision: "allow-once" as const,
+      loginGrant: "terminal" as const,
+    };
+    await resolveApprovalOverGateway({ ...params, approvalKind: "exec" });
+    await resolveApprovalOverGateway({ ...params, resolveMethod: "exec" });
+    await expect(
+      resolveApprovalOverGateway({ ...params, approvalKind: "plugin" }),
+    ).rejects.toThrow();
+    expect(hoisted.clientRequest.mock.calls).toEqual([
+      [
+        "approval.resolve",
+        {
+          id: "approval-1",
+          kind: "exec",
+          decision: "allow-once",
+          loginGrant: "terminal",
+        },
+      ],
+      [
+        "exec.approval.resolve",
+        { id: "approval-1", decision: "allow-once", loginGrant: "terminal" },
+      ],
+    ]);
+  });
+
   it("sends complete reviewer facts directly to the canonical owner", async () => {
     await expect(
       withApprovalAccountContext(() =>

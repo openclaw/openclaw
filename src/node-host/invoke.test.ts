@@ -451,6 +451,63 @@ describe("node host invoke", () => {
     });
   });
 
+  it("keeps login consent on an unchanged rule across a legacy Gateway edit", async () => {
+    const state = await createOpenClawTestState({ label: "login-rollback" });
+    try {
+      const rule = { id: "echo", pattern: "/usr/bin/echo", argPattern: "^ok$" };
+      const enrolled = {
+        ...rule,
+        loginStartup: { binding: "ab".repeat(32), expiresAt: 2_082_758_400_000 },
+      };
+      const other = { id: "other", pattern: "/usr/bin/true" };
+      const read = async (params = {}) => {
+        const result = await invokeExecApprovals("system.execApprovals.get", params);
+        expect(result.ok).toBe(true);
+        return JSON.parse(result.payloadJSON ?? "{}") as ExecApprovalsSnapshot;
+      };
+      const current = { includeLoginStartup: true };
+      const changed = { ...rule, id: "changed", argPattern: ".*" };
+      const moved = { ...rule, id: "moved" };
+      saveExecApprovals({
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [enrolled, { ...enrolled, id: "changed" }, { ...enrolled, id: "moved" }],
+          },
+        },
+      });
+      const legacy = await read();
+      expect(legacy.file.agents?.main?.allowlist).toEqual([
+        rule,
+        { ...rule, id: "changed" },
+        moved,
+      ]);
+      const edit = {
+        baseHash: legacy.hash,
+        file: {
+          version: 1,
+          agents: { main: { allowlist: [other, rule, changed] }, second: { allowlist: [moved] } },
+        },
+      };
+      const saved = await invokeExecApprovals("system.execApprovals.set", edit);
+      expect(saved.ok).toBe(true);
+      expect(JSON.parse(saved.payloadJSON ?? "{}").file.agents).toEqual(edit.file.agents);
+      expect((await invokeExecApprovals("system.execApprovals.set", edit)).ok).toBe(false);
+      const visible = await read(current);
+      expect(visible.file.agents?.main?.allowlist).toEqual([other, enrolled, changed]);
+      expect(visible.file.agents?.second?.allowlist).toEqual([moved]);
+      const revoked = await invokeExecApprovals("system.execApprovals.set", {
+        ...edit,
+        ...current,
+        baseHash: visible.hash,
+      });
+      expect(revoked.ok).toBe(true);
+      expect((await read(current)).file.agents).toEqual(edit.file.agents);
+    } finally {
+      await state.cleanup();
+    }
+  });
+
   it("rejects agents.default before reading or writing node exec approvals", async () => {
     execApprovalsStoreMock.hasReadResult = true;
     execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();
@@ -600,14 +657,22 @@ describe("node host invoke", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "reports current allow-always coverage for prepared shell-wrapped system.run commands",
+    "reports executable coverage only for a shell without login startup",
     async () => {
       const { result } = await withEnvAsync({ BASH_ENV: undefined, ENV: undefined }, () =>
         invokeCommand("system.run.prepare", {
-          command: ["/bin/sh", "-lc", "/bin/echo ok"],
+          command: ["/bin/sh", "-c", "/bin/echo ok"],
           rawCommand: "/bin/echo ok",
         }),
       );
+      const login = await invokeCommand("system.run.prepare", {
+        command: ["/bin/sh", "-lc", "/bin/echo ok"],
+        rawCommand: "/bin/echo ok",
+      });
+      expect(JSON.parse(login.result?.payloadJSON ?? "{}")).toMatchObject({
+        plan: { loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+        allowAlwaysCoverage: { complete: false, patterns: [] },
+      });
       const payload = JSON.parse(result?.payloadJSON ?? "{}") as {
         allowAlwaysCoverage?: {
           complete?: boolean;
@@ -790,6 +855,179 @@ describe("node host invoke", () => {
       },
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "prepares and enforces a standalone whole login rule at the Node",
+    async () => {
+      const state = await createOpenClawTestState({ label: "whole-login" });
+      const run = vi.spyOn(nodeRunCommand, "runCommand").mockResolvedValue({
+        exitCode: 0,
+        timedOut: false,
+        success: true,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      });
+      try {
+        await state.writeConfig({});
+        setRuntimeConfigSnapshot({ tools: { exec: { security: "allowlist", ask: "on-miss" } } });
+        const cwd = fs.realpathSync(state.root);
+        const command = ["/bin/sh", "-lc", "/bin/echo ok"];
+        const rule = {
+          id: "shell",
+          pattern: fs.realpathSync("/bin/sh"),
+          argPattern: buildCwdBoundHashedArgPattern(command, cwd),
+        };
+        const save = (active: boolean) =>
+          saveExecApprovals({
+            version: 1,
+            defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+            agents: { main: { allowlist: active ? [rule] : [] } },
+          });
+        const params = { command, cwd, agentId: "main", rawCommand: command[2] };
+        save(true);
+        const { result } = await invokeCommand("system.run.prepare", params);
+        expect.soft(JSON.parse(result.payloadJSON ?? "{}").wholeLoginAllowed).toBe(true);
+        const timeout = await invokeCommand("system.run.prepare", { ...params, ask: "always" });
+        expect.soft(JSON.parse(timeout.result.payloadJSON ?? "{}").wholeLoginAllowed).toBe(true);
+        await invokeCommand("system.run", params);
+        expect.soft(run).toHaveBeenCalledTimes(1);
+        await invokeCommand("system.run", { ...params, cwd: path.dirname(cwd) });
+        await invokeCommand("system.run", { ...params, command: [...command, "extra"] });
+        save(false);
+        await invokeCommand("system.run", params);
+        expect(run).toHaveBeenCalledTimes(1);
+      } finally {
+        run.mockRestore();
+        await state.cleanup();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "limits login variations to the active rule, literal words and routed Node",
+    async () => {
+      const state = await createOpenClawTestState({ label: "login-rule" });
+      const run = vi.spyOn(nodeRunCommand, "runCommand").mockResolvedValue({
+        exitCode: 0,
+        timedOut: false,
+        success: true,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      });
+      try {
+        await state.writeConfig({});
+        setRuntimeConfigSnapshot({ tools: { exec: { security: "allowlist", ask: "on-miss" } } });
+        const cwd = fs.realpathSync(state.root);
+        const rule = {
+          id: "echo",
+          pattern: fs.realpathSync("/bin/echo"),
+          argPattern: "^[a-z]+( [a-z]+)?$",
+        };
+        const save = (
+          loginStartup?: { binding: string; expiresAt?: number },
+          argPattern = rule.argPattern,
+          wildcard?: string,
+        ) =>
+          saveExecApprovals({
+            version: 1,
+            defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+            agents: {
+              main: { allowlist: [{ ...rule, argPattern, loginStartup }] },
+              ...(wildcard
+                ? {
+                    "*": {
+                      allowlist: [{ id: "default", pattern: rule.pattern, argPattern: wildcard }],
+                    },
+                  }
+                : {}),
+            },
+          });
+        const invoke = async (
+          command: string,
+          args: string,
+          nodeId = "node-1",
+          env?: Record<string, string>,
+        ) =>
+          invokeCommand(
+            command,
+            {
+              command: ["/bin/sh", "-lc", `/bin/echo ${args}`],
+              rawCommand: `/bin/echo ${args}`,
+              agentId: "main",
+              cwd,
+              nodeId: "node-1",
+              env,
+            },
+            { nodeId },
+          );
+        save();
+        const { result } = await invoke("system.run.prepare", "ok");
+        expect(result).toMatchObject({ ok: true });
+        const preview = JSON.parse(result.payloadJSON ?? "{}");
+        expect(preview).toMatchObject({
+          execPolicy: { security: "allowlist", ask: "on-miss" },
+          plan: { policySnapshot: { allowlistRules: [{ pattern: rule.pattern }] } },
+        });
+        if (process.platform !== "linux") {
+          expect(preview.loginRule).toBeUndefined();
+          expect(preview.plan.loginOperation).toBeDefined();
+          await invoke("system.run", "ok");
+          expect(run).not.toHaveBeenCalled();
+          return;
+        }
+        expect(preview.loginRule).toMatchObject({
+          id: rule.id,
+          active: false,
+          binding: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        });
+        expect(preview.plan).not.toHaveProperty("loginRule");
+        const consent = { binding: preview.loginRule.binding };
+        save(consent, rule.argPattern, "^two words$");
+        const overlap = await invoke("system.run.prepare", "two words");
+        expect(JSON.parse(overlap.result.payloadJSON ?? "{}").loginRule).toMatchObject({
+          id: rule.id,
+          active: true,
+        });
+        const timeout = await invokeCommand(
+          "system.run.prepare",
+          {
+            command: ["/bin/sh", "-lc", "/bin/echo three"],
+            rawCommand: "/bin/echo three",
+            security: "allowlist",
+            cwd,
+            agentId: "main",
+            ask: "always",
+          },
+          { nodeId: "node-1" },
+        );
+        expect(timeout.result.ok).toBe(true);
+        expect.soft(JSON.parse(timeout.result.payloadJSON ?? "{}").loginRule).toMatchObject({
+          id: rule.id,
+          active: true,
+        });
+        await invoke("system.run", "two words");
+        expect(run).toHaveBeenCalledTimes(1);
+        for (const nodeId of ["node-2", ""]) {
+          await invoke("system.run", "two", nodeId);
+        }
+        await invoke("system.run", "two", "node-1", { LANG: "C" });
+        await invoke("system.run", "'two words'");
+        await invoke("system.run", "123");
+        save(consent, "^[a-z]+$");
+        await invoke("system.run", "three");
+        save({ ...consent, expiresAt: Date.now() - 1 });
+        await invoke("system.run", "four");
+        save();
+        await invoke("system.run", "five");
+        expect(run).toHaveBeenCalledTimes(1);
+      } finally {
+        run.mockRestore();
+        await state.cleanup();
+      }
+    },
+  );
 
   it("preserves notification policy and output tails on completed system.run events", async () => {
     const tempHome = tempDirs.make("openclaw-node-event-suppress-");

@@ -147,3 +147,52 @@ it("displays the canonical winning decision when another surface resolved the ap
     expect.objectContaining({ text: "System Agent Approval: Denied" }),
   );
 });
+
+it("binds review to the Teams affirmative while displaying the warning", () => {
+  const warningText =
+    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+  const offer = buildMSTeamsPendingApprovalCard({
+    nowMs: 0,
+    view: {
+      ...view,
+      approvalKind: "exec",
+      warningText,
+      commandText: "echo '[report](https://example.com/dev)'",
+      commandPreview: "echo '[report](https://example.com/prod)'",
+      metadata: [...view.metadata, { label: "CWD", value: "/work/![report](dev)" }],
+      actions: view.actions.map((a) => ({
+        label: a.label,
+        decision: a.decision,
+        style: a.style,
+        command: a.command,
+        action: {
+          type: "approval",
+          approvalKind: "exec",
+          approvalId: view.approvalId,
+          decision: a.decision,
+          ...(a.decision === "deny" ? {} : { loginGrant: "terminal" as const }),
+        },
+      })),
+    },
+  });
+  expect(JSON.stringify(offer)).toContain(warningText.split("\n\n")[0]);
+  expect(JSON.stringify(offer)).not.toContain("lets this agent repeat");
+  expect(offer.card.body).toContainEqual({
+    type: "RichTextBlock",
+    inlines: [{ type: "TextRun", text: "CWD: /work/![report](dev)" }],
+  });
+  for (const target of ["dev", "prod"]) {
+    expect(offer.card.body).toContainEqual({
+      type: "RichTextBlock",
+      inlines: [
+        {
+          type: "TextRun",
+          text: `echo '[report](https://example.com/${target})'`,
+          fontType: "Monospace",
+        },
+      ],
+    });
+  }
+  expect(offer.actionTokens[0]).toHaveProperty("loginGrant", "terminal");
+  expect(offer.actionTokens[1]).not.toHaveProperty("loginGrant");
+});

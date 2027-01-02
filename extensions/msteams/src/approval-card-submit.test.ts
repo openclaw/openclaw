@@ -91,7 +91,10 @@ function createContext(params: {
 function registerBinding(
   token: string,
   overrides: Partial<
-    Pick<Parameters<typeof msTeamsApprovalControls.register>[0], "approvalKind" | "decision">
+    Pick<
+      Parameters<typeof msTeamsApprovalControls.register>[0],
+      "approvalKind" | "decision" | "loginGrant"
+    >
   > = {},
 ) {
   testTokens.add(token);
@@ -235,4 +238,12 @@ it("retires permanently missing approvals and ignores subsequent clicks", async 
 
   await expect(submit(context)).resolves.toBe(true);
   expect(resolveApprovalOverGateway).toHaveBeenCalledTimes(1);
+});
+
+it("resolves a disclosed Teams login through the original card", async () => {
+  const { context } = registerBinding("login", { loginGrant: "terminal" });
+  await submit(context);
+  expect(resolveApprovalOverGateway).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ approvalId: "approval-login", loginGrant: "terminal" }),
+  );
 });

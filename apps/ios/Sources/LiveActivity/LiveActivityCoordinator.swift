@@ -80,7 +80,8 @@ final class LiveActivityCoordinator {
             id: prompt.id,
             command: command,
             summary: prompt.descriptionText?.trimmedNonEmpty,
-            allowedDecisions: prompt.allowedDecisions)
+            allowedDecisions: prompt.requiresLoginReview ? prompt.cardDecisions.map(\.rawValue) : prompt
+                .allowedDecisions)
     }
 
     // MARK: - Voice
@@ -138,7 +139,7 @@ final class LiveActivityCoordinator {
             }) else { return }
             let answer: ApprovalDecision = decision == .allowOnce ? .allowOnce : .deny
             // The Gateway accepts only the decisions the request lists.
-            guard item.prompt.allowedDecisions.contains(answer.rawValue) else { return }
+            guard item.prompt.cardDecisions.contains(answer) else { return }
             await appModel.resolveSessionApproval(item, decision: answer)
         case .toggleMute:
             await appModel.talkMode.setMicrophoneMuted(!appModel.talkMode.isMicrophoneMuted)

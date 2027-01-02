@@ -11,22 +11,24 @@ import {
   useContext,
 } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
-import {
-  approvalReviewPath,
-  formatApprovalDecisionShortcut,
-  grantsForSession,
-  summarizeApprovalScopeLabel,
-} from "../app/approval-presentation.ts";
+import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
+import { grantsForSession } from "../app/approval-presentation.ts";
+import { missingLoginTarget } from "../app/approval-records.ts";
 import {
   canDecideApproval,
   compactApprovalCommand,
+  requiresLoginReview,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
 import { isDecisionUnknown } from "../app/overlays-readback.ts";
 import { registerApprovalsEnglish } from "../i18n/locales/en-approvals.ts";
 import { formatCountdown } from "../lib/format.ts";
-import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import {
+  formatKeyboardShortcutParts,
+  isApplePlatform,
+  KEYBOARD_SHORTCUT_COMBOS,
+} from "../lib/keyboard-shortcut-contract.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
@@ -41,9 +43,14 @@ import {
 } from "./approval-countdown.tsx";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import {
+  approvalHostLabel,
+  summarizeApprovalScopeLabel,
   ApprovalTurnLabel,
+  displayLoginDirectory,
   ExecApprovalBody,
   MobileExecApprovalBody,
+  renderApprovalWarning,
+  renderMetaRow,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
 import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
@@ -56,6 +63,33 @@ import { Icon } from "./solid/icon.tsx";
 import { KeyboardShortcut } from "./solid/kbd.tsx";
 
 registerEnglishCatalog(registerApprovalsEnglish);
+
+function approvalReviewPath(
+  approval: Pick<ExecApprovalRequest, "id" | "urlPath">,
+  basePath = "",
+): string {
+  return (
+    approval.urlPath ??
+    `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS.approval}/${encodeURIComponent(approval.id)}`
+  );
+}
+
+function formatApprovalDecisionShortcut(decision: ExecApprovalDecision) {
+  if (!isApplePlatform()) {
+    const combo =
+      decision === "allow-once"
+        ? KEYBOARD_SHORTCUT_COMBOS.modifiedEnter
+        : decision === "allow-always"
+          ? KEYBOARD_SHORTCUT_COMBOS.approveAlways
+          : KEYBOARD_SHORTCUT_COMBOS.denyApproval;
+    return formatKeyboardShortcutParts(combo, false).join("");
+  }
+  return decision === "allow-once"
+    ? "Ctrl/Cmd+Enter"
+    : decision === "allow-always"
+      ? "Ctrl/Cmd+Shift+Enter"
+      : "Ctrl/Cmd+D";
+}
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -178,6 +212,9 @@ function decisionClass(decision: ExecApprovalDecision) {
 export function resolveApprovalDecisions(
   active: ExecApprovalRequest,
 ): readonly ExecApprovalDecision[] {
+  if (missingLoginTarget(active.kind, active.request)) {
+    return (active.request.allowedDecisions ?? ["deny"]).filter((decision) => decision === "deny");
+  }
   if (active.request.allowedDecisions?.length) {
     return active.request.allowedDecisions;
   }
@@ -190,6 +227,39 @@ export function approvalTitle(active: ExecApprovalRequest): string {
   return active.kind === "exec"
     ? (active.request.streamProposal?.name ?? t("execApproval.execApprovalNeeded"))
     : (active.pluginTitle ?? t("execApproval.pluginApprovalNeeded"));
+}
+
+function LoginTarget(props: { approval: ExecApprovalRequest }) {
+  const application = useOptionalApplication();
+  const request = () => props.approval.request;
+  return (
+    <Show when={requiresLoginReview(props.approval.kind, request().warningText)}>
+      <div class="exec-approval-scope" style={{ "overflow-wrap": "anywhere" }}>
+        <Show
+          when={!missingLoginTarget(props.approval.kind, request())}
+          fallback={
+            <a href={approvalReviewPath(props.approval, application?.basePath)}>
+              {t("execApproval.details")}
+            </a>
+          }
+        >
+          {approvalHostLabel(request().host)}
+          <Show when={request().host === "node"}>
+            {" "}
+            <bdi class="mono">{request().nodeId}</bdi>
+          </Show>
+          <Show when={request().agentId?.trim()}>
+            {(agent) => (
+              <>
+                {" · "}
+                {t("chat.messages.agentName")} <bdi class="mono">{agent()}</bdi>
+              </>
+            )}
+          </Show>
+        </Show>
+      </div>
+    </Show>
+  );
 }
 
 function DecisionError(
@@ -232,9 +302,20 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const application = useOptionalApplication();
   const approval = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
+  const decisions = createMemo(() => inboxDecisionOrder(resolveApprovalDecisions(approval())));
+  const offersAlways = () => canGrant() && decisions().includes("allow-always");
+  const showPluginTerms = () =>
+    approval().kind === "plugin" &&
+    approval().request.allowedDecisions?.includes("allow-always") &&
+    Boolean(approval().pluginDescription);
   const nowMs = createMemo(() => readApprovalTime(approval().expiresAtMs));
   const expired = () => approval().expiresAtMs <= nowMs();
-  const command = createMemo(() => compactApprovalCommand(approval().request.command));
+  const login = createMemo(() =>
+    requiresLoginReview(approval().kind, approval().request.warningText),
+  );
+  const command = createMemo(() =>
+    login() ? approval().request.command : compactApprovalCommand(approval().request.command),
+  );
   const sessionTitle = createMemo(() => {
     const sessionKey = approval().request.sessionKey?.trim();
     return (
@@ -291,25 +372,60 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
               {formatCountdown(approval().expiresAtMs, nowMs())}
             </openclaw-approval-countdown>
           </div>
-          <div class="sidebar-approval-row__command mono" title={approval().request.command}>
+          <div
+            class="sidebar-approval-row__command mono"
+            title={approval().request.command}
+            style={
+              login()
+                ? {
+                    "white-space": "pre-wrap",
+                    "overflow-wrap": "anywhere",
+                    "text-overflow": "clip",
+                  }
+                : undefined
+            }
+          >
             <span aria-hidden="true">$ </span>
             {command()}
           </div>
+          <LoginTarget approval={approval()} />
+          <Show when={login()}>
+            {renderMetaRow(
+              t("execApproval.labels.directory"),
+              displayLoginDirectory(approval().request.cwd),
+            )}
+            {renderMetaRow(
+              t("execApproval.labels.envOverrides"),
+              approval().request.envKeys?.join(", "),
+            )}
+          </Show>
           <Show when={approval().request.scope}>
             {(scope) => (
-              <div class="exec-approval-scope">{summarizeApprovalScopeLabel(scope())}</div>
+              <div class="exec-approval-scope">
+                {summarizeApprovalScopeLabel(
+                  scope(),
+                  !requiresLoginReview(approval().kind, approval().request.warningText) ||
+                    offersAlways(),
+                )}
+              </div>
             )}
           </Show>
           <Show when={approval().request.warningText}>
             {(warning) => (
-              <div class="sidebar-approval-row__message" role="note">
-                {warning()}
+              <div class="sidebar-approval-row__message exec-approval-warning--request" role="note">
+                {approval().kind === "exec"
+                  ? renderApprovalWarning(warning(), offersAlways())
+                  : warning()}
               </div>
             )}
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
-            <PluginApprovalArguments approval={approval()} />
+            {showPluginTerms() ? (
+              renderPluginBody(approval(), "inline")
+            ) : (
+              <PluginApprovalArguments approval={approval()} />
+            )}
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>
@@ -319,9 +435,12 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             role="group"
             aria-label={t("approvalPage.actionsLabel")}
           >
-            <For each={inboxDecisionOrder(resolveApprovalDecisions(approval()))}>
+            <For each={decisions()}>
               {(decision) => {
-                const label = createMemo(() => approvalDecisionLabel(decision, approval()));
+                const label = createMemo(() => {
+                  const name = approvalDecisionLabel(decision, approval());
+                  return showPluginTerms() ? name : inboxDecisionLabel(name);
+                });
                 return (
                   <Show
                     when={approval().kind === "system-agent" && decision !== "deny"}
@@ -335,13 +454,13 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                           { primary: decision === "allow-once", "btn--ghost": decision === "deny" },
                         ]}
                         aria-label={t("execApproval.decisionRequest", {
-                          decision: inboxDecisionLabel(label()),
+                          decision: label(),
                           command: command(),
                         })}
                         disabled={!props.connected || busy() || !canGrant() || expired()}
                         onClick={(event: Event) => props.onDecision(event, approval().id, decision)}
                       >
-                        {inboxDecisionLabel(label())}
+                        {label()}
                       </button>
                     }
                   >
@@ -391,6 +510,11 @@ function ExecApprovalCardContent(
   const active = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(active(), props.canGrant);
   const [card, setCard] = createSignal<HTMLDivElement>();
+  const inlineLogin = createMemo(
+    () =>
+      props.variant === "inline" &&
+      requiresLoginReview(active().kind, active().request.warningText),
+  );
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
@@ -401,6 +525,7 @@ function ExecApprovalCardContent(
       props.variant === "modal" || active().kind === "exec" ? MODAL_DECISION_ORDER : undefined;
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
   });
+  const offersAlways = () => canGrant() && decisions().includes("allow-always");
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
   const grantError = () => props.error === reviewOnlyMessage();
   const decisionError = () => (props.error && !grantError() ? props.error : undefined);
@@ -575,7 +700,7 @@ function ExecApprovalCardContent(
       >
         {(_requestId) => (
           <Show
-            when={mobile()}
+            when={mobile() && !inlineLogin()}
             fallback={
               <ExecApprovalBody
                 request={active().request}
@@ -595,16 +720,18 @@ function ExecApprovalCardContent(
         )}
       </Show>
       <div class="exec-approval-notes">
+        <LoginTarget approval={active()} />
         {active().kind === "exec" && active().request.warningText ? (
-          <div class="exec-approval-warning" role="note">
-            {active().request.warningText}
+          <div class="exec-approval-warning exec-approval-warning--request" role="note">
+            {renderApprovalWarning(active().request.warningText, offersAlways())}
           </div>
         ) : null}
         {active().kind === "exec" &&
         active().request.scope &&
-        active().request.scope!.kind !== "standing-grant" ? (
+        (active().request.scope!.kind !== "standing-grant" ||
+          requiresLoginReview(active().kind, active().request.warningText)) ? (
           <div class="exec-approval-scope">
-            {summarizeApprovalScopeLabel(active().request.scope!)}
+            {summarizeApprovalScopeLabel(active().request.scope!, offersAlways())}
           </div>
         ) : undefined}
         {active().kind !== "exec" && props.connected && !canGrant() ? (
@@ -701,10 +828,14 @@ function ExecApprovalCardContent(
         `exec-approval-card--severity-${severity()}`,
         {
           "exec-approval-card--mobile": mobile(),
+          "exec-approval-card--login": inlineLogin(),
           "exec-approval-card--command": active().kind === "exec",
         },
       ]}
       data-approval-id={active().id}
+      role={inlineLogin() ? "region" : undefined}
+      aria-label={inlineLogin() ? approvalTitle(active()) : undefined}
+      tabindex={inlineLogin() ? 0 : undefined}
     >
       <Show when={props.variant === "modal"} fallback={content()}>
         <div class="exec-approval-modal-content">{content()}</div>

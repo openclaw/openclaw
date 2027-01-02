@@ -1,7 +1,13 @@
 import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
+import type { PluginApprovalPresentationScope } from "../../../packages/gateway-protocol/src/schema/approvals.ts";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
+import {
+  displayLoginDirectory as formatLoginDirectory,
+  displayLoginWarning,
+  hasCompleteLoginApprovalWarning,
+  hasLoginApprovalWarning,
+} from "../../../src/infra/exec-approvals-core.ts";
 import { normalizeCommandSpans } from "../../../src/shared/exec-approval-command-spans.ts";
-import { approvalHostLabel, summarizeApprovalScopeLabel } from "../app/approval-presentation.ts";
 import type {
   ApprovalTurnActor,
   ExecApprovalRequest,
@@ -14,6 +20,75 @@ import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
+
+export function summarizeApprovalScopeLabel(
+  scope: PluginApprovalPresentationScope,
+  offersAlways = true,
+): string {
+  switch (scope.kind) {
+    case "standing-grant":
+      return scope.expiresInDays !== undefined
+        ? t(
+            offersAlways
+              ? "execApproval.scope.standingGrantDays"
+              : "execApproval.scope.jobTermDays",
+            {
+              automation: scope.automation,
+              count: String(scope.expiresInDays),
+            },
+          )
+        : t(offersAlways ? "execApproval.scope.standingGrant" : "execApproval.scope.jobTerm", {
+            automation: scope.automation,
+          });
+    case "message-send":
+      return t("execApproval.scope.messageSend", {
+        count: String(scope.recipientCount),
+        target: scope.target,
+      });
+    case "payment":
+      return t("execApproval.scope.payment", {
+        amount: scope.amount,
+        currency: scope.currency,
+        target: scope.target,
+      });
+    case "external-post":
+      return t("execApproval.scope.externalPost", { target: scope.target });
+    case "participant-session-grant":
+      return t("execApproval.scope.participantSessionGrant", {
+        participant: scope.participant,
+        tool: scope.tool,
+      });
+  }
+  return scope satisfies never;
+}
+
+export function approvalHostLabel(host: string | null | undefined): string | undefined {
+  switch (host) {
+    case "gateway":
+      return t("execApproval.labels.thisComputer");
+    case "node":
+      return t("execApproval.labels.node");
+    case "sandbox":
+      return t("execApproval.labels.sandbox");
+    default:
+      return host ?? undefined;
+  }
+}
+
+export function renderApprovalWarning(text: string | null | undefined, offersAlways: boolean) {
+  if (!text || !offersAlways || !hasCompleteLoginApprovalWarning(text)) {
+    return text && displayLoginWarning(text, offersAlways);
+  }
+  const label = "Always allow";
+  const start = text.indexOf(label);
+  return (
+    <>
+      {text.slice(0, start)}
+      <strong>{label}</strong>
+      {text.slice(start + label.length)}
+    </>
+  );
+}
 
 export function ApprovalTurnLabel(props: { actor?: ApprovalTurnActor; sidebar?: boolean }) {
   return (
@@ -49,7 +124,20 @@ function ExecApprovalHost(props: {
   );
 }
 
-function renderMetaRow(label: string, value?: string | null, opts?: { path?: boolean }) {
+export function displayLoginDirectory(value?: string | null) {
+  return value && formatLoginDirectory(value);
+}
+
+function displayRequestDirectory({ cwd, warningText }: ExecApprovalRequestPayload) {
+  return (
+    cwd &&
+    (hasLoginApprovalWarning(warningText)
+      ? displayLoginDirectory(cwd)
+      : formatApprovalDisplayPath(cwd))
+  );
+}
+
+export function renderMetaRow(label: string, value?: string | null, opts?: { path?: boolean }) {
   if (!value) {
     return undefined;
   }
@@ -101,7 +189,8 @@ function ExecApprovalDetailRows(props: {
       {renderMetaRow(t("execApproval.labels.envOverrides"), props.request.envKeys?.join(", "))}
       {renderMetaRow(t("execApproval.labels.security"), props.request.security)}
       {renderMetaRow(t("execApproval.labels.ask"), props.request.ask)}
-      {props.request.scope?.kind === "standing-grant"
+      {props.request.scope?.kind === "standing-grant" &&
+      !hasLoginApprovalWarning(props.request.warningText)
         ? renderMetaRow(
             t("execApproval.labels.scope"),
             summarizeApprovalScopeLabel(props.request.scope),
@@ -178,7 +267,7 @@ export function ExecApprovalBody(props: {
             <Show when={props.request.cwd}>
               <span class="exec-approval-cwd muted">
                 <span class="sr-only">{t("execApproval.labels.directory")}: </span>
-                {formatApprovalDisplayPath(props.request.cwd!)}
+                {displayRequestDirectory(props.request)}
               </span>
             </Show>
           </div>
@@ -290,7 +379,10 @@ export function MobileExecApprovalBody(props: {
                 nodeDisplayName={props.nodeDisplayName}
               />
             </div>
-            {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, { path: true })}
+            {renderMetaRow(
+              t("execApproval.labels.directory"),
+              displayRequestDirectory(props.request),
+            )}
             <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
           </div>
         </Show>

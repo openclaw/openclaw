@@ -391,6 +391,8 @@ export function createTelegramCallbackRouter({
       const runtimeCfg = getRuntimeConfig();
       const approvalRuntime = createTelegramCallbackApprovalRuntime({
         accountId,
+        chatId: String(chatId),
+        messageId: String(callbackMessage.message_id),
         runtimeCfg,
         senderId,
         actions,

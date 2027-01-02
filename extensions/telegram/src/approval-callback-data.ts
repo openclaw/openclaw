@@ -1,10 +1,13 @@
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
+import { createNativeApprovalControlRegistry } from "openclaw/plugin-sdk/approval-runtime";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 
 export const TELEGRAM_CALLBACK_DATA_MAX_BYTES = 64;
 const TELEGRAM_APPROVAL_CALLBACK_PREFIX = "tga1:";
 
-export type TelegramApprovalCallback = Extract<MessagePresentationAction, { type: "approval" }>;
+export type TelegramApprovalCallback = Extract<MessagePresentationAction, { type: "approval" }> & {
+  loginControl?: true;
+};
 
 const APPROVAL_KINDS = [
   ["exec", "e"],
@@ -30,12 +33,16 @@ export function hasTelegramApprovalCallbackPrefix(data?: string | null): boolean
 
 export function buildTelegramApprovalCallbackData(
   action: TelegramApprovalCallback,
+  loginNonce?: string,
 ): string | undefined {
   const approvalKind = action.approvalKind;
   const kind = APPROVAL_KINDS.find(([value]) => value === approvalKind)?.[1];
   const decision = APPROVAL_DECISIONS.find(([value]) => value === action.decision)?.[1];
   if (!action.approvalId || !kind || !decision) {
     return undefined;
+  }
+  if (loginNonce && decision !== "d") {
+    return TELEGRAM_APPROVAL_CALLBACK_PREFIX + "l:" + decision + ":" + loginNonce;
   }
   const encode = (approvalId: string) =>
     `${TELEGRAM_APPROVAL_CALLBACK_PREFIX}${kind}:${decision}:${approvalId}`;
@@ -59,6 +66,14 @@ export function parseTelegramApprovalCallbackData(
   const approvalKind = APPROVAL_KINDS.find(([, code]) => code === encoded[0])?.[0];
   const decision = APPROVAL_DECISIONS.find(([, code]) => code === encoded[2])?.[0];
   const approvalId = encoded.slice(4);
+  if (
+    encoded[0] === "l" &&
+    decision &&
+    decision !== "deny" &&
+    /^[a-zA-Z0-9_-]{24}$/.test(approvalId)
+  ) {
+    return { type: "approval", approvalId, approvalKind: "exec", decision, loginControl: true };
+  }
   if (!approvalKind || !decision) {
     return null;
   }
@@ -75,3 +90,6 @@ export function sanitizeTelegramCallbackData(value: string): string | undefined 
   const rewritten = rewriteTelegramApprovalDecisionAlias(value);
   return fitsTelegramCallbackData(rewritten) ? rewritten : undefined;
 }
+
+export const telegramLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const telegramLoginKey = telegramLoginControls.key;

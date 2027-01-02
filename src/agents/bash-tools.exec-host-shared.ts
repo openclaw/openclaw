@@ -6,11 +6,19 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { buildExecApprovalUnavailableReplyPayload } from "../infra/exec-approval-reply.js";
+import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
+import {
+  buildExecApprovalPendingReplyPayload,
+  buildExecApprovalUnavailableReplyPayload,
+} from "../infra/exec-approval-reply.js";
 import {
   type ExecApprovalInitiatingSurfaceState,
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
+import {
+  sanitizeExecApprovalDirectory,
+  sanitizeExecApprovalDisplayTextWithStatus,
+} from "../infra/exec-approval-text-sanitize.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
@@ -62,6 +70,7 @@ type ExecApprovalUnavailableReason =
   | "initiating-platform-unsupported";
 
 type RegisteredExecApprovalRequestContext = {
+  scope?: ExecApprovalRegistration["scope"];
   approvalId: string;
   approvalSlug: string;
   warningText: string;
@@ -173,6 +182,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
     warningText,
     expiresAtMs: registration.expiresAtMs ?? defaultExpiresAtMs,
     preResolvedDecision,
+    scope: registration.scope,
     hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
     sentApproverDms: false,
@@ -326,6 +336,7 @@ export function execDeniedError(
 }
 
 export function buildHeadlessExecApprovalDeniedMessage(params: {
+  loginRecovery?: string;
   trigger?: string;
   host: "gateway" | "node";
   security: ExecSecurity;
@@ -342,10 +353,14 @@ export function buildHeadlessExecApprovalDeniedMessage(params: {
     `exec denied: ${runLabel} cannot wait for interactive exec approval.`,
     `Effective host exec policy: security=${params.security} ask=${params.ask} askFallback=${params.askFallback}`,
     "Stricter values from tools.exec and the execution host's approvals policy both apply.",
-    "Fix one of these:",
-    '- set tools.exec.mode="full" and align host approvals to security="full" and ask="off" for trusted local automation',
-    "- keep allowlist mode and add an explicit allowlist entry for this command",
-    approvalSurfaceFix,
+    ...(params.loginRecovery
+      ? [params.loginRecovery]
+      : [
+          "Fix one of these:",
+          '- set tools.exec.mode="full" and align host approvals to security="full" and ask="off" for trusted local automation',
+          "- keep allowlist mode and add an explicit allowlist entry for this command",
+          approvalSurfaceFix,
+        ]),
     `Tip: run "openclaw doctor" and "openclaw approvals get ${approvalTarget}" to inspect the effective policy.`,
   ].join("\n");
 }
@@ -399,8 +414,13 @@ export async function sendExecApprovalFollowupResult(
 }
 
 export function buildExecApprovalPendingToolResult(params: {
+  agentId?: string;
+  loginOperation?: string;
+  loginInput?: "closed" | "terminal";
+  scope?: ExecApprovalRegistration["scope"];
   host: "gateway" | "node";
   command: string;
+  nodeArgv?: string[];
   cwd: string | undefined;
   warningText: string;
   approvalId: string;
@@ -413,62 +433,55 @@ export function buildExecApprovalPendingToolResult(params: {
   nodeId?: string;
   processContinuationAvailable?: boolean;
 }): AgentToolResult<ExecToolDetails> {
-  const allowedDecisions = params.allowedDecisions ?? resolveExecApprovalAllowedDecisions();
-  return {
-    content: [
-      {
-        type: "text",
-        text:
-          params.unavailableReason !== null
-            ? (buildExecApprovalUnavailableReplyPayload({
-                warningText: params.warningText,
-                reason: params.unavailableReason,
-                channel: params.initiatingSurface.channel,
-                channelLabel: params.initiatingSurface.channelLabel,
-                accountId: params.initiatingSurface.accountId,
-                sentApproverDms: params.sentApproverDms,
-                host: params.host,
-                nodeId: params.nodeId,
-              }).text ?? "")
-            : buildApprovalPendingMessage({
-                warningText: params.warningText,
-                approvalSlug: params.approvalSlug,
-                approvalId: params.approvalId,
-                allowedDecisions,
-                command: params.command,
-                cwd: params.cwd,
-                host: params.host,
-                nodeId: params.nodeId,
-                processContinuationAvailable: params.processContinuationAvailable,
-              }),
-      },
-    ],
-    details:
-      params.unavailableReason !== null
-        ? ({
-            status: "approval-unavailable",
-            reason: params.unavailableReason,
-            channel: params.initiatingSurface.channel,
-            channelLabel: params.initiatingSurface.channelLabel,
-            accountId: params.initiatingSurface.accountId,
-            sentApproverDms: params.sentApproverDms,
-            host: params.host,
-            command: params.command,
-            cwd: params.cwd,
-            nodeId: params.nodeId,
-            warningText: params.warningText,
-          } satisfies ExecToolDetails)
-        : ({
-            status: "approval-pending",
-            approvalId: params.approvalId,
-            approvalSlug: params.approvalSlug,
-            expiresAtMs: params.expiresAtMs,
-            allowedDecisions,
-            host: params.host,
-            command: params.command,
-            cwd: params.cwd,
-            nodeId: params.nodeId,
-            warningText: params.warningText,
-          } satisfies ExecToolDetails),
+  const request = {
+    host: params.host,
+    command: params.loginOperation
+      ? sanitizeExecApprovalDisplayTextWithStatus(
+          maskExecApprovalCommand(params.command, params.nodeArgv),
+          params.loginOperation,
+        ).text
+      : params.command,
+    cwd:
+      params.loginOperation && params.cwd
+        ? sanitizeExecApprovalDirectory(params.cwd, params.loginOperation)
+        : params.cwd,
+    nodeId: params.nodeId,
+    warningText: params.warningText,
   };
+  if (params.unavailableReason !== null) {
+    const details = {
+      ...request,
+      status: "approval-unavailable" as const,
+      reason: params.unavailableReason,
+      channel: params.initiatingSurface.channel,
+      channelLabel: params.initiatingSurface.channelLabel,
+      accountId: params.initiatingSurface.accountId,
+      sentApproverDms: params.sentApproverDms,
+    };
+    const text = buildExecApprovalUnavailableReplyPayload(details).text ?? "";
+    return { content: [{ type: "text", text }], details };
+  }
+  const details = {
+    ...request,
+    status: "approval-pending" as const,
+    approvalId: params.approvalId,
+    approvalSlug: params.approvalSlug,
+    expiresAtMs: params.expiresAtMs,
+    allowedDecisions: params.allowedDecisions ?? resolveExecApprovalAllowedDecisions(),
+    ...(params.loginOperation
+      ? {
+          loginOperation: params.loginOperation,
+          loginInput: params.loginInput,
+          agentId: params.agentId,
+          scope: params.scope,
+        }
+      : {}),
+  };
+  const text = params.loginOperation
+    ? (buildExecApprovalPendingReplyPayload(details).text ?? "")
+    : buildApprovalPendingMessage({
+        ...details,
+        processContinuationAvailable: params.processContinuationAvailable,
+      });
+  return { content: [{ type: "text", text }], details };
 }

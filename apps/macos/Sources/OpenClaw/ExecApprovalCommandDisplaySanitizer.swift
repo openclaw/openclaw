@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 enum ExecApprovalCommandDisplaySanitizer {
     private static let invisibleCodePoints: Set<UInt32> = [
@@ -7,6 +8,15 @@ enum ExecApprovalCommandDisplaySanitizer {
         0x3164,
         0xFFA0,
     ]
+
+    static func sanitizeWarning(_ text: String) -> String {
+        guard ExecLoginReview.matches(text) else {
+            return self.sanitize(ExecLoginReview.displayWarning(text, offersAlways: false))
+        }
+        let warning = ExecLoginReview.warning
+        guard text != warning else { return warning }
+        return warning + "\n" + self.sanitize(String(text.dropFirst(warning.count + 1)))
+    }
 
     static func sanitize(_ text: String) -> String {
         var sanitized = ""

@@ -1,16 +1,22 @@
 import Foundation
+import OpenClawKit
 
 @MainActor
 enum ExecHostExecutor {
     static func handle(_ request: ExecHostRequest) async -> ExecHostResponse {
         guard !Task.isCancelled else { return self.cancelledResponse() }
-        let validatedRequest: ExecHostValidatedRequest
         switch ExecHostRequestEvaluator.validateRequest(request) {
-        case let .success(request):
-            validatedRequest = request
+        case let .success(validated):
+            return await self.execute(request, validatedRequest: validated)
         case let .failure(error):
             return self.errorResponse(error)
         }
+    }
+
+    private static func execute(
+        _ request: ExecHostRequest,
+        validatedRequest: ExecHostValidatedRequest) async -> ExecHostResponse
+    {
         guard let approvedCwdSnapshot = ExecCommandResolution.captureApprovalCwdSnapshot(request.cwd)
         else {
             return self.errorResponse(
@@ -20,6 +26,7 @@ enum ExecHostExecutor {
         }
 
         let effectiveCwd = approvedCwdSnapshot.path
+        let loginScripts = request.loginOperation == nil ? nil : request.loginScripts
         let context = await ExecApprovalEvaluator.evaluate(
             command: validatedRequest.approvalCommand,
             rawCommand: validatedRequest.evaluationRawCommand,
@@ -27,7 +34,10 @@ enum ExecHostExecutor {
             cwd: effectiveCwd,
             envOverrides: request.env,
             agentId: request.agentId,
-            approvedRequest: validatedRequest.approvalSource != nil || request.approvalDecision != nil)
+            nodeId: request.nodeId,
+            loginScripts: loginScripts,
+            approvalDecision: request.approvalDecision,
+            approvalSource: validatedRequest.approvalSource)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         if let reason = context.unavailableReason {
             return self.errorResponse(
@@ -37,13 +47,8 @@ enum ExecHostExecutor {
         }
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(
-            context: context,
+            policy: context.policySnapshot,
             approvalSource: approvalSource)
-        var explicitlyApproved = approvalSource == .autoReview ||
-            request.approvalDecision == .allowOnce ||
-            request.approvalDecision == .allowAlways
-        var persistAllowlist = request.approvalDecision == .allowAlways
-
         let wrapperRequest = request.requestedExecutables == nil ? nil : validatedRequest
         let policy = ExecHostRequestEvaluator.evaluate(
             context: context,
@@ -69,23 +74,35 @@ enum ExecHostExecutor {
                     "to the programs and any sandbox profile file.",
                 reason: "approval-required")
         }
+        let independent = if case .allow = policy {
+            security == .full && approvalSource == nil &&
+                request.approvalDecision == nil && request.loginOperation == nil
+        } else {
+            false
+        }
+        let login = context.requiresLoginReview
+        let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
+        if (request.loginOperation != nil && request.loginOperation != context.loginOperation?.identifier) ||
+            (login && !independent && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
+                    context.loginOperation == nil || executableSnapshots.isEmpty))
+        {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: review this login operation on an updated node.",
+                reason: "approval-required")
+        }
+        var explicitlyApproved = approvalSource == .autoReview ||
+            request.approvalDecision == .allowOnce ||
+            request.approvalDecision == .allowAlways
+        var persistAllowlist = request.approvalDecision == .allowAlways
+
         if case .requiresPrompt = policy {
-            let decisions = ExecApprovalPromptRequest.allowedDecisions(
-                forAsk: context.ask.rawValue,
-                allowAlwaysEligible: context.canPersistAllowAlways)
+            let prompt = ExecApprovalPromptRequest(
+                local: context, cwd: effectiveCwd, sessionKey: request.sessionKey, nodeId: request.nodeId)
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
-                ExecApprovalPromptRequest(
-                    command: context.displayCommand,
-                    cwd: effectiveCwd,
-                    host: "node",
-                    security: context.security.rawValue,
-                    ask: context.ask.rawValue,
-                    agentId: context.agentId,
-                    resolvedPath: context.resolution?.resolvedPath,
-                    sessionKey: request.sessionKey,
-                    allowedDecisions: decisions),
+                prompt,
                 timeoutMs: execApprovalsSocketTimeoutMs),
-                decisions.contains(decision)
+                prompt.allowedDecisions?.contains(decision) == true
             else {
                 return self.errorResponse(
                     code: "UNAVAILABLE",
@@ -99,7 +116,8 @@ enum ExecHostExecutor {
             switch ExecHostRequestEvaluator.evaluate(
                 context: context,
                 approvalDecision: decision,
-                approvalSource: approvalSource)
+                approvalSource: approvalSource,
+                wrapperRequest: wrapperRequest)
             {
             case let .deny(error):
                 return self.errorResponse(error)
@@ -148,6 +166,24 @@ enum ExecHostExecutor {
         let timeoutSec = request.timeoutMs.flatMap { Double($0) / 1000.0 }
         let env = context.env
         let profiles = context.allowlistResolutions.compactMap(\.sandboxProfile)
+        let loginIsCurrent: @Sendable () -> Bool = {
+            guard let expected = context.loginOperation else { return true }
+            return ExecLoginApproval.operation(
+                command: executionCommand,
+                launchers: ExecLoginApproval.launchers(
+                    command: executionCommand, cwd: approvedCwdSnapshot.path, env: env) ?? [],
+                directory: approvedCwdSnapshot,
+                env: request.env,
+                agentId: context.agentId,
+                nodeId: request.nodeId,
+                loginScripts: loginScripts) == expected
+        }
+        if persistAllowlist || !executionCommit.uses.isEmpty, !loginIsCurrent() {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: approved executable changed before execution",
+                reason: "approval-required")
+        }
         if case let .failure(error) = await ExecApprovalsStore.commitExecution(executionCommit) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
@@ -166,7 +202,8 @@ enum ExecHostExecutor {
                 env: env,
                 timeout: timeoutSec,
                 executableSnapshots: executableSnapshots,
-                profiles: profiles)
+                profiles: profiles,
+                loginIsCurrent: loginIsCurrent)
         }
         return await self.commandResponse(execution: execution)
     }
@@ -178,7 +215,8 @@ enum ExecHostExecutor {
         env: [String: String],
         timeout: Double?,
         executableSnapshots: [ExecApprovalExecutableSnapshot] = [],
-        profiles: [ExecCommandResolution.SandboxProfile] = []) async -> ShellExecutor.ShellResult
+        profiles: [ExecCommandResolution.SandboxProfile] = [],
+        loginIsCurrent: @escaping @Sendable () -> Bool = { true }) async -> ShellExecutor.ShellResult
     {
         await ShellExecutor.runDetailed(
             command: command,
@@ -187,7 +225,7 @@ enum ExecHostExecutor {
             timeout: timeout,
             beforeSpawn: {
                 guard !Task.isCancelled else { return "SYSTEM_RUN_CANCELLED: execution cancelled" }
-                guard executableSnapshots.allSatisfy({
+                guard loginIsCurrent(), executableSnapshots.allSatisfy({
                     ExecCommandResolution.revalidateApprovalExecutable($0, cwd: cwd.path, env: env)
                 }) else {
                     return "SYSTEM_RUN_DENIED: approved executable changed before execution"
@@ -210,5 +248,28 @@ enum ExecHostExecutor {
                     ? nil
                     : ExecCommandResolution.approvalCwdDriftDeniedMessage
             })
+    }
+}
+
+extension ExecApprovalPromptRequest {
+    init(local context: ExecApprovalEvaluation, cwd: String, sessionKey: String?, nodeId: String?) {
+        let login = context.requiresLoginReview
+        self.init(
+            command: context.displayCommand,
+            cwd: login
+                ? cwd.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "…[truncated]", with: #"\u{2026}[truncated]"#)
+                : cwd,
+            host: "node",
+            security: context.security.rawValue,
+            ask: context.ask.rawValue,
+            agentId: context.agentId,
+            resolvedPath: context.resolution?.resolvedPath,
+            sessionKey: sessionKey,
+            allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
+                forAsk: context.ask.rawValue,
+                allowAlwaysEligible: context.canPersistAllowAlways),
+            warningText: login ? ExecLoginReview.warning : nil,
+            nodeId: nodeId ?? String(localized: "This Mac"))
     }
 }

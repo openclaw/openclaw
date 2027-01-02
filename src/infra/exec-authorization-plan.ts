@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import {
@@ -14,7 +15,10 @@ import type {
   CommandRisk,
   CommandStep,
 } from "./command-explainer/types.js";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
+import {
+  isDispatchWrapperExecutable,
+  MAX_DISPATCH_WRAPPER_DEPTH,
+} from "./dispatch-wrapper-resolution.js";
 import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
@@ -38,14 +42,17 @@ import {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   hasPosixInteractiveStartupBeforeInlineCommand,
+  hasPosixLoginProfileStartup,
   hasPosixLoginStartupBeforeInlineCommand,
-  hasPosixLoginStartupBeforeScript,
   isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
 import {
+  extractShellWrapperInlineCommand,
+  resolveSegmentShell,
   hasPosixShellStartupBeforeInlineCommand,
+  hasSegmentLoginStartup,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
@@ -110,6 +117,7 @@ type PlanningContext = {
   unknownInheritedEnv?: boolean;
   localFileBinding?: boolean;
   shellArgv?: readonly string[];
+  selectedShellDepth?: number;
   platform?: string | null;
 };
 
@@ -250,8 +258,9 @@ async function commandSegmentFromStep(
     home &&
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
+  const login = context.shellArgv && isLoginShell(context.shellArgv);
   const expansion =
-    assignment || positional
+    assignment || login || positional
       ? step.argv.findIndex((_, position) => {
           const word = sourceAt(position);
           if (!word) {
@@ -259,7 +268,10 @@ async function commandSegmentFromStep(
           }
           const resolvedHome =
             (homeScript && position === index) || (homeExecutable && position === 0);
-          return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
+          return (
+            hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals) ||
+            (login && !resolvedHome && !splitShellArgs(word, { rejectShellSyntax: true }))
+          );
         })
       : -1;
   let blocked =
@@ -322,7 +334,7 @@ async function commandSegmentFromStep(
         POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) &&
         (shell === "zsh"
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
-          : hasPosixLoginStartupBeforeScript(argv))) ||
+          : hasPosixLoginProfileStartup(argv))) ||
       (!verifiedDispatch &&
         !(assignment.kind === "inert" && expansion < 0 && isLoginShell(step.argv))) ||
       (step.pipeInput && shellWrapperExecutable) ||
@@ -350,7 +362,7 @@ async function commandSegmentFromArgv(
   context: PlanningContext,
   options?: { sourceArgv?: string[]; literalArgv?: boolean },
 ): Promise<ExecCommandSegment> {
-  return {
+  const segment = {
     raw: argv.join(" "),
     argv,
     sourceArgv: options?.sourceArgv,
@@ -361,6 +373,48 @@ async function commandSegmentFromArgv(
       normalizePlanningPlatform(context.platform),
       { preparedDispatch: context.preparedDispatch, literalArgv: options?.literalArgv },
     ),
+  };
+  await inspectSelectedShell(segment, context);
+  return segment;
+}
+
+export function shellInspectionSegments(plan: ExecAuthorizationPlan) {
+  return plan.ok
+    ? plan.groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceSegment))
+    : plan.inspection;
+}
+
+export async function inspectSelectedShell(segment: ExecCommandSegment, context: PlanningContext) {
+  const { argv, alias } = resolveSegmentShell(segment);
+  const command =
+    alias || (!context.shellArgv && isLoginShell(argv))
+      ? extractShellWrapperInlineCommand(argv)
+      : null;
+  if (!command) {
+    return;
+  }
+  const depth = context.selectedShellDepth ?? 0;
+  const nested =
+    depth < MAX_DISPATCH_WRAPPER_DEPTH
+      ? shellInspectionSegments(
+          await planShellAuthorization({
+            ...context,
+            command,
+            shellArgv: argv,
+            selectedShellDepth: depth + 1,
+          }),
+        )
+      : "incomplete";
+  if (Array.isArray(nested)) {
+    segment.nestedInlineEval ??= detectInlineEvalInSegments(nested) ?? undefined;
+    return;
+  }
+  const executable = argv[0] ?? "";
+  segment.nestedInlineEval ??= {
+    executable,
+    normalizedExecutable: normalizeExecutableToken(executable),
+    argv,
+    flag: "<program>",
   };
 }
 
@@ -823,7 +877,9 @@ async function planFromExplanation(params: {
     }
     if (wrapper) {
       const { root, parent } = wrapper;
+      const loginStartup = hasSegmentLoginStartup(segment);
       const inspectSegment =
+        loginStartup ||
         segment.shellBinding === "changed-path" ||
         (!loginPayload &&
           !step.functionInvoked &&
@@ -832,6 +888,9 @@ async function planFromExplanation(params: {
             step.context !== "wrapper-payload"));
       if (inspectSegment) {
         (root.inspection ??= []).push(segment);
+        if (parent !== root && loginStartup) {
+          (parent.inspection ??= []).push(segment);
+        }
       }
       if (parent !== root || !inspectSegment) {
         parent.nestedInlineEval ??= detectInlineEvalInSegments([segment]) ?? undefined;
@@ -971,10 +1030,11 @@ export async function planExecAuthorization(params: {
         env: params.env,
       });
       if (shellPlan.ok) {
-        const nestedSegments = shellPlan.groups.flatMap((group) =>
-          group.candidates.map((candidate) => candidate.sourceSegment),
-        );
-        if (canUseReusableWrapperPayloadCandidates(nestedSegments)) {
+        const nestedSegments = shellInspectionSegments(shellPlan);
+        if (
+          Array.isArray(nestedSegments) &&
+          canUseReusableWrapperPayloadCandidates(nestedSegments)
+        ) {
           const persistNestedPayloads = !isUnresolvedPathScopedExecutable(wrapperSegment);
           const groups = shellPlan.groups.map((group) => ({
             ...group,

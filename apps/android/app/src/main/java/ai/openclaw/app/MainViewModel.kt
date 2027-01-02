@@ -2047,9 +2047,9 @@ class MainViewModel internal constructor(
   internal suspend fun saveChatVerbosity(value: ChatVerbosity): Boolean = withContext(Dispatchers.Default) { ensureRuntime().chatSettings.saveVerbosity(value) }
 
   fun resolveExecApproval(
-    id: String,
+    approval: GatewayExecApprovalSummary,
     decision: String,
-  ): Unit = ensureRuntime().resolveExecApproval(id = id, decision = decision)
+  ): Unit = ensureRuntime().resolveExecApproval(id = approval.id, decision = decision, reviewed = approval)
 
   internal fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
 

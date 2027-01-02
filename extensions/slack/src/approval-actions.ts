@@ -1,11 +1,14 @@
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
+import { createNativeApprovalControlRegistry } from "openclaw/plugin-sdk/approval-runtime";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 import { SLACK_BUTTON_VALUE_MAX } from "./presentation.js";
 
 const SLACK_APPROVAL_VALUE_PREFIX = "openclaw:approval:v1:";
 export const SLACK_APPROVAL_HEADER_BLOCK_ID = "openclaw_approval_header";
 
-export type SlackApprovalAction = Extract<MessagePresentationAction, { type: "approval" }>;
+export type SlackApprovalAction = Extract<MessagePresentationAction, { type: "approval" }> & {
+  loginControl?: true;
+};
 
 function isApprovalDecision(value: unknown): value is SlackApprovalAction["decision"] {
   return value === "allow-once" || value === "allow-always" || value === "deny";
@@ -30,6 +33,19 @@ export function encodeSlackApprovalAction(action: SlackApprovalAction): string {
 }
 
 export function decodeSlackApprovalAction(value: unknown): SlackApprovalAction | null {
+  const login =
+    typeof value === "string"
+      ? /^openclaw:approval:login:(allow-once|allow-always):([a-zA-Z0-9_-]{24})$/.exec(value)
+      : null;
+  if (login && isApprovalDecision(login[1]) && login[2]) {
+    return {
+      type: "approval",
+      approvalKind: "exec",
+      approvalId: login[2],
+      decision: login[1],
+      loginControl: true,
+    };
+  }
   if (typeof value !== "string" || !value.startsWith(SLACK_APPROVAL_VALUE_PREFIX)) {
     return null;
   }
@@ -60,3 +76,6 @@ export function decodeSlackApprovalAction(value: unknown): SlackApprovalAction |
     return null;
   }
 }
+
+export const slackLoginControls = createNativeApprovalControlRegistry.forReviewedLogin();
+export const slackLoginKey = slackLoginControls.key;

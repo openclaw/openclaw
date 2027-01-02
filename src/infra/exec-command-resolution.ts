@@ -4,7 +4,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
+import { inspectEnvInvocation } from "./command-carriers.js";
+import {
+  isDispatchWrapperExecutable,
+  resolveDispatchWrapperTrustPlan,
+} from "./dispatch-wrapper-resolution.js";
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
@@ -133,6 +137,7 @@ export function preparedLauncherBinding(
 export type CommandResolution = {
   kind: "command";
   execution: ExecutableResolution;
+  envCommand?: ShellLauncher;
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
@@ -368,6 +373,32 @@ function unresolvedLauncher(
     : undefined;
 }
 
+function inspectEnvReceiver(input: string[], platform: NodeJS.Platform) {
+  let argv = input;
+  let changedLookup = false;
+  while (argv.length > 1) {
+    const { prelude, uncertainCwd, changesLookup } = inspectEnvInvocation(argv);
+    if (!prelude || uncertainCwd) {
+      return undefined;
+    }
+    changedLookup ||= Boolean(changesLookup);
+    const child = prelude.splitArgv ?? argv.slice(prelude.commandIndex);
+    const next = resolveDispatchWrapperTrustPlan(child, undefined, platform);
+    if (
+      changedLookup &&
+      (!path.isAbsolute(next.argv[0] ?? "") ||
+        next.wrapperInvocations.some(({ sourceArgv }) => !path.isAbsolute(sourceArgv[0] ?? "")))
+    ) {
+      return undefined;
+    }
+    if (next.blockedWrapper !== "env") {
+      return next.argv;
+    }
+    argv = next.argv;
+  }
+  return undefined;
+}
+
 export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
@@ -432,9 +463,15 @@ export async function resolveCommandResolutionFromArgv(
       );
     }
   }
+  const receiver = plan.blockedWrapper === "env" && inspectEnvReceiver(effectiveArgv, platform);
+  const envCommand =
+    receiver && receiver[0]
+      ? await resolveExternalLauncher(receiver, { cwd, env, shellCommand: !options?.literalArgv })
+      : undefined;
   return {
     kind: "command",
     execution,
+    ...(envCommand ? { envCommand } : {}),
     policy:
       policyRawExecutable && policyRawExecutable !== rawExecutable
         ? await buildExecutableResolution(policyRawExecutable, resolutionOptions)
@@ -655,11 +692,16 @@ export function matchesCwdBoundArgPattern(entry: ExecAllowlistEntry, expected: s
   );
 }
 
+export const LOGIN_APPROVAL_PREFIX = "=command:login:v1:";
+
 export function classifyExecAllowlistScope(
   entry: Pick<ExecAllowlistEntry, "pattern" | "source" | "argPattern">,
-): "command text" | "argv+cwd" | "argv" | "any args" | "inactive" {
+): "login operation" | "command text" | "argv+cwd" | "argv" | "any args" | "inactive" {
   const pattern = entry.pattern.trim();
   const generated = entry.source === "allow-always";
+  if (generated && pattern.startsWith(LOGIN_APPROVAL_PREFIX)) {
+    return "login operation";
+  }
   if (generated && (pattern.startsWith("=command:") || pattern.startsWith("=node-command:"))) {
     return "command text";
   }
@@ -815,7 +857,7 @@ export function* matchingAllowlistEntries(
   let cwdBoundHash = profileArgPattern;
   for (const entry of entries) {
     const pattern = entry.pattern?.trim();
-    if (!pattern) {
+    if (!pattern || pattern.startsWith(LOGIN_APPROVAL_PREFIX)) {
       continue;
     }
     const pathSelector = hasPathSelector(pattern);

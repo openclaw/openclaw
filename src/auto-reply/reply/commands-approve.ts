@@ -15,6 +15,7 @@ import {
 } from "../../infra/approval-gateway-resolver.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { LOGIN_GRANT_REQUIRED } from "../../infra/exec-approvals-core.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-helpers.js";
 import {
@@ -343,6 +344,9 @@ export async function handleApproveCommandFromContext(
         return commandReply(
           "That approval is no longer available. Check the request in the OpenClaw app.",
         );
+      }
+      if (method === "exec" && error instanceof Error && error.message === LOGIN_GRANT_REQUIRED) {
+        return commandReply(LOGIN_GRANT_REQUIRED);
       }
       log.warn(`Approval submission failed: ${formatErrorMessage(error)}`);
       return commandReply(

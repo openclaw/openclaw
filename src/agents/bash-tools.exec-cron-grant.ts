@@ -9,20 +9,60 @@ import {
 } from "../gateway/operator-approval-store.js";
 import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
+import { buildSystemRunApprovalEnvBinding } from "../infra/system-run-approval-binding.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 
+type CronExecRequest = Pick<
+  ProcessGatewayAllowlistParams,
+  "command" | "workdir" | "requestedEnv" | "legacyScratchRequestedEnv"
+>;
+
+function operationBinding(
+  params: CronExecRequest,
+  env: Record<string, string> | undefined,
+  loginOperation?: string,
+) {
+  return buildCronExecOperationBinding({
+    command: params.command,
+    cwd: params.workdir,
+    env,
+    loginOperation,
+  });
+}
+
+export async function registerCronLoginApproval<T>(
+  source: CronRunExecSource,
+  params: CronExecRequest,
+  loginOperation: string,
+  approvalId: string,
+  register: (id: string) => Promise<T>,
+) {
+  const legacyScratchEnvHash = buildSystemRunApprovalEnvBinding(
+    params.legacyScratchRequestedEnv,
+  ).envHash;
+  if (!legacyScratchEnvHash) {
+    return register(approvalId);
+  }
+  source.pendingLoginApprovals ??= new Map();
+  const pending = source.pendingLoginApprovals;
+  pending.set(approvalId, {
+    operationBinding: operationBinding(params, params.requestedEnv, loginOperation),
+    legacyScratchEnvHash,
+  });
+  try {
+    return await register(approvalId);
+  } finally {
+    pending.delete(approvalId);
+  }
+}
+
 export async function prepareCronStandingGrantConsumption(
-  params: Pick<
-    ProcessGatewayAllowlistParams,
-    | "runId"
-    | "command"
-    | "workdir"
-    | "requestedEnv"
-    | "legacyScratchRequestedEnv"
-    | "bypassHostApprovalFloors"
-  >,
+  params: CronExecRequest &
+    Pick<ProcessGatewayAllowlistParams, "runId" | "bypassHostApprovalFloors">,
   source: CronRunExecSource,
   hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
+  loginOperation?: string,
+  preserveLoginGrant = false,
 ) {
   const authority = source.standingGrantAuthority;
   if (!authority || !params.runId) {
@@ -34,11 +74,16 @@ export async function prepareCronStandingGrantConsumption(
     agentId: source.agentId,
     cronJobId: source.jobId,
     jobConfigRevision: source.jobConfigRevision,
-    operationBinding: buildCronExecOperationBinding({
-      command: params.command,
-      cwd: params.workdir,
-      env: params.requestedEnv,
-    }),
+    operationBinding: operationBinding(params, params.requestedEnv, loginOperation),
+    legacyLoginBindings:
+      loginOperation && preserveLoginGrant
+        ? [
+            operationBinding(params, params.requestedEnv),
+            ...(params.legacyScratchRequestedEnv
+              ? [operationBinding(params, params.legacyScratchRequestedEnv)]
+              : []),
+          ]
+        : undefined,
     handle: { ...authority.handle },
   };
   const policy = await prepareCronExecHostPolicyUse(context, {
@@ -63,12 +108,8 @@ export async function prepareCronStandingGrantConsumption(
         assertCurrent: assertOccurrence,
       });
     initial = await validate();
-    if (initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
-      const legacyBinding = buildCronExecOperationBinding({
-        command: params.command,
-        cwd: params.workdir,
-        env: params.legacyScratchRequestedEnv,
-      });
+    if (!loginOperation && initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
+      const legacyBinding = operationBinding(params, params.legacyScratchRequestedEnv);
       if (legacyBinding !== lookup.operationBinding) {
         lookup.operationBinding = legacyBinding;
         initial = await validate();

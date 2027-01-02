@@ -144,6 +144,19 @@ describe("interactive payload helpers", () => {
     );
   });
 
+  it("discards bot-supplied login review on approval buttons", () => {
+    const action = {
+      type: "approval",
+      approvalKind: "exec",
+      approvalId: "task",
+      decision: "allow-once",
+    } as const;
+    const forged = { ...action, loginGrant: "terminal" as const };
+    expect(
+      normalizeMessagePresentation(buttonPresentation({ label: "Allow once", action: forged })),
+    ).toEqual(buttonPresentation({ label: "Allow once", action }));
+  });
+
   it("normalizes typed presentation actions and bridges them to legacy values", () => {
     const presentation = buttonPresentation(
       {

@@ -7,6 +7,7 @@ import {
   resetAgentEventsForTest,
 } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
@@ -18,6 +19,7 @@ import {
 import { recordToolExecutionTracked } from "./agent-tools.before-tool-call.state.js";
 import { addSession, deleteSession, markExited } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
+import { buildExecApprovalPendingToolResult } from "./bash-tools.exec-host-shared.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { projectEmbeddedMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
@@ -1322,6 +1324,98 @@ describe("handleToolExecutionEnd timeout metadata", () => {
 });
 
 describe("handleToolExecutionEnd exec approval prompts", () => {
+  it.each(["gateway", "node"] as const)(
+    "carries the %s login review into detached replies and keeps incomplete offers safe",
+    async (host) => {
+      for (const [warningText, cwd, display] of [
+        [LOGIN_APPROVAL_WARNING, "/work/reports", "/work/reports"],
+        [LOGIN_APPROVAL_WARNING, "/work/re\u200Bports", "/work/re\\u{200B}ports"],
+        [LOGIN_APPROVAL_WARNING, "/work/re\\u{200B}ports", "/work/re\\\\u{200B}ports"],
+        ["partial", "/work", "/work"],
+      ] as const) {
+        const { ctx } = createTestContext();
+        const onToolResult = vi.fn();
+        ctx.params.onToolResult = onToolResult;
+        const credential = "ghp_" + "a".repeat(36);
+        const command = `/bin/echo  ${credential} re\u200Bports re\\u{200B}ports`;
+        const result = buildExecApprovalPendingToolResult({
+          host,
+          agentId: "reports-east",
+          scope:
+            host === "gateway"
+              ? {
+                  kind: "standing-grant",
+                  automation: "Nightly report",
+                  expiresInDays: 7,
+                  command: "report",
+                }
+              : undefined,
+          command,
+          cwd,
+          warningText,
+          loginOperation: "a".repeat(64),
+          loginInput: "closed",
+          nodeId: host === "node" ? "worker" : undefined,
+          approvalId: "12345678-1234-1234-1234-123456789012",
+          approvalSlug: "12345678",
+          expiresAtMs: Date.now() + 60_000,
+          allowedDecisions: ["allow-once", "allow-always", "deny"],
+          initiatingSurface: { kind: "enabled", channel: "webchat", channelLabel: "Web UI" },
+          sentApproverDms: false,
+          unavailableReason: null,
+        });
+        await executeTool(ctx, {
+          toolName: "exec",
+          toolCallId: "detached",
+          args: { command },
+          result,
+        });
+        const reply = requireMockCallArg(onToolResult, 0, "tool result");
+        const content = result.content[0];
+        for (const text of [
+          content?.type === "text" ? content.text : "",
+          requireString(reply.text, "reply"),
+        ]) {
+          expect(text).not.toContain(credential);
+          expect(text).toContain("/bin/echo  ghp_aa…aaaa re\\u{200B}ports re\\\\u{200B}ports");
+          expect(text).toContain(warningText.split("\n\n")[0]);
+          expect(text).not.toContain("/approve 12345678 allow-");
+          if (warningText === LOGIN_APPROVAL_WARNING) {
+            expect(text).toContain(display);
+            expect(text).toContain("Agent: reports-east");
+            if (host === "gateway") {
+              expect(text).toContain("Nightly report");
+              expect(text).toContain("7 days");
+            }
+            expect(text).toContain("/approve 12345678-1234-1234-1234-123456789012 allow-once");
+            expect(text).not.toContain(
+              "/approve 12345678-1234-1234-1234-123456789012 allow-always",
+            );
+          } else {
+            expect(text).not.toContain("allow-once");
+            expect(text).toContain("Review the full request");
+          }
+        }
+        expectInteractiveApprovalButtons(reply, [
+          ...(warningText === LOGIN_APPROVAL_WARNING
+            ? [
+                {
+                  label: "Allow Once",
+                  value: "/approve 12345678-1234-1234-1234-123456789012 allow-once",
+                  style: "success" as const,
+                },
+              ]
+            : []),
+          {
+            label: "Deny",
+            value: "/approve 12345678-1234-1234-1234-123456789012 deny",
+            style: "danger",
+          },
+        ]);
+      }
+    },
+  );
+
   it("emits a deterministic approval payload and marks assistant output suppressed", async () => {
     const { ctx, onAgentEvent } = createTestContext();
     const onToolResult = vi.fn();

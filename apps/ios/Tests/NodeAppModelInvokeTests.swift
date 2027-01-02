@@ -5831,6 +5831,37 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.id == "approval-active")
     }
 
+    @Test @MainActor func `watch routes login review to the phone and drops stale allows`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+        configureMockApprovalRoute(appModel)
+        let prompt = try #require(NodeAppModel._test_makeExecApprovalPrompt(
+            id: "login-watch",
+            commandText: "/bin/sh -lc 'echo ok'",
+            warningText: ExecLoginReview.warning,
+            expiresAtMs: 4_000_000_000_000))
+        appModel._test_presentExecApprovalPrompt(prompt)
+        let published = await waitForMainActorWork {
+            watchService.lastSentExecApprovalPrompt?.approval.id == prompt.id
+        }
+        try #require(published)
+        let item = try #require(watchService.lastSentExecApprovalPrompt?.approval)
+        #expect(item.allowedDecisions == [.deny])
+        #expect(item.warningText?.contains("iPhone") == true)
+        appModel._test_setExecApprovalResolutionFailureHandler { _, _, _ in
+            Issue.record("sent an unreviewed Watch decision")
+            return "unexpected"
+        }
+        let consumed = await appModel.handleWatchExecApprovalResolve(WatchExecApprovalResolveEvent(
+            replyId: "old-login-watch",
+            approvalId: prompt.id,
+            gatewayStableID: prompt.gatewayStableID,
+            decision: .allowOnce,
+            sentAtMs: 123,
+            transport: "test"))
+        #expect(consumed)
+        #expect(appModel.pendingExecApprovalPrompt?.id == prompt.id)
+    }
+
     @Test @MainActor func `presenting exec approval prompt syncs watch prompt`() async throws {
         let (watchService, appModel) = makeWatchModel()
         configureMockApprovalRoute(appModel)

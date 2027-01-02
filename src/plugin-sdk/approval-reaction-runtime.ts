@@ -8,11 +8,13 @@ import type { ApprovalRequest, PendingApprovalView } from "../infra/approval-vie
 import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
-  type ExecApprovalPendingReplyParams,
+  loginApprovalDisplay,
+  loginApprovalReplyHint,
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
+import { displayLoginDirectory } from "../infra/exec-approvals-core.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { formatFencedCodeBlock } from "../shared/markdown-code.js";
+import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import type {
   ApprovalResolveResult,
   resolveApprovalOverGateway,
@@ -25,6 +27,8 @@ import {
 import type { ChannelApprovalCapability } from "./channel-contract.js";
 import { isApprovalNotFoundError } from "./error-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
+export { loginApprovalDisplay };
+export { LOGIN_STARTUP_WARNING } from "../infra/exec-approvals-core.js";
 export { shouldSuppressLocalNativeExecApprovalPrompt } from "./approval-native-helpers.js";
 export {
   approvalReactionDecisionSetsMatch,
@@ -298,19 +302,21 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
 }
 
 function buildManualInstructionSection(params: {
+  login: boolean;
+  reviewed: boolean;
   approvalKind: ChannelApprovalKind;
   approvalId: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string[] {
   const lines: string[] = [];
-  if (!params.allowedDecisions.includes("allow-always")) {
+  if (!params.login && !params.allowedDecisions.includes("allow-always")) {
     lines.push(
       params.approvalKind === "exec"
         ? "Allow Always is unavailable for this command."
         : "Allow Always is unavailable because the effective policy requires approval every time.",
     );
   }
-  if (params.allowedDecisions.length > 0) {
+  if (params.allowedDecisions.length > 0 && !params.reviewed) {
     lines.push(`Reply with: /approve ${params.approvalId} ${params.allowedDecisions.join("|")}`);
   }
   return lines;
@@ -322,19 +328,31 @@ function listDecisionActions(actions: PendingApprovalView["actions"]): ExecAppro
   );
   return APPROVAL_REACTION_ORDER.filter((decision) => allowed.has(decision));
 }
+
+function listReactionDecisions(view: PendingApprovalView) {
+  return listDecisionActions(
+    view.actions.filter(({ action }) => action?.type !== "approval" || !action.loginGrant),
+  );
+}
+
 function buildApprovalReactionPromptText(params: {
   view: PendingApprovalView;
   nowMs: number;
   reactionHint: string | null;
+  requiresLoginReview?: boolean;
 }): string {
   const { view } = params;
-  const scopeSummary = view.scope ? summarizeApprovalScope(view.scope) : undefined;
-  const allowedDecisions = listDecisionActions(view.actions);
+  const display = loginApprovalDisplay(view);
+  const reviewed = Boolean(display) && view.actions.some(({ decision }) => decision !== "deny");
+  const scopeSummary = view.scope
+    ? summarizeApprovalScope(view.scope, display?.offersAlways)
+    : undefined;
+  const allowedDecisions = listReactionDecisions(view);
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
     const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
     sections.push(header.join("\n"));
-    const warningText = view.warningText?.trim();
+    const warningText = (display?.warningText ?? view.warningText)?.trim();
     if (warningText) {
       sections.push(`**${warningText}**`);
     }
@@ -352,7 +370,10 @@ function buildApprovalReactionPromptText(params: {
     );
     const info: string[] = [];
     if (view.cwd) {
-      info.push(`**CWD:** ${formatApprovalDisplayPath(sanitizeForPromptLiteral(view.cwd))}`);
+      const cwd = sanitizeForPromptLiteral(reviewed ? displayLoginDirectory(view.cwd) : view.cwd);
+      info.push(
+        `**CWD:** ${reviewed ? formatInlineCodeSpan(cwd) : formatApprovalDisplayPath(cwd)}`,
+      );
     }
     if (view.host) {
       info.push(`**Host:** ${view.host}`);
@@ -410,12 +431,19 @@ function buildApprovalReactionPromptText(params: {
     sections.push(params.reactionHint);
   }
   const commandInstructions = view.actions.flatMap((action) =>
-    action.command.trim() ? [`${action.label}: ${action.command}`] : [],
+    action.command.trim() && allowedDecisions.includes(action.decision)
+      ? [`${action.label}: ${action.command}`]
+      : [],
   );
   if (commandInstructions.length > 0) {
     sections.push(commandInstructions.join("\n"));
   }
+  if (params.requiresLoginReview && (!reviewed || allowedDecisions.length < view.actions.length)) {
+    sections.push(loginApprovalReplyHint(allowedDecisions));
+  }
   const manualInstructions = buildManualInstructionSection({
+    login: Boolean(params.requiresLoginReview),
+    reviewed,
     approvalKind: view.approvalKind,
     approvalId: view.approvalId,
     allowedDecisions,
@@ -436,12 +464,18 @@ export function buildApprovalPendingPromptPayload(params: {
   view: PendingApprovalView;
   nowMs: number;
 }): ApprovalReactionPromptPayload {
-  const allowedDecisions = listDecisionActions(params.view.actions);
+  const { view } = params;
+  const request = normalizeApprovalRequest(params.request);
+  const requiresLoginReview =
+    request.approvalKind === "exec" &&
+    Boolean(request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation);
+  const allowedDecisions = listReactionDecisions(view);
   const reactionBindings = listApprovalReactionBindings({ allowedDecisions });
   const text = buildApprovalReactionPromptText({
-    view: params.view,
+    view,
     nowMs: params.nowMs,
     reactionHint: buildApprovalReactionHint({ allowedDecisions }),
+    requiresLoginReview,
   });
   return {
     ...withoutPresentation(
@@ -531,16 +565,19 @@ export function buildApprovalReactionPendingContent(params: {
         warningText: params.view.warningText ?? undefined,
         ask: params.view.ask ?? null,
         agentId: params.view.agentId ?? null,
-        allowedDecisions: reactionPayload.allowedDecisions,
+        allowedDecisions: listDecisionActions(params.view.actions),
+        loginInput: request.request.loginInput,
+        loginOperation:
+          request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation,
         command: params.view.commandText,
         cwd: params.view.cwd ?? undefined,
-        host: params.view.host === "node" ? "node" : "gateway",
+        host: params.view.host,
         nodeId: params.view.nodeId ?? undefined,
         scope: params.view.scope ?? undefined,
         sessionKey: params.view.sessionKey ?? null,
         expiresAtMs: request.expiresAtMs,
         nowMs: params.nowMs,
-      } satisfies ExecApprovalPendingReplyParams),
+      }),
     ),
   };
 }
