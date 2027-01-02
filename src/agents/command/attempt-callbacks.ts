@@ -34,7 +34,7 @@ export function emitAgentAttemptRuntimeStart(
 export function createAgentAttemptLifecycleCallbacks(
   state: AgentAttemptLifecycleState,
   onRuntimeTurnStarted?: () => void | Promise<void>,
-  onTellPersonWaiting?: () => void | Promise<void>,
+  onTellPersonWaiting?: () => void,
 ): {
   onAttemptStart: () => void;
   onAttemptTerminalReplaced: () => void;
@@ -49,7 +49,8 @@ export function createAgentAttemptLifecycleCallbacks(
     },
     onAgentEvent: (evt) => {
       if (evt.stream === "run_status" && evt.data?.tellPerson === true) {
-        return onTellPersonWaiting?.();
+        onTellPersonWaiting?.();
+        return;
       }
       if (evt.stream !== "lifecycle" || typeof evt.data?.phase !== "string") {
         return;

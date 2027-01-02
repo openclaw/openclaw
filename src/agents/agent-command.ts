@@ -528,6 +528,38 @@ async function agentCommandInternalOwned(
       let goalWriter:
         | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">
         | undefined = sessionEntry;
+      const attemptEnded = new AbortController();
+      const noticeSignal = opts.abortSignal
+        ? AbortSignal.any([opts.abortSignal, attemptEnded.signal])
+        : attemptEnded.signal;
+      const sendSilentModelNotice = async () => {
+        try {
+          const { deliverAgentCommandResult } = await loadDeliveryRuntime();
+          await deliverAgentCommandResult({
+            cfg,
+            deps: resolvedDeps,
+            runtime,
+            opts: { ...opts, bestEffortDeliver: true, abortSignal: noticeSignal },
+            outboundSession: attemptPrepared.outboundSession,
+            sessionEntry,
+            result: { meta: { durationMs: 0 } },
+            payloads: [{ text: SILENT_MODEL_WAIT_TEXT, isStatusNotice: true }],
+            liveOnly: true,
+            assertDeliveryCurrent: composeSessionSourceAssertion(
+              [admission.assertSourceCurrent],
+              (assertSources) => {
+                noticeSignal.throwIfAborted();
+                assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                assertSources();
+              },
+            ),
+          });
+        } catch (error) {
+          if (!noticeSignal.aborted) {
+            log.warn(`Could not send the silent model notice: ${formatErrorMessage(error)}`);
+          }
+        }
+      };
       const embeddedAttempt = await runEmbeddedAgentAttempt({
         goalUsage,
         prepared: attemptPrepared,
@@ -547,33 +579,7 @@ async function agentCommandInternalOwned(
           }
         },
         ...(opts.deliver === true
-          ? {
-              onTellPersonWaiting: async () => {
-                try {
-                  const { deliverAgentCommandResult } = await loadDeliveryRuntime();
-                  await deliverAgentCommandResult({
-                    cfg,
-                    deps: resolvedDeps,
-                    runtime,
-                    opts: { ...opts, bestEffortDeliver: true },
-                    outboundSession: attemptPrepared.outboundSession,
-                    sessionEntry,
-                    result: { meta: { durationMs: 0 } },
-                    payloads: [{ text: SILENT_MODEL_WAIT_TEXT, isStatusNotice: true }],
-                    assertDeliveryCurrent: composeSessionSourceAssertion(
-                      [admission.assertSourceCurrent],
-                      (assertSources) => {
-                        opts.abortSignal?.throwIfAborted();
-                        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-                        assertSources();
-                      },
-                    ),
-                  });
-                } catch (error) {
-                  log.warn(`Could not send the silent model notice: ${formatErrorMessage(error)}`);
-                }
-              },
-            }
+          ? { onTellPersonWaiting: () => void sendSilentModelNotice() }
           : {}),
         suppressVisibleSessionEffects,
         preserveUserFacingSessionModelState,
@@ -581,41 +587,45 @@ async function agentCommandInternalOwned(
         embeddedSessionState,
         trackInternalModelRunTarget,
         preparedRunAdmission,
-      }).catch(async (error: unknown) => {
-        if (
-          admittedGoalBudget &&
-          goalWriter &&
-          sessionKey &&
-          hasRunEntryGoalUsage(goalUsage) &&
-          !opts.abortSignal?.aborted &&
-          !isAgentRunDirectAbortReason(error) &&
-          !isAgentRunRestartAbortReason(error) &&
-          !isAgentRunSupersededAbortReason(error)
-        ) {
-          try {
-            const { settleRejectedCommandGoal } = await import("./command/session-store.js");
-            await settleRejectedCommandGoal({
-              agentId: sessionAgentId,
-              sessionKey,
-              storePath,
-              expected: goalWriter,
-              admitted: admittedGoalBudget,
-              tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
-              assertCurrent: composeSessionSourceAssertion(
-                [admission.assertSourceCurrent],
-                (assertSources) => {
-                  opts.abortSignal?.throwIfAborted();
-                  assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-                  assertSources();
-                },
-              ),
-            });
-          } catch (settlementError) {
-            log.warn(`Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`);
+      })
+        .finally(() => attemptEnded.abort())
+        .catch(async (error: unknown) => {
+          if (
+            admittedGoalBudget &&
+            goalWriter &&
+            sessionKey &&
+            hasRunEntryGoalUsage(goalUsage) &&
+            !opts.abortSignal?.aborted &&
+            !isAgentRunDirectAbortReason(error) &&
+            !isAgentRunRestartAbortReason(error) &&
+            !isAgentRunSupersededAbortReason(error)
+          ) {
+            try {
+              const { settleRejectedCommandGoal } = await import("./command/session-store.js");
+              await settleRejectedCommandGoal({
+                agentId: sessionAgentId,
+                sessionKey,
+                storePath,
+                expected: goalWriter,
+                admitted: admittedGoalBudget,
+                tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
+                assertCurrent: composeSessionSourceAssertion(
+                  [admission.assertSourceCurrent],
+                  (assertSources) => {
+                    opts.abortSignal?.throwIfAborted();
+                    assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                    assertSources();
+                  },
+                ),
+              });
+            } catch (settlementError) {
+              log.warn(
+                `Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`,
+              );
+            }
           }
-        }
-        throw error;
-      });
+          throw error;
+        });
       if (embeddedAttempt.fallbackExhausted) {
         opts.onModelFallbackExhausted?.();
       }

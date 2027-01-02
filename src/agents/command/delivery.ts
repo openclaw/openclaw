@@ -101,6 +101,7 @@ type DeliverAgentCommandResultParams = {
   payloads: ReplyPayload[] | undefined;
   suppressionReason?: "cancelled";
   preparedPlugin?: ChannelPlugin;
+  liveOnly?: true;
   assertDeliveryCurrent?: SessionSourceAssertion;
   onDeliveryResult?: (result: AgentCommandDeliveryResult, payloads: ReplyPayload[]) => void;
 } & FreshSessionDeliveryRefreshParams;
@@ -669,7 +670,8 @@ export async function deliverAgentCommandResult(
           threadId: resolvedThreadTarget ?? null,
           bestEffort: bestEffortDeliver,
           durability: bestEffortDeliver ? "best_effort" : "required",
-          signal: restartAbort.signal,
+          ...(params.liveOnly ? { skipQueue: true } : {}),
+          signal: params.liveOnly ? opts.abortSignal : restartAbort.signal,
           onDeliveryIntent: restartAbort.dispose,
           onPlatformSendDispatch: assertPlatformSendCurrent.prepare,
           assertDirectAdapterHandoff: assertPlatformSendCurrent,

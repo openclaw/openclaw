@@ -17,7 +17,7 @@ export type RunEmbeddedAgentAttemptParams = {
   lifecycleGeneration: string;
   onLifecycleGenerationChanged: (lifecycleGeneration: string) => void;
   onCompactionAccounting?: (fact: CompactionAccountingFact) => void;
-  onTellPersonWaiting?: () => Promise<void>;
+  onTellPersonWaiting?: () => void;
   suppressVisibleSessionEffects: boolean;
   preserveUserFacingSessionModelState: boolean;
   modelSelection: EmbeddedModelSelection;
