@@ -184,6 +184,9 @@ export class SessionOrganizer {
     const entry = serializeSidebarEntry({ type: "session", key });
     const wasPinned = this.deps.sidebarEntries.includes(entry);
     if (pinned === wasPinned) {
+      if (pinned) {
+        this.deps.rememberSidebarPinIntent(key);
+      }
       return;
     }
     if (wasPinned) {
@@ -352,6 +355,10 @@ export class SessionOrganizer {
     const targetIndex = targetEntry ? next.indexOf(targetEntry) : -1;
     const offset = position === "after" ? 1 : 0;
     next.splice(targetIndex < 0 ? next.length : targetIndex + offset, 0, entry);
+    const written = parseSidebarEntry(entry);
+    if (written?.type === "session" && !written.rail) {
+      this.deps.rememberSidebarPinIntent(written.key);
+    }
     this.deps.onUpdateSidebarEntries?.(next);
   }
 
@@ -568,7 +575,12 @@ export class SessionOrganizer {
       } else if (personalReturn || pinned) {
         this.setPersonalSessionPin(session.key, pinned);
       } else if (!session.snapshot) {
-        void this.assignSessionCategory(session, category ?? null, fromPinned);
+        const target = category ?? null;
+        const previewing = this.deps.pinnedMovePreview(session);
+        const repeat = previewing && (session.category ?? null) === target;
+        if (!repeat) {
+          void this.assignSessionCategory(session, target, fromPinned || previewing);
+        }
       }
     }
     this.finishSessionDrag();

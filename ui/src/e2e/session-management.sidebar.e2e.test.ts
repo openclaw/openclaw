@@ -880,6 +880,137 @@ suite.define(() => {
     );
   });
 
+  it.each(["drag", "keyboard"] as const)(
+    "previews a pinned chat in its destination group while %s move saves and restores on refusal",
+    async (via) => {
+      const key = "agent:main:release-checklist";
+      const storageKey = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
+      const readSavedPins = (page: Page) =>
+        page.evaluate(
+          (storeKey) =>
+            (JSON.parse(localStorage.getItem(storeKey) ?? "{}").railShortcuts ?? []) as string[],
+          storageKey,
+        );
+      await withSessionPage(
+        suite,
+        async (page) => {
+          await seedPersonalSessionPins(page, ["agent:main:notes", key]);
+          const checklist = sessionRow(key, "Release checklist", 4, { category: "Research" });
+          const gateway = await installMockGateway(page, {
+            sessionKey: key,
+            sessionGroups: ["Planning", "Research"],
+            sessions: [
+              checklist,
+              sessionRow("agent:main:notes", "Team notes", 3),
+              sessionRow("agent:main:review", "Design review", 2, { category: "Planning" }),
+              sessionRow("agent:main:notes-research", "Field notes", 1, { category: "Research" }),
+            ],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+          const pinned = page.locator('[data-session-section="pinned"]');
+          const planning = page.locator('[data-session-section="category:Planning"]');
+          const row = (section: Locator) => section.locator(`[data-session-key="${key}"]`);
+          await row(pinned).waitFor({ state: "visible" });
+          await planning.waitFor({ state: "visible" });
+
+          const triggerMove = async () => {
+            if (via === "drag") {
+              await row(pinned).dragTo(planning);
+              return;
+            }
+            const link = row(pinned).locator(".sidebar-recent-session__link");
+            await link.focus();
+            await page.keyboard.press("Shift+F10");
+            await openSessionMenuSubmenu(page, "Move to group");
+            const planningItem = page.getByRole("menuitemradio", {
+              name: "Planning",
+              exact: true,
+            });
+            await planningItem.focus();
+            await page.keyboard.press("Enter");
+          };
+
+          await gateway.deferNext("sessions.patch", { key, category: "Planning" });
+          await triggerMove();
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key, category: "Planning", expectedSessionId: checklist.sessionId },
+          });
+          await expect.poll(() => row(planning).count()).toBe(1);
+          await expect.poll(() => row(pinned).count()).toBe(0);
+          expect(await page.locator(`[data-session-key="${key}"]`).count()).toBe(1);
+          expect(await pinned.getByText("Team notes", { exact: true }).count()).toBe(1);
+          expect(await readSavedPins(page)).toEqual(["session:agent:main:notes", `session:${key}`]);
+          expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
+          if (via === "keyboard") {
+            await expect
+              .poll(() =>
+                row(planning)
+                  .locator(".sidebar-recent-session__link")
+                  .evaluate((el) => el === document.activeElement),
+              )
+              .toBe(true);
+          }
+
+          if (via === "drag") {
+            await row(planning).dragTo(planning);
+            expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
+            expect(await readSavedPins(page)).toEqual([
+              "session:agent:main:notes",
+              `session:${key}`,
+            ]);
+          }
+
+          await gateway.rejectDeferred("sessions.patch", {
+            code: "FORBIDDEN",
+            message: "Move refused",
+          });
+          await expect.poll(() => row(pinned).count()).toBe(1);
+          await expect.poll(() => row(planning).count()).toBe(0);
+          expect(await readSavedPins(page)).toEqual(["session:agent:main:notes", `session:${key}`]);
+          if (via === "keyboard") {
+            await expect
+              .poll(() =>
+                row(pinned)
+                  .locator(".sidebar-recent-session__link")
+                  .evaluate((el) => el === document.activeElement),
+              )
+              .toBe(true);
+          }
+
+          await gateway.deferNext("sessions.patch", { key, category: "Planning" });
+          await triggerMove();
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key, category: "Planning", expectedSessionId: checklist.sessionId },
+          });
+          await expect.poll(() => row(planning).count()).toBe(1);
+          await expect.poll(() => row(pinned).count()).toBe(0);
+          const beforeResolve = await row(planning)
+            .locator(".sidebar-recent-session__link")
+            .evaluate((el) => {
+              Reflect.set(window, "movedLinkProbe", el);
+              return el === document.activeElement;
+            });
+          await gateway.resolveDeferred("sessions.patch");
+          await expect.poll(() => readSavedPins(page)).toEqual(["session:agent:main:notes"]);
+          const afterResolve = await row(planning)
+            .locator(".sidebar-recent-session__link")
+            .evaluate((el) => ({
+              sameNode: el === Reflect.get(window, "movedLinkProbe"),
+              sameFocus: el === document.activeElement,
+            }));
+          expect(await row(planning).count()).toBe(1);
+          expect(await row(pinned).count()).toBe(0);
+          expect(afterResolve.sameNode).toBe(true);
+          if (via === "keyboard") {
+            expect(beforeResolve).toBe(true);
+            expect(afterResolve.sameFocus).toBe(true);
+          }
+        },
+        { viewport: { width: 1280, height: 800 } },
+      );
+    },
+  );
+
   it("personally pins a session dropped on the Pinned section without changing its group", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",

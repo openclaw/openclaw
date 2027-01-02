@@ -10,6 +10,7 @@ import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { prepareSessionDeferredMutation } from "./session-mutation-operations.ts";
 import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import {
+  type createOptimisticCategoryPatches,
   type createOptimisticRowField,
   createOptimisticRowPatches,
   type PendingRowTarget,
@@ -17,12 +18,18 @@ import {
   resolvePendingRowTarget,
 } from "./session-pending-rows.ts";
 
-type MetadataField = "label" | "icon" | "color" | "category";
+type MetadataField = "label" | "icon" | "color";
 type MetadataFieldOwner = ReturnType<typeof createOptimisticRowField<MetadataField>>;
+type CategoryOwner = ReturnType<typeof createOptimisticCategoryPatches>;
 type ArchiveOwner = ReturnType<typeof createOptimisticArchivePatches>;
 export type SessionPatchPreview = {
   target: PendingRowTarget;
-  claims: Array<readonly [Pick<MetadataFieldOwner, "settle"> | ArchiveOwner, symbol | null]>;
+  claims: Array<
+    readonly [
+      Pick<MetadataFieldOwner, "settle"> | Pick<CategoryOwner, "settle"> | ArchiveOwner,
+      symbol | null,
+    ]
+  >;
 };
 
 export function releaseSessionPatchPreview(preview: SessionPatchPreview) {
@@ -59,6 +66,7 @@ export function createOptimisticArchivePatches(host: SessionMutationsHost) {
 export function deferSessionPatch(
   host: SessionMutationsHost,
   metadataFields: Record<MetadataField, MetadataFieldOwner>,
+  categories: CategoryOwner,
   archive: ArchiveOwner,
   patch: SessionPatchRoute,
   key: string,
@@ -99,7 +107,7 @@ export function deferSessionPatch(
     return null;
   };
   const archiveToken = archiveClaim();
-  for (const field of ["label", "icon", "color", "category"] as const) {
+  for (const field of ["label", "icon", "color"] as const) {
     if (patchParams[field] !== undefined) {
       const owner = metadataFields[field];
       preview.claims.push([
@@ -107,6 +115,16 @@ export function deferSessionPatch(
         owner.prepare(() => patchParams[field]?.trim() || undefined)(target),
       ]);
     }
+  }
+  if (patchParams.category !== undefined) {
+    preview.claims.push([
+      categories,
+      categories.start(
+        target,
+        patchParams.category?.trim() || undefined,
+        Boolean(options.previewPinnedMove && options.expectedSessionId === target.sessionId),
+      ),
+    ]);
   }
   const prepared = prepareSessionDeferredMutation(
     (runtime) =>

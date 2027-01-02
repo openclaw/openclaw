@@ -96,6 +96,9 @@ export function captureSidebarSnapshotModel(
   if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
+  if (rows.some((row) => host.sidebarPinnedMovePreview?.(row))) {
+    return null;
+  }
   const bootRoster = context.sessions.captureBootRoster();
   const agents = context.agents.state.agentsList;
   if (!bootRoster || !agents) {
