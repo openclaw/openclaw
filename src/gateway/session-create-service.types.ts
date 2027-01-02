@@ -117,6 +117,7 @@ export type CreateGatewaySessionResult =
 export type CreateGatewaySessionParams = {
   requestedTarget?: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
   creationOperation?: SessionCreationOperation;
+  interruptSignal?: AbortSignal;
   onPhase?: (phase: SessionCreatePhase) => void;
   cfg: OpenClawConfig;
   operatorAuthority?: Promise<

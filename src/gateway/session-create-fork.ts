@@ -1,3 +1,5 @@
+import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
+import { errorShape } from "../../packages/gateway-protocol/src/schema/error-codes.js";
 import { rememberCliForkRequester } from "../agents/cli-fork-requester.js";
 import { captureGatewayForkRequester } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
@@ -8,6 +10,7 @@ import {
   isExplicitChatFork,
   type SessionEntryWithForkRequesterInput,
 } from "../config/sessions/session-entry-lineage.js";
+import { isRebuildingSessionTranscript } from "../config/sessions/session-transcript-projection-unavailable.js";
 import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
 import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type {
@@ -72,9 +75,25 @@ export async function prepareGatewaySessionFork(params: {
           forkFromParent(assertSourceCurrent),
         )
       : forkFromParent(assertSourceCurrent);
-  const fork = params.withCommit
-    ? await params.withCommit(forkWithCreation)
-    : await forkWithCreation();
+  let fork: Awaited<ReturnType<typeof forkWithCreation>>;
+  try {
+    fork = params.withCommit ? await params.withCommit(forkWithCreation) : await forkWithCreation();
+  } catch (error) {
+    if (
+      request.creation?.surface === "side-chat" &&
+      isRebuildingSessionTranscript(error, parent.entry)
+    ) {
+      return {
+        ok: false as const,
+        error: errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "The parent chat's history is being re-indexed. Try opening the side chat again in a moment.",
+          { retryable: true },
+        ),
+      };
+    }
+    throw error;
+  }
   if (fork.status === "too-large") {
     return invalidSessionRequest(
       `parent session is too large to fork (${fork.decision.parentTokens}/${fork.decision.maxTokens} tokens)`,

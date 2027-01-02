@@ -35,6 +35,8 @@ import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcrip
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
+import { waitForSessionTranscriptRebuild } from "./session-transcript-projection-recovery.js";
+import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as reconcile from "./session-transcript-reconcile.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
 import {
@@ -1002,6 +1004,10 @@ it.each<{
           "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
         )
         .run(sessionId);
+      await waitForSessionTranscriptRebuild(
+        { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+        () => {},
+      );
     }
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);
@@ -1163,6 +1169,41 @@ it.each(["cancelled", "too large", "without a compaction or reset"] as const)(
     }
   },
 );
+
+it("does not start an index rebuild for a side chat whose access ended", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-access-ended";
+  await seedParentTranscript(storePath, sessionId, [header(sessionId, root), ...turn("only")]);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+    .run(sessionId);
+  const start = vi.spyOn(reconcile, "startSessionTranscriptIndexReconcile");
+  const readStatus = readiness.readSessionTranscriptProjectionStatus;
+  let accessEnded = false;
+  const status = vi
+    .spyOn(readiness, "readSessionTranscriptProjectionStatus")
+    .mockImplementation(async (...args) => {
+      const pending = await readStatus(...args);
+      accessEnded = true;
+      return pending;
+    });
+  try {
+    await expect(
+      waitForSessionTranscriptRebuild(
+        { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+        () => {
+          if (accessEnded) {
+            throw new Error("operator access ended");
+          }
+        },
+      ),
+    ).rejects.toThrow("operator access ended");
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+    status.mockRestore();
+  }
+});
 
 it.each([undefined, "last-completed"] as const)(
   "keeps the message order of imported history stored before its parents (forkFrom=%s)",
