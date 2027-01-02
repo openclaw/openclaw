@@ -94,12 +94,22 @@ describe("one-shot CLI engine selection", () => {
     );
   });
 
-  it.each<[string, string[]?, string?, string?]>([
+  const setupReadFailure = ["CONFIG_READ_FAILED", "Config could not be read at", true] as const;
+  it.each<[string, string[]?, string?, string?, boolean?]>([
     ["root"],
     ["recommendation", ["onboard", "--json", "recommendations"]],
     ["recommendation mutation", ["onboard", "recommendations", "refresh"]],
     ["include"],
     ["missing include", undefined, "CONFIG_READ_FAILED", "Config could not be read at"],
+    ["baseline setup missing include", ["setup", "--baseline", "--json"], ...setupReadFailure],
+    [
+      "scripted setup missing include",
+      ["setup", "--non-interactive", "--accept-risk", "--json"],
+      ...setupReadFailure,
+    ],
+    ["onboard missing include", ["onboard"], ...setupReadFailure],
+    ["crestodian missing include", ["crestodian"], ...setupReadFailure],
+    ["configure missing include", ["configure"], ...setupReadFailure],
   ])(
     "preserves %s failure diagnostics before selecting storage",
     async (
@@ -107,6 +117,7 @@ describe("one-shot CLI engine selection", () => {
       args = ["models", "list"],
       code = "INVALID_CONFIG",
       heading = "Invalid config at",
+      expectRetry = false,
     ) => {
       await withState(async (state) => {
         const raw = source.includes("include")
@@ -117,10 +128,15 @@ describe("one-shot CLI engine selection", () => {
           await fs.writeFile(state.statePath("included.json"), "{ invalid config");
         }
 
-        await expect(prepare(...args)).rejects.toMatchObject({
+        const result = prepare(...args);
+        await expect(result).rejects.toMatchObject({
           code,
           message: expect.stringContaining(`${heading} ${state.configPath}:\n`),
         });
+        if (expectRetry) {
+          await expect(result).rejects.toThrow("Failed to read include file: included.json");
+          await expect(result).rejects.toThrow("Resolve the read error shown above, then retry.");
+        }
         expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
         await expectUnselected(state);
       });
