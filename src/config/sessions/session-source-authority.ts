@@ -105,7 +105,6 @@ export type SessionSourceAssertion = (() => void) & {
   ) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
-  plainEntryKeys?: (databaseKey: string) => string[] | undefined;
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
   prepareSessionSourceScope?: () => Promise<PreparedSessionSourceAuthority | undefined>;
   prepareSessionSourceEffect?: () => Promise<PreparedSessionSourceEffect>;
@@ -160,6 +159,25 @@ const sessionSourceScopes = new AsyncLocalStorage<
 >();
 
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
+const plainEntryKeys = new WeakMap<
+  SessionSourceAssertion,
+  (databaseKey: string) => string[] | undefined
+>();
+
+export function bindPlainSessionEntrySource(
+  source: PreparedSessionSourceAssertion,
+  databaseKey: string,
+  sessionKey: string,
+) {
+  plainEntryKeys.set(source, (key) =>
+    key === databaseKey && sessionKey.trim() ? [sessionKey] : undefined,
+  );
+}
+
+export function plainSessionEntryKeys(source: SessionSourceAssertion, databaseKey: string) {
+  return plainEntryKeys.get(source)?.(databaseKey);
+}
+
 const composedSources = new WeakMap<
   SessionSourceAssertion,
   readonly (SessionSourceAssertion | undefined)[]
@@ -600,11 +618,11 @@ export function composeSessionSourceAssertion(
   );
   composedSources.set(assertion, sources);
   if (check === forwardSessionSources && !options?.preparedCheck && !options?.hasOpaqueCheck) {
-    assertion.plainEntryKeys = (databaseKey) => {
+    plainEntryKeys.set(assertion, (databaseKey) => {
       const keys: string[] = [];
       for (const source of sources) {
         if (source) {
-          const part = source.plainEntryKeys?.(databaseKey);
+          const part = plainSessionEntryKeys(source, databaseKey);
           if (!part) {
             return undefined;
           }
@@ -612,7 +630,7 @@ export function composeSessionSourceAssertion(
         }
       }
       return keys;
-    };
+    });
   }
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);

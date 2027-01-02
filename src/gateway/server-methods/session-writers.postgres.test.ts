@@ -40,6 +40,14 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import * as cpu from "../../infra/worker-cpu.js";
+import {
+  captureSessionEntryCurrentCheckAsync,
+  composeSessionEntryCommitGuards,
+} from "../../plugin-sdk/session-binding-runtime.js";
+import {
+  applySessionEntryPatch,
+  getSessionEntryAsync,
+} from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -57,7 +65,6 @@ import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
-import { fixedEntrySources } from "./session-writers.sources.test-support.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
@@ -487,30 +494,62 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
-  it("locks an entry patch and its sources while another chat is blocked", async () => {
+  async function captureSource({ scope }: Chat, kind?: string) {
+    const { agentId, sessionKey, storePath } = scope;
+    const check = await captureSessionEntryCurrentCheckAsync({
+      agentId,
+      sessionKey,
+      storePath,
+      fields: ["archivedAt"],
+      isActive: kind === "guarded" ? () => true : undefined,
+      alternatives:
+        kind === "conversation"
+          ? [
+              {
+                conversations: [
+                  {
+                    channel: "slack",
+                    accountId: "default",
+                    kind: "channel",
+                    peerId: "channel:C_SYNTHETIC",
+                    sessionKey: null,
+                  },
+                ],
+              },
+            ]
+          : undefined,
+      errorMessage: "Source changed during the patch",
+    });
+    onTestFinished(check.release);
+    return kind === "opaque"
+      ? composeSessionEntryCommitGuards([check.source], (assertSource) => assertSource())
+      : check.source;
+  }
+  it("saves a plugin title with two source checks while another chat is blocked", async () => {
     const [a, b] = pair();
     const [c, d] = pair();
+    const source = composeSessionEntryCommitGuards([
+      await captureSource(c),
+      await captureSource(d),
+    ]);
     const blocked = await block(a);
     await gate!.query("SAVEPOINT target");
     await gate!.query(
       `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
       [b.scope.sessionId],
     );
-    const source = fixedEntrySources([c.scope, d.scope]);
     using earlier = await reserve(d);
-    const write = (target: Chat, label: string) =>
-      track(
-        applySessionEntryOperation(
-          target.scope,
-          { kind: "fields", patch: { label } },
-          {
-            workerGuard: target === b ? { source } : {},
-            skipMaintenance: true,
-          },
-        ),
-      );
     const queued = pending(b.scope.storePath);
-    const patch = write(b, "patched");
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        expected: { sessionId: b.scope.sessionId },
+        patch: { displayName: "Trip notes" },
+        authority: { kind: "source", source },
+        preserveActivity: true,
+        skipMaintenance: true,
+      }),
+    );
     await poll(queued).toBe(1);
     expect(await blocked()).toBe(1);
     earlier.release();
@@ -523,36 +562,46 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       ]);
       expect(probe.rows).toEqual([{ free: false }]);
     }
-    const later = write(c, "later");
+    const later = track(
+      applySessionEntryPatch({
+        ...c.scope,
+        patch: { displayName: "Later" },
+        skipMaintenance: true,
+      }),
+    );
     await poll(queued).toBe(1);
     await gate!.query("ROLLBACK TO target");
-    expect(await inTime(patch)).toMatchObject({ label: "patched" });
-    expect(await inTime(later)).toMatchObject({ label: "later" });
+    expect(await inTime(patch)).toMatchObject({ displayName: "Trip notes" });
+    expect(await inTime(later)).toMatchObject({ displayName: "Later" });
+    expect(await inTime(getSessionEntryAsync(b.scope))).toMatchObject({
+      displayName: "Trip notes",
+    });
     expect(await blocked()).toBe(1);
   });
   it("refuses an entry patch if the source changed after preparation", async () => {
     const [target, source] = pair();
     const blocked = await hold();
     await gate!.query("select pg_advisory_xact_lock($1)", [target.key]);
-    const patch = applySessionEntryOperation(
-      target.scope,
-      { kind: "fields", patch: { label: "stale" } },
-      { workerGuard: { source: fixedEntrySources([source.scope]) }, skipMaintenance: true },
-    );
+    const patch = applySessionEntryPatch({
+      ...target.scope,
+      patch: { displayName: "stale" },
+      authority: { kind: "source", source: await captureSource(source) },
+      skipMaintenance: true,
+    });
     const refused = track(expect(patch).rejects.toThrow("Source changed during the patch"));
     await poll(blocked).toBe(1);
-    const sql = `update ${source.schema}.session_nodes set label='changed', entry_json=(entry_json::jsonb || '{"label":"changed"}')::text where current_session_id=$1`;
+    const sql = `update ${source.schema}.session_nodes set archived_at=123, entry_json=(entry_json::jsonb || '{"archivedAt":123}')::text where current_session_id=$1`;
     expect((await gate!.query(sql, [source.scope.sessionId])).rowCount).toBe(1);
     await gate!.query("COMMIT");
     await refused;
-    expect((await exact(target))?.label).toBeUndefined();
+    expect((await getSessionEntryAsync(target.scope))?.displayName).toBeUndefined();
   });
-  it.each(["opaque", "cross-store", "lifecycle"])(
+  it.each(["opaque", "guarded", "conversation", "cross-store", "lifecycle"])(
     "keeps %s entry predicates exclusive",
     async (kind) => {
       const [a, b] = pair();
       const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
-      const source = fixedEntrySources([c.scope], kind === "opaque");
+      const source = await captureSource(c, kind);
       const runId = randomUUID();
       const ts = Date.now();
       const blocked = await hold();

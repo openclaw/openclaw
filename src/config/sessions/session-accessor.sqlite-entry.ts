@@ -75,6 +75,7 @@ import {
   canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
+  plainSessionEntryKeys,
   sessionEntryCommitGuardOptions,
   prepareSessionSourceAuthority,
   runWithSessionSourceScope,
@@ -348,7 +349,7 @@ function patchSourceKeys(
   ) {
     return undefined;
   }
-  return guard?.source?.plainEntryKeys?.(databaseKey);
+  return guard?.source && plainSessionEntryKeys(guard.source, databaseKey);
 }
 
 async function patchSqliteSessionEntrySnapshot(
@@ -552,7 +553,9 @@ async function patchSqliteSessionEntrySnapshot(
                     targetIdentity.key !== `file:${predicate.source.databaseIdentity}` ||
                     predicate.members ||
                     predicate.transcript ||
-                    predicate.conversationAlternatives,
+                    predicate.conversationAlternatives?.some(
+                      (alternative) => alternative.length > 0,
+                    ),
                 ))))
         ) {
           await source.release?.();
