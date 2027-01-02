@@ -1334,3 +1334,103 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
 });
+
+it("keeps preserved catalog tool outputs recoverable in history and complete on full read", () => {
+  const fullText = `BEGIN\n${"line\n".repeat(160)}END`;
+  const preserved = (id: string, textValue: string, truncated?: true) => ({
+    role: "assistant",
+    content: [text(`Tool result\n\n${textValue}`)],
+    __openclaw: {
+      id,
+      catalogDisplay: {
+        type: "toolResult",
+        toolName: "read",
+        toolCallId: `call-${id}`,
+        ...(truncated ? { truncated: true } : {}),
+      },
+    },
+  });
+  const complete = preserved("saved-complete", fullText);
+  const partialLong = preserved("saved-partial-long", fullText, true);
+  const partialShort = preserved("saved-partial-short", "Only retained", true);
+
+  const [historyComplete, historyPartialLong, historyPartialShort] = projectChatDisplayMessages([
+    complete,
+    partialLong,
+    partialShort,
+  ]);
+  expect(historyComplete).toMatchObject({
+    __openclaw: {
+      id: "saved-complete",
+      catalogSource: true,
+      catalogTruncated: true,
+      truncated: true,
+      reason: "display-cap",
+      truncatedField: "activity",
+    },
+    content: [{ type: "toolResult", content: [text(`${fullText.slice(0, 499)}…`)] }],
+  });
+  expect(historyPartialLong).toMatchObject({
+    __openclaw: {
+      id: "saved-partial-long",
+      catalogSource: true,
+      catalogTruncated: true,
+      truncated: true,
+      reason: "display-cap",
+      truncatedField: "activity",
+    },
+  });
+  expect(historyPartialShort).toMatchObject({
+    __openclaw: {
+      id: "saved-partial-short",
+      catalogSource: true,
+      catalogTruncated: true,
+    },
+    content: [{ type: "toolResult", content: [text("Only retained")] }],
+  });
+  expect(historyPartialShort).not.toHaveProperty("__openclaw.truncated");
+
+  const fullComplete = projectChatDisplayMessage(complete, {
+    fullCatalogOutput: true,
+    maxChars: 10_000,
+  });
+  expect(fullComplete).toMatchObject({
+    __openclaw: { id: "saved-complete", catalogSource: true },
+    content: [{ type: "toolResult", content: [text(fullText)] }],
+  });
+  expect(fullComplete).not.toHaveProperty("__openclaw.catalogTruncated");
+  expect(fullComplete).not.toHaveProperty("__openclaw.truncated");
+
+  const fullCapped = projectChatDisplayMessage(complete, { fullCatalogOutput: true, maxChars: 5 });
+  expect(fullCapped).toMatchObject({
+    __openclaw: {
+      id: "saved-complete",
+      catalogSource: true,
+      truncated: true,
+      reason: "display-cap",
+      truncatedField: "activity",
+    },
+    content: [{ type: "toolResult", content: [text("BEGIN")] }],
+  });
+  expect(fullCapped).not.toHaveProperty("__openclaw.catalogTruncated");
+
+  const fullPartialLong = projectChatDisplayMessage(partialLong, {
+    fullCatalogOutput: true,
+    maxChars: 10_000,
+  });
+  expect(fullPartialLong).toMatchObject({
+    __openclaw: { id: "saved-partial-long", catalogSource: true, catalogTruncated: true },
+    content: [{ type: "toolResult", content: [text(fullText)] }],
+  });
+  expect(fullPartialLong).not.toHaveProperty("__openclaw.truncated");
+
+  const fullPartialShort = projectChatDisplayMessage(partialShort, {
+    fullCatalogOutput: true,
+    maxChars: 10_000,
+  });
+  expect(fullPartialShort).toMatchObject({
+    __openclaw: { id: "saved-partial-short", catalogSource: true, catalogTruncated: true },
+    content: [{ type: "toolResult", content: [text("Only retained")] }],
+  });
+  expect(fullPartialShort).not.toHaveProperty("__openclaw.truncated");
+});

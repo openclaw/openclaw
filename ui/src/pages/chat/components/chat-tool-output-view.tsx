@@ -130,7 +130,7 @@ export function ChatToolOutput(props: Props) {
         return { state: "unavailable", card: null };
       }
       const messageId = card.resultMessageId;
-      if (!sessionKey || !messageId || !card.callId || !loader) {
+      if (!sessionKey || !messageId || !loader || (!card.callId && !card.outputTruncated)) {
         return { state: card.outputTruncated ? "unavailable" : "idle", card: null };
       }
       const result = await loader({
@@ -149,8 +149,9 @@ export function ChatToolOutput(props: Props) {
       if (!loadedCard) {
         return { state: "unavailable", card: null };
       }
+      const { catalogTruncated: _previewCatalogTruncated, ...baseCard } = card;
       return {
-        card: { ...card, ...loadedCard },
+        card: { ...baseCard, ...loadedCard },
         state:
           loadedCard.outputTruncated || isLegacyToolOutputUnavailable(loadedCard)
             ? "unavailable"
