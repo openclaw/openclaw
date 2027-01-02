@@ -8,7 +8,11 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { buildRuntimeContextCustomMessage } from "../../embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "../../embedded-agent-runner/run/runtime-context-prompt.js";
+import { projectRuntimeContextFragments } from "../../internal-runtime-context.js";
 import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 import { buildActiveSubagentRuntimeContext } from "./subagent-active-context.js";
@@ -231,6 +235,39 @@ it("resends waiting results only when they change, not when the subagent lists d
     "## Active Subagents\nnone",
     "## Child results awaiting delivery\nnone",
   ]);
+});
+
+it("reads waiting results out of the combined snapshots older versions stored", async () => {
+  const facts = async () =>
+    (
+      await buildRuntimeFactsContext({
+        cfg: {},
+        sessionKey: parent,
+        agentId: "main",
+        executionHost: false,
+        capabilityToolNames: new Set(["sessions_spawn"]),
+      })
+    ).slice(0, 2);
+  seedResult({ runId: "first" });
+  const firstOnly = await facts();
+  seedResult({ runId: "second" });
+  seed({ runId: "helper", execution: { status: "running", startedAt: Date.now() } });
+  const both = await facts();
+  const combined = [
+    {
+      kind: "conversation-data" as const,
+      text: both.map((fragment) => fragment.text).join("\n\n"),
+    },
+  ];
+  for (const carry of [
+    (fragments: typeof both) => buildRuntimeContextCustomMessage("ignored", fragments),
+    (fragments: typeof both) =>
+      buildSystemUpdateMessage(projectRuntimeContextFragments(fragments), "runtime-context", false),
+  ]) {
+    const omit = omitCarriedSnapshots([carry(firstOnly.slice(1)), carry(combined)]);
+    expect(omit(firstOnly)).toEqual(firstOnly);
+    expect(omit(both)).toEqual([]);
+  }
 });
 
 it("labels a private consumption consumed_privately while its requester wake remains", async () => {

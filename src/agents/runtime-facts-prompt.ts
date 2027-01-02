@@ -88,6 +88,8 @@ const SNAPSHOTS: readonly Snapshot[] = [
   { kind: "runtime-instruction", headings: [REMINDER_OFFERS_HEADING], absent: REMINDER_OFFERS_OFF },
 ];
 
+const EMBEDDED_RESULTS = new RegExp(`\\n\\n(?=${PENDING_RESULTS_HEADING}\\n)`);
+
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
   const heading = text.split("\n", 1)[0]!;
   return SNAPSHOTS.findIndex(
@@ -107,9 +109,14 @@ export function omitCarriedSnapshots(
       continue;
     }
     for (const fragment of readRuntimeContextFragments(message)) {
-      const slot = snapshotSlot(fragment);
-      if (slot >= 0 && !sent.has(slot)) {
-        sent.set(slot, fragment.text);
+      if (snapshotSlot(fragment) < 0) {
+        continue;
+      }
+      for (const text of fragment.text.split(EMBEDDED_RESULTS)) {
+        const slot = snapshotSlot({ kind: fragment.kind, text });
+        if (slot >= 0 && !sent.has(slot)) {
+          sent.set(slot, text);
+        }
       }
     }
   }
