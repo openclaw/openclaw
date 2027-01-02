@@ -12,6 +12,7 @@ import { withEngineStoreAdmission } from "./admission-scope.js";
 import { getDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 import { postgresReaderStatus } from "./postgres-reader-status.js";
+import { readerLagSql } from "./postgres-reader.js";
 import { tryPostgresReport } from "./postgres-report.worker.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () => {
@@ -71,8 +72,8 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
         tryPostgresReport(writer, reader, (db) => db.isTransaction),
       );
       expect(reportRead.value).toBe(true);
-      const lag = calls.mock.calls.findIndex(([sql]) =>
-        sql.includes("pg_last_xact_replay_timestamp"),
+      const lag = calls.mock.calls.findIndex(
+        ([sql]) => sql === readerLagSql(false) || sql === readerLagSql(true),
       );
       const identity = calls.mock.calls.findIndex(([sql]) => sql.includes("openclaw_schema_meta"));
       const begin = transaction.mock.calls.findIndex(([sql]) => sql.startsWith("BEGIN"));
@@ -88,8 +89,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
           const context = captureOpenClawStateReadWorkerContext();
           const read = () => countChannelIngressQueueHealth(state.root, context);
           clock.mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS - 1000);
+          const started = performance.now();
           const report = await read();
-          expect(report.expiresAt).toBeLessThanOrEqual(performance.now() + 1000);
+          expect(report.expiresAt).toBeLessThanOrEqual(started + 1002);
           const held = await withOpenClawStateDatabaseReadSnapshot(read);
           expect(held.expiresAt).toBeUndefined();
           expect(held.pressure).toEqual([]);
