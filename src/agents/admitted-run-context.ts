@@ -44,7 +44,11 @@ import {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
-import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
+import {
+  isOperatorAccessProgramAllowed,
+  type OperatorAccessProgramPolicy,
+} from "./operator-access-program.js";
+import { readScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
@@ -232,6 +236,17 @@ export function assertOperatorModelAllowed(
   createOperatorModelSelectionAssertion(authority, model)();
 }
 
+export function assertModelPolicy(
+  policy: AdmittedRunOperatorAuthority["modelPolicy"],
+  model: OperatorModelSelection | undefined,
+): void {
+  if (policy && (!model || !policy.allows(model))) {
+    throw new Error(
+      "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.",
+    );
+  }
+}
+
 export function createOperatorModelSelectionAssertion(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -241,14 +256,24 @@ export function createOperatorModelSelectionAssertion(
       return;
     }
     assertAdmittedRunOperatorAuthority(authority);
-    const policy = authority.modelPolicy;
-    if (policy && (!model || !policy.allows(model))) {
-      throw new Error(
-        "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.",
-      );
-    }
+    assertModelPolicy(authority.modelPolicy, model);
     assertOperatorAccessProgramAllowed(authority, model?.cyberAccessProgram);
   });
+}
+
+function assertAccessProgramPolicy(
+  authority: OperatorAccessProgramPolicy,
+  program: CyberAccessProgram | undefined,
+  context?: "model-change",
+): void {
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
+    throw new OperatorAccessProgramDeniedError(
+      context === "model-change"
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
+    );
+  }
 }
 
 export function assertOperatorAccessProgramAllowed(
@@ -260,14 +285,7 @@ export function assertOperatorAccessProgramAllowed(
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
-    const level = accessProgramLabels[program];
-    throw new OperatorAccessProgramDeniedError(
-      context === "model-change"
-        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
-        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
-    );
-  }
+  assertAccessProgramPolicy(authority, program, context);
 }
 
 export function bindOperatorModelExecution(
@@ -320,6 +338,44 @@ export function readRunOperatorAuthority(params: {
     readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
     readPreparedRunOperatorAuthority(params.preparedRunAdmission)
   );
+}
+
+type RunAdmissionReference = Parameters<typeof readRunOperatorAuthority>[0];
+
+export function readRunAccessProgramPolicy(
+  params: RunAdmissionReference,
+): OperatorAccessProgramPolicy | undefined {
+  return (
+    readRunOperatorAuthority(params) ??
+    readScheduledRunAccessPolicy(params.admittedRunContext ?? params.preparedRunAdmission)
+  );
+}
+
+export function assertRunModelAllowed(
+  params: RunAdmissionReference,
+  model: OperatorModelSelection | undefined,
+): void {
+  const authority = readRunOperatorAuthority(params);
+  if (authority) {
+    assertOperatorModelAllowed(authority, model);
+  } else {
+    assertModelPolicy(readRunAccessProgramPolicy(params)?.modelPolicy, model);
+  }
+}
+
+export function assertRunAccessProgramAllowed(
+  params: RunAdmissionReference,
+  program: CyberAccessProgram | undefined,
+): void {
+  const authority = readRunOperatorAuthority(params);
+  if (authority) {
+    assertOperatorAccessProgramAllowed(authority, program);
+    return;
+  }
+  const policy = readRunAccessProgramPolicy(params);
+  if (policy) {
+    assertAccessProgramPolicy(policy, program);
+  }
 }
 
 export type PreparedAgentRunAdmission = Readonly<{

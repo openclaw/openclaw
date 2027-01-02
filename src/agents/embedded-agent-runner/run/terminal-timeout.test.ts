@@ -371,7 +371,7 @@ it("names the run limit that fired and how to raise it", async () => {
 
 it("keeps idle timeout settings in the log, not the reply", async () => {
   const text =
-    "The AI model stopped responding, so check any completed work before asking it to continue.";
+    "The AI service did not answer, so this reply is not finished. Ask again to continue.";
   const warn = vi.spyOn(log, "warn");
   const { result } = await resolveTerminal({
     terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },

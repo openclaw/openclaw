@@ -453,20 +453,24 @@ function normalizeSandboxRegistryEntry(entry: SandboxRegistryEntry): SandboxRegi
 function readRegistryRows(
   db: EngineConnection,
   kind: "container" | "browser",
-  filter?: { backendId: string; scopeKey: string },
+  filter?: { backendId?: string; scopeKey: string },
 ): SandboxRegistryRow[] {
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
     .selectAll()
     .where("registry_kind", "=", kind);
-  if (filter) {
+  if (filter?.backendId !== undefined) {
     query = query
       .where("session_key", "=", filter.scopeKey)
       .where("backend_id", "=", filter.backendId);
+  } else if (filter) {
+    query = query.where((eb) =>
+      eb.or([eb("session_key", "=", filter.scopeKey), eb("session_key", "is", null)]),
+    );
   }
   return executeSqliteQuerySync(
     db,
-    filter
+    filter?.backendId !== undefined
       ? query
           .orderBy("last_used_at_ms", (order) => order.desc().nullsLast())
           .orderBy("container_name", "asc")
@@ -501,11 +505,17 @@ function readSandboxRegistryRowInDatabase(
 }
 
 export const sandboxRegistryReadOperations = {
-  "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
+  "sandboxRegistry.list": (
+    { workspaceDir, scopeKey }: { workspaceDir?: string; scopeKey?: string },
+    db: EngineConnection,
+  ) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, "container")
+    entries: readRegistryRows(db, "container", scopeKey === undefined ? undefined : { scopeKey })
       .map((row) => rowToContainerEntry(row, workspaceDir))
-      .filter((entry): entry is SandboxRegistryEntry => entry !== null),
+      .filter(
+        (entry): entry is SandboxRegistryEntry =>
+          entry !== null && (scopeKey === undefined || entry.sessionKey === scopeKey),
+      ),
   }),
   "sandboxRegistry.get": ({ containerName }: { containerName: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.get" as const,

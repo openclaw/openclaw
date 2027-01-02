@@ -490,9 +490,10 @@ export function prepareSessionEventProjection(
         };
         deliveries.set(references.history, delivery);
       }
-      const fieldRefs =
-        rowDeltas &&
-        hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
+      const fieldRefs = hasGatewayClientCap(
+        client.connect.caps,
+        GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS,
+      );
       const variant = Number(fieldRefs) + (omitMessage ? 2 : 0);
       let projected = delivery.variants[variant];
       if (!projected) {

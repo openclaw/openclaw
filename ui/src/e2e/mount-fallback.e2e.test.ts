@@ -252,10 +252,10 @@ registeredElementSuite.define(() => {
       await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => customElements.get("openclaw-app") !== undefined);
 
-      expect(await page.locator("#openclaw-boot-shell").isVisible()).toBe(true);
-      expect(
-        await page.locator("#openclaw-boot-shell .loading-skeleton__composer").isVisible(),
-      ).toBe(true);
+      const shell = page.locator("#openclaw-boot-shell");
+      expect(await shell.isVisible()).toBe(true);
+      expect(await shell.locator(".loading-skeleton__title").isVisible()).toBe(true);
+      expect(await shell.locator(".loading-skeleton__composer").isVisible()).toBe(false);
       expect(await counter(page, renderCountKey)).toBeNull();
 
       await exhaustMountRecovery(page);

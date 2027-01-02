@@ -4,6 +4,7 @@ import {
   installMockGateway,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { waitForChatMenuWarmup } from "./settle.test-support.ts";
 
 declare global {
   interface Window {
@@ -28,6 +29,7 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.list", { match: { spawnedBy: "agent:main:main" } });
       const textarea = page.locator(".agent-chat__composer-combobox textarea");
       await textarea.fill("Typing ");
+      await waitForChatMenuWarmup(page);
       await waitForChatScrollIdle(page);
       await textarea.focus();
       await page.evaluate(

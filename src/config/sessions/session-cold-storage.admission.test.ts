@@ -5,10 +5,14 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { statIfExists } from "../../infra/path-existence.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
-import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
@@ -424,11 +428,11 @@ it("releases only the idle archive carrier under pressure across two stores", as
     await vi.waitFor(() => expect(pressureRetirements()).toBe(retired + 2));
   }));
 
-it("skips close-time WAL truncation during cold-batch worker-commit while keeping writes ordered and shrinking WAL via automatic cold maintenance", async () =>
+it("leaves WAL truncation to maintenance and owner shutdown across a cold batch and restore", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const fixture = await createSessionColdStorageFixture(state.statePath("cold-close-wal.sqlite"));
     const expected = fixture.snapshot();
-    const walPath = `${fixture.options.path}-wal`;
+    const walBytes = async () => (await statIfExists(`${fixture.options.path}-wal`))?.size ?? 0;
     const input = { config: maintenanceConfig(fixture.options.path) };
     const writerScope = { ...fixture.scope, sessionId: currentId };
     const trace = createTrajectoryEvent({
@@ -457,7 +461,7 @@ it("skips close-time WAL truncation during cold-batch worker-commit while keepin
               fixture.database(),
             );
             const result = await run();
-            walBytesAfterColdBatch = (await fs.stat(walPath).catch(() => ({ size: 0 }))).size;
+            walBytesAfterColdBatch = await walBytes();
             return result;
           },
           operation,
@@ -478,8 +482,13 @@ it("skips close-time WAL truncation during cold-batch worker-commit while keepin
     // Subsequent automatic cold maintenance shrinks the WAL to 0 without any manual checkpoint.
     const maintained = await runSessionColdStorageMaintenance(input);
     expect(maintained.archivedTranscripts).toBe(0);
-    expect((await fs.stat(walPath).catch(() => ({ size: 0 }))).size).toBe(0);
+    expect(await walBytes()).toBe(0);
 
     await restoreSessionColdTranscript(fixture.scope);
+    expect(await walBytes()).toBeGreaterThan(0);
+    expect(fixture.snapshot()).toEqual(expected);
+
+    expect(await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path)).toBe(true);
+    expect(await walBytes()).toBe(0);
     expect(fixture.snapshot()).toEqual(expected);
   }));

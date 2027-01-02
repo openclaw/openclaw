@@ -327,6 +327,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
+        _ cursor: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     public typealias PrepareVideo = @Sendable (
@@ -371,6 +372,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     private let withdrawPendingInputImpl: WithdrawPendingInput?
     public let sessionRoutingContract: String?
+    let loadSessionRoutingContract: (@Sendable () async -> String?)?
     public let supportsSessionSettingsCAS: Bool
     public let supportsInputCustody: Bool
 
@@ -378,6 +380,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         sendTargetedMessage: @escaping SendTargetedMessage,
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
+        loadSessionRoutingContract: (@Sendable () async -> String?)? = nil,
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
@@ -390,6 +393,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         self.inlineLimit = inlineLimit
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
+        self.loadSessionRoutingContract = loadSessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
     }
@@ -398,29 +402,6 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func withdrawPendingInput(sessionKey: String, agentID: String?, runID: String) async throws -> Bool? {
         guard let withdraw = self.withdrawPendingInputImpl else { return nil }
         return try await withdraw(sessionKey, agentID, runID)
-    }
-
-    public func sendMessage(
-        sessionKey: String,
-        agentID: String? = nil,
-        expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
-        queueMode: OpenClawChatQueueMode? = nil,
-        message: String,
-        thinking: String,
-        idempotencyKey: String,
-        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        try await self.sendMessage(
-            sessionKey: sessionKey,
-            target: OpenClawChatSendTarget(
-                agentID: agentID,
-                expectedSessionRoutingContract: self.sessionRoutingContract,
-                expectedSessionSettings: expectedSessionSettings,
-                queueMode: queueMode),
-            message: message,
-            thinking: thinking,
-            idempotencyKey: idempotencyKey,
-            attachments: attachments)
     }
 
     public func sendMessage(
@@ -437,9 +418,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func requestHistory(
         sessionKey: String,
         agentID: String? = nil,
+        cursor: String? = nil,
         inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, cursor, inputRunIDs)
     }
 }
 
@@ -979,6 +961,7 @@ public protocol OpenClawChatTransport: Sendable {
     /// Captures the current route for a durable outbox flush. Implementations
     /// backed by a mutable gateway must override this with route-checked calls.
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult
+    func supportsLocalOutboxCapture() async -> Bool
     /// Whether the current Gateway refuses a queued message whose last read entry left the chat.
     /// Nil means the route is not available.
     func gatewayChecksExpectedLeaf() async -> Bool?
@@ -1074,6 +1057,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage?
     #if os(iOS)
     func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
     #endif
@@ -1113,6 +1097,10 @@ extension OpenClawChatTransport {
 
     public func loadEmbedScriptsPermission() async -> Bool {
         false
+    }
+
+    public func loadProfileAvatar(id _: String, revision _: String) async -> CGImage? {
+        nil
     }
 
     public func loadSourceFavicon(host _: String) async -> CGImage? {
@@ -1242,6 +1230,10 @@ extension OpenClawChatTransport {
         false
     }
 
+    public func supportsLocalOutboxCapture() async -> Bool {
+        false
+    }
+
     public func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: { sessionKey, target, message, thinking, idempotencyKey, attachments in
@@ -1253,8 +1245,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistoryWithReceipts: { sessionKey, _, runIDs in
-                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+            requestHistoryWithReceipts: { sessionKey, _, cursor, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: runIDs)
             }))
     }
 

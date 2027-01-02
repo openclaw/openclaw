@@ -226,6 +226,9 @@ _openclaw_root_completion
     proof.command("a").command("b").option("--nested-only");
     proof.command("a_b").option("--flat-only");
     const cases = [
+      ["openclaw completion -sf", "openclaw completion -sfish"],
+      ["openclaw completion -ysf", "openclaw completion -ysfish"],
+      ["openclaw completion -sfish --wr", "openclaw completion -sfish --write-state"],
       ["openclaw completion -ys f", "openclaw completion -ys fish"],
       ["openclaw completion --shell=f", "openclaw completion --shell=fish"],
       ["openclaw completion -s f", "openclaw completion -s fish"],
@@ -419,6 +422,10 @@ ${cases
   });
 
   itWithPowerShell.each([
+    ["openclaw completion '--shell=f'", ["--shell=fish"]],
+    ['openclaw completion "--shell=f"', ["--shell=fish"]],
+    ["openclaw completion '-sf'", ["-sfish"]],
+    ["openclaw completion '--shell=f", ["--shell=fish"]],
     ["openclaw 'completion' --shell f", ["fish"]],
     ["openclaw 'gateway' 'status' --j", ["--json"]],
     ["openclaw gateway --token 'status' --f", ["--force"]],

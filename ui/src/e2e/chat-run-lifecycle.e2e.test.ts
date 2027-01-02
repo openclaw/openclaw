@@ -2,11 +2,13 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { afterEach, expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openAiAuthor } from "./chat-flow.test-support.ts";
+import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import {
   advancePastPointerSendGuard,
   openMockAbortableRun,
@@ -541,45 +543,77 @@ suite.define(() => {
     await stopButton(page).waitFor();
   });
 
-  it("replays the exact-run Stop and keeps the follow-up paused after reconnect", async () => {
-    const page = await newPage({});
-    await page.clock.install();
-    const sessionKey = "agent:main:main";
-    const gateway = await installMockGateway(page, { sessionKey });
+  it.each([
+    { followUp: "saved", confirmed: true },
+    { followUp: "unconfirmed", confirmed: false },
+  ])(
+    "replays the exact-run Stop and keeps the $followUp follow-up paused after reconnect",
+    async ({ confirmed }) => {
+      const page = await newPage({});
+      await page.clock.install();
+      const sessionKey = "agent:main:main";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureCapabilities: [
+          GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
+          GATEWAY_SERVER_CAPS.SESSION_QUEUE_CONTROL,
+        ],
+      });
 
-    await page.goto(suite.server.baseUrl + "settings/appearance");
-    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const runId = await sendPrompt(page, gateway, "keep this run stoppable");
-    const stop = stopButton(page);
-    await stop.waitFor({ state: "visible" });
-    const composer = page.locator(".agent-chat__input textarea");
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const runId = await sendPrompt(page, gateway, "keep this run stoppable");
+      const stop = stopButton(page);
+      await stop.waitFor({ state: "visible" });
+      const composer = page.locator(".agent-chat__input textarea");
 
-    await composer.fill("wait for Resume");
-    await composer.press("Enter");
-    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
-    await gateway.setOnline(false);
-    await expect
-      .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
-      .toBe("reconnecting");
-    await stop.waitFor({ state: "visible" });
-    expect(await stop.isEnabled()).toBe(true);
+      if (!confirmed) {
+        await gateway.deferNext("chat.send");
+      }
+      await composer.fill("wait for Resume");
+      await composer.press("Enter");
+      await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(confirmed ? 0 : 1);
+      await gateway.setOnline(false);
+      await expect
+        .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
+        .toBe("reconnecting");
+      await stop.waitFor({ state: "visible" });
+      expect(await stop.isEnabled()).toBe(true);
 
-    await advancePastPointerSendGuard(page);
-    await stop.click();
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-    await composer.fill("keep this draft");
-    expect(await composer.inputValue()).toBe("keep this draft");
+      await advancePastPointerSendGuard(page);
+      await stop.click();
+      expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+      await composer.fill("keep this draft");
+      expect(await composer.inputValue()).toBe("keep this draft");
 
-    await gateway.setOnline(true);
-    const abort = await gateway.waitForRequest("chat.abort");
-    expect(abort.params).toEqual({ runId, sessionKey, userInitiated: true });
-    await page.getByText("Queue paused", { exact: true }).waitFor();
-    await stop.waitFor({ state: "detached" });
-    expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
-    expect(await composer.inputValue()).toBe("keep this draft");
-  });
+      await gateway.setOnline(true);
+      const abort = await gateway.waitForRequest("sessions.abort");
+      expect(abort.params).toEqual({
+        key: sessionKey,
+        runId,
+        pauseQueued: true,
+        userInitiated: true,
+      });
+      await page.getByText("Queue paused", { exact: true }).waitFor();
+      await stop.waitFor({ state: "detached" });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+      expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
+      expect(await composer.inputValue()).toBe("keep this draft");
+      if (!confirmed) {
+        await page.locator(".chat-queue__resume").click();
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
+        const sends = await gateway.getRequests("chat.send", { message: "wait for Resume" });
+        const keys = sends.map(
+          ({ params }) => (params as { idempotencyKey: string }).idempotencyKey,
+        );
+        expect(keys).toHaveLength(2);
+        expect(new Set(keys).size).toBe(1);
+      }
+    },
+  );
 
   it("keeps a finalizing mock-Gateway run active after a no-op Stop refresh", async () => {
     const run = await openAbortable("finalizing-run");

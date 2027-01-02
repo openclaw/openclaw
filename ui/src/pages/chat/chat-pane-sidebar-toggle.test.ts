@@ -13,6 +13,7 @@ import {
   getPaneTestRuntime,
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { switchableSideChats } from "./side-chats.ts";
 import {
   ensureSidebarConversation,
   isSidebarSlotVisible,
@@ -118,7 +119,7 @@ describe("chat pane sidebar toggles", () => {
     expect(visible("companion")).toBe(false);
     expect(menuActions()).not.toContain("session-companion");
   });
-  it("opens a draft Side chat pane and leaves the fork for the first message", async () => {
+  it("opens a draft Side chat pane, forks on the first message, and drops a parked draft with its Gateway", async () => {
     const { pane, state, dispatch, visible } = shortcutPane();
     const createResult = vi.fn();
     state.sessions.createResult = createResult;
@@ -137,6 +138,8 @@ describe("chat pane sidebar toggles", () => {
           narrow: () => false,
           navigable: () => true,
           routeSessionKey: () => state.sessionKey,
+          forget: vi.fn(),
+          focus: vi.fn(),
           persist: (saved) => {
             layout = saved;
           },
@@ -153,6 +156,52 @@ describe("chat pane sidebar toggles", () => {
     expect(pane.context.chatSubmissions.readCreateFor(key)?.draft).toBeDefined();
     expect(createResult).not.toHaveBeenCalled();
     expect(visible("companion")).toBe(false);
+
+    const { composer, draft } = pane.context.chatSubmissions.readCreateFor(key)!;
+    const gateway = pane.context.gateway;
+    const listeners: (() => void)[] = [];
+    vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
+      listeners.push(() => listener(gateway.snapshot));
+      return () => {};
+    });
+    composer!.message = "Unsent";
+    draft!.sideChat!.select("agent:main:dashboard:other");
+    expect(composer!.hasInput).toBe(true);
+    Object.assign(gateway, { connectionRevision: (gateway.connectionRevision ?? 0) + 1 });
+    listeners.forEach((notify) => notify());
+    expect(composer!.hasInput).toBe(false);
+  });
+  it("ignores a side chat lookup that a newer one replaced", async () => {
+    const { pane, state, dispatch } = shortcutPane();
+    const row = (key: string) => ({
+      key,
+      kind: "direct" as const,
+      updatedAt: 1,
+      createdSurface: "side-chat",
+      parentSessionKey: state.sessionKey,
+    });
+    const replies: ((sessions: ReturnType<typeof row>[]) => void)[] = [];
+    vi.spyOn(state.client!, "request").mockImplementation(
+      () =>
+        new Promise<never>((resolve) => {
+          replies.push((sessions) => resolve({ sessions } as never));
+        }),
+    );
+    const onPaneSessionChange = vi.fn(() => true);
+    pane.onPaneSessionChange = onPaneSessionChange;
+    dispatch(panelCases[1]);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    dispatch(panelCases[1]);
+    await vi.waitFor(() => expect(replies).toHaveLength(2));
+    replies[1]!([row("kept")]);
+    await vi.waitFor(() => expect(onPaneSessionChange).toHaveBeenCalledTimes(1));
+    replies[0]!([row("kept"), row("archived")]);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(
+      switchableSideChats(state.client, [], state.sessionKey).map((candidate) => candidate.key),
+    ).toEqual(["kept"]);
   });
   it("activates a stored Workspace tab from the rail", () => {
     const sidebarLayout = openSlot(openSlot({ columns: [] }, "workspace"), "terminal");

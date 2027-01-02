@@ -39,6 +39,7 @@ import {
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
 import { encodeControlUiHtmlBody, setControlUiHtmlEncodingHeaders } from "./control-ui-static.js";
+import { resolveControlUiSavedPageWaitMs } from "./control-ui.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
@@ -153,11 +154,11 @@ export async function servePublicSessionRepresentation(params: {
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
         () => {
-          if (!representation.isCurrent()) {
-            return false as const;
-          }
           if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
+          }
+          if (!representation.isCurrent()) {
+            return false as const;
           }
           res.setHeader("ETag", htmlEtag);
           setControlUiHtmlEncodingHeaders(res, encoding);
@@ -272,6 +273,7 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
+    res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", resolveControlUiSavedPageWaitMs(config));
     return end(
       404,
       renderPublicSessionDocument({
@@ -326,6 +328,7 @@ export async function serveControlUiPublicChat(params: {
     };
     const offset = Number(offsetText);
     const token = await mintExistingPublicSessionShareToken(locator);
+    res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", resolveControlUiSavedPageWaitMs(config));
     return await servePublicSessionRepresentation({
       ...params,
       locator,

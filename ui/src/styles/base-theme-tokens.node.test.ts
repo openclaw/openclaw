@@ -8,7 +8,7 @@ import {
   readThemeBlocks,
   resolveThemes,
   resolveOpaqueColor,
-} from "./theme-palette.test-support.ts";
+} from "../../../scripts/lib/control-ui-theme-tokens.ts";
 
 const stylesDir = path.dirname(fileURLToPath(import.meta.url));
 const readStyle = (name: string) => fs.readFileSync(path.join(stylesDir, name), "utf8");

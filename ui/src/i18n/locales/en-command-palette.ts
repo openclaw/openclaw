@@ -37,10 +37,9 @@ const enCommandPalette = {
     modelSearchFailed: "OpenClaw couldn’t load the model list. Edit your search to try again.",
     skillSearchFailed: "Couldn’t search skills. Change your search to try again.",
     pluginSearchFailed: "Couldn’t search plugins. Change your search to try again.",
+    automationSearchFailed: "Couldn’t search automations. Edit your search to try again.",
     searchPartial: "OpenClaw couldn’t search all messages. Edit your search to try again.",
     searchMore: "More matches may exist. Refine your search.",
-    searchNoneRecent:
-      "No matching messages in recent history. Add a distinctive word to search older messages.",
     categories: {
       search: "Search",
       navigation: en.palette.categories.navigation,

@@ -34,9 +34,10 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
-  restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
+  restartSource?: SessionEntry["resumeAfterRestart"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
+  settledQueueRunIds?: readonly string[];
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -123,7 +124,10 @@ export function restartResumeSkipReason(
   if (isAcpSessionKey(sessionKey) || entry?.acp || entry?.modelSelectionLocked) {
     return "external-owner";
   }
-  if (isSubagentSessionKey(sessionKey) || (entry?.createdVia === "spawn" && !directChat)) {
+  if (
+    isSubagentSessionKey(sessionKey) ||
+    (entry?.createdVia === "spawn" && !entry.createdIndependently && !directChat)
+  ) {
     return "subagent";
   }
   if (entry?.archivedAt !== undefined) {
@@ -418,7 +422,7 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart" | "queueOrder"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
@@ -431,6 +435,10 @@ export function projectSessionLifecyclePatch(
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
     patch.lastActivityAt = params.visibleActivityAt;
   }
+  if (terminal && entry.queueOrder && params.settledQueueRunIds?.length) {
+    const order = entry.queueOrder.filter((runId) => !params.settledQueueRunIds?.includes(runId));
+    patch.queueOrder = order.length ? order : undefined;
+  }
   if (
     params.gatewayShutdown &&
     patch.lifecycleRunId &&
@@ -442,7 +450,8 @@ export function projectSessionLifecyclePatch(
   ) {
     patch.resumeAfterRestart = createRestartResumeMarker({
       sourceRunId: patch.lifecycleRunId,
-      operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+      ...params.restartSource,
     });
   } else if (
     eventRunId &&
@@ -470,7 +479,7 @@ export function projectSessionLifecyclePatch(
         : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       sourceRunId,
-      operatorSource: params.restartOperatorSource,
+      ...params.restartSource,
     });
   }
   if (

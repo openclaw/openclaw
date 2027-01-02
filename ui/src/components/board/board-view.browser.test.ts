@@ -7,6 +7,7 @@ import type { BoardSnapshot } from "../../lib/board/types.ts";
 import { createBoardWidget } from "../../lib/board/widget.test-support.ts";
 import "../../styles/base.css";
 import "../../styles/chat/board.css";
+import { answerDelete } from "./board-view.test-support.ts";
 import "./board-view.tsx";
 
 type OpenClawBoardView = HTMLElementTagNameMap["openclaw-board-view"];
@@ -431,6 +432,7 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     expect(panel.scrollTop).toBeGreaterThan(0);
 
     await userEvent.keyboard("{Enter}");
+    await answerDelete("Delete widget");
     await selected.promise;
     expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_remove", name: "first" }]);
   });

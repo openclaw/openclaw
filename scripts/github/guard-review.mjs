@@ -5,6 +5,7 @@ import {
   isMaintainerDependencyWorkspaceChange,
 } from "./dependency-manifests.mjs";
 import {
+  GitHubCiEvidenceError,
   GitHubDiffDataError,
   GitHubRateLimitError,
   GitHubReadTimeoutError,
@@ -24,6 +25,7 @@ export const securityReviewContracts = {
     context: "openclaw/dependency-review",
     commentMarker: "<!-- openclaw:dependency-graph-guard -->",
     approvalCommand: "/allow-dependencies-change",
+    awaiting: "An admin or SecOps member must approve the current PR revision",
     success: {
       clear: { description: "No dependency changes require review.", requiresApproval: false },
       removals: { description: "Dependency removals are informational.", requiresApproval: false },
@@ -41,6 +43,20 @@ export const securityReviewContracts = {
       clear: { description: "No sensitive product changes", requiresApproval: false },
       approved: {
         description: "Sensitive changes have maintainer authority",
+        requiresApproval: true,
+      },
+    },
+  },
+  schemaFloor: {
+    context: "openclaw/schema-floor-review",
+    commentMarker: "<!-- openclaw:schema-floor-guard -->",
+    approvalCommand: "/allow-schema-floor-change",
+    independentApproval: true,
+    awaiting: "Another maintainer must approve the current PR revision",
+    success: {
+      clear: { description: "No schema floor change requires review", requiresApproval: false },
+      approved: {
+        description: "Another maintainer approved the schema change",
         requiresApproval: true,
       },
     },
@@ -117,7 +133,11 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
   await assertGuardUnchanged(review);
   const guardStatusIds = [];
   const approvals = [];
-  for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
+  for (const contract of [
+    securityReviewContracts.dependency,
+    securityReviewContracts.sensitive,
+    securityReviewContracts.schemaFloor,
+  ]) {
     const status = latest(contract.context);
     const description = inspect(status, contract.context, "success");
     const decision = Object.values(contract.success).find(
@@ -389,12 +409,12 @@ export async function readGuardReview(previousReview) {
   return review;
 }
 
-export async function openGuard({ context, commentMarker, approvalCommand }, prepared) {
+export async function openGuard(contract, prepared) {
   const review = prepared ?? (await readGuardReview());
   if (!review) {
     return null;
   }
-  const guard = { ...review, context, commentMarker, approvalCommand };
+  const guard = { ...review, ...contract };
   // Invalidate previous approval before any fallible file or authority reads.
   await publishGuardStatus(guard, "pending", "Security review has not completed");
   review.guards?.push(guard);
@@ -421,7 +441,8 @@ export async function openGuard({ context, commentMarker, approvalCommand }, pre
 export async function failGuard(guard, error, { terminal = false } = {}) {
   if (
     error instanceof GitHubRateLimitError ||
-    (!terminal && error instanceof GitHubReadTimeoutError) ||
+    (!terminal &&
+      (error instanceof GitHubReadTimeoutError || error instanceof GitHubCiEvidenceError)) ||
     error instanceof GitHubStatusFailurePublishedError ||
     error instanceof GitHubStatusPublicationError ||
     error instanceof ObsoleteReviewError
@@ -562,17 +583,78 @@ export function withApprovalRequest(guard, body) {
   return `${guard.commentMarker}\n${requestMarker}${record} -->${body.slice(guard.commentMarker.length)}`;
 }
 
+const commitPeopleQuery =
+  "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid commits(first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{commit{abbreviatedOid authors(first:100){totalCount nodes{email user{databaseId}}} committer{email user{databaseId}}}}}}}}";
+
+async function readContributorIds(guard) {
+  const { pullRequest } = guard;
+  const ids = new Set([pullRequest.user.id]);
+  const unlinked = new Set();
+  let cursor;
+  let count = 0;
+  let complete = true;
+  do {
+    const data = await guard.api
+      .graphql(commitPeopleQuery, {
+        owner: guard.owner,
+        name: guard.repo,
+        number: pullRequest.number,
+        ...(cursor ? { cursor } : {}),
+      })
+      .catch((error) => {
+        if (error instanceof GitHubRateLimitError) {
+          throw error;
+        }
+        throw new GitHubReadTimeoutError(`Commit authors are unavailable: ${error.message}`, {
+          cause: error,
+        });
+      });
+    const current = data?.repository?.pullRequest;
+    if (current?.headRefOid !== pullRequest.head.sha || !Array.isArray(current.commits?.nodes)) {
+      throw new GitHubReadTimeoutError("GitHub did not return the current revision's commits.");
+    }
+    const { nodes, pageInfo, totalCount } = current.commits;
+    for (const { commit } of nodes) {
+      complete &&= commit.authors.nodes.length === commit.authors.totalCount;
+      for (const person of [...commit.authors.nodes, commit.committer]) {
+        if (person?.user?.databaseId) {
+          ids.add(person.user.databaseId);
+        } else if (
+          person?.email !== "noreply@github.com" &&
+          !person?.email?.endsWith("[bot]@users.noreply.github.com")
+        ) {
+          unlinked.add(commit.abbreviatedOid);
+        }
+      }
+    }
+    count += nodes.length;
+    cursor = pageInfo.hasNextPage ? pageInfo.endCursor : undefined;
+    complete &&= Boolean(cursor) || (count === totalCount && count === pullRequest.commits);
+  } while (cursor);
+  guard.approvalBlocker = !complete
+    ? "GitHub did not return every commit and author of this PR. Split the PR or squash its commits, then push again."
+    : unlinked.size > 0
+      ? `GitHub cannot link an author, co-author, or committer to an account in ${[...unlinked].slice(0, 10).join(", ")}. Correct those commit identities, then push again.`
+      : undefined;
+  return guard.approvalBlocker ? null : ids;
+}
+
 export async function findMaintainerApproval(guard) {
   const { pullRequest } = guard;
   const sha = pullRequest.head.sha;
-  const authorRole = await approverRole(guard, pullRequest.user, { author: true });
+  const authorRole = guard.independentApproval
+    ? null
+    : await approverRole(guard, pullRequest.user, { author: true });
   if (authorRole) {
     return { kind: "author", login: pullRequest.user.login, role: authorRole, sha };
   }
   const comments = await guard.api.paginate(`${guard.issuePath}/comments`);
   guard.approvalRequest = approvalRequest(guard, comments);
+  const contributors = guard.independentApproval
+    ? await readContributorIds(guard)
+    : new Set([pullRequest.user.id]);
   const since = Date.parse(guard.approvalRequest.requestedAt);
-  if (!Number.isFinite(since)) {
+  if (!contributors || !Number.isFinite(since)) {
     return null;
   }
   for (const comment of comments.toReversed()) {
@@ -580,7 +662,7 @@ export async function findMaintainerApproval(guard) {
       !parseApprovalCommands(comment.body).includes(guard.approvalCommand) ||
       !(Date.parse(comment.created_at) > since) ||
       comment.updated_at !== comment.created_at ||
-      comment.user?.id === pullRequest.user.id
+      contributors.has(comment.user?.id)
     ) {
       continue;
     }
@@ -600,11 +682,7 @@ export async function finishGuard(guard, { description, requiresApproval = false
   await publishGuardStatus(
     guard,
     allowed ? "success" : "pending",
-    allowed
-      ? description
-      : guard.approvalCommand === securityReviewContracts.dependency.approvalCommand
-        ? "An admin or SecOps member must approve the current PR revision"
-        : "A maintainer must approve the current PR revision",
+    allowed ? description : (guard.awaiting ?? "A maintainer must approve the current PR revision"),
   );
   guard.approval = approval;
   return allowed;

@@ -12,6 +12,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool.js";
 import type { BridgeWorkerData } from "../infra/postgres-sync/protocol.js";
@@ -437,6 +438,9 @@ describe.each([
   beforeEach(async () => {
     vi.spyOn(control, "runNativeSection");
     vi.resetModules();
+    if (command.type === "backup.runs") {
+      vi.spyOn(Date, "now");
+    }
     loaded.clear();
     holdImport = false;
     importStarted = Promise.withResolvers<void>();
@@ -510,6 +514,73 @@ describe.each([
   });
 
   if (command.type === "backup.runs") {
+    const pending = () => {
+      throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
+    };
+    it.each(["shared", "host"] as const)(
+      "honors an expired CLI admission budget with a %s clock even after a clock rollback",
+      async (clock) => {
+        const consumed = vi.fn();
+        if (clock === "host") {
+          vi.mocked(channel.request).mockResolvedValueOnce({ input: -1n, consumed });
+        }
+        const cliAdmissionDeadlineNs = clock === "host" ? "host" : process.hrtime.bigint() - 1n;
+        vi.mocked(Date.now).mockReturnValue(Date.now() - 10_000);
+        freshAdmission.mockImplementation(pending);
+        const reply = await mock.handler(
+          {
+            ...request,
+            command,
+            checkFreshAdmission: true,
+            cliAdmissionDeadlineNs,
+          },
+          channel,
+        );
+
+        expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
+        expect(freshAdmission).toHaveBeenCalledTimes(clock === "host" ? 2 : 1);
+        expect(mock.open).not.toHaveBeenCalled();
+        expect(consumed).toHaveBeenCalledTimes(clock === "host" ? 1 : 0);
+      },
+    );
+
+    it("rechecks the caller's remaining time after a delayed budget reply", async () => {
+      const consumed = vi.fn();
+      let now = process.hrtime.bigint();
+      vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
+      vi.mocked(channel.request)
+        .mockImplementationOnce(async () => {
+          now += 200_000_000n;
+          return { input: 100_000_000n, consumed };
+        })
+        .mockResolvedValueOnce({ input: 90_000_000n, consumed });
+      freshAdmission.mockImplementationOnce(pending).mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(3);
+      expect(consumed).toHaveBeenCalledTimes(2);
+    });
+
+    it("admits a lease released before the caller reports an expired deadline", async () => {
+      const consumed = vi.fn();
+      vi.mocked(channel.request).mockResolvedValueOnce({ input: 0n, consumed });
+      freshAdmission.mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(2);
+      expect(consumed).toHaveBeenCalledOnce();
+    });
+
     it("checks the filesystem policy once while loading a registered handler", async () => {
       const filesystem = await import("../infra/sqlite-wal-filesystem.js");
       const { stateReadRegistry } = await import("./openclaw-state-read-operation-registry.js");
