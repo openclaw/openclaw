@@ -91,6 +91,34 @@ describe("security CLI", () => {
     runSecurityAuditCore.mockResolvedValue(auditReport());
   });
 
+  it("renders control characters safely while retaining the original JSON finding", async () => {
+    const title = "Plugin demo\r\n\u001b[2Jtools\u202e";
+    runSecurityAuditCore.mockResolvedValue({
+      ...auditReport(1),
+      findings: [
+        {
+          checkId: "plugins.code_safety",
+          severity: "critical",
+          title,
+          detail: "Detail\nmetadata",
+          remediation: title,
+        },
+      ],
+    });
+    await run();
+    const output = String(runtimeLogs.at(-1));
+    expect(output).toContain("demo\\r\\ntools");
+    expect(output).toContain("  Detail\n  | metadata");
+    expect(output).not.toContain("\nmetadata");
+    expect(output).not.toContain("\u001b[2J");
+    expect(output).not.toContain("\u202e");
+    await run("--json");
+    expect(JSON.parse(String(runtimeLogs.at(-1))).findings[0]).toMatchObject({
+      title,
+      detail: "Detail\nmetadata",
+    });
+  });
+
   it("runs audit with read-only SecretRef resolution and prints JSON diagnostics", async () => {
     const sourceConfig = {
       gateway: {

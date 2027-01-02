@@ -14,13 +14,26 @@ import {
   isPinnedRegistrySpec,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import {
+  normalizePluginsConfigWithResolverCore,
+  type NormalizePluginId,
+} from "../plugins/config-normalization-shared.js";
+import {
+  resolveEffectivePluginActivationState,
+  resolveMemorySlotDecision,
+  withContextEngineOwner,
+} from "../plugins/config-state.js";
+import { loadPluginManifestRegistryForInstalledIndex } from "../plugins/manifest-registry-installed.js";
+import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
   loadPluginRegistrySnapshot,
+  type PluginRegistryRecord,
+  type PluginRegistrySnapshot,
 } from "../plugins/plugin-registry.js";
+import { resolveUserPath } from "../utils.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { listInstalledPluginDirs } from "./installed-plugin-dirs.js";
 
@@ -102,30 +115,50 @@ async function isChannelPluginConfigured(
 function resolveEnabledExtensionPluginIds(params: {
   cfg: OpenClawConfig;
   pluginDirs: string[];
+  pluginIndex: PluginRegistrySnapshot;
+  manifestRegistry: PluginManifestRegistry;
+  indexedExtensions: ReadonlyMap<string, PluginRegistryRecord>;
+  normalizePluginId: NormalizePluginId;
 }): string[] {
-  const normalized = normalizePluginsConfig(params.cfg.plugins);
-  if (!normalized.enabled) {
-    return [];
-  }
-
-  const allowSet = new Set(normalized.allow);
-  const denySet = new Set(normalized.deny);
-  const entryById = new Map(Object.entries(normalized.entries));
-
+  const config = withContextEngineOwner(
+    normalizePluginsConfigWithResolverCore(params.cfg.plugins, params.normalizePluginId),
+    params.pluginIndex.plugins,
+    params.normalizePluginId,
+  );
+  const kinds = new Map(params.manifestRegistry.plugins.map((record) => [record.id, record.kind]));
+  let selectedMemoryPluginId: string | null = null;
   const enabled: string[] = [];
   for (const id of params.pluginDirs) {
     const normalizedId = normalizeOptionalLowercaseString(id);
     if (!normalizedId) {
       continue;
     }
-    if (denySet.has(normalizedId)) {
+    const plugin = params.indexedExtensions.get(id);
+    // Unindexed extension directories retain the global install policy.
+    const activation = resolveEffectivePluginActivationState({
+      id: plugin?.pluginId ?? normalizedId,
+      origin: plugin?.origin ?? "global",
+      channelIds: plugin?.contributions?.channels,
+      config,
+      rootConfig: params.cfg,
+    });
+    if (!activation.enabled) {
       continue;
     }
-    if (allowSet.size > 0 && !allowSet.has(normalizedId)) {
-      continue;
-    }
-    if (entryById.get(normalizedId)?.enabled === false) {
-      continue;
+    if (plugin) {
+      const decision = resolveMemorySlotDecision({
+        origin: plugin.origin,
+        id: plugin.pluginId,
+        kind: kinds.get(plugin.pluginId),
+        slot: config.slots.memory,
+        selectedId: selectedMemoryPluginId,
+      });
+      if (!decision.enabled) {
+        continue;
+      }
+      if (decision.selected) {
+        selectedMemoryPluginId = plugin.pluginId;
+      }
     }
     enabled.push(normalizedId);
   }
@@ -136,6 +169,7 @@ async function collectNpmInstallFindings(
   installs: Array<[string, Omit<InstallRecordBase, "source">]>,
   stateDir: string,
   directory: "extensions" | "hooks",
+  env?: NodeJS.ProcessEnv,
 ): Promise<SecurityAuditFinding[]> {
   const unpinned = installs
     .filter(([, record]) => typeof record.spec === "string" && !isPinnedRegistrySpec(record.spec))
@@ -150,7 +184,7 @@ async function collectNpmInstallFindings(
       continue;
     }
     const installPath = record.installPath ?? path.join(stateDir, directory, id);
-    const installedVersion = await readInstalledPackageVersion(installPath);
+    const installedVersion = await readInstalledPackageVersion(resolveUserPath(installPath, env));
     if (!installedVersion || installedVersion === recordedVersion) {
       continue;
     }
@@ -202,22 +236,91 @@ async function collectNpmInstallFindings(
 export async function collectPluginsTrustFindings(params: {
   cfg: OpenClawConfig;
   stateDir: string;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { extensionsDir, pluginDirs } = await listInstalledPluginDirs({
-    stateDir: params.stateDir,
-  });
-  if (pluginDirs.length > 0) {
-    const allow = params.cfg.plugins?.allow;
-    const allowConfigured = Array.isArray(allow) && allow.length > 0;
+  const { roots, pluginInstalls, extensionsDir, extensionCount, inventoryErrors } =
+    await listInstalledPluginDirs({
+      env: params.env,
+      stateDir: params.stateDir,
+    });
+  const allow = params.cfg.plugins?.allow;
+  const allowConfigured = Array.isArray(allow) && allow.length > 0;
+  if (roots.size > 0) {
     const pluginIndex = loadPluginRegistrySnapshot({
+      env: params.env,
+      workspaceDir: params.workspaceDir,
       config: params.cfg,
       stateDir: params.stateDir,
     });
-    const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
+    for (const diagnostic of pluginIndex.diagnostics) {
+      if (
+        diagnostic.code === "configured-plugin-path-inspection-failed" ||
+        diagnostic.code === "plugin-discovery-inspection-failed" ||
+        diagnostic.code === "plugin-manifest-inspection-failed"
+      ) {
+        inventoryErrors.add(`plugin discovery (${diagnostic.errorCode ?? "inspection failed"})`);
+      }
+    }
+    const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
+      index: pluginIndex,
+      env: params.env,
+      workspaceDir: params.workspaceDir,
+      includeDisabled: true,
+    });
+    const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex, { manifestRegistry });
 
-    if (allowConfigured) {
-      const installedPluginIds = new Set(pluginDirs.map((dir) => path.basename(dir).toLowerCase()));
+    // A package can contribute several separately allowlisted runtime entries.
+    const indexedExtensions = new Map<string, PluginRegistryRecord>();
+    const runtimeRootById = new Map<string, string>();
+    const idsByRoot = new Map<string, string[]>();
+    for (const plugin of pluginIndex.plugins) {
+      if (!plugin.rootDir || plugin.origin === "bundled") {
+        continue;
+      }
+      const root = roots.has(plugin.rootDir)
+        ? plugin.rootDir
+        : await realpathOrResolve(plugin.rootDir);
+      if (roots.has(root)) {
+        const ids = idsByRoot.get(root) ?? [];
+        indexedExtensions.set(plugin.pluginId, plugin);
+        runtimeRootById.set(normalizePluginId(plugin.pluginId).toLowerCase(), root);
+        ids.push(plugin.pluginId);
+        idsByRoot.set(root, ids);
+      }
+    }
+    const toolCandidates = new Set<string>();
+    const copiedIds = new Set<string>();
+    const copiedLabels: { id: string; label: string }[] = [];
+    for (const [root, entry] of roots) {
+      const runtimeIds = idsByRoot.get(root);
+      // A recorded root can outlive discovery. Keep it in inventory and static scans,
+      // but only infer a plugin from its directory name for legacy, unrecorded extensions.
+      if (!runtimeIds && entry.recorded) {
+        // An install owner is not a runtime ID, even when multiple records share the root.
+        continue;
+      }
+      for (const id of runtimeIds ?? [entry.id]) {
+        if (entry.directoryName) {
+          copiedLabels.push({
+            id: normalizePluginId(id).toLowerCase(),
+            label: entry.directoryName.toLowerCase(),
+          });
+        }
+        const selectedRoot = runtimeRootById.get(normalizePluginId(id).toLowerCase());
+        if (selectedRoot && selectedRoot !== root) {
+          continue;
+        }
+        toolCandidates.add(id);
+        if (entry.directoryName) {
+          copiedIds.add(id.toLowerCase());
+        }
+      }
+    }
+
+    if (allowConfigured && inventoryErrors.size === 0) {
+      const installedPluginIds = new Set(Array.from(toolCandidates, (id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -248,6 +351,8 @@ export async function collectPluginsTrustFindings(params: {
 
     if (!allowConfigured) {
       const channelPlugins = await listReadOnlyChannelPluginsForConfigAsync(params.cfg, {
+        env: params.env,
+        workspaceDir: params.workspaceDir,
         stateDir: params.stateDir,
       });
       const skillCommandsLikelyExposed = (
@@ -276,23 +381,39 @@ export async function collectPluginsTrustFindings(params: {
         )
       ).some(Boolean);
 
-      findings.push({
-        checkId: "plugins.extensions_no_allowlist",
-        severity: skillCommandsLikelyExposed ? "critical" : "warn",
-        title: "Extensions exist but plugins.allow is not set",
-        detail:
-          `Found ${pluginDirs.length} extension(s) under ${extensionsDir}. Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
-          (skillCommandsLikelyExposed
-            ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
-            : ""),
-        remediation:
-          "Set plugins.allow to an explicit list of plugin ids you trust. A non-empty plugins.allow also restricts bundled plugins; run 'openclaw plugins list --enabled --verbose' first and include the bundled plugin ids you want to keep enabled.",
-      });
+      // Keep existing directory-scoped suppressions separate from newly covered roots.
+      const addWarning = (checkId: string, count: number, location: string) => {
+        if (!count) {
+          return;
+        }
+        findings.push({
+          checkId,
+          severity: skillCommandsLikelyExposed ? "critical" : "warn",
+          title: "Extensions exist but plugins.allow is not set",
+          detail:
+            `Found ${count} extension(s) ${location}. Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
+            (skillCommandsLikelyExposed
+              ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
+              : ""),
+          remediation:
+            "Set plugins.allow to an explicit list of plugin ids you trust. A non-empty plugins.allow also restricts bundled plugins; run 'openclaw plugins list --enabled --verbose' first and include the bundled plugin ids you want to keep enabled.",
+        });
+      };
+      addWarning("plugins.extensions_no_allowlist", extensionCount, `under ${extensionsDir}`);
+      addWarning(
+        "plugins.recorded_no_allowlist",
+        roots.size - extensionCount,
+        "in recorded install locations outside the extensions directory",
+      );
     }
 
     const enabledExtensionPluginIds = resolveEnabledExtensionPluginIds({
       cfg: params.cfg,
-      pluginDirs,
+      pluginDirs: [...toolCandidates],
+      pluginIndex,
+      manifestRegistry,
+      indexedExtensions,
+      normalizePluginId,
     });
     if (enabledExtensionPluginIds.length > 0) {
       const [
@@ -337,8 +458,7 @@ export async function collectPluginsTrustFindings(params: {
         });
       }
 
-      const permissiveContexts: string[] = [];
-      for (const context of contexts) {
+      const policiesByContext = contexts.map((context) => {
         const sandboxMode = resolveSandboxConfigForAgent(params.cfg, context.agentId).mode;
         const policies = resolveConfiguredToolPolicies({
           cfg: params.cfg,
@@ -346,18 +466,39 @@ export async function collectPluginsTrustFindings(params: {
           sandboxMode,
           agentId: context.agentId,
         }).map((policy) => expandPolicyWithPluginGroups(policy, pluginGroups));
-        if (pluginGroups.all.some((tool) => isToolAllowedByPolicies(tool, policies))) {
-          permissiveContexts.push(context.label);
-        }
-      }
+        return { label: context.label, policies };
+      });
 
-      if (permissiveContexts.length > 0) {
+      const enabledIds = new Set(
+        enabledExtensionPluginIds.map((id) => normalizePluginId(id).toLowerCase()),
+      );
+      const aggregate = copiedLabels.filter(({ id }) => enabledIds.has(id));
+      const reachableContexts = (ids: string[]) => {
+        const tools = ids.flatMap((id) => pluginGroups.byPlugin.get(id) ?? []);
+        return policiesByContext
+          .filter(({ policies }) => tools.some((tool) => isToolAllowedByPolicies(tool, policies)))
+          .map(({ label }) => label);
+      };
+      for (const copied of [true, false]) {
+        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
+        const selectedContexts = reachableContexts(
+          ids.map((id) => normalizePluginId(id).toLowerCase()),
+        );
+        if (!selectedContexts.length) {
+          continue;
+        }
+        const labels = new Set(copied ? aggregate.map(({ label }) => label) : ids);
+        const permissiveContexts = copied
+          ? reachableContexts(aggregate.map(({ id }) => id))
+          : selectedContexts;
         findings.push({
-          checkId: "plugins.tools_reachable_permissive_policy",
+          checkId: copied
+            ? "plugins.tools_reachable_permissive_policy"
+            : "plugins.recorded_tools_reachable_permissive_policy",
           severity: "warn",
           title: "Extension plugin tools may be reachable under permissive tool policy",
           detail:
-            `Enabled extension plugins: ${enabledExtensionPluginIds.join(", ")}.\n` +
+            `Enabled extension plugins: ${[...labels].join(", ")}.\n` +
             `Permissive tool policy contexts:\n${permissiveContexts.map((entry) => `- ${entry}`).join("\n")}`,
           remediation:
             "Use restrictive profiles (`minimal`/`coding`) or explicit tool allowlists that exclude plugin tools for agents handling untrusted input.",
@@ -366,23 +507,38 @@ export async function collectPluginsTrustFindings(params: {
     }
   }
 
-  const pluginInstalls = await loadInstalledPluginIndexInstallRecords({
-    stateDir: params.stateDir,
-  });
+  if (allowConfigured && inventoryErrors.size > 0) {
+    findings.push({
+      checkId: "plugins.allow_inventory_incomplete",
+      severity: "warn",
+      title: "Plugin allowlist check is incomplete",
+      detail: `Could not verify plugins.allow against installed plugins. Could not read: ${[...inventoryErrors].join(", ")}.`,
+      remediation:
+        "Check directory permissions and recorded install paths, then rerun openclaw security audit.",
+    });
+  }
+
   const npmPluginInstalls = Object.entries(pluginInstalls).filter(
     ([, record]) => record?.source === "npm",
   );
   findings.push(
-    ...(await collectNpmInstallFindings(npmPluginInstalls, params.stateDir, "extensions")),
+    ...(await collectNpmInstallFindings(
+      npmPluginInstalls,
+      params.stateDir,
+      "extensions",
+      params.env,
+    )),
   );
 
   const hookInstalls = readHookInstalls({
-    env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir },
+    env: { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir },
   });
   const npmHookInstalls = Object.entries(hookInstalls).filter(
     ([, record]) => record?.source === "npm",
   );
-  findings.push(...(await collectNpmInstallFindings(npmHookInstalls, params.stateDir, "hooks")));
+  findings.push(
+    ...(await collectNpmInstallFindings(npmHookInstalls, params.stateDir, "hooks", params.env)),
+  );
 
   return findings;
 }

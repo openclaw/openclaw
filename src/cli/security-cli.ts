@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, readConfigFileSnapshot } from "../config/config.js";
 import { defaultRuntime } from "../runtime.js";
@@ -195,10 +196,12 @@ export function registerSecurityCli(program: Command) {
         lines.push("");
         lines.push(heading(label));
         for (const f of list) {
-          lines.push(`${theme.muted(f.checkId)} ${f.title}`);
-          lines.push(`  ${f.detail}`);
+          lines.push(
+            `${theme.muted(sanitizeTerminalText(f.checkId))} ${sanitizeTerminalText(f.title)}`,
+          );
+          lines.push(`  ${f.detail.split("\n").map(sanitizeTerminalText).join("\n  | ")}`);
           if (f.remediation?.trim()) {
-            lines.push(`  ${muted(`Fix: ${f.remediation.trim()}`)}`);
+            lines.push(`  ${muted(`Fix: ${sanitizeTerminalText(f.remediation.trim())}`)}`);
           }
         }
       }

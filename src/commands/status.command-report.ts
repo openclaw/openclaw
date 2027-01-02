@@ -4,6 +4,7 @@ import {
   describePairingConnectRequirement,
   type ConnectPairingRequiredReason,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { TableColumn } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
@@ -120,11 +121,17 @@ export async function buildStatusCommandReportLines(
             ? theme.warn("WARN")
             : theme.muted("INFO");
       const appendFinding = (finding: SecurityAuditFinding) => {
-        securityAuditLines.push(`  ${severityLabel(finding.severity)} ${finding.title}`);
-        securityAuditLines.push(`    ${shortenText(finding.detail.replaceAll("\n", " "), 160)}`);
+        securityAuditLines.push(
+          `  ${severityLabel(finding.severity)} ${sanitizeTerminalText(finding.title)}`,
+        );
+        securityAuditLines.push(
+          `    ${shortenText(sanitizeTerminalText(finding.detail.replaceAll("\n", " ")), 160)}`,
+        );
         const remediation = finding.remediation?.trim();
         if (remediation) {
-          securityAuditLines.push(`    ${theme.muted(`Fix: ${remediation}`)}`);
+          securityAuditLines.push(
+            `    ${theme.muted(`Fix: ${sanitizeTerminalText(remediation)}`)}`,
+          );
         }
       };
       const severityRank = (severity: SecurityAuditFinding["severity"]) =>

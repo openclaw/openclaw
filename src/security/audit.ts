@@ -1178,10 +1178,18 @@ export async function runSecurityAuditCore(
         timeoutMs: context.deepTimeoutMs,
       })),
     );
-    findings.push(...(await auditNonDeep.collectPluginsTrustFindings({ cfg, stateDir })));
+    findings.push(
+      ...(await auditNonDeep.collectPluginsTrustFindings({
+        cfg,
+        stateDir,
+        env,
+        workspaceDir: context.workspaceDir,
+      })),
+    );
     findings.push(
       ...(await collectDeepCodeSafetyFindings({
         cfg,
+        env,
         stateDir,
         deep: context.deep,
         workspaceDir: context.workspaceDir,

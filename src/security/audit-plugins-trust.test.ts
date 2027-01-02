@@ -11,6 +11,8 @@ import { writeConfigMachineState } from "../state/config-machine-state-write.js"
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 import { collectPluginsTrustFindings } from "./audit-plugins-trust.js";
+import { collectPluginsCodeSafetyFindings } from "./audit.deep.runtime.js";
+import { runSecurityAuditCore } from "./audit.js";
 
 const mockChannelPlugins = vi.hoisted(() => [
   {
@@ -21,6 +23,16 @@ const mockChannelPlugins = vi.hoisted(() => [
   },
 ]);
 const mockPluginRegistryIds = vi.hoisted(() => ["anthropic", "discord", "some-plugin"]);
+const mockDiagnostics = vi.hoisted(() => [] as { code: string; errorCode: string }[]);
+const mockPackage = vi.hoisted(() => ({ rootDir: "", linkedRoot: "" }));
+const mockManifests = vi.hoisted(() => [] as { id: string; kind: string | string[] }[]);
+
+// mock-isolation: Provide manifest kinds for the fixture registry without live discovery.
+vi.mock("../plugins/manifest-registry-installed.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/manifest-registry-installed.js")>()),
+  loadPluginManifestRegistryForInstalledIndex: () => ({ plugins: mockManifests, diagnostics: [] }),
+}));
+
 const mockPluginTools = vi.hoisted(() => ({ names: ["some_plugin_tool"] as string[] | undefined }));
 
 const readInstalledPackageVersionMock = vi.hoisted(() =>
@@ -40,23 +52,28 @@ vi.mock("../infra/package-update-utils.js", async (importOriginal) => ({
   readInstalledPackageVersion: readInstalledPackageVersionMock,
 }));
 
-// mock-isolation: Use explicit fixture enablement without loading plugin runtime state.
-vi.mock("../plugins/config-state.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/config-state.js")>()),
-  normalizePluginsConfig: (config: OpenClawConfig["plugins"]) => ({
-    allow: config?.allow ?? [],
-    deny: config?.deny ?? [],
-    enabled: config?.enabled !== false,
-    entries: config?.entries ?? {},
-  }),
-}));
-
 vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
-  createPluginRegistryIdNormalizer: () => (id: string) => id,
+  createPluginRegistryIdNormalizer: () => (id: string) =>
+    id === "previous-demo" ? "some-plugin" : id,
   loadPluginRegistrySnapshot: () => ({
-    diagnostics: [],
-    plugins: mockPluginRegistryIds.map((pluginId) => ({
+    diagnostics: mockDiagnostics,
+    plugins: [
+      ...mockPluginRegistryIds,
+      ...(mockPackage.rootDir ? ["pack/one", "pack/two"] : []),
+    ].map((pluginId) => ({
+      origin: "config",
+      rootDir:
+        pluginId === "some-plugin" && mockPackage.linkedRoot
+          ? mockPackage.linkedRoot
+          : pluginId.startsWith("pack/")
+            ? mockPackage.rootDir
+            : path.resolve("fixtures", pluginId),
+      installOwner: pluginId.startsWith("pack/")
+        ? "pack"
+        : pluginId === "some-plugin"
+          ? pluginId
+          : undefined,
       pluginId,
       contributions:
         pluginId === "some-plugin" && mockPluginTools.names !== undefined
@@ -131,6 +148,10 @@ describe("security audit install metadata findings", () => {
   });
 
   afterEach(async () => {
+    mockPackage.rootDir = "";
+    mockPackage.linkedRoot = "";
+    mockManifests.length = 0;
+    mockDiagnostics.length = 0;
     await closeOpenClawStateDatabaseAsync();
   });
 
@@ -139,6 +160,628 @@ describe("security audit install metadata findings", () => {
     if (fixtureRoot) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
     }
+  });
+
+  it.each(["copied", "npm", "linked"])(
+    "audits %s plugin roots once by plugin id",
+    async (layout) => {
+      const stateDir = await makeTmpDir(layout);
+      const root =
+        layout === "copied"
+          ? path.join(stateDir, "extensions", "some-plugin")
+          : layout === "npm"
+            ? path.join(stateDir, "npm", "projects", "demo", "node_modules", "demo")
+            : await makeTmpDir("external-source");
+      await fs.mkdir(root, { recursive: true });
+      mockPackage.linkedRoot = await fs.realpath(root);
+      await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+      await writePluginIndexInstallRecords(stateDir, {
+        "some-plugin":
+          layout === "npm"
+            ? { source: "npm", installPath: root }
+            : { source: "path", sourcePath: root },
+      });
+      const trust = await runInstallMetadataAudit({}, stateDir);
+      expect(
+        requireInstallFinding(
+          trust,
+          layout === "copied" ? "plugins.extensions_no_allowlist" : "plugins.recorded_no_allowlist",
+        ).detail,
+      ).toContain("Found 1 extension(s)");
+      expect(
+        requireInstallFinding(
+          trust,
+          layout === "copied"
+            ? "plugins.tools_reachable_permissive_policy"
+            : "plugins.recorded_tools_reachable_permissive_policy",
+        ).detail,
+      ).toContain("Enabled extension plugins: some-plugin.");
+      const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+      expect(
+        deep.filter(
+          (item) =>
+            item.checkId ===
+            (layout === "copied" ? "plugins.code_safety" : "plugins.code_safety.recorded"),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          title: expect.stringContaining("some-plugin"),
+          remediation: expect.stringContaining("openclaw plugins uninstall some-plugin"),
+        }),
+      ]);
+    },
+  );
+
+  it("keeps copied and linked tool warnings independently suppressible", async () => {
+    const stateDir = await makeTmpDir("mixed");
+    const root = await makeTmpDir("linked");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    await fs.mkdir(path.join(stateDir, "extensions", "example-plugin"), { recursive: true });
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const warnings = async (cfg: OpenClawConfig) =>
+      (await runInstallMetadataAudit(cfg, stateDir))
+        .filter(
+          (item) =>
+            item.checkId === "plugins.tools_reachable_permissive_policy" ||
+            item.checkId === "plugins.recorded_tools_reachable_permissive_policy",
+        )
+        .map((item) => item.detail.split("\n")[0]);
+    const plugins = { allow: ["example-plugin", "some-plugin"] };
+    expect(await warnings({ plugins })).toEqual([
+      "Enabled extension plugins: example-plugin.",
+      "Enabled extension plugins: some-plugin.",
+    ]);
+    expect(await warnings({ plugins, tools: { allow: ["some_plugin_tool"] } })).toEqual([
+      "Enabled extension plugins: some-plugin.",
+    ]);
+  });
+
+  it("applies saved copied tool selectors in directory order without hiding linked tools", async () => {
+    const stateDir = await makeTmpDir("saved-selector");
+    const extensions = path.join(stateDir, "extensions");
+    const encoded = "@scope-demo-6b73fbdcaf";
+    const copied = path.join(extensions, encoded);
+    await fs.mkdir(copied, { recursive: true });
+    await fs.mkdir(path.join(extensions, "0-first"));
+    mockPackage.rootDir = await fs.realpath(copied);
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("outside"));
+    await writePluginIndexInstallRecords(stateDir, {
+      pack: { source: "path", installPath: copied },
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const checkId = "plugins.tools_reachable_permissive_policy";
+    const detailIncludes = `Enabled extension plugins: 0-first, ${encoded}.`;
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: {
+        security: {
+          audit: { suppressions: [{ checkId, detailIncludes, reason: "accepted copied tools" }] },
+        },
+      },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(report.suppressedFindings).toContainEqual(
+      expect.objectContaining({
+        checkId,
+        detail: expect.stringContaining(detailIncludes),
+      }),
+    );
+    expect(
+      report.findings.filter(
+        (entry) => entry.checkId === "plugins.recorded_tools_reachable_permissive_policy",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
+      }),
+    ]);
+  });
+
+  it.each([
+    ["some-plugin", "Enabled extension plugins: some-plugin, zcopy."],
+    ["previous-demo", "Enabled extension plugins: previous-demo, zcopy."],
+    ["some-plugin", "agents.entries.linkonly"],
+  ])("preserves the copied aggregate for %s matching %s", async (encoded, detailIncludes) => {
+    const stateDir = await makeTmpDir("saved-selector");
+    const extensions = path.join(stateDir, "extensions");
+
+    const copied = path.join(extensions, encoded);
+    await fs.mkdir(copied, { recursive: true });
+    await fs.mkdir(path.join(extensions, "zcopy"));
+
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("outside"));
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const checkId = "plugins.tools_reachable_permissive_policy";
+
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: {
+        agents: { entries: { linkonly: { tools: { allow: ["some_plugin_tool"] } } } },
+        security: {
+          audit: { suppressions: [{ checkId, detailIncludes, reason: "accepted copied tools" }] },
+        },
+      },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(report.suppressedFindings).toContainEqual(
+      expect.objectContaining({
+        checkId,
+        detail: expect.stringContaining(detailIncludes),
+      }),
+    );
+    expect(
+      report.findings.filter(
+        (entry) => entry.checkId === "plugins.recorded_tools_reachable_permissive_policy",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
+      }),
+    ]);
+  });
+
+  it("separates same-name copied and linked scan findings", async () => {
+    const stateDir = await makeTmpDir("collision");
+    const copy = path.join(stateDir, "extensions", "demo");
+    const linked = await makeTmpDir("linked");
+    await fs.mkdir(copy, { recursive: true });
+    for (const root of [copy, linked]) {
+      await fs.writeFile(path.join(root, "index.js"), "function unused(){eval('1');}");
+    }
+    await writePluginIndexInstallRecords(stateDir, {
+      demo: { source: "path", sourcePath: linked },
+    });
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(deep.map((item) => item.checkId).toSorted()).toEqual([
+      "plugins.code_safety",
+      "plugins.code_safety.recorded",
+    ]);
+  });
+  it("withholds phantom advice on registry inspection failure", async () => {
+    const stateDir = await makeTmpDir("denied");
+    const linked = await makeTmpDir("plugin");
+    await writePluginIndexInstallRecords(stateDir, {
+      demo: { source: "path", sourcePath: linked },
+    });
+    mockDiagnostics.push({ code: "plugin-discovery-inspection-failed", errorCode: "EACCES" });
+    const findings = await runInstallMetadataAudit({ plugins: { allow: ["demo"] } }, stateDir);
+    expect(findings.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
+    expect(requireInstallFinding(findings, "plugins.allow_inventory_incomplete").detail).toContain(
+      "EACCES",
+    );
+  });
+  it("keeps selected linked tools active under a saved selector for the same copied ID", async () => {
+    const stateDir = await makeTmpDir("collision");
+    await fs.mkdir(path.join(stateDir, "extensions", "some-plugin"), { recursive: true });
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("winner"));
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: {
+        plugins: { allow: ["some-plugin"] },
+        security: {
+          audit: {
+            suppressions: [
+              {
+                checkId: "plugins.tools_reachable_permissive_policy",
+                detailIncludes: "Enabled extension plugins: some-plugin.",
+                reason: "accepted copied tools",
+              },
+            ],
+          },
+        },
+      },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(
+      requireInstallFinding(report.findings, "plugins.recorded_tools_reachable_permissive_policy")
+        .detail,
+    ).toContain("some-plugin");
+    expect(report.suppressedFindings ?? []).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "avoids phantom claims when the copied inventory is unreadable",
+    async () => {
+      const stateDir = await makeTmpDir("denied");
+      const extensions = path.join(stateDir, "extensions");
+      await fs.mkdir(path.join(extensions, "hidden-copy"), { recursive: true });
+      mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("readable"));
+      await writePluginIndexInstallRecords(stateDir, {
+        "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+      });
+      await fs.chmod(extensions, 0);
+      try {
+        const trust = await runInstallMetadataAudit(
+          { plugins: { allow: ["hidden-copy", "some-plugin"] } },
+          stateDir,
+        );
+        expect(trust.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
+        expect(
+          requireInstallFinding(trust, "plugins.recorded_tools_reachable_permissive_policy").detail,
+        ).toContain("some-plugin");
+      } finally {
+        await fs.chmod(extensions, 0o700);
+      }
+    },
+  );
+
+  it("keeps a copied legacy basename from borrowing the selected linked tools", async () => {
+    const stateDir = await makeTmpDir("linked-alias");
+    await fs.mkdir(path.join(stateDir, "extensions", "previous-demo"), { recursive: true });
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("linked-winner"));
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const trust = await runInstallMetadataAudit({}, stateDir);
+    expect(
+      trust.filter((item) => item.checkId.endsWith("tools_reachable_permissive_policy")),
+    ).toEqual([
+      expect.objectContaining({
+        checkId: "plugins.recorded_tools_reachable_permissive_policy",
+        detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
+      }),
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "explains incomplete allowlist checks in the plain audit and resumes them after recovery",
+    async () => {
+      const stateDir = await makeTmpDir("partial");
+      await fs.mkdir(path.join(stateDir, "extensions", "copy"), { recursive: true });
+      const parent = await makeTmpDir("private");
+      const root = path.join(parent, "blocked");
+      await fs.mkdir(root);
+      await writePluginIndexInstallRecords(stateDir, {
+        blocked: { source: "path", installPath: root },
+      });
+      const audit = () =>
+        runSecurityAuditCore({
+          stateDir,
+          env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+          config: { plugins: { allow: ["copy", "stale-id"] } },
+          sourceConfig: {},
+          plugins: [],
+        });
+      await fs.chmod(parent, 0);
+      try {
+        const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+        expect(deep.map((item) => item.checkId)).toContain(
+          "plugins.code_safety.recorded.scan_failed",
+        );
+        expect(deep.map((item) => item.checkId)).not.toContain("plugins.code_safety.scan_failed");
+        const { findings } = await audit();
+        expect(findings.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
+        expect(requireInstallFinding(findings, "plugins.allow_inventory_incomplete")).toMatchObject(
+          {
+            severity: "warn",
+            detail: expect.stringContaining("EACCES"),
+            remediation: expect.stringContaining("openclaw security audit"),
+          },
+        );
+      } finally {
+        await fs.chmod(parent, 0o700);
+      }
+      const { findings } = await audit();
+      expect(findings.map((item) => item.checkId)).not.toContain(
+        "plugins.allow_inventory_incomplete",
+      );
+      expect(requireInstallFinding(findings, "plugins.allow_phantom_entries").detail).toContain(
+        "stale-id",
+      );
+    },
+  );
+
+  it("reports the configured copied scan path through a symlinked extensions root", async () => {
+    const stateDir = await makeTmpDir("symlinked");
+    const extensions = path.join(stateDir, "extensions");
+    await fs.symlink(await makeTmpDir("physical"), extensions, "junction");
+    const copied = path.join(extensions, "copy");
+    await fs.mkdir(copied);
+    await writePluginIndexInstallRecords(stateDir, {
+      copy: { source: "path", installPath: copied },
+    });
+    for (let i = 0; i < 501; i++) {
+      await fs.writeFile(path.join(copied, i + ".js"), "void 0;");
+    }
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(deep.filter((item) => item.checkId === "plugins.code_safety.scan_truncated")).toEqual([
+      expect.objectContaining({ detail: expect.stringContaining(copied) }),
+    ]);
+  });
+
+  it("retains the copied directory title for a scoped install", async () => {
+    const stateDir = await makeTmpDir("encoded");
+    const name = "@scope-demo-6b73fbdcaf";
+    const root = path.join(stateDir, "extensions", name);
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "@scope/demo": { source: "path", installPath: root },
+    });
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain(name);
+  });
+
+  it("keeps recorded no-allowlist findings active under copied suppressions", async () => {
+    const stateDir = await makeTmpDir("no-allowlist");
+    await fs.mkdir(path.join(stateDir, "extensions", "copy"), { recursive: true });
+    const linked = await makeTmpDir("external");
+    await writePluginIndexInstallRecords(stateDir, {
+      demo: { source: "path", sourcePath: linked },
+    });
+    const checkId = "plugins.extensions_no_allowlist";
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: { security: { audit: { suppressions: [{ checkId, reason: "accepted copy" }] } } },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(report.suppressedFindings?.filter((item) => item.checkId === checkId)).toHaveLength(1);
+    expect(
+      requireInstallFinding(report.findings, "plugins.recorded_no_allowlist").detail,
+    ).toContain("Found 1 extension(s)");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "coalesces a denied recorded copy with its extensions listing failure",
+    async () => {
+      const stateDir = await makeTmpDir("denied-copy");
+      const extensions = path.join(stateDir, "extensions");
+      const copy = path.join(extensions, "copied");
+      await fs.mkdir(copy, { recursive: true });
+      await writePluginIndexInstallRecords(stateDir, {
+        copied: { source: "path", installPath: copy },
+      });
+      await fs.chmod(extensions, 0);
+      try {
+        const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+        expect(deep.map((item) => item.checkId)).toEqual(["plugins.code_safety.scan_failed"]);
+      } finally {
+        await fs.chmod(extensions, 0o700);
+      }
+    },
+  );
+
+  it("separates copied warnings from external roots in the selected home", async () => {
+    const stateDir = await makeTmpDir("selected-state");
+    const home = await makeTmpDir("selected-home");
+    const env = {
+      HOME: home,
+      OPENCLAW_HOME: home,
+      USERPROFILE: home,
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const extensions = path.join(stateDir, "extensions");
+    const linked = path.join(home, "plugins", "selected-demo");
+    await fs.mkdir(path.join(extensions, "copied"), { recursive: true });
+    await fs.mkdir(linked, { recursive: true });
+    await fs.writeFile(path.join(linked, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "selected-demo": { source: "path", sourcePath: "~/plugins/selected-demo" },
+    });
+    const params = { cfg: {}, stateDir, env, workspaceDir: path.join(home, "workspace") };
+    const warnings = (await collectPluginsTrustFindings(params)).filter(
+      (item) =>
+        item.checkId === "plugins.extensions_no_allowlist" ||
+        item.checkId === "plugins.recorded_no_allowlist",
+    );
+    expect(warnings).toHaveLength(2);
+    expect(warnings.filter((item) => item.detail.includes(`under ${extensions}`))).toHaveLength(1);
+    const deep = await collectPluginsCodeSafetyFindings(params);
+    expect(requireInstallFinding(deep, "plugins.code_safety.recorded").title).toContain(
+      "selected-demo",
+    );
+  });
+
+  it("checks allowed runtime entries but scans the package once by install owner", async () => {
+    const stateDir = await makeTmpDir("package");
+    const root = await makeTmpDir("external-pack");
+    mockPackage.rootDir = await fs.realpath(root);
+    await writePluginIndexInstallRecords(stateDir, { pack: { source: "path", sourcePath: root } });
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    const trust = await runInstallMetadataAudit({ plugins: { allow: ["pack/one"] } }, stateDir);
+    expect(
+      requireInstallFinding(trust, "plugins.recorded_tools_reachable_permissive_policy").detail,
+    ).toContain("Enabled extension plugins: pack/one.");
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    for (const id of [
+      "plugins.code_safety.recorded.manifest_parse_error",
+      "plugins.code_safety.recorded",
+    ]) {
+      expect(deep.filter((item) => item.checkId === id)).toEqual([
+        expect.objectContaining({
+          remediation: expect.stringContaining("openclaw plugins uninstall pack"),
+        }),
+      ]);
+    }
+  });
+
+  it("reports linked memory tools activated by an explicit slot outside the allowlist", async () => {
+    const stateDir = await makeTmpDir("slot");
+    const root = await makeTmpDir("linked-memory");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const cfg = {
+      plugins: { allow: ["discord"], slots: { memory: "some-plugin" } },
+      tools: { allow: ["some_plugin_tool"] },
+    };
+    const checkId = "plugins.recorded_tools_reachable_permissive_policy";
+    const findings = await runInstallMetadataAudit(cfg, stateDir);
+    expect(requireInstallFinding(findings, checkId).detail).toContain(
+      "Enabled extension plugins: some-plugin.",
+    );
+    const denied = await runInstallMetadataAudit(
+      {
+        ...cfg,
+        plugins: { ...cfg.plugins, deny: ["some-plugin"] },
+      },
+      stateDir,
+    );
+    expect(denied.some((finding) => finding.checkId === checkId)).toBe(false);
+  });
+
+  it("keeps disabled memory plugins in static scans but excludes their tools", async () => {
+    const stateDir = await makeTmpDir("memory-off");
+    const root = await makeTmpDir("linked-memory-off");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    mockManifests.push({ id: "some-plugin", kind: "memory" });
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const cfg = {
+      plugins: { allow: ["some-plugin"], slots: { memory: "none" } },
+      tools: { allow: ["some_plugin_tool"] },
+    };
+    const checkId = "plugins.recorded_tools_reachable_permissive_policy";
+    const trust = await runInstallMetadataAudit(cfg, stateDir);
+    expect(trust.map((item) => item.checkId)).not.toContain(checkId);
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety.recorded").title).toContain(
+      "some-plugin",
+    );
+    mockManifests[0].kind = ["memory", "context-engine"];
+    expect(
+      requireInstallFinding(await runInstallMetadataAudit(cfg, stateDir), checkId).detail,
+    ).toContain("some-plugin");
+  });
+
+  it("reports both undiscovered allowlist IDs regardless of shared root record order", async () => {
+    const root = await makeTmpDir("shared-invalid");
+    await fs.writeFile(path.join(root, "openclaw.plugin.json"), "{");
+    const allow = ["first", "second"];
+    for (const ids of [allow, allow.toReversed()]) {
+      const stateDir = await makeTmpDir("shared-order");
+      await writePluginIndexInstallRecords(
+        stateDir,
+        Object.fromEntries(ids.map((id) => [id, { source: "path", sourcePath: root }])),
+      );
+      const findings = await runInstallMetadataAudit({ plugins: { allow } }, stateDir);
+      expect(requireInstallFinding(findings, "plugins.allow_phantom_entries").detail).toContain(
+        "first, second",
+      );
+    }
+  });
+
+  it("checks reachability through a legacy allowlist ID", async () => {
+    const stateDir = await makeTmpDir("legacy-id");
+    const root = await makeTmpDir("linked-demo");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const findings = await runInstallMetadataAudit(
+      { plugins: { allow: ["previous-demo"] } },
+      stateDir,
+    );
+    expect(
+      requireInstallFinding(findings, "plugins.recorded_tools_reachable_permissive_policy").detail,
+    ).toContain("Enabled extension plugins: some-plugin.");
+  });
+
+  it("counts and scans an undiscovered recorded root without reporting reachable tools", async () => {
+    const stateDir = await makeTmpDir("undiscovered");
+    const root = await makeTmpDir("invalid-link");
+    await fs.writeFile(path.join(root, "openclaw.plugin.json"), "{");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "broken-link": { source: "path", sourcePath: root },
+    });
+    const trust = await runInstallMetadataAudit({}, stateDir);
+    expect(requireInstallFinding(trust, "plugins.recorded_no_allowlist").detail).toContain(
+      "Found 1 extension(s)",
+    );
+    expect(trust.map((item) => item.checkId)).not.toContain(
+      "plugins.recorded_tools_reachable_permissive_policy",
+    );
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety.recorded").title).toContain(
+      "broken-link",
+    );
+  });
+
+  it("withholds uninstall advice for a shadowed owner", async () => {
+    const stateDir = await makeTmpDir("shadow");
+    const root = await makeTmpDir("shadow-package");
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    await writePluginIndexInstallRecords(stateDir, {
+      discord: { source: "npm", installPath: root },
+    });
+    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+    const advice = requireInstallFinding(
+      findings,
+      "plugins.code_safety.recorded.manifest_parse_error",
+    ).remediation;
+    expect(advice).toContain("plugins doctor");
+    expect(advice).not.toContain("plugins uninstall");
+  });
+
+  it("scans a shared root once without selecting a conflicting uninstall owner", async () => {
+    const stateDir = await makeTmpDir("shared");
+    const root = await makeTmpDir("shared-package");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      first: { source: "npm", installPath: root },
+      second: { source: "path", sourcePath: root },
+    });
+    const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+    const scans = findings.filter((item) => item.checkId === "plugins.code_safety.recorded");
+    expect(scans).toHaveLength(1);
+    expect(scans[0]?.remediation).toContain("conflicting install records");
+    expect(scans[0]?.remediation).toContain("openclaw plugins registry --json");
+    expect(scans[0]?.remediation).not.toContain("plugins uninstall");
+  });
+
+  it.each(["demo+tools", "demo tools", "-demo"])(
+    "provides safe removal guidance for %s",
+    async (id) => {
+      const stateDir = await makeTmpDir("owner");
+      const root = await makeTmpDir("owner-package");
+      await fs.writeFile(path.join(root, "package.json"), "{");
+      await writePluginIndexInstallRecords(stateDir, {
+        [id]: { source: "path", sourcePath: root },
+      });
+      const findings = await collectPluginsCodeSafetyFindings({ stateDir });
+      const advice = requireInstallFinding(
+        findings,
+        "plugins.code_safety.recorded.manifest_parse_error",
+      ).remediation;
+      expect(advice).not.toContain("<install-id>");
+      if (id !== "demo+tools") {
+        expect(advice).toContain("plugins uninstall --dry-run --");
+      }
+      expect(advice).toContain(
+        id === "demo+tools" ? "plugins uninstall demo+tools --dry-run" : "plugins registry --json",
+      );
+    },
+  );
+
+  it("keeps directory guidance for an unindexed extension", async () => {
+    const stateDir = await makeTmpDir("unindexed");
+    const root = path.join(stateDir, "extensions", "legacy");
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(
+      requireInstallFinding(deep, "plugins.code_safety.manifest_parse_error").remediation,
+    ).toContain("extensions state directory");
   });
 
   it("evaluates install metadata findings", async () => {

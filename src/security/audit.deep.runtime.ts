@@ -4,6 +4,11 @@ import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { readRegularFile, statRegularFile } from "../infra/fs-safe.js";
+import {
+  collectDuplicateInstallRecordOwners,
+  createInstalledPluginOwnershipResolver,
+} from "../plugins/installed-plugin-package-ownership.js";
+import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../skills/loading/workspace-skill-loader.js";
@@ -77,10 +82,11 @@ function appendCodeSafetySummaryFindings(
   kind: "plugins" | "skills",
   name: string,
   rootDir: string,
+  removal?: string,
+  checkId = `${kind}.code_safety`,
 ): void {
   const skill = kind === "skills";
   const label = `${skill ? "Skill" : "Plugin"} "${name}"`;
-  const checkId = `${kind}.code_safety`;
   if (summary.truncated) {
     findings.push({
       checkId: `${checkId}.scan_truncated`,
@@ -109,7 +115,7 @@ function appendCodeSafetySummaryFindings(
     remediation: critical
       ? skill
         ? `Review the skill source code before use. If untrusted, remove "${rootDir}".`
-        : "Review the plugin source code carefully before use. If untrusted, remove the plugin from your OpenClaw extensions state directory."
+        : `Review the plugin source code carefully before use. ${removal}`
       : skill
         ? "Check that the behavior in flagged lines is intentional and safe."
         : "Check that the flagged code is intentional and safe.",
@@ -144,39 +150,89 @@ async function getSkillCodeSafetySummary(params: {
   };
 }
 
+function pluginRemovalAdvice(id: string, recorded: boolean, conflicts: Set<string>): string {
+  if (!recorded) {
+    return "If untrusted, remove the plugin from your OpenClaw extensions state directory.";
+  }
+  if (conflicts.has(id)) {
+    return "Use `openclaw plugins registry --json` to identify install records sharing this path. Resolve the conflicting install records before attempting removal.";
+  }
+  if (!/^[a-zA-Z0-9@_][a-zA-Z0-9@_./+-]*$/.test(id)) {
+    return "Find the exact package ID in the install records with `openclaw plugins registry --json`. Run `openclaw plugins uninstall --dry-run --` followed by the ID as one shell-quoted argument. Review the preview before removing it.";
+  }
+  return `If untrusted, run \`openclaw plugins uninstall ${id} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`;
+}
+
 export async function collectPluginsCodeSafetyFindings(params: {
+  cfg?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  workspaceDir?: string;
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { extensionsDir, pluginDirs } = await listInstalledPluginDirs({
+  const { roots, pluginInstalls, extensionsDir } = await listInstalledPluginDirs({
+    env: params.env,
     stateDir: params.stateDir,
-    onReadError: (err) => {
+    onReadError: (err, source) => {
       findings.push({
-        checkId: "plugins.code_safety.scan_failed",
+        checkId:
+          source !== "record"
+            ? "plugins.code_safety.scan_failed"
+            : "plugins.code_safety.recorded.scan_failed",
         severity: "warn",
-        title: "Plugin extensions directory scan failed",
-        detail: `Static code scan could not list extensions directory: ${String(err)}`,
+        title:
+          source === "extensions"
+            ? "Plugin extensions directory scan failed"
+            : "Recorded plugin directory inspection failed",
+        detail:
+          source === "extensions"
+            ? `Static code scan could not list extensions directory: ${String(err)}`
+            : `Static code scan could not inspect a plugin directory: ${String(err)}`,
         remediation:
           "Check file permissions and plugin layout, then rerun `openclaw security audit --deep`.",
       });
     },
   });
 
-  for (const pluginName of pluginDirs) {
-    const pluginPath = path.join(extensionsDir, pluginName);
+  const ownership = [...roots.values()].some((entry) => entry.recorded)
+    ? createInstalledPluginOwnershipResolver(
+        {
+          ...loadPluginRegistrySnapshot({
+            env: params.env,
+            config: params.cfg,
+            stateDir: params.stateDir,
+            workspaceDir: params.workspaceDir,
+          }),
+          installRecords: pluginInstalls,
+        },
+        params.env,
+      )
+    : undefined;
+  const conflicts = collectDuplicateInstallRecordOwners(
+    { installRecords: pluginInstalls },
+    params.env,
+  );
+  for (const [root, { id, recorded, directoryName }] of roots) {
+    const pluginPath = directoryName ? path.join(extensionsDir, directoryName) : root;
+    const scanId = directoryName ? "plugins.code_safety" : "plugins.code_safety.recorded";
+    const pluginName = directoryName ?? (recorded && conflicts.has(id) ? pluginPath : id);
+    const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
+    const removal =
+      lifecycle && !lifecycle.ok && !conflicts.has(id)
+        ? lifecycle.error
+        : pluginRemovalAdvice(id, recorded, conflicts);
     let extensionEntries: string[] = [];
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);
     } catch (manifestErr) {
       findings.push({
-        checkId: "plugins.code_safety.manifest_parse_error",
+        checkId: `${scanId}.manifest_parse_error`,
         severity: "warn",
         title: `Plugin "${pluginName}" has a malformed package.json`,
         detail:
           `Could not parse plugin manifest: ${String(manifestErr)}.\n` +
           "The extension entrypoint list is unavailable. Deep scan will cover the plugin directory but may miss entries declared via `openclaw.extensions`.",
-        remediation:
-          "Inspect the plugin package.json for syntax errors. If the plugin is untrusted, remove it from your OpenClaw extensions state directory.",
+        remediation: `Inspect the plugin package.json for syntax errors. ${removal}`,
       });
     }
     const forcedScanEntries: string[] = [];
@@ -190,7 +246,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
       }
       if (extensionUsesSkippedScannerPath(entry)) {
         findings.push({
-          checkId: "plugins.code_safety.entry_path",
+          checkId: `${scanId}.entry_path`,
           severity: "warn",
           title: `Plugin "${pluginName}" entry path is hidden or node_modules`,
           detail: `Extension entry "${entry}" points to a hidden or node_modules path. Deep code scan will cover this entry explicitly, but review this path choice carefully.`,
@@ -202,7 +258,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
 
     if (escapedEntries.length > 0) {
       findings.push({
-        checkId: "plugins.code_safety.entry_escape",
+        checkId: `${scanId}.entry_escape`,
         severity: "critical",
         title: `Plugin "${pluginName}" has extension entry path traversal`,
         detail: `Found extension entries that escape the plugin directory:\n${escapedEntries.map((entry) => `  - ${entry}`).join("\n")}`,
@@ -217,7 +273,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
       )
       .catch((err: unknown) => {
         findings.push({
-          checkId: "plugins.code_safety.scan_failed",
+          checkId: `${scanId}.scan_failed`,
           severity: "warn",
           title: `Plugin "${pluginName}" code scan failed`,
           detail: `Static code scan could not complete: ${String(err)}`,
@@ -229,7 +285,15 @@ export async function collectPluginsCodeSafetyFindings(params: {
     if (!summary) {
       continue;
     }
-    appendCodeSafetySummaryFindings(findings, summary, "plugins", pluginName, pluginPath);
+    appendCodeSafetySummaryFindings(
+      findings,
+      summary,
+      "plugins",
+      pluginName,
+      pluginPath,
+      removal,
+      scanId,
+    );
   }
 
   return findings;

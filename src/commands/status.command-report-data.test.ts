@@ -89,6 +89,29 @@ it("shows skipped audit text when fast status omits the security audit", async (
   );
 });
 
+it("sanitizes terminal controls in audit output without changing structured findings", async () => {
+  const finding = {
+    checkId: "plugins.tools_reachable_permissive_policy",
+    severity: "warn" as const,
+    title: "Linked\u0007 tools",
+    detail: "Enabled extension plugins: de\u0007mo.\nContext: default",
+    remediation: "Restrict\u202e tools",
+  };
+  const original = { ...finding };
+  const output = await report({
+    opts: { deep: true },
+    securityAudit: {
+      ts: Date.now(),
+      summary: { critical: 0, warn: 1, info: 0 },
+      findings: [finding],
+    },
+  });
+  expect(output).toContain("Linked tools");
+  expect(output).toContain("Enabled extension plugins: demo. Context: default");
+  expect(output).toContain("Fix: Restrict tools");
+  expect(finding).toEqual(original);
+});
+
 it("shows the audit suppression marker among important findings", async () => {
   const output = await report({
     securityAudit: {
