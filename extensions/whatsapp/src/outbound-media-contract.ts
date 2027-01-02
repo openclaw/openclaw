@@ -18,6 +18,11 @@ import {
   stripToolCallXmlTags,
 } from "openclaw/plugin-sdk/text-chunking";
 import { resolveWhatsAppDocumentFileName } from "./document-filename.js";
+import {
+  transcodeWhatsAppGifToMp4,
+  WhatsAppGifConversionError,
+  WhatsAppGifTooLargeError,
+} from "./gif-transcode.js";
 
 type WhatsAppOutboundPayloadLike = {
   text?: string;
@@ -53,6 +58,7 @@ type CanonicalWhatsAppLoadedMedia = {
   kind: Exclude<MediaKind, "sticker" | "unknown">;
   mimetype: string;
   fileName?: string;
+  gifPlayback?: boolean;
 };
 
 const WHATSAPP_VOICE_FILE_NAME = "voice.ogg";
@@ -135,7 +141,7 @@ function inferWhatsAppMediaKind(
 export async function prepareWhatsAppOutboundMedia(
   media: WhatsAppLoadedMediaLike,
   mediaUrl?: string,
-  options?: { forceDocument?: boolean },
+  options?: { forceDocument?: boolean; maxBytes?: number },
 ): Promise<CanonicalWhatsAppLoadedMedia> {
   const filenameMimeType = mimeTypeFromFilePath(media.fileName);
   const normalizedContentType = normalizeMimeType(media.contentType);
@@ -163,6 +169,32 @@ export async function prepareWhatsAppOutboundMedia(
     mimetype,
     ...(fileName ? { fileName } : {}),
   };
+  if (kind === "image" && mimetype === "image/gif") {
+    let buffer: Buffer;
+    try {
+      buffer = await transcodeWhatsAppGifToMp4({
+        gifBuffer: media.buffer,
+        maxOutputBytes: options?.maxBytes,
+      });
+    } catch (error) {
+      if (error instanceof WhatsAppGifTooLargeError) {
+        throw error;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new WhatsAppGifConversionError(
+        `WhatsApp silently drops raw GIF image messages, and converting this GIF to MP4 failed: ${detail}. ` +
+          "Install ffmpeg so GIFs can be converted before sending, convert the GIF to MP4 manually, " +
+          "or send it as a document with forceDocument/asDocument.",
+        { cause: error },
+      );
+    }
+    return {
+      buffer,
+      kind: "video",
+      mimetype: "video/mp4",
+      gifPlayback: true,
+    };
+  }
   if (kind !== "audio" || nativeVoice) {
     return normalized;
   }

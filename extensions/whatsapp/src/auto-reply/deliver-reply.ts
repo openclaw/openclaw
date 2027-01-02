@@ -17,6 +17,7 @@ import {
   isSingleUseReplyToMode,
 } from "openclaw/plugin-sdk/reply-reference";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { WhatsAppGifConversionError, WhatsAppGifTooLargeError } from "../gif-transcode.js";
 import { withWhatsAppLogicalDeliveryActivity } from "../inbound/send-result.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
 import {
@@ -185,7 +186,9 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
       });
       mediaStep = "preparing";
-      const media = await prepareWhatsAppOutboundMedia(loaded, mediaUrl);
+      const media = await prepareWhatsAppOutboundMedia(loaded, mediaUrl, {
+        maxBytes: maxMediaBytes,
+      });
       mediaStep = "uploading";
       const mediaContent =
         media.kind === "image"
@@ -193,7 +196,11 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
           : media.kind === "audio"
             ? { audio: media.buffer, ptt: true }
             : media.kind === "video"
-              ? { video: media.buffer, caption }
+              ? {
+                  video: media.buffer,
+                  caption,
+                  ...(media.gifPlayback ? { gifPlayback: true } : {}),
+                }
               : { document: media.buffer, fileName: media.fileName, caption };
       await send(
         () =>
@@ -229,9 +236,17 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         `Failed sending web media to ${conversationId} while ${mediaStep}${ffmpegHint ? `: ${ffmpegHint}` : ""}`,
       );
       replyLogger.warn({ to: conversationId, step: mediaStep }, "failed to send web media reply");
+      const mediaFailure =
+        error instanceof WhatsAppGifTooLargeError
+          ? "⚠️ Media failed: the GIF converted to an MP4 larger than the WhatsApp media size limit. Send a smaller or shorter GIF, or an MP4 that fits."
+          : error instanceof WhatsAppGifConversionError
+            ? "⚠️ Media failed: the GIF could not be converted for WhatsApp. Send it as an MP4, or as a document."
+            : isFirst
+              ? "⚠️ Media failed."
+              : "⚠️ Media unavailable.";
       const fallbackText = isFirst
-        ? [caption ?? "", "⚠️ Media failed."].filter(Boolean).join("\n")
-        : "⚠️ Media unavailable.";
+        ? [caption ?? "", mediaFailure].filter(Boolean).join("\n")
+        : mediaFailure;
       try {
         await sendText(fallbackText);
       } catch (fallbackError) {

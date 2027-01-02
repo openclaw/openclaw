@@ -27,7 +27,7 @@ For `buffer` attachments, `contentType` wins over `mimeType`, and both win over 
 `channels.whatsapp.mediaMaxMb` (default 50MB) limits every type of media.
 
 - **Images** are optimized to fit the limit. Opaque images become JPEG, at most 2048px on the long side. Images with transparency stay PNG. A JPEG, PNG, or WebP that is already small enough is sent unchanged.
-- **GIFs and animated WebP** are sent unchanged, or rejected if too large.
+- **GIFs** are converted to MP4 with `ffmpeg` and sent with GIF playback, because WhatsApp silently drops raw GIF image messages; with `--force-document` the original GIF is sent as a document instead. **Animated WebP** is sent unchanged, or rejected if too large.
 - **Audio** is sent as a voice note. OpenClaw converts it to Opus/OGG with `ffmpeg`, up to 20 minutes, unless it is already OGG or Opus. With `--force-document`, the original file is sent as a document instead.
 - **Video** is sent unchanged. To loop it like a GIF, send an MP4 with `--gif-playback` (`gifPlayback: true`).
 - **Documents** keep their filename when available.

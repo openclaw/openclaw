@@ -272,7 +272,7 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 - Images, video, audio, and documents can come from HTTP(S), `file://`, or a local path.
 - Audio sends as a push-to-talk voice note. Formats other than Ogg/Opus are transcoded with `ffmpeg`. To send the original audio file instead, set `forceDocument`/`asDocument`.
 - Captions go on the first media item. Voice notes send their caption as a separate text message.
-- `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, videos, and audio as documents, unchanged; otherwise images are resized to fit limits.
+- GIFs are converted to MP4 with `ffmpeg` and sent with GIF playback, matching the WhatsApp app; WhatsApp silently drops raw GIF image messages. `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, videos, and audio as documents, unchanged; otherwise images are resized to fit limits.
 - `/tts latest` sends the latest reply as one voice note. `/tts chat on|off|default` controls auto-TTS for the chat.
 - Inbound downloads stop after 4 minutes; the message arrives with `[whatsapp attachment unavailable]`. A failed outbound media send becomes a text warning.
 - A message-tool send to the current chat counts as the reply, so the agent can finish with `NO_REPLY`.
