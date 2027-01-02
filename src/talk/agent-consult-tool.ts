@@ -83,14 +83,27 @@ export function buildRealtimeVoiceAgentConsultProgressPrompt(text: string): stri
   ].join("\n");
 }
 
+export const TALK_AGENT_CONSULT_ACKNOWLEDGMENT = [
+  "If you haven't already, acknowledge the request once in a few words in the person's language.",
+  "Vary the wording naturally. Keep the acknowledgment neutral about any checks or actions.",
+  "Wait for the final OpenClaw result before answering the original request.",
+  "If an update answers the person's latest follow-up, speak only that answer as soon as it arrives.",
+].join(" ");
+
+function consultWorkingResponse(message: string) {
+  return { status: "working", tool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME, message };
+}
+
+export function buildTalkAgentConsultWorkingResponse() {
+  return consultWorkingResponse(TALK_AGENT_CONSULT_ACKNOWLEDGMENT);
+}
+
 export function buildRealtimeVoiceAgentConsultWorkingResponse(
   audienceLabel = "person",
 ): Record<string, unknown> {
-  return {
-    status: "working",
-    tool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-    message: `Tell the ${audienceLabel} briefly that you are checking, then wait for the final OpenClaw result before answering with the actual result.`,
-  };
+  return consultWorkingResponse(
+    `Tell the ${audienceLabel} briefly that you are checking, then wait for the final OpenClaw result before answering with the actual result.`,
+  );
 }
 
 const SAFE_READ_ONLY_TOOLS = [

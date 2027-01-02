@@ -3,9 +3,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  TALK_AGENT_CONSULT_ACKNOWLEDGMENT,
   buildRealtimeVoiceAgentConsultProgressPrompt,
   buildRealtimeVoiceAgentConsultSpeechPrompt,
-  buildRealtimeVoiceAgentConsultWorkingResponse,
+  buildTalkAgentConsultWorkingResponse,
 } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import type { RealtimeVoiceAgentControlResult } from "../../../talk/agent-run-control.js";
@@ -33,11 +34,6 @@ import {
 
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
-
-const FORCED_CONSULT_CHECKING_PROMPT = [
-  "Briefly tell the person that you are checking with OpenClaw.",
-  "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
-].join(" ");
 
 export function speakConsultReply(
   session: RelaySession,
@@ -288,7 +284,7 @@ export function submitRealtimeAgentConsultWorkingResponse(
   const epoch = session.toolResultEpoch;
   const submission = session.bridge.submitToolResult(
     resolveRelayProviderToolCallId(session, callId),
-    buildRealtimeVoiceAgentConsultWorkingResponse("person"),
+    buildTalkAgentConsultWorkingResponse(),
     { willContinue: true },
   );
   const completion = completeAfterToolResultSubmissions(session, [submission], () => {
@@ -417,7 +413,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const submissions: Array<void | Promise<void>> = [];
     if (!suppressResponse && working) {
       speakForcedConsult(session, forcedConsult, () =>
-        session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT),
+        session.bridge.sendUserMessage(TALK_AGENT_CONSULT_ACKNOWLEDGMENT),
       );
     } else if (!suppressResponse && text) {
       if (providerOptions || openNativeCallIds.length === 0) {
