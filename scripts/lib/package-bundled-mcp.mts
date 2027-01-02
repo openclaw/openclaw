@@ -93,8 +93,6 @@ const MCP_FILE_HASHES = new Map<string, ReadonlyMap<string, string>>([
 ]);
 const REQUIRED_MCP_FILES = [
   "build/src/third_party/devtools-formatter-worker.js",
-  "build/src/third_party/devtools-heap-snapshot-worker.js",
-  "build/src/third_party/lighthouse-devtools-mcp-bundle.js",
   "build/src/third_party/bundled-packages.json",
 ];
 
