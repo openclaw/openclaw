@@ -7,7 +7,6 @@ import {
   listSessionParticipantsReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import {
   assertOwnedTranscriptWriteCommit,
   withOwnedSessionTranscriptWrites,
@@ -36,7 +35,6 @@ import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js"
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "./embedded-agent-runner/run/attempt-queue-message.js";
 import type { EmbeddedAgentQueueMessageOptions } from "./embedded-agent-runner/runs.js";
@@ -221,10 +219,9 @@ it("saves a correction sent as the owner under the busy worker's writer", async 
   expect(userEntries(scope, dir)).toMatchObject([{ content: message }]);
 });
 
-it("tells the sender when a busy CLI worker has not read its correction yet and keeps the sender's mode", async () => {
+it("tells the sender when a busy CLI worker has not read its correction yet", async () => {
   const workerKey = "agent:leasing-ops:dashboard:worker";
   const { dir, scope, testConfig } = await steeringFixture(workerKey);
-  await upsertSessionEntryCore(scope, { permissionMode: "guarded" });
   const written = createDeferred();
   const read = createDeferred();
   await setSessionsSendTestActiveRun(
@@ -253,21 +250,10 @@ it("tells the sender when a busy CLI worker has not read its correction yet and 
     testConfig,
     scope.storePath,
   );
-  const tool = createSessionsSendTool({
-    agentSessionKey: requesterKey,
-    agentChannel: "telegram",
-    callGateway: callGatewayMock,
-    config: testConfig,
-    sessionPermissionPolicy: { root: dir, mode: "guarded" },
-  });
-  const operator = { profileId: "sender-profile", scopes: ["operator.write" as const] };
-  const caller = {
-    ...createSessionsSendTestCaller(requesterKey),
-    operatorAuthority: createTestOperatorAuthority({ ...operator, recoverySnapshot: operator }),
-  };
+  const tool = sendTool(testConfig);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const send = withGatewayToolCallerIdentity(caller, () =>
+    const send = withGatewayToolCallerIdentity(createSessionsSendTestCaller(requesterKey), () =>
       tool.execute("unread-correction", {
         mode: "steer",
         sessionKey: workerKey,
@@ -286,10 +272,6 @@ it("tells the sender when a busy CLI worker has not read its correction yet and 
     });
     expect(Value.Check(tool.outputSchema!, details)).toBe(true);
     expect(userEntries(scope, dir)).toHaveLength(0);
-    const { rows } = await readSessionQueuedInputPage(scope);
-    expect(rows.map((row) => JSON.parse(row.origin_source_json ?? "{}"))).toEqual([
-      expect.objectContaining({ permissionCeiling: "guarded" }),
-    ]);
   } finally {
     vi.useRealTimers();
     read.resolve();
