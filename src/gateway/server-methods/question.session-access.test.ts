@@ -9,8 +9,15 @@ import * as sessionEntryReads from "../../config/sessions/session-entry-read-run
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import {
+  registerAgentRunContext,
+  releaseAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureReplyMessageInjectionTarget,
+} from "../../sessions/session-controller.message-injection.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -48,7 +55,7 @@ import {
   requestParams,
   secretRequestParams,
 } from "./question.test-support.js";
-import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
+import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 installQuestionTestHooks();
@@ -195,7 +202,7 @@ function withQuestionFixture(
   });
 }
 
-it("discloses the peer assignment only to an answerer who can participate in its chat", () =>
+it("keeps pending peer questions but routes new ones to the joined chat", () =>
   withQuestionFixture(async (f) => {
     const requester = { agentId: "main", sessionKey: "global" };
     const requesterMember = roleClient("view", "requester-member");
@@ -209,13 +216,50 @@ it("discloses the peer assignment only to an answerer who can participate in its
     const projection = await createSessionRowProjection({ cfg: f.cfg });
     sourceReleases.add(() => projection.dispose());
     await projection.ensureMaterialized();
-    const registration = registerRpcSourceForTest({
-      sessionKey: requestParams.sessionKey,
-      sessionId: f.entry.sessionId,
-      runId: requestParams.runId,
-      operationalRunInstance: requesterAuthority.operationalRunInstance,
+    const source = await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      {
+        operationalRunInstance: requesterAuthority.operationalRunInstance,
+        questionRequester: requester,
+      },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    registerAgentRunContext(requestParams.runId, {
+      replyOwnedByPeerSession: true,
+      peerRunJoinable: true,
     });
-    registration.entry.adapter.questionRequester = requester;
+    const operation = source.input.claim?.operation;
+    assert(operation);
+    operation.attachBackend({
+      kind: "embedded",
+      runId: requestParams.runId,
+      terminalReplyExpectation: "optional",
+      supportsUserReplyPromotion: true,
+      toolAuthorityFingerprint: "same-owner",
+      cancel: vi.fn(),
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: vi.fn(async () => {}).mockRejectedValueOnce(new Error("Input not accepted")),
+      },
+    });
+    operation.setPhase("running");
+    const target = captureReplyMessageInjectionTarget(operation);
+    assert(target);
+    const steer = async (message: string) => {
+      const attempt = await beginReplyMessageInjectionTarget(target, message, {
+        isInboundUserMessage: true,
+        fromChatWindow: true,
+        mayJoinPeerRun: true,
+        terminalReplyExpectation: "required",
+        toolAuthorityFingerprint: "same-owner",
+      });
+      return attempt.outcome;
+    };
+    await expect(steer("Please use the first draft.")).resolves.toMatchObject({
+      status: "rejected",
+      reason: "runtime_rejected",
+    });
     const peer = (client: GatewayClient, name: string, modern = true) =>
       questionPeer(
         {
@@ -258,6 +302,31 @@ it("discloses the peer assignment only to an answerer who can participate in its
         undefined,
       ]);
     }
+    await expect(steer("Please use the revised draft.")).resolves.toMatchObject({
+      status: "accepted",
+    });
+    const nextId = "joined-chat-question";
+    expect(
+      await call("question.request", { ...requestParams, id: nextId }, f.producer),
+    ).toMatchObject([true, { id: nextId }, undefined]);
+    const [[joinedChat, peerKey]] = peers;
+    const next = expect.objectContaining({
+      id: nextId,
+      sessionKey: requestParams.sessionKey,
+      requesterSessionKey: null,
+    });
+    expectEvents(joinedChat, ["question.requested", "question.requested"]);
+    expect(JSON.parse(joinedChat.send.mock.calls[1]![0]).payload).toEqual(next);
+    expect(await call("question.get", { id: nextId }, joinedChat.ws)).toEqual([
+      true,
+      { question: next },
+      undefined,
+    ]);
+    expect(await call("question.list", {}, joinedChat.ws)).toEqual([
+      true,
+      { questions: expect.arrayContaining([{ ...original, requesterSessionKey: peerKey }, next]) },
+      undefined,
+    ]);
   }));
 
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>

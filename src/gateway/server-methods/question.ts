@@ -32,6 +32,7 @@ import { canSelectQuestion, usesOwnRunQuestionAccess } from "../question-access.
 import { questionForClient, supportsQuestionRequester } from "../question-client-presentation.js";
 import { QuestionManager, type QuestionObservation } from "../question-manager.js";
 import {
+  captureQuestionKeepInRunSession,
   prepareQuestionProducer,
   prepareQuestionRequester,
   withQuestionSessionAccess,
@@ -366,6 +367,10 @@ export function createQuestionHandlers(
             },
             sessionAccess,
             requesterRun: requester?.operationalRunInstance,
+            keepInRunSession: captureQuestionKeepInRunSession(
+              context,
+              requester?.operationalRunInstance,
+            ),
             registerHumanInputWait:
               requester && isRequesterActive
                 ? (isPending: () => boolean) =>

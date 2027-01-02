@@ -4,14 +4,19 @@ import {
   errorShape,
   type QuestionRecord,
 } from "../../packages/gateway-protocol/src/index.js";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import type {
+  AdmittedRunOperatorAuthority,
+  OperationalRunInstanceRef,
+} from "../agents/admitted-run-context.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../config/sessions/session-entry-read-runtime.types.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -640,6 +645,28 @@ export async function prepareQuestionCommitAuthority(
   }
 }
 
+function questionRequesterRunSource(
+  context: GatewayRequestContext,
+  run: OperationalRunInstanceRef,
+) {
+  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext);
+  return source?.adapter.operationalRunInstance?.instanceId === run.instanceId ? source : undefined;
+}
+
+export function captureQuestionKeepInRunSession(
+  context: GatewayRequestContext,
+  run: OperationalRunInstanceRef | undefined,
+): boolean {
+  if (!run || !getAgentRunContext(run.runId)?.peerRunJoinable) {
+    return false;
+  }
+  const source = questionRequesterRunSource(context, run);
+  return Boolean(
+    source?.adapter.questionRequester &&
+    readReplyOperationAcceptedUserReply(source.input.claim?.operation),
+  );
+}
+
 export function prepareQuestionRequester(
   context: GatewayRequestContext,
   observation: QuestionObservation | null,
@@ -655,11 +682,12 @@ export function prepareQuestionRequester(
   ) {
     return undefined;
   }
-  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
-  const route =
-    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
+  const route = questionRequesterRunSource(context, run)?.adapter.questionRequester;
   if (!route) {
     return undefined;
+  }
+  if (observation.keepInRunSession) {
+    return () => null;
   }
   return (viewer) => {
     try {
