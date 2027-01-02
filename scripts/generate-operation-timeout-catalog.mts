@@ -927,17 +927,18 @@ function native({ file, text: source }: Source, add: Add) {
       );
     }
     const calls =
-      /(?:\$\(|^[\t ]*|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gmu;
+      /(?:\$\(|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gu;
     for (const m of text.matchAll(calls)) {
       if (!m[1] && !m[0].startsWith("Get-InstallerTimeoutMs")) {
         continue;
       }
-      const unit = m[1] === "seconds" ? "s" : "ms";
-      const variable = text.slice(0, m.index).match(/\$\{(OPENCLAW_[A-Z0-9_]+):-$/u)?.[1];
-      if (variable && ENV.test(variable)) {
-        add("env", variable, unit, "operation: " + m[2], line(m.index));
-      }
-      add("environment operation", m[2]!, unit, atom(m[3]!), line(m.index));
+      add(
+        "environment operation",
+        m[2]!,
+        m[1] === "seconds" ? "s" : "ms",
+        atom(m[3]!),
+        line(m.index),
+      );
     }
   }
   if (file.endsWith(".sh")) {
