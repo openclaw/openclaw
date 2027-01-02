@@ -32,6 +32,7 @@ import {
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionReplacement from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
@@ -1711,5 +1712,148 @@ describe("session event requester origin", () => {
     expect(read([unattested, a1])).toEqual(defaultAlice);
     expect(eligible([unattested, a1])).toBeUndefined();
     expect(eligible([a1, unattested])).toBeUndefined();
+  });
+
+  it("suppresses failure notices only for retryable pre-start config refusals", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const preStartTarget = await captureTarget("main", sessionKey, { env });
+    let onConfigRefusal = false;
+    let onOtherError = true;
+    dispatch.mockReset();
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        onConfigRefusal = execution.shouldSuppressFailureNotice?.(error) ?? false;
+        onOtherError = execution.shouldSuppressFailureNotice?.(new Error("boom")) ?? false;
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const preStartReceipt = enqueueCompletion(preStartTarget, { execResultStored: true });
+    await withinTest(preStartReceipt.settled, signal);
+    expect(onConfigRefusal).toBe(true);
+    expect(onOtherError).toBe(false);
+
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const startedTarget = await captureTarget("main", sessionKey, { env });
+    let afterStart = true;
+    let startedRun = false;
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      execution.onStarted("run-after-start");
+      startedRun = true;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      afterStart =
+        execution.shouldSuppressFailureNotice?.(
+          new SessionWorkStartChangedError(
+            "Session event configuration changed; inspect the run before retrying",
+          ),
+        ) ?? true;
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const startedReceipt = enqueueCompletion(startedTarget, { execResultStored: true });
+    await withinTest(startedReceipt.settled, signal);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(startedRun).toBe(true);
+    expect(afterStart).toBe(false);
+  });
+
+  it("keeps failure notices visible for saved exec results in dedicated cron run sessions", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const cronRunSessionKey = "agent:main:cron:job-1:run:run-1";
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    writeSessionEntry(database, cronRunSessionKey, {
+      sessionId: "cron-run-session",
+      lifecycleRevision: "cron-run-revision",
+      updatedAt: 1,
+    });
+    const target = await captureTarget("main", cronRunSessionKey, { env });
+    const claim = claimAgentRunContext(
+      "cron-run-context",
+      {
+        sessionKey: cronRunSessionKey,
+        sessionId: target.sessionId,
+        agentId: "main",
+        cronRunsByJobId: new Map([["job-1", { nextCheckEnabled: false }]]),
+      },
+      { trackOwner: true },
+    );
+    let suppressed: boolean | undefined;
+    dispatch.mockReset();
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        suppressed = execution.shouldSuppressFailureNotice?.(error);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    try {
+      const receipt = enqueueEvent("Process completed", {
+        agentId: "main",
+        sessionKey: cronRunSessionKey,
+        source: "exec",
+        expectedTarget: target,
+        execResultStored: true,
+      });
+      await withinTest(receipt.settled, signal);
+    } finally {
+      releaseAgentRunContext("cron-run-context", claim);
+    }
+    expect(suppressed).toBe(false);
+  });
+
+  it("stops suppressing failure notices once config readmission retries are exhausted", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const suppressedOnAttempt: boolean[] = [];
+    dispatch.mockReset();
+    dispatch.mockImplementation(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: suppressedOnAttempt.length % 2 === 0 ? ["write"] : ["edit"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        suppressedOnAttempt.push(execution.shouldSuppressFailureNotice?.(error) ?? false);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const receipt = enqueueEvent("Wake event", {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      expectedTarget: target,
+    });
+    await withinTest(receipt.settled, signal);
+    expect(suppressedOnAttempt).toEqual([true, true, false]);
   });
 });

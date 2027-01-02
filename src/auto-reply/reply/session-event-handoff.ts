@@ -77,6 +77,7 @@ import {
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -139,6 +140,7 @@ import {
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
+  isSessionEventConfigReadmissionEligible,
   resolveSessionEventTerminalOutcome,
   settleSessionEventAttempt,
   type SessionEventReadmission,
@@ -1167,6 +1169,40 @@ export function enqueueSessionEventForHost(
             : {}),
           onFailed: (error) => {
             failure ??= error instanceof Error ? error : String(error);
+          },
+          shouldSuppressFailureNotice: (error) => {
+            if (
+              !(error instanceof SessionWorkStartChangedError) ||
+              operation?.abortSignal.aborted ||
+              conversationResultCommitted ||
+              delivery.delivered ||
+              delivery.deliveryAmbiguous ||
+              isDeletionBlocked?.()
+            ) {
+              return false;
+            }
+            const configPolicy =
+              options.execResultStored === true
+                ? {
+                    get changed() {
+                      return admissionPolicy.changed;
+                    },
+                    canReadmit: () =>
+                      !isCronRunSessionKey(sessionKey) &&
+                      !inputRecorder?.isPendingInputConsumed?.(),
+                  }
+                : admissionPolicy;
+            return isSessionEventConfigReadmissionEligible(
+              retry,
+              {
+                previouslyCommitted,
+                started: startedAtMs !== undefined,
+                delivery,
+                abandoned,
+                configPolicy,
+              },
+              signal,
+            );
           },
           onSuppressed: (reason) => {
             deliverySuppressionReason = reason === "silent" ? "silent" : undefined;

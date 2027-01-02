@@ -279,6 +279,7 @@ export type SessionEventExecution = {
   beforeScheduledStart?: (runId: string) => Promise<void>;
   onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
+  shouldSuppressFailureNotice?: (error: unknown) => boolean;
   onSuppressed?: (
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",
   ) => void;
