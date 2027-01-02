@@ -368,7 +368,7 @@ function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
     const { canvas, context } = squareCanvas(size);
     context.fillStyle = "#20242c";
     context.fillRect(0, 0, size, size);
-    drawIconArtwork(context, image, size);
+    drawIconArtwork(context, image, size, true);
     return canvas.toDataURL("image/png");
   } catch (error) {
     console.warn("[openclaw] Apple touch icon could not be composed", error);

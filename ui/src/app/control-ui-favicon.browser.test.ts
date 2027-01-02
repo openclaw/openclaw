@@ -168,7 +168,7 @@ it("changes favicon shapes and badges without changing the full-square Apple tou
   expect([touch.naturalWidth, touch.naturalHeight]).toEqual([180, 180]);
   const touchDrawing = drawingContext(180);
   touchDrawing.drawImage(touch, 0, 0);
-  expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([32, 36, 44, 255]);
+  expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([180, 40, 110, 255]);
   expect([...touchDrawing.getImageData(90, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
   expect([...touchDrawing.getImageData(0, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
   const drawing = drawingContext();
@@ -202,6 +202,39 @@ it("changes favicon shapes and badges without changing the full-square Apple tou
   expectOriginals();
   expect(appleIcon.href).toBe(originalAppleHref);
 });
+
+it.each([
+  [1280, 1242],
+  [1242, 1280],
+  [512, 512],
+])(
+  "center-crops %i × %i artwork without bars or distortion on the Home Screen",
+  async (width, height) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const source = canvas.getContext("2d")!;
+    const side = Math.min(width, height);
+    // A stretch or off-center crop leaves red at an edge, a contain fit leaves a band.
+    source.fillStyle = "red";
+    source.fillRect(0, 0, width, height);
+    source.fillStyle = "#126368";
+    source.fillRect((width - side) / 2, (height - side) / 2, side, side);
+    source.clearRect(width / 2 - 20, height / 2 - 20, 40, 40);
+    const image = await imageFrom(canvas.toDataURL());
+    applyControlUiFaviconImage(image, "circle");
+    const touch = await imageFrom(appleIcon.href);
+    const home = drawingContext(180);
+    home.drawImage(touch, 0, 0);
+    for (const x of [0, 179]) {
+      for (const y of [0, 179]) {
+        expect([...home.getImageData(x, y, 1, 1).data]).toEqual([18, 99, 104, 255]);
+      }
+    }
+    expect([...home.getImageData(90, 90, 1, 1).data]).toEqual([32, 36, 44, 255]);
+    expect([image.naturalWidth, image.naturalHeight]).toEqual([width, height]);
+  },
+);
 
 async function imageFrom(src: string) {
   const image = new Image();
