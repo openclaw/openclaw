@@ -4922,7 +4922,20 @@ jobs:
         run: *owned_checkout_run
       - *linux_node_setup_step
       - name: Check reader floors against the base
-        run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REPOSITORY,,}" == ashleyhollis/openclaw && "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+            [[ "$PR_BASE" == "$CHECKOUT_BASE_SHA" && "$PR_BASE" =~ ^[0-9a-f]{40}$ ]]
+            verifier=downstream/scripts/schema_import.py
+            present=$(git ls-tree "$PR_BASE" -- "$verifier")
+            if [[ -n "$present" ]]; then
+              git show "$PR_BASE:$verifier" | python3 -I -B - "$PR_BASE"
+              exit 0
+            fi
+          fi
+          pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
 
   check-docs:
     permissions:
