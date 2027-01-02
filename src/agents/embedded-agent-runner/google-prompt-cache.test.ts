@@ -13,6 +13,8 @@ import { mintSecretSentinel, resolveSecretSentinel } from "../../secrets/sentine
 import { createModelProfileCacheResolver } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import * as providerFetch from "../provider-transport-fetch.js";
+import { createQueuedAssistantStream } from "../test-helpers/assistant-event-stream.test-support.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { prepareGooglePromptCacheStreamFn } from "./google-prompt-cache.js";
 import {
   callArg,
@@ -810,6 +812,104 @@ describe("google prompt cache", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["missing", "partial", "unrelated", "retry-failed"] as const)(
+    "only retries a rejected managed handle before output (%s)",
+    async (scenario) => {
+      const model = makeGoogleModel();
+      const sessionManager = makeSessionManager();
+      const fetchMock = createCacheFetchMock({
+        name: "cachedContents/fresh",
+        expireTime: new Date(Date.now() + 60_000).toISOString(),
+      });
+      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+      const requests: Record<string, unknown>[] = [];
+      const tools = [{ name: "lookup", description: "Lookup", parameters: Type.Object({}) }];
+      const context = { systemPrompt: "Follow policy.", messages: [], tools };
+      const streamFn: StreamFn = async (target, input, options) => {
+        const payload = { tools: input.tools, systemInstruction: input.systemPrompt };
+        await options?.onPayload?.(payload, target);
+        requests.push(payload);
+        return createQueuedAssistantStream((push) => {
+          if (requests.length === 1 || scenario === "retry-failed") {
+            const error = makeAssistantMessageFixture({
+              content: [],
+              errorMessage:
+                scenario === "unrelated" ? "Model not found" : "CachedContent not found",
+            });
+            if (scenario === "partial") {
+              push({ type: "text_delta", contentIndex: 0, delta: "Partial", partial: error });
+            }
+            push({ type: "error", reason: "error", error });
+          } else {
+            push({
+              type: "done",
+              reason: "stop",
+              message: makeAssistantMessageFixture({ stopReason: "stop" }),
+            });
+          }
+        });
+      };
+      const wrapped = expectDefined(
+        await prepareGooglePromptCacheStreamFn({
+          streamFn,
+          model,
+          provider: model.provider,
+          modelId: model.id,
+          sessionManager,
+          apiKey: "gemini-api-key",
+          resolveCachePreference: () => ({ retention: "short" }),
+        }),
+        "cache wrapper",
+      );
+      const stream = await wrapped(model, context, {});
+      const events = [];
+      for await (const event of stream) {
+        events.push(event.type);
+      }
+      expect(requests[0]).toMatchObject({ cachedContent: "cachedContents/fresh" });
+      if (scenario === "unrelated" || scenario === "partial") {
+        expect(requests).toHaveLength(1);
+        expect(events).toEqual(scenario === "partial" ? ["text_delta", "error"] : ["error"]);
+        return;
+      }
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual({ tools, systemInstruction: context.systemPrompt });
+      expect(events).toEqual([scenario === "missing" ? "done" : "error"]);
+      expect((await stream.result()).stopReason).toBe(scenario === "missing" ? "stop" : "error");
+      await (await wrapped(model, context, {})).result();
+      expect(requests[2]).toEqual(requests[1]);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { extraParams: {}, expected: "long" },
+    { extraParams: { cacheRetention: "short" }, expected: "short" },
+    { extraParams: { cachedContent: "cachedContents/operator" }, expected: undefined },
+  ])("reports effective Gemini retention with $extraParams", async ({ extraParams, expected }) => {
+    const { withPreparedEmbeddedAttemptTransport } =
+      await import("./run/attempt-stream-settle.test-support.js");
+    await withPreparedEmbeddedAttemptTransport(
+      {
+        label: "gemini-cache-reporting",
+        model: makeGoogleModel(),
+        runtimeHandle: { provider: "google", plugin: { id: "google", label: "Google", auth: [] } },
+        attemptOverrides: {
+          runtimePlan: {
+            auth: { selectedAuthMode: "api_key" },
+            transport: {
+              resolveExtraParams: () => extraParams,
+              resolveCachePreference: () => ({ retention: "long" }),
+            },
+          },
+        },
+      },
+      async ({ transport }) => {
+        expect(transport.effectivePromptCacheRetention).toBe(expected);
+      },
+    );
   });
 
   it("uses the selected profile only for matching Gemini requests without an override", async () => {

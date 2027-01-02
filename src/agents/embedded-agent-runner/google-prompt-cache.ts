@@ -19,7 +19,9 @@ import { normalizeGoogleApiBaseUrl } from "../../infra/google-api-base-url.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { streamWithPayloadPatch } from "../../llm/providers/stream-wrappers/stream-payload-utils.js";
 import type { Model } from "../../llm/types.js";
+import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
+import { runPluginStreamConsumer } from "../../plugins/plugin-instance-scope.js";
 import {
   looksLikeSecretSentinel,
   mintSecretSentinel,
@@ -29,7 +31,7 @@ import { readProviderJsonObjectResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { buildGuardedModelFetch } from "../provider-transport-fetch.js";
 import { swapSecretSentinelsForEgress } from "../provider-transport-secret-egress.js";
-import type { AgentRuntimePlan } from "../runtime-plan/types.js";
+import type { AgentRuntimeCachePreference, AgentRuntimePlan } from "../runtime-plan/types.js";
 import type { StreamFn } from "../runtime/index.js";
 import { log } from "./logger.js";
 import {
@@ -198,6 +200,65 @@ function mapManagedGoogleToolChoice(
   }
 }
 
+export function resolveGoogleProfileRetention(
+  extraParams: Record<string, unknown> | undefined,
+  modelApi: string,
+  modelId: string,
+  preference: AgentRuntimeCachePreference | undefined,
+) {
+  return preference &&
+    isGooglePromptCacheEligible({ modelApi, modelId }) &&
+    !resolveExplicitCachedContent(extraParams) &&
+    resolvePromptCacheInputs(extraParams).allowsProfileDefault &&
+    extraParams?.cacheControlTtl === undefined
+    ? preference.retention
+    : undefined;
+}
+
+function recoverMissingGoogleCache(
+  source: Awaited<ReturnType<StreamFn>>,
+  retry: () => ReturnType<StreamFn>,
+) {
+  if (typeof source?.[Symbol.asyncIterator] !== "function") {
+    return source;
+  }
+  const output = createAssistantMessageEventStream();
+  const result = runPluginStreamConsumer(source, async () => {
+    let emitted = false;
+    for await (const event of source) {
+      if (
+        !emitted &&
+        event.type === "error" &&
+        event.reason === "error" &&
+        !event.error.content.length
+      ) {
+        const message = event.error.errorMessage ?? "";
+        if (
+          /cached[ _-]?contents?\b/i.test(message) &&
+          /not found|does not exist|expired|not_found/i.test(message)
+        ) {
+          const replacement = await retry();
+          return runPluginStreamConsumer(replacement, async () => {
+            for await (const next of replacement) {
+              output.push(next);
+            }
+            return replacement.result();
+          });
+        }
+      }
+      emitted = true;
+      output.push(event);
+    }
+    return source.result();
+  });
+  void result.then(
+    (message) => output.end(message),
+    () => output.end(),
+  );
+  output.result = () => result;
+  return output;
+}
+
 export async function prepareGooglePromptCacheStreamFn(
   params: PrepareGooglePromptCacheStreamFnParams,
 ): Promise<StreamFn | undefined> {
@@ -214,20 +275,20 @@ export async function prepareGooglePromptCacheStreamFn(
     params.model.api,
     params.modelId,
   );
-  const profileRetention = (model: Model) =>
+  const profilePreference = (model: Model) =>
     params.resolveCachePreference?.({
       model,
       provider: params.provider,
       modelId: params.modelId,
-    })?.retention;
-  if (
-    !configuredRetention &&
-    (!resolvePromptCacheInputs(params.extraParams).allowsProfileDefault ||
-      params.extraParams?.cacheControlTtl !== undefined)
-  ) {
-    return undefined;
-  }
-  const retention = configuredRetention ?? profileRetention(params.model);
+    });
+  const retention =
+    configuredRetention ??
+    resolveGoogleProfileRetention(
+      params.extraParams,
+      params.model.api,
+      params.modelId,
+      profilePreference(params.model),
+    );
   if (retention !== "short" && retention !== "long") {
     return undefined;
   }
@@ -238,7 +299,7 @@ export async function prepareGooglePromptCacheStreamFn(
 
   const inner = params.streamFn;
   return async (model, context, options) => {
-    if (!configuredRetention && !profileRetention(model)) {
+    if (!configuredRetention && !profilePreference(model)) {
       return inner(model, context, options);
     }
     const resolvedRetention =
@@ -309,38 +370,36 @@ export async function prepareGooglePromptCacheStreamFn(
     const provider = params.provider;
     const sessionManager = params.sessionManager;
     const signal = params.signal;
-    const cachedContent = await (async (): Promise<string | null> => {
-      const baseUrl = normalizeGoogleApiBaseUrl(configuredModel.baseUrl);
-      const now = asDateTimestampMs(Date.now());
-      if (now === undefined) {
-        return null;
-      }
-      const scopeHeaders =
-        swapSecretSentinelsForEgress({ url: baseUrl, headers }).headers ?? new Headers(headers);
-      const cacheIdentity = {
-        provider,
-        modelId: configuredModel.id,
-        modelApi: configuredModel.api,
-        baseUrl,
-        systemPromptDigest: sha256Hex(systemPrompt),
-        cacheConfigDigest: sha256Hex(
-          stableStringify({
-            tools,
-            toolConfig,
-            headers: Object.fromEntries(scopeHeaders),
-          }),
-        ),
-      };
-      const latestEntry = readLatestGooglePromptCacheEntry(
-        sessionManager,
-        stableStringify(cacheIdentity),
-      );
-      const entryMetadata = {
-        timestamp: now,
-        ...cacheIdentity,
-        cacheRetention: resolvedRetention,
-      };
+    const baseUrl = normalizeGoogleApiBaseUrl(configuredModel.baseUrl);
+    const now = asDateTimestampMs(Date.now());
+    if (now === undefined) {
+      return inner(model, context, options);
+    }
+    const scopeHeaders =
+      swapSecretSentinelsForEgress({ url: baseUrl, headers }).headers ?? new Headers(headers);
+    const cacheIdentity = {
+      provider,
+      modelId: configuredModel.id,
+      modelApi: configuredModel.api,
+      baseUrl,
+      systemPromptDigest: sha256Hex(systemPrompt),
+      cacheConfigDigest: sha256Hex(
+        stableStringify({
+          tools,
+          toolConfig,
+          headers: Object.fromEntries(scopeHeaders),
+        }),
+      ),
+    };
+    const matchKey = stableStringify(cacheIdentity);
+    const latestEntry = readLatestGooglePromptCacheEntry(sessionManager, matchKey);
+    const entryMetadata = {
+      timestamp: now,
+      ...cacheIdentity,
+      cacheRetention: resolvedRetention,
+    };
 
+    const cachedContent = await (async (): Promise<string | null> => {
       if (
         latestEntry?.status === "failed" &&
         isFutureDateTimestampMs(latestEntry.retryAfter, { nowMs: now })
@@ -448,7 +507,7 @@ export async function prepareGooglePromptCacheStreamFn(
       return inner(model, context, options);
     }
 
-    return streamWithPayloadPatch(
+    const stream = await streamWithPayloadPatch(
       inner,
       model,
       {
@@ -462,5 +521,21 @@ export async function prepareGooglePromptCacheStreamFn(
         payload.cachedContent = cachedContent;
       },
     );
+    return recoverMissingGoogleCache(stream, async () => {
+      signal?.throwIfAborted();
+      options?.signal?.throwIfAborted();
+      const current = readLatestGooglePromptCacheEntry(sessionManager, matchKey);
+      if (current?.status === "ready" && current.cachedContent === cachedContent) {
+        await appendGooglePromptCacheEntry(sessionManager, {
+          ...entryMetadata,
+          status: "failed",
+          retryAfter:
+            resolveExpiresAtMsFromDurationMs(GOOGLE_PROMPT_CACHE_RETRY_BACKOFF_MS, {
+              nowMs: now,
+            }) ?? 0,
+        });
+      }
+      return inner(model, context, options);
+    });
   };
 }
