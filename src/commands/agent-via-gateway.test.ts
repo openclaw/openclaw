@@ -975,6 +975,26 @@ it("resends an accepted message only to the chat that accepted it", async () => 
   });
 });
 
+it("keeps the accepted chat and the time left when only an agent was named", async () => {
+  vi.useFakeTimers();
+  const lost = Object.assign(createGatewayNormalCloseError(), {
+    code: 1012,
+    requestDispatched: true,
+  });
+  callGateway.mockImplementationOnce(loseAcceptedTurn(lost));
+  callGateway.mockResolvedValueOnce(gatewaySuccessReply("saved reply"));
+
+  const startedAt = Date.now();
+  const run = runText({ agent: "main", timeout: "20" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await run;
+
+  expect(gatewayParams(0).sessionKey).toBeUndefined();
+  expect(gatewayParams(1)).toMatchObject({ agentId: "main", sessionKey: "agent:main:restart" });
+  const deadlines = callGateway.mock.calls.map(([request]) => request.startupDeadlineMs);
+  expect(deadlines).toEqual([undefined, startedAt + 20_000]);
+});
+
 it.each([1000, 1006, 1012])(
   "does not resend after close %i when the Gateway never confirmed the message",
   async (code) => {

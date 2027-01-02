@@ -622,15 +622,15 @@ async function agentViaGatewayCommand(
   let followedResponse: GatewayAgentResponse | undefined;
   const deliveryChannel = normalizeOptionalString(opts.replyChannel) ?? channel;
   let turnWasRunning = false;
+  const accepted = runContext.requestSent ? runContext.accepted : undefined;
   const turnParams = {
     message: body,
-    agentId,
+    agentId: accepted?.agentId ?? agentId,
     model: modelOverride,
     to: opts.to,
     replyTo: opts.replyTo,
     sessionId: opts.sessionId,
-    sessionKey:
-      deferSessionId && runContext.requestSent ? runContext.accepted?.sessionKey : sessionKey,
+    sessionKey: accepted?.sessionKey ?? sessionKey,
     createSessionIfMissing: runContext.requestSent ? false : deferSessionId || undefined,
     thinking: opts.thinking,
     deliver: Boolean(opts.deliver),
@@ -662,6 +662,7 @@ async function agentViaGatewayCommand(
           params: turnParams,
           expectFinal: true,
           timeoutMs: null,
+          startupDeadlineMs: runContext.resendUntil,
           config: activeCfg,
           signal: signalBridge.signal,
           onAccepted: (payload) => {
