@@ -77,7 +77,6 @@ import { cacheChatAvatarSource } from "./session-message-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import {
   updateSidebarSessionActivePanel,
-  restoreSidebarSessionLayout,
   updateSidebarSessionLayout,
 } from "./sidebar-layout-persistence.ts";
 import {
@@ -88,6 +87,7 @@ import {
   normalizeSidebarLayout,
   type SidebarLayout,
   openSlot,
+  restoreSidebarSessionLayout,
   sidebarDashboardPresentation,
 } from "./sidebar-layout.ts";
 import type { RunOutputUsage } from "./tool-stream-contract.ts";

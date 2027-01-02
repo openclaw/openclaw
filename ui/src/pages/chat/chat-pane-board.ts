@@ -47,7 +47,6 @@ import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
-import { restoreSidebarSessionLayout } from "./sidebar-layout-persistence.ts";
 import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   fitSidebarLayout,
@@ -55,6 +54,7 @@ import {
   isSidebarSlotVisible,
   openDashboardPresentation,
   resizeSidebarPanel,
+  restoreSidebarSessionLayout,
   sidebarDock,
   sidebarDashboardPresentation,
   type SidebarLayout,

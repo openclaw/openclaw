@@ -289,6 +289,31 @@ export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLa
   return next;
 }
 
+function showsLinkReader(layout: SidebarLayout | undefined): boolean {
+  return layout?.columns[0]?.panels.some((panel) => panel.slot === "link-reader") === true;
+}
+
+export function restoreSidebarSessionLayout(
+  saved: SidebarLayout,
+  live?: SidebarLayout,
+): SidebarLayout {
+  if (!showsLinkReader(saved) || showsLinkReader(live)) {
+    return saved;
+  }
+  const next = closeSlot(saved, "link-reader");
+  const side = sidebarActivePanel(saved)?.slot ?? "conversation";
+  if (
+    sidebarMainPanel(saved)?.slot !== "link-reader" ||
+    (saved.expandedSide && side !== "conversation")
+  ) {
+    return next;
+  }
+  const chatWasShown = side === "conversation" && (!saved.expanded || saved.expandedSide);
+  const split = { ...next, expanded: false, ...(chatWasShown ? { open: false } : {}) };
+  delete split.expandedSide;
+  return split;
+}
+
 export function activatePanel(layout: SidebarLayout, panelId: string): SidebarLayout {
   const next = editSidebarLayout(layout);
   const column = next.columns[0];

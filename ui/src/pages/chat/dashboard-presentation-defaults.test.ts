@@ -203,6 +203,22 @@ describe("dashboard default activation and personal layout persistence", () => {
     expect(h.saved()?.dashboardPresentationOverride).toBe("expanded");
   });
 
+  it("restores a saved link reader beside the dashboard only while it is still open", () => {
+    const h = createDashboardHarness({
+      savedLayout: openSlot(openDashboardPresentation({ columns: [] }, "split"), "link-reader"),
+    });
+    h.sync();
+    expect(isSidebarSlotVisible(h.state.sidebarLayout, "link-reader")).toBe(false);
+    expect(isSidebarSlotVisible(h.state.sidebarLayout, "dashboard")).toBe(true);
+    expect(h.state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot)).not.toContain(
+      "link-reader",
+    );
+
+    h.state.updateSidebarLayout(openSlot(h.state.sidebarLayout, "link-reader"));
+    h.revisit();
+    expect(isSidebarSlotVisible(h.state.sidebarLayout, "link-reader")).toBe(true);
+  });
+
   it("does not overwrite a newer cross-tab choice when opening Files", () => {
     const h = createDashboardHarness({
       row: session({ boardPresentation: "expanded" }),

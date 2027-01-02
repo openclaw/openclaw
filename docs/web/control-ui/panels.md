@@ -23,7 +23,9 @@ Home chat with your quote. Use **Back** to return from that page.
 Open tools from the panel's **+** menu: **Terminal**, **Browser**, **Files**,
 **Review**, **Side chat**, and, when available, **Desktop** and **Discussion**. The
 panel docks right or bottom and can expand over the chat. Drag tabs to reorder
-them. Each session remembers its own layout in this browser. For shortcuts, see
+them. Each session remembers its own layout in this browser. OpenClaw
+doesn't reopen the **Link reader** after a reload. Click the link again to
+read it. For shortcuts, see
 [Side panel keyboard shortcuts](/web/control-ui/settings#side-panel-keyboard-shortcuts).
 
 On iPad, **Panels** opens a drawer below the chat in either orientation.
