@@ -1,9 +1,12 @@
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
+import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import {
   addTestHook,
   createEmptyPluginRegistry,
   initializeGlobalHookRunner,
+  readQueuedDeliveryEntriesForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
@@ -11,13 +14,15 @@ import type { ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime
 import { createNonExitingRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import * as webMedia from "openclaw/plugin-sdk/web-media";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { registerRunningTelegramAccountOwner } from "./account-owner.js";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import type { ReplyResolverOptions } from "./bot-message-dispatch.telegram-http.test-support.js";
 import { createTelegramDispatchHttpFixture } from "./bot-message-dispatch.telegram-http.test-support.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { deliverReplies, deliverStructuredReplies } from "./bot/delivery.replies.js";
 import { resolveTelegramTestUpload } from "./send.telegram-http.test-support.js";
+import { wasSentByBot } from "./sent-message-cache.js";
 
 const DELIVERY_WARNING = "I couldn't deliver my reply. Please ask again.";
 type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
@@ -139,6 +144,96 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     ]);
     expect(JSON.stringify(calls)).not.toContain("network problem");
   });
+
+  it("delivers under the running account's owner after a hot-added agent makes it ambiguous", async () => {
+    onTestFinished(registerRunningTelegramAccountOwner({}, "default"));
+    let cfg: OpenClawConfig = {};
+    await dispatch(async () => {}, {
+      mode: "off",
+      toolProgress: false,
+      cfg: {
+        agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+        session: { store: http.state.path("{agentId}", "sessions.json") },
+      },
+      finalReply: { text: "The requested answer." },
+      onDispatch: (dispatched) => {
+        cfg = dispatched;
+      },
+    });
+    expect(texts()).toEqual(["The requested answer."]);
+    const sentUnder = (agentId: string) =>
+      wasSentByBot(123, 1, cfg, { accountId: "default", agentId });
+    expect(await sentUnder("main")).toBe(true);
+    expect(await sentUnder("other")).toBe(false);
+  });
+
+  it("recovers a flood-refused final under the running account's owner", async () => {
+    onTestFinished(registerRunningTelegramAccountOwner({}, "default"));
+    const agents = { ownership: "explicit" as const, entries: { main: {}, other: {} } };
+    const answer = "The requested answer.";
+    http.respondToCall = (call) =>
+      call.method === "sendMessage" && call.fields.text === answer
+        ? {
+            error_code: 429,
+            description: "Too Many Requests: retry after 600",
+            parameters: { retry_after: 600 },
+          }
+        : undefined;
+    await dispatch(async () => {}, {
+      mode: "off",
+      toolProgress: false,
+      cfg: { agents },
+      finalReply: { text: answer },
+      allowErrors: true,
+    });
+    expect(texts()).toEqual([]);
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toMatchObject([
+      { lastError: expect.stringContaining("429") },
+    ]);
+
+    http.respondToCall = undefined;
+    await vi.advanceTimersByTimeAsync(601_000);
+    await drainPendingDeliveries({
+      drainKey: "telegram:running-owner-test",
+      logLabel: "running owner test drain",
+      stateDir: http.state.stateDir,
+      cfg: { agents, channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      selectEntry: () => ({ match: true, bypassBackoff: true }),
+    });
+    expect(texts()).toEqual([answer]);
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toEqual([]);
+  });
+
+  it.each([
+    ["the owner is removed from the roster", {}, ["other", "third"]],
+    [
+      "its explicit binding is removed",
+      {
+        agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+        bindings: [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }],
+      },
+      ["main", "other"],
+    ],
+  ] satisfies [string, OpenClawConfig, string[]][])(
+    "does not restore the account owner after %s",
+    async (_name, started, agentIds) => {
+      onTestFinished(registerRunningTelegramAccountOwner(started, "default"));
+      await dispatch(async () => {}, {
+        mode: "off",
+        toolProgress: false,
+        cfg: {
+          agents: {
+            ownership: "explicit",
+            entries: Object.fromEntries(agentIds.map((id) => [id, {}])),
+          },
+        },
+        finalReply: { text: "The requested answer." },
+        allowErrors: true,
+      });
+      expect(texts()).toEqual([DELIVERY_WARNING]);
+    },
+  );
 
   it.each(["rejected", "no-message-id", "stopped", "media", "buttons"] as const)(
     "delivers the continuation instead of adopting a %s progress card",

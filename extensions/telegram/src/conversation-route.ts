@@ -1,3 +1,4 @@
+import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ConversationBindingInspection } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import {
@@ -18,6 +19,7 @@ import {
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isAgentSelectionRequired, resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { buildTelegramParentPeer, shouldUseTelegramDmThreadSession } from "./bot/helpers.js";
 import {
@@ -74,16 +76,52 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
     resolvedThreadId,
     chatId: params.chatId,
   });
-  let route = resolveAgentRoute({
-    cfg: params.cfg,
+  const routeInput = {
     channel: "telegram",
     accountId: params.accountId,
     peer: {
-      kind: params.isGroup ? "group" : "direct",
+      kind: params.isGroup ? ("group" as const) : ("direct" as const),
       id: peerId,
     },
     parentPeer,
-  });
+  };
+  const conversation = {
+    channel: "telegram",
+    accountId: params.accountId,
+    conversationId,
+  };
+  const selectSourceRoute = (boundAgentId: string | undefined) => {
+    try {
+      return resolveAgentRoute({ ...routeInput, cfg: params.cfg });
+    } catch (error) {
+      if (!boundAgentId || !isAgentSelectionRequired(error)) {
+        throw error;
+      }
+      return resolveAgentRoute({
+        ...routeInput,
+        cfg: { session: params.cfg.session },
+        defaultAgentId: listAgentIds(params.cfg).includes(boundAgentId)
+          ? boundAgentId
+          : resolveTelegramAccountOwnerAgentId(params),
+      });
+    }
+  };
+  const selectRoute = ({ boundAgentId }: { boundAgentId?: string }) =>
+    finishTelegramConversationRoute(
+      params,
+      { conversationId, peerId },
+      selectSourceRoute(boundAgentId),
+    );
+  return { conversation, selectRoute };
+}
+
+function finishTelegramConversationRoute(
+  params: ResolveTelegramConversationRouteParams,
+  ids: { conversationId: string; peerId: string },
+  selectedRoute: TelegramResolvedRoute,
+) {
+  const { conversationId, peerId } = ids;
+  let route = selectedRoute;
 
   const rawTopicAgentId = params.topicAgentId?.trim();
   if (rawTopicAgentId) {
@@ -140,19 +178,11 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
       }
     : { kind: "none" };
 
-  return {
-    route,
-    bindingMode,
-    conversation: {
-      channel: "telegram",
-      accountId: params.accountId,
-      conversationId,
-    },
-  };
+  return { route, bindingMode };
 }
 
 function applyTelegramRuntimeRoute(
-  prepared: ReturnType<typeof prepareTelegramConversationRoute>,
+  prepared: ReturnType<typeof finishTelegramConversationRoute>,
   runtimeRoute: RuntimeConversationBindingRouteResult,
 ): TelegramConversationRouteResult {
   const route = runtimeRoute.route;
@@ -171,33 +201,53 @@ function applyTelegramRuntimeRoute(
   };
 }
 
+async function resolveTelegramRuntimeRoute(
+  params: ResolveTelegramConversationRouteParams,
+  touchBinding: boolean,
+): Promise<TelegramConversationRouteResult> {
+  const { conversation, selectRoute } = prepareTelegramConversationRoute(params);
+  // SAFETY: Widens the initializer; TS does not see the route callback's assignment.
+  let selected = undefined as ReturnType<typeof selectRoute> | undefined;
+  const runtimeRoute = await resolveRuntimeConversationBindingRouteAsync({
+    conversation,
+    touchBinding,
+    resolveRoute: (selection) => (selected = selectRoute(selection)).route,
+  });
+  if (!selected) {
+    throw new Error("Telegram route selection did not run");
+  }
+  return applyTelegramRuntimeRoute(selected, runtimeRoute);
+}
+
 export async function resolveTelegramConversationRoute(
   params: ResolveTelegramConversationRouteParams,
 ): Promise<TelegramConversationRouteResult> {
-  const prepared = prepareTelegramConversationRoute(params);
-  return applyTelegramRuntimeRoute(
-    prepared,
-    await resolveRuntimeConversationBindingRouteAsync(prepared),
-  );
+  return resolveTelegramRuntimeRoute(params, true);
 }
 
 export function prepareTelegramConversationRouteInspection(
   params: ResolveTelegramConversationRouteParams,
 ) {
-  const prepared = prepareTelegramConversationRoute(params);
+  const { conversation, selectRoute } = prepareTelegramConversationRoute(params);
   return {
-    conversation: prepared.conversation,
-    explicitlyBound:
-      prepared.bindingMode.kind === "configured" ||
-      Boolean(params.topicAgentId?.trim()) ||
-      prepared.route.matchedBy === "binding.peer" ||
-      prepared.route.matchedBy === "binding.peer.parent" ||
-      prepared.route.matchedBy === "binding.peer.wildcard",
+    conversation,
     resolve(inspection: ConversationBindingInspection) {
-      return applyTelegramRuntimeRoute(
-        prepared,
-        inspectRuntimeConversationBindingRoute({ route: prepared.route, inspection }),
-      );
+      // SAFETY: Widens the initializer; TS does not see the route callback's assignment.
+      let selected = undefined as ReturnType<typeof selectRoute> | undefined;
+      const runtimeRoute = inspectRuntimeConversationBindingRoute({
+        inspection,
+        resolveRoute: (selection) => (selected = selectRoute(selection)).route,
+      });
+      if (!selected) {
+        throw new Error("Telegram route selection did not run");
+      }
+      const explicitlyBound =
+        selected.bindingMode.kind === "configured" ||
+        Boolean(params.topicAgentId?.trim()) ||
+        selected.route.matchedBy === "binding.peer" ||
+        selected.route.matchedBy === "binding.peer.parent" ||
+        selected.route.matchedBy === "binding.peer.wildcard";
+      return { ...applyTelegramRuntimeRoute(selected, runtimeRoute), explicitlyBound };
     },
   };
 }
@@ -205,11 +255,7 @@ export function prepareTelegramConversationRouteInspection(
 export async function inspectTelegramConversationRouteAsync(
   params: ResolveTelegramConversationRouteParams,
 ): Promise<TelegramConversationRouteResult> {
-  const prepared = prepareTelegramConversationRoute(params);
-  return applyTelegramRuntimeRoute(
-    prepared,
-    await resolveRuntimeConversationBindingRouteAsync({ ...prepared, touchBinding: false }),
-  );
+  return resolveTelegramRuntimeRoute(params, false);
 }
 
 export async function touchTelegramConversationRoute(
