@@ -2779,11 +2779,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       fs.mkdirSync(path.dirname(path.join(home, profile)), { recursive: true });
       const cwd = fixtureDir("direct-work-");
       const child = ["/bin/cat", "note.txt"];
-      const command = [shell, flag, child.join(" ")];
+      const plain = child.join(" ");
       const rule = {
         pattern: fs.realpathSync(grant === "shell" ? shell : "/bin/cat"),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(
-          grant === "shell" ? command : child,
+          grant === "shell" ? [shell, flag, plain] : child,
           cwd,
         ),
       };
@@ -2792,10 +2792,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       );
       fs.writeFileSync(path.join(cwd, "note.txt"), "work");
       fs.writeFileSync(path.join(home, "note.txt"), "home");
-      const invoke = async () => {
+      const invoke = async (payload = plain) => {
         const run = await runLocal({
-          command,
-          ...(grant === "child" ? { rawCommand: child.join(" ") } : {}),
+          command: [shell, flag, payload],
+          ...(grant === "child" ? { rawCommand: payload } : {}),
           cwd,
           security: "allowlist",
           runCommand: (argv, dir, env, ...rest) =>
@@ -2812,9 +2812,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
               ...rest,
             ),
         });
+        expect(runArgv(run.runCommand)).toEqual([shell, flag, payload]);
         return await run.runCommand.mock.results[0]?.value;
       };
       expect(await invoke()).toMatchObject({ success: true, stdout: "work" });
+      if (grant === "child" && flag === "-lc") {
+        expect(await invoke(`\n\t${plain} \n`)).toMatchObject({ success: true, stdout: "work" });
+      }
       const setup = profile === ".zshenv" ? "PATH=/unavailable\n" : "";
       fs.writeFileSync(path.join(home, profile), setup + 'cd "$HOME" || exit 1\n');
       expect(await invoke()).toMatchObject(

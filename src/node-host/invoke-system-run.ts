@@ -1330,7 +1330,7 @@ async function executeSystemRunPhase(
     guardSavedCwd
   ) {
     const payload = resolvePosixShellPayload(execArgv);
-    if (!payload || !phase.cwd || execArgv[payload.index]?.trim() !== payload.command) {
+    if (!payload || !phase.cwd || execArgv[payload.index] !== payload.command) {
       await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
       return;
     }
