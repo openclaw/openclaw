@@ -160,7 +160,9 @@ async function holdOutboxPayloads(page: Page) {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("openclaw-control-ui");
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
+      request.addEventListener("error", () =>
+        reject(request.error ?? new Error("IndexedDB open failed")),
+      );
     });
     let held = true;
     const transaction = database.transaction("outboxPayloads", "readwrite");
@@ -370,7 +372,7 @@ suite.define(() => {
               await callGateway(instance, "sessions.create", {
                 key: sourceKey,
                 agentId: "main",
-                label: "Creation reliability",
+                label: `Creation reliability ${scenario}`,
               });
               if (scenario === "interrupt") {
                 const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
