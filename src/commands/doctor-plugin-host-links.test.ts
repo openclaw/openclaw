@@ -309,11 +309,11 @@ it.each([
   [undefined, "work", undefined, "openclaw --profile work doctor --fix"],
   ["work", "work", undefined, "openclaw --profile work doctor --fix"],
   ["work", undefined, undefined, "openclaw --profile work doctor --fix"],
-  ["default", "default", undefined, "openclaw --profile default doctor --fix"],
-  ["default", "work", undefined, "openclaw --profile default doctor --fix"],
+  ["default", "default", undefined, "openclaw doctor --fix"],
+  ["default", "work", undefined, "openclaw doctor --fix"],
   [undefined, undefined, "demo", "openclaw --container demo doctor --fix"],
 ] as const)(
-  "keeps the selected CLI context (selected=%s, inherited=%s, container=%s) in the plugin host links repair note",
+  "renders the plugin host links repair command (selected=%s, inherited=%s, container=%s)",
   async (selected, inherited, container, expectedCommand) => {
     cliProfile.selected = selected;
     const { stateDir, packageDir } = makePlugin();
@@ -336,3 +336,25 @@ it.each([
     expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(expectedCommand);
   },
 );
+
+it("keeps the explicit default selector when the inspected state directory is the default profile directory", async () => {
+  const home = tempDirs.make("openclaw-host-links-home-");
+  const stateDir = path.join(home, ".openclaw");
+  const { packageDir } = makePlugin({ stateDir });
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  cliProfile.selected = "default";
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      HOME: home,
+      OPENCLAW_PROFILE: "work",
+    },
+  });
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    "openclaw --profile default doctor --fix",
+  );
+});

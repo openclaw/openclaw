@@ -1,8 +1,12 @@
+import os from "node:os";
 import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
 import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName } from "../cli/profile-name.js";
+import { resolveProfileStateDir } from "../cli/profile-utils.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
+import { normalizePathForComparison, resolveStateDir } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
@@ -116,15 +120,19 @@ export async function listPluginOpenClawHostLinkIssues(
   };
 }
 
-function resolveHostLinkRepairCommand(env: NodeJS.ProcessEnv): string {
+function resolveHostLinkRepairCommand(params: PluginHostLinkDoctorParams): string {
+  const env = params.env ?? process.env;
   const selected = getSelectedCliProfile();
-  if (!selected) {
-    return formatCliCommand("openclaw doctor --fix", env);
+  const envWithSelected = selected ? { ...env, OPENCLAW_PROFILE: selected } : env;
+  if (
+    selected &&
+    isValidProfileName(selected) &&
+    normalizePathForComparison(params.stateDir ?? resolveStateDir(env)) ===
+      normalizePathForComparison(resolveProfileStateDir(selected, env, os.homedir))
+  ) {
+    return formatRecoveryCommand("openclaw doctor --fix", envWithSelected);
   }
-  return formatRecoveryCommand("openclaw doctor --fix", {
-    ...env,
-    OPENCLAW_PROFILE: selected,
-  });
+  return formatCliCommand("openclaw doctor --fix", envWithSelected);
 }
 
 export async function maybeRepairPluginOpenClawHostLinks(
@@ -146,7 +154,7 @@ export async function maybeRepairPluginOpenClawHostLinks(
           ].join("\n"),
           "Plugin registry",
         );
-        noteCommandBlock(resolveHostLinkRepairCommand(params.env ?? process.env));
+        noteCommandBlock(resolveHostLinkRepairCommand(params));
       }
     };
     reportLinks(audit.peerLinkIssues, "Managed npm OpenClaw host peer links", "managed npm");
