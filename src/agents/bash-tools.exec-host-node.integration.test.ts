@@ -1160,8 +1160,9 @@ it("requires a Mac companion update for reviewed scripts even with an absolute p
     .spyOn(jsonlSocket, "requestJsonlSocket")
     .mockResolvedValue({ ...companionFormats, reviewedFiles: false });
   const target = await resolveNodeExecutionTarget(request);
+  const shell = await fs.realpath("/bin/sh");
   const prepare = (file: string) => {
-    const argv = ["/bin/sh", file];
+    const argv = [shell, file];
     return prepareNodeSystemRun({
       request: { ...request, command: formatExecCommand(argv), ask: "always" },
       target: { ...target, argv },

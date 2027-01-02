@@ -158,10 +158,10 @@ function resolveEnvSplitPayload(
   payloadIndex: number,
   depth: number,
 ) {
-  if (/[\\$#]|[^\S \t]/u.test(payload)) {
+  if (/[\\$]|[^\S \t]/u.test(payload)) {
     return null;
   }
-  const innerArgv = splitShellArgs(payload);
+  const innerArgv = splitShellArgs(payload, { rejectShellSyntax: payload.includes("#") });
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }

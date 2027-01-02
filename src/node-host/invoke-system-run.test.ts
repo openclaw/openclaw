@@ -1171,6 +1171,28 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "preserves quoted hashes in env split assignments through approved launch",
+    async () => {
+      const cwd = fixtureDir("env-split-");
+      const command = (payload: string) => ["/usr/bin/env", "-S", payload, "/bin/echo", "OK"];
+      for (const payload of ["REPORT_TAG='build#42'", 'REPORT_TAG="build #42"']) {
+        const argv = command(payload);
+        const run = await reviewedOnce(argv, cwd);
+        expect(runArgv((await run()).runCommand)).toEqual(argv);
+      }
+      expect(await prepareCwd(command("REPORT_TAG='build#42' BASH_ENV=unused"), cwd)).toMatchObject(
+        {
+          ok: false,
+          message: expect.stringContaining("blocked env assignment keys: BASH_ENV"),
+        },
+      );
+      for (const payload of ["REPORT_TAG=build # comment", "REPORT_TAG='build#42' /bin/echo"]) {
+        expect(await prepareCwd(command(payload), cwd)).toMatchObject({ ok: false });
+      }
+    },
+  );
+
   it.runIf(fs.existsSync("/usr/bin/time"))(
     "rechecks the selected program with and without a dispatch wrapper",
     async () => {
