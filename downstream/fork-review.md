@@ -52,10 +52,11 @@ mappings and all enforced controls remain unchanged.
   both the root guide and the maintainer skill. Check the combined result,
   not just the upstream files. Treat a change in authority as a separate
   governance decision.
-- A new base or head invalidates the review, even on a patch-identical
-  rebase. Recheck the comparison and obtain a fresh verdict. Reject any
-  merge route that could land a different revision, including an auto-merge
-  that survives a new push.
+- A new base or head observed before submission invalidates the review,
+  even on a patch-identical rebase. Recheck the comparison and obtain a
+  fresh verdict. Never allow a different head to land, including through
+  auto-merge that survives a new push. The only permitted base race is
+  described under [Routine landing](#routine-landing).
 
 These rules do not waive GitHub enforcement, security command checks, or
 any other required CI or security control. If any such control still
@@ -94,8 +95,38 @@ For every PR, including security, dependency, workflow and release changes:
    result. Stop on mismatch. Check actual required statuses, conversations,
    independent security controls, and maintainer authority. Use a linear
    landing route that enforces the reviewed base **and** head through the
-   merge. A preflight alone is insufficient. Verify the landed tree and jobs.
-   This is an agent procedure, not a new GitHub required status.
+   merge unless the routine exception below applies. Verify the landed
+   tree and jobs. This is an agent procedure, not a new GitHub required status.
+
+## Routine landing
+
+Only use this exception for low-risk changes. The lead and independent
+reviewer must agree on that classification from the full comparison and
+record the reason with the review. Security-sensitive, release-critical,
+ownership, governance, review checker, and enforcement changes always
+require both revisions enforced through landing. Treat uncertain or mixed
+scope the same way. A PR label or author assertion is not evidence.
+
+1. Serialize automated landings through the fork lead, one at a time for
+   this repository and target branch. If exclusive coordination cannot be
+   established, do not use the exception. Keep the slot through verification.
+2. Require passing CI and security checks, resolved conversations, current
+   authority and no holds. Immediately before submitting, re-read the open
+   PR and target branch. Require the reviewed repository, branches, base
+   and head and a clean merge preview with those parents. Save its tree.
+   Stop on drift or missing evidence.
+3. Submit an immediate squash through GitHub with the reviewed head SHA
+   enforced by the server. No bypass, queued merge or deferred auto-merge.
+   This accepts that another writer may advance the base between the final
+   read and the squash. If the outcome is uncertain, inspect the original
+   PR and branch before taking any further action; never retry blindly.
+4. Verify the merged PR head, target, squash commit, sole parent against the
+   reviewed base, tree against the saved preview, and successful post-merge
+   checks on that squash SHA. If anything differs, fails or cannot be
+   verified, stop further automated landings and promotion, notify the
+   owner and investigate. For base or tree drift, independently review the
+   actual landed comparison and resolve any findings before resuming.
+   Post-merge checks detect a race; they cannot prevent it or undo a merge.
 
 ## Complete signed-import comparison
 
