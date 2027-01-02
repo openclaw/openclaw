@@ -19,6 +19,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -171,6 +172,22 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("shows how to retry an empty lint path in terminal and JSON output", async () => {
+    const message =
+      "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.";
+    const argv = ["node", "openclaw", "skills", "lint", ""];
+    const error = await run(["lint", ""]).catch((err: unknown) => err);
+    expect(
+      formatCliFailureLines({ title: "The CLI command failed.", error, argv, env: {} }),
+    ).toEqual([message]);
+
+    const jsonError = await run(["lint", "", "--json"]).catch((err: unknown) => err);
+    expect(formatCliJsonFailure(jsonError, { argv: [...argv, "--json"], env: {} })).toEqual({
+      ok: false,
+      error: { type: "cli_error", message },
+    });
+  });
+
   it("lints the selected agent’s skills across non-Git source directories", async () => {
     await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
       const extra = path.join(workspace, "installed");

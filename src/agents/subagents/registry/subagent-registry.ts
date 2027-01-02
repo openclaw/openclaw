@@ -15,7 +15,10 @@ import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-matc
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
-import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_GATEWAY_STOPPED_ERROR,
+} from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { emitSubagentProgressEndedHook } from "./subagent-registry-completion.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
@@ -591,7 +594,7 @@ export async function terminateLiveSubagentsForShutdown(
       await completeSubagentRunAttempt(subagentLifecycleController, {
         runId: entry.runId,
         reason: SUBAGENT_ENDED_REASON_ERROR,
-        outcome: { status: "error", error: "Gateway stopped" },
+        outcome: { status: "error", error: SUBAGENT_GATEWAY_STOPPED_ERROR },
         triggerCleanup: false,
         suppressSessionEffects: true,
       });

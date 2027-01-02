@@ -420,13 +420,21 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const chatKeys =
+  const sourceAssertion = options.workerGuard?.source;
+  const sqliteScoped =
     useWorker &&
-    getDatabaseEngineInput("agent") &&
-    !canPrepareSessionPredicates(options.workerGuard?.source)
+    !canPrepareSessionPredicates(sourceAssertion) &&
+    typeof params.update !== "function" &&
+    !params.sharedWriteReserved &&
+    !sourceAssertion?.nativeSource;
+  const chatKeys =
+    sqliteScoped ||
+    (useWorker &&
+      Boolean(getDatabaseEngineInput("agent")) &&
+      !canPrepareSessionPredicates(sourceAssertion))
       ? params.selection.kind === "entry"
         ? [sessionKey]
-        : [sessionKey, ...params.selection.target.storeKeys]
+        : [sessionKey, params.selection.target.canonicalKey, ...params.selection.target.storeKeys]
       : undefined;
   const shutdownCapture =
     captureWorker &&
@@ -491,7 +499,6 @@ async function patchSqliteSessionEntrySnapshot(
       writtenSource = result.writtenSource;
       return result.entry;
     });
-  const sourceAssertion = options.workerGuard?.source;
   const stop =
     options.readStopActivity &&
     typeof params.update !== "function" &&
@@ -641,6 +648,7 @@ async function patchSqliteSessionEntrySnapshot(
     options.signal,
     chatKeys,
     stop ? "stop" : undefined,
+    sqliteScoped,
   );
   let committed: SessionEntry | null;
   try {

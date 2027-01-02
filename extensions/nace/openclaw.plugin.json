@@ -63,8 +63,8 @@
         "baseUrl": "https://console.nace.ai/v1",
         "models": [
           {
-            "id": "drex-max-v1.1",
-            "name": "Drex Max v1.1",
+            "id": "drex-max-v2.5",
+            "name": "Drex Max v2.5",
             "input": [
               "text"
             ],
@@ -108,7 +108,17 @@
           }
         ]
       }
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "nace",
+        "model": "drex-max-v1.1",
+        "reason": "Nace retired Drex Max v1.1 on 2026-11-25. Use nace/drex-max-v2.5.",
+        "retirement": {
+          "replacedBy": "drex-max-v2.5"
+        }
+      }
+    ]
   },
   "configSchema": {
     "type": "object",

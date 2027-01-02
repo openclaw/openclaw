@@ -168,19 +168,20 @@ export function createModelProviderLogin(options: {
   function recoveryView() {
     view.read();
     const missing = selection().missing;
+    if (!missing) {
+      return null;
+    }
     const providers = options
       .getScope()
       .authStatus?.providerCapabilities?.filter(
-        (capability) => canonicalModelAuthProviderId(capability.provider) === missing?.provider,
+        (capability) => canonicalModelAuthProviderId(capability.provider) === missing.provider,
       )
       .map((capability) => capability.provider);
-    return missing
-      ? {
-          model: missing.model,
-          disabled: !options.canStart() || busy(),
-          onChoose: () => void open(providers),
-        }
-      : null;
+    return {
+      model: missing.model,
+      disabled: !options.canStart() || busy(),
+      onChoose: () => void open(providers),
+    };
   }
 
   async function activateSavedProfile(profileId: string, modelRef: string): Promise<void> {
@@ -230,6 +231,10 @@ export function createModelProviderLogin(options: {
     } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
+      return;
+    }
+    if (!providers && !pluginId && !select && options.onDiscover) {
+      options.onDiscover();
       return;
     }
     const scope = options.getScope();
@@ -282,7 +287,7 @@ export function createModelProviderLogin(options: {
           (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
         setProvider(provider?.id ?? "");
-        if (!scope.authStatus) {
+        if (provider || !scope.authStatus) {
           focusPicker = provider ? "method" : "search";
         }
         request.result.resolve(authStatus);
@@ -342,11 +347,15 @@ export function createModelProviderLogin(options: {
     }
   }
 
+  function pickerTarget(method: boolean) {
+    const target = method ? (methodChoices?.firstElementChild ?? apiKeyChoice) : searchInput;
+    return target instanceof HTMLElement && target.isConnected ? target : null;
+  }
+
   function focusPickerTarget() {
     if (focusPicker && currentPicker) {
-      const target =
-        focusPicker === "search" ? searchInput : (methodChoices?.firstElementChild ?? apiKeyChoice);
-      if (target instanceof HTMLElement) {
+      const target = pickerTarget(focusPicker === "method");
+      if (target) {
         focusPicker = null;
         target.focus({ preventScroll: true });
       }
@@ -401,6 +410,7 @@ export function createModelProviderLogin(options: {
 
     return {
       inventory: picker.inventory,
+      initialFocus: () => pickerTarget(Boolean(provider)),
       unavailable: authStatus?.unavailable,
       query: query(),
       provider,
@@ -462,7 +472,19 @@ export function createModelProviderLogin(options: {
         options.onDiscover?.();
       },
       onBack: () => {
-        if (!canSelect()) {
+        if (currentPicker !== picker) {
+          return;
+        }
+        if (returnFocusTarget) {
+          reset();
+          return;
+        }
+        if (!picker.isCurrent()) {
+          return;
+        }
+        if (options.onDiscover) {
+          reset();
+          options.onDiscover();
           return;
         }
         picker.providers = undefined;
@@ -709,6 +731,11 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
+        onBack: returnFocusTarget
+          ? current.state.phase === "starting" || current.state.phase === "step"
+            ? current.onCancel
+            : current.onClose
+          : undefined,
         onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };

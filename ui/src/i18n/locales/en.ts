@@ -1625,7 +1625,6 @@ const startupEnglish = {
     outboxRecoveryDestinationMismatch: {},
     outboxRecoveryDestinationUnavailable: {},
     outboxRecoveryStorageFailed: {},
-    outboxRecoveryFull: {},
     outboxRecoveryDraft: {},
     outboxRecoveryQueued: {},
     outboxRecoverySource: {},
