@@ -174,18 +174,24 @@ export function telegramRequest(client, signal, deadline = Infinity) {
     duringWindow(() => client.invoke(query), Math.min(cap, deadline - performance.now()), signal);
 }
 
+export async function leasedTester(request, user, timeout) {
+  const me = await request({ _: "getMe" }, timeout);
+  if (
+    !Number.isSafeInteger(me.id) ||
+    me.id <= 0 ||
+    me.type?._ === "userTypeBot" ||
+    String(user.config.testerUserId) !== String(me.id)
+  ) {
+    throw new Error("The leased tester does not match the saved identity");
+  }
+  return me;
+}
+
 export async function telegramStatus(request, user, version, { requireChat, checkChat }) {
   if (!version) {
     return { ok: false, authorized: false, next: "login --qr" };
   }
-  const me = await request({ _: "getMe" }, 10_000);
-  if (
-    !Number.isSafeInteger(me.id) ||
-    me.id <= 0 ||
-    (user.config.testerUserId && String(user.config.testerUserId) !== String(me.id))
-  ) {
-    throw new Error("The leased tester does not match the saved identity");
-  }
+  const me = await leasedTester(request, user, 10_000);
   const selected = checkChat ? await resolveTelegramChat(request, checkChat) : null;
   const access = selected ? await canSendToGroup(request, selected, me.id) : null;
   const chatId = requireChat ? await resolveTelegramChat(request, requireChat, true) : null;
@@ -194,7 +200,7 @@ export async function telegramStatus(request, user, version, { requireChat, chec
     firstName: me.first_name ?? null,
     lastName: me.last_name ?? null,
     username: me.usernames?.active_usernames?.[0] ?? null,
-    isBot: me.type?._ === "userTypeBot",
+    isBot: false,
   };
   const saved = {
     ...user.config,

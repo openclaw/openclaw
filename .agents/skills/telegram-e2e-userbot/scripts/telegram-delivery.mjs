@@ -181,15 +181,21 @@ export async function sendAndObserve({
       while (performance.now() < deadline) {
         const { done, value } = await untilAborted(updates.next(), stop);
         // A queued update can resolve after a paused process resumes, before its timer runs.
-        if (performance.now() >= deadline) break;
+        if (performance.now() >= deadline) {
+          break;
+        }
         if (done) {
           throw new Error("TDLib closed before a reply arrived");
         }
-        if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) continue;
+        if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) {
+          continue;
+        }
         const message = normalizeMessage(value.message, probe.users);
         observedCount++;
         observed.push(message);
-        if (observed.length > 10) observed.shift();
+        if (observed.length > 10) {
+          observed.shift();
+        }
         if (
           message.messageId > sent.messageId &&
           value.message.sender_id?.user_id === sutUserId &&
@@ -203,7 +209,9 @@ export async function sendAndObserve({
         }
       }
     } catch (error) {
-      if (!timeout.signal.aborted || error !== timeout.signal.reason) throw error;
+      if (!timeout.signal.aborted || error !== timeout.signal.reason) {
+        throw error;
+      }
     } finally {
       clearTimeout(timer);
     }

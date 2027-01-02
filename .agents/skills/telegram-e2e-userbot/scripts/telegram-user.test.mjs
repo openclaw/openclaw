@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { runTelegramUserCommand } from "./telegram-user-command.mjs";
 import { resolveTelegramChat, telegramRequest, telegramStatus } from "./telegram-user.mjs";
 
@@ -81,6 +82,26 @@ function fixture(t, active = ["fixture", "second"]) {
   const run = (...args) => runTelegramUserCommand(args, { env, open: () => client });
   return { client, config, env, calls, path, save, run };
 }
+
+test("the tester must be a person before status, chat selection or a send", async (t) => {
+  for (const args of [
+    ["status", "--require-chat", "42"],
+    ["resolve-chat", "--chat", "42"],
+  ]) {
+    const { run, client, calls, path } = fixture(t);
+    const data = readFileSync(path, "utf8");
+    const invoke = client.invoke.bind(client);
+    client.invoke = (q) =>
+      q._ === "getMe" ? { _: "user", id: 43, type: { _: "userTypeBot" } } : invoke(q);
+    await assert.rejects(run(...args), /saved identity/u);
+    assert.equal(
+      calls.some((q) => q._ === "getChat"),
+      false,
+    );
+    assert.equal(client.closed, 1);
+    assert.equal(readFileSync(path, "utf8"), data);
+  }
+});
 
 test("restores the tester database once and keeps the public status contract", async (t) => {
   const { config, client, path, run, calls, env } = fixture(t);
@@ -168,11 +189,11 @@ test("startup timeout closes the client and detaches its authorization stream", 
 
 test("resolve-chat uses the remaining startup budget for chat lookup", async (t) => {
   const { client, run, calls } = fixture(t);
-  const invoke = client.invoke;
+  const invoke = client.invoke.bind(client);
   client.invoke = async (request) => {
     const response = await invoke(request);
     if (request._ === "getChat") {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await delay(200);
     }
     return response;
   };
@@ -345,7 +366,8 @@ test("group writes require active membership and text access, without a probe se
 function deliveryFixture(t, dispatch) {
   const f = fixture(t);
   const events = new EventEmitter();
-  const { iterUpdates, invoke } = f.client;
+  const iterUpdates = f.client.iterUpdates.bind(f.client);
+  const invoke = f.client.invoke.bind(f.client);
   let first = true;
   Object.assign(f.client, {
     isClosed: () => false,
@@ -485,7 +507,7 @@ test("probe uses the active username TDLib supplied during setup even without la
     send({ _: "updateNewMessage", message: delivered(11, "reply") });
     return delivered(10, "question", 43, null);
   });
-  const { invoke } = client;
+  const invoke = client.invoke.bind(client);
   client.invoke = (request) => {
     if (request._ === "getMe") {
       emit({
@@ -501,8 +523,9 @@ test("probe uses the active username TDLib supplied during setup even without la
 
 test("any-SUT-reply relaxes only the reply requirement", async (t) => {
   const { run } = deliveryFixture(t, (_, emit) => {
-    for (const sender of [99, 42])
+    for (const sender of [99, 42]) {
       emit({ _: "updateNewMessage", message: delivered(sender, "answer", sender, null) });
+    }
     return delivered(10, "question", 43, null);
   });
   const result = await run("probe", "--text", "question", "--any-sut-reply", "--timeout-ms", "300");
@@ -513,8 +536,9 @@ test("any-SUT-reply relaxes only the reply requirement", async (t) => {
 
 test("a probe miss returns a bounded diagnostic and closes all subscriptions", async (t) => {
   const { run, client, output } = deliveryFixture(t, (_, emit) => {
-    for (let id = 11; id <= 23; id++)
+    for (let id = 11; id <= 23; id++) {
       emit({ _: "updateNewMessage", message: delivered(id, "unrelated") });
+    }
     return delivered(10, "question", 43, null);
   });
   const result = await run(
@@ -560,7 +584,11 @@ test("direct text and album recordings keep the non-scenario receipt shape", asy
           "hello {sut}",
         ]
       : ["--send", "hello {sut}"];
-    if (album) for (const name of ["one", "two"]) writeFileSync(join(root, name), "fixture");
+    if (album) {
+      for (const name of ["one", "two"]) {
+        writeFileSync(join(root, name), "fixture");
+      }
+    }
     const result = await run(
       "record",
       ...args,
@@ -613,14 +641,18 @@ test("failed or cancelled sends never publish a successful receipt", async (t) =
   for (const mode of ["failed", "cancelled", "wrong tester"]) {
     const cancel = new AbortController();
     const { run, output, client, calls, save } = deliveryFixture(t, () => {
-      if (mode === "cancelled") cancel.abort(new Error("lease expired"));
+      if (mode === "cancelled") {
+        cancel.abort(new Error("lease expired"));
+      }
       return {
         ...delivered(10, "question", 43, null),
         sending_state: { _: "messageSendingStateFailed", error: { code: 406, message: "hidden" } },
       };
     });
     client.signal = cancel.signal;
-    if (mode === "wrong tester") save({ testerUserId: 99, defaultChatId: "42" });
+    if (mode === "wrong tester") {
+      save({ testerUserId: 99, defaultChatId: "42" });
+    }
     await assert.rejects(
       run("probe", "--text", "question", "--output", output),
       mode === "failed"

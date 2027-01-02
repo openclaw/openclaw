@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { duringWindow, openTelegramClient, proofAuthority } from "./telegram-client.mjs";
 import { sendAndObserve } from "./telegram-delivery.mjs";
+import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
 import {
   authorizeTelegramUser,
+  leasedTester,
   resolveTelegramChat,
   restoredTelegramUser,
   telegramRequest,
@@ -29,6 +31,12 @@ function argumentsFor(command, args) {
   const delivery = { ...common, chat: string, text: string, output: string };
   const options = {
     send: delivery,
+    "prepare-group": { ...common, chat: string },
+    "cleanup-group": common,
+    "prepare-forum": common,
+    "cleanup-forum": common,
+    "prepare-dm-topic": common,
+    "cleanup-dm-topic": common,
     probe: { ...delivery, expect: multiple, "any-sut-reply": flag },
     status: { ...common, "require-chat": string, "check-chat": string },
     "resolve-chat": { ...common, chat: string },
@@ -51,7 +59,7 @@ function argumentsFor(command, args) {
     },
   };
   if (!Object.hasOwn(options, command)) {
-    throw new Error("Expected status, resolve-chat, send, probe or record");
+    throw new Error("Expected status, resolve-chat, send, probe, record or a fixture command");
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
   // treats a leading minus as an option unless the value follows '='.
@@ -69,7 +77,14 @@ function argumentsFor(command, args) {
 
 export async function runTelegramUserCommand(
   argv,
-  { env = process.env, open = openTelegramClient, clock = Date.now, signal } = {},
+  {
+    env = process.env,
+    open = openTelegramClient,
+    clock = Date.now,
+    signal,
+    setThreadedMode,
+    fetchImpl = fetch,
+  } = {},
 ) {
   const [command, ...args] = argv;
   const values = argumentsFor(command, args);
@@ -122,6 +137,11 @@ export async function runTelegramUserCommand(
       initial = { text: values.send ?? values["send-caption"] ?? "", files: photos.map(photoFile) };
     }
   }
+  const fixtureCommand = command.startsWith("prepare-") || command.startsWith("cleanup-");
+  const fixture = fixtureCommand ? ownedFixture(command, env) : undefined;
+  if (fixture === null) {
+    return { ok: true, status: "not-created" };
+  }
   const user = restoredTelegramUser(env);
   if (!user.parameters.use_test_dc) {
     throw new Error("The leased QA user must use the Telegram Test Server");
@@ -139,19 +159,26 @@ export async function runTelegramUserCommand(
   // TDLib may announce a sender only during authorization or chat resolution.
   // Keep display names for this probe. The numeric sender still decides eligibility.
   function rememberUser(update) {
-    if (update._ === "updateUser")
+    if (update._ === "updateUser") {
       probe.users.set(update.user.id, update.user.usernames?.active_usernames?.[0] ?? "");
+    }
   }
   const client = open({ check });
   try {
-    if (probe) client.on("update", rememberUser);
+    if (probe) {
+      client.on("update", rememberUser);
+    }
     const stop = signal ? AbortSignal.any([signal, client.signal]) : client.signal;
     const version = await duringWindow(
       (s) => authorizeTelegramUser(client, user, s),
       expires - performance.now(),
       stop,
     );
-    const request = telegramRequest(client, stop, command === "record" ? Infinity : expires);
+    const request = telegramRequest(
+      client,
+      stop,
+      command === "record" || fixture ? Infinity : expires,
+    );
     if (command === "status") {
       return await telegramStatus(request, user, version, {
         requireChat: values["require-chat"],
@@ -161,14 +188,17 @@ export async function runTelegramUserCommand(
     if (!version) {
       throw new Error("The leased QA user is not authorized");
     }
-    const me = await request({ _: "getMe" });
-    if (
-      !Number.isSafeInteger(me.id) ||
-      me.id <= 0 ||
-      me.type?._ === "userTypeBot" ||
-      String(me.id) !== String(user.config.testerUserId)
-    ) {
-      throw new Error("The leased QA user does not match the saved identity");
+    const me = await leasedTester(request, user);
+    if (fixture) {
+      const identity = {
+        testerUserId: String(me.id),
+        sutBotId: String(positive(user.sutUserId, "SUT user id")),
+        sutUsername: user.sutUsername,
+      };
+      return await runFixture(
+        { fixture, request, identity, env, signal: stop, setThreadedMode, fetchImpl },
+        values.chat,
+      );
     }
     const chatId = await resolveTelegramChat(request, values.chat || user.defaultChat);
     if (command === "resolve-chat") {
@@ -198,7 +228,9 @@ export async function runTelegramUserCommand(
         text: values.text,
         probe,
       });
-      if (values.output) publishState(values.output, result);
+      if (values.output) {
+        publishState(values.output, result);
+      }
       return result;
     }
     return await recordSelectedChat({
@@ -218,7 +250,9 @@ export async function runTelegramUserCommand(
       initial,
     });
   } finally {
-    if (probe) client.off("update", rememberUser);
+    if (probe) {
+      client.off("update", rememberUser);
+    }
     await client.close();
   }
 }

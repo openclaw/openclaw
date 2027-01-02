@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { runTelegramUserCommand } from "./telegram-user-command.mjs";
+
+const ok = { _: "ok" };
+const privateSut = { _: "chat", id: 42, type: { _: "chatTypePrivate", user_id: 42 } };
+const basic = {
+  _: "chat",
+  id: -71,
+  type: { _: "chatTypeBasicGroup", basic_group_id: 71 },
+  can_be_deleted_for_all_users: true,
+};
+const created = {
+  _: "createdBasicGroupChat",
+  chat_id: -71,
+  failed_to_add_members: { _: "failedToAddMembers", failed_to_add_members: [] },
+};
+const refused = (code, message) => Object.assign(new Error(message), { name: "TDLibError", code });
+const identity = { testerUserId: "100", sutBotId: "42", sutUsername: "target" };
+
+function lease(t, kind = "group") {
+  const root = mkdtempSync(join(tmpdir(), "telegram-fixture-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const state = join(root, "user-driver");
+  const env = {
+    TELEGRAM_E2E_STATE_DIR: root,
+    TELEGRAM_USER_DRIVER_STATE_DIR: state,
+    TELEGRAM_USER_DRIVER_SUT_USERNAME: "target",
+    TELEGRAM_USER_DRIVER_SUT_ID: "42",
+  };
+  const manifest = join(state, "owned-test-" + kind + ".json");
+  const write = (name, value) => writeFileSync(name, JSON.stringify(value), { mode: 0o600 });
+  const config = (overrides = {}) =>
+    write(join(state, "config.local.json"), {
+      testDc: true,
+      apiId: 123,
+      apiHash: "synthetic",
+      databaseEncryptionKey: Buffer.alloc(32, 12).toString("base64"),
+      testerUserId: 100,
+      ...overrides,
+    });
+  mkdirSync(state, { mode: 0o700 });
+  config();
+  const calls = [];
+  const actions = {
+    getOption: () => ({ _: "optionValueString", value: "1.8.71" }),
+    setTdlibParameters: () => ok,
+    getMe: () => ({ _: "user", id: 100, type: { _: "userTypeRegular" } }),
+    searchPublicChat: () => privateSut,
+  };
+  const account = { opens: 0, closed: 0 };
+  function open() {
+    account.opens++;
+    return {
+      signal: new AbortController().signal,
+      async *iterUpdates() {
+        for (const name of ["authorizationStateWaitTdlibParameters", "authorizationStateReady"]) {
+          yield { _: "updateAuthorizationState", authorization_state: { _: name } };
+        }
+      },
+      async invoke(query) {
+        calls.push(query);
+        const action = actions[query._];
+        assert(action, "Unexpected call to " + query._);
+        return action(query);
+      },
+      async close() {
+        account.closed++;
+      },
+    };
+  }
+  const run = (mode, ...args) =>
+    runTelegramUserCommand([mode + "-" + kind, "--json", ...args], {
+      env,
+      open,
+      setThreadedMode: (input) => actions.setThreadedMode(input),
+      fetchImpl: (...values) => actions.fetch(...values),
+    });
+  const save = (fields) => write(manifest, { ...identity, ...fields });
+  t.after(() => assert.equal(account.opens, account.closed));
+  return {
+    root,
+    state,
+    env,
+    calls,
+    actions,
+    account,
+    config,
+    manifest,
+    save,
+    run,
+    read: () => JSON.parse(readFileSync(manifest, "utf8")),
+    count: (op) => calls.filter(({ _ }) => _ === op).length,
+  };
+}
+
+test("absent cleanup evidence is a no-op before opening TDLib, and setup requires leased Test DC state", async (t) => {
+  const f = lease(t);
+  assert.deepEqual(await f.run("cleanup"), { ok: true, status: "not-created" });
+  f.config({ testDc: false });
+  await assert.rejects(f.run("prepare"), /Test Server/u);
+  delete f.env.TELEGRAM_USER_DRIVER_STATE_DIR;
+  await assert.rejects(f.run("cleanup"), /runner-owned/u);
+  assert.equal(f.account.opens, 0);
+});
+
+test("new groups persist the returned chat before validation, and only delete that basic group", async (t) => {
+  const f = lease(t);
+  f.actions.createNewBasicGroupChat = (q) => {
+    assert.deepEqual(q.user_ids, [42]);
+    assert.equal(q.title, f.read().title);
+    assert.equal(f.read().status, "creating");
+    return created;
+  };
+  let allowed = false;
+  f.actions.getChat = ({ chat_id }) => {
+    assert.equal(chat_id, -71);
+    return { ...basic, can_be_deleted_for_all_users: allowed };
+  };
+  f.actions.deleteChat = () => ok;
+  const receipt = await f.run("prepare");
+  assert.equal(receipt.groupId, "-71");
+  assert.equal(f.read().creation["@type"], "createdBasicGroupChat");
+  assert.equal(statSync(f.manifest).mode & 0o777, 0o600);
+  await assert.rejects(f.run("prepare"), /already/u);
+  await assert.rejects(f.run("cleanup"), /delete/u);
+  assert.equal(f.read().status, "created");
+  allowed = true;
+  assert.equal((await f.run("cleanup")).status, "deleted");
+  assert.equal((await f.run("cleanup")).status, "deleted");
+  assert.equal(f.count("deleteChat"), 1);
+  assert.deepEqual(f.read().deletion, { "@type": "ok" });
+});
+
+test("failed group bot additions do not discard a created chat", async (t) => {
+  const f = lease(t);
+  f.actions.createNewBasicGroupChat = () => ({
+    ...created,
+    failed_to_add_members: { failed_to_add_members: [{ user_id: 42 }] },
+  });
+  await assert.rejects(f.run("prepare"), /could not add/u);
+  assert.equal(f.read().groupId, "-71");
+  f.actions.getChat = () => basic;
+  f.actions.deleteChat = () => ok;
+  assert.equal((await f.run("cleanup")).status, "deleted");
+});
+
+test("a refusal needs a clean server search and cannot erase earlier positive or unreadable evidence", async (t) => {
+  for (const evidence of ["absent", "present", "unreadable"]) {
+    const f = lease(t);
+    f.actions.createNewBasicGroupChat = () => {
+      throw refused(429, "Too Many Requests: retry after 60");
+    };
+    await assert.rejects(f.run("prepare"), /retry after 60/u);
+    f.actions.searchChatsOnServer = () => ({ chat_ids: evidence === "absent" ? [] : [-71] });
+    f.actions.getChat = () => {
+      if (evidence === "unreadable") {
+        throw new Error("unknown chat");
+      }
+      return { ...basic, title: f.read().title };
+    };
+    if (evidence === "absent") {
+      assert.equal((await f.run("cleanup")).status, "create-failed");
+    } else {
+      await assert.rejects(f.run("cleanup"), /unconfirmed|unknown chat/u);
+      f.actions.searchChatsOnServer = () => ({ chat_ids: [] });
+      await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+    }
+    assert.equal(f.count("deleteChat"), 0);
+  }
+});
+
+test("ambiguous responses keep the original intent without repeating creation", async (t) => {
+  for (const error of [
+    new Error("timeout"),
+    refused(400, "RANDOM_ID_DUPLICATE"),
+    refused(400, "Invalid result received"),
+    refused(429, "retry after 64"),
+    refused(500, "failed"),
+  ]) {
+    const f = lease(t);
+    f.actions.createNewBasicGroupChat = () => {
+      throw error;
+    };
+    await assert.rejects(f.run("prepare"), (e) => e === error);
+    await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+    assert.equal(f.count("createNewBasicGroupChat"), 1);
+    assert.equal(f.count("searchChatsOnServer"), 0);
+  }
+});
+
+test("membership repair never alters bans, restrictions, existing members or channels", async (t) => {
+  const f = lease(t);
+  f.actions.getChat = () => ({ ...basic, type: { _: "chatTypeSupergroup", is_channel: true } });
+  await assert.rejects(f.run("prepare", "--chat", "-71"), /must be a group/u);
+  f.actions.getChat = () => basic;
+  for (const role of ["Banned", "Restricted", "Administrator", "Creator", "Member"]) {
+    f.actions.getChatMember = () => ({ status: { _: "chatMemberStatus" + role } });
+    const attempt = f.run("prepare", "--chat", "-71");
+    if (["Banned", "Restricted"].includes(role)) {
+      await assert.rejects(attempt, /ban or restriction/u);
+    } else {
+      assert.equal((await attempt).status, "existing");
+    }
+  }
+  assert.equal(f.count("addChatMember"), 0);
+  assert.equal(existsSync(f.manifest), false);
+  assert.equal((await f.run("cleanup")).status, "not-created");
+});
+
+test("only a bot added by this run leaves the selected group through the Test Server", async (t) => {
+  const f = lease(t);
+  f.actions.getChat = () => basic;
+  f.actions.getChatMember = () => ({ status: { _: "chatMemberStatusLeft" } });
+  f.actions.addChatMember = (q) => {
+    assert.equal(f.read().status, "adding-member");
+    assert.equal(q.user_id, 42);
+    return { _: "failedToAddMembers", failed_to_add_members: [] };
+  };
+  assert.equal((await f.run("prepare", "--chat", "-71")).status, "membership-added");
+  writeFileSync(
+    join(f.root, "credentials.local.json"),
+    JSON.stringify({ sutBotToken: "synthetic" }),
+    { mode: 0o600 },
+  );
+  const methods = [];
+  let id = 43;
+  f.actions.fetch = async (url, options) => {
+    assert.equal(options.redirect, "error");
+    assert.match(url, /^https:\/\/api\.telegram\.org\/botsynthetic\/test\//u);
+    const method = url.split("/").at(-1);
+    methods.push(method);
+    if (method === "getMe") {
+      return Response.json({ ok: true, result: { id } });
+    }
+    assert.equal(method, "leaveChat");
+    assert.deepEqual(JSON.parse(options.body), { chat_id: "-71" });
+    return Response.json({ ok: true, result: true });
+  };
+  await assert.rejects(f.run("cleanup"), /bot identity/u);
+  assert.equal(f.read().status, "membership-added");
+  id = 42;
+  assert.equal((await f.run("cleanup")).status, "membership-removed");
+  assert.equal((await f.run("cleanup")).status, "membership-removed");
+  assert.deepEqual(methods, ["getMe", "getMe", "leaveChat"]);
+  assert.equal(f.count("deleteChat"), 0);
+  assert.doesNotMatch(readFileSync(f.manifest, "utf8"), /synthetic/u);
+});
+
+test("cleanup enforces the saved tester and SUT before touching a group", async (t) => {
+  const f = lease(t);
+  for (const change of [{ testerUserId: "99" }, { sutBotId: "76" }]) {
+    f.save({ status: "created", groupId: "-71", ...change });
+    await assert.rejects(f.run("cleanup"), /different lease/u);
+  }
+  assert.equal(f.count("getChat"), 0);
+  assert.equal(f.count("deleteChat"), 0);
+});
+
+const supergroup = {
+  _: "chat",
+  id: -100080,
+  type: { _: "chatTypeSupergroup", supergroup_id: 80, is_channel: false },
+};
+function forum(t) {
+  const f = lease(t, "forum");
+  Object.assign(f.actions, {
+    createNewBasicGroupChat: (q) => {
+      assert.deepEqual(q.user_ids, []);
+      assert.equal(f.read().title, q.title);
+      return created;
+    },
+    upgradeBasicGroupChatToSupergroupChat: (q) => {
+      assert.equal(f.read().basicGroupId, "-71");
+      assert.equal(q.chat_id, -71);
+      return supergroup;
+    },
+    setChatMemberStatus: (q) => {
+      assert.equal(f.read().groupId, "-100080");
+      assert.equal(q.member_id.user_id, 42);
+      return ok;
+    },
+    toggleSupergroupIsForum: (q) => {
+      assert.equal(q.supergroup_id, 80);
+      assert.equal(q.is_forum, true);
+      assert.equal(q.has_forum_tabs, true);
+      return ok;
+    },
+    createForumTopic: (q) => {
+      assert.equal(q.chat_id, -100080);
+      assert.equal(q.name, f.read().topicTitle);
+      return { _: "forumTopicInfo", forum_topic_id: 31 };
+    },
+    getChat: ({ chat_id }) => ({
+      ...(chat_id === -71 ? basic : supergroup),
+      title: f.read().title,
+    }),
+    getChatMember: (q) => {
+      assert.equal(q.member_id.user_id, 100);
+      return { status: { _: "chatMemberStatusCreator" } };
+    },
+    deleteChat: () => ok,
+  });
+  return f;
+}
+
+test("Test DC forum records the basic, supergroup and topic IDs in order without inviting anyone", async (t) => {
+  const f = forum(t);
+  const result = await f.run("prepare");
+  assert.equal(result.ok, true);
+  assert.equal(result.groupId, "-100080");
+  assert.equal(result.forumTopicId, 31);
+  assert.equal(f.read().supergroupId, "80");
+  assert.equal(result.testerUserId, undefined);
+  assert.equal((await f.run("cleanup")).status, "deleted");
+  assert.equal((await f.run("cleanup")).status, "deleted");
+  assert.equal(f.count("deleteChat"), 1);
+});
+
+test("setup interruption after basic creation retains only that group's cleanup authority", async (t) => {
+  const f = forum(t);
+  f.actions.upgradeBasicGroupChatToSupergroupChat = () => {
+    throw new Error("upgrade interrupted");
+  };
+  await assert.rejects(f.run("prepare"), /upgrade interrupted/u);
+  assert.equal(f.read().basicGroupId, "-71");
+  f.actions.getChatMember = () => ({ status: { _: "chatMemberStatusMember" } });
+  await assert.rejects(f.run("cleanup"), /creator/u);
+  assert.equal(f.count("deleteChat"), 0);
+  f.actions.getChatMember = () => ({ status: { _: "chatMemberStatusCreator" } });
+  f.actions.deleteChat = ({ chat_id }) => {
+    assert.equal(chat_id, -71);
+    return ok;
+  };
+  assert.equal((await f.run("cleanup")).status, "deleted");
+});
+
+test("a reconciled forum requires readback, repeated cleanup cannot delete it twice", async (t) => {
+  const f = forum(t);
+  f.actions.createNewBasicGroupChat = () => {
+    throw new Error("interrupted");
+  };
+  await assert.rejects(f.run("prepare"), /interrupted/u);
+  f.actions.searchChatsOnServer = () => ({ chat_ids: [-100080] });
+  f.actions.getSupergroup = () => ({ status: { _: "chatMemberStatusCreator" } });
+  const pending = await f.run("cleanup");
+  assert.equal(pending.ok, false);
+  assert.equal(pending.status, "deletion-pending-verification");
+  assert.deepEqual(pending.deletion, { "@type": "ok" });
+  assert.match(pending.error, /still active/u);
+  f.actions.getSupergroup = () => ({ status: { _: "chatMemberStatusLeft" } });
+  const verified = await f.run("cleanup");
+  assert.equal(verified.deletionReadback, true);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.status, "deleted");
+  assert.equal(f.count("deleteChat"), 1);
+  assert.equal(f.count("getChatMember"), 1);
+});
+
+test("multiple exact forums invalidate a prior refusal even after results disappear", async (t) => {
+  const f = forum(t);
+  f.actions.createNewBasicGroupChat = () => {
+    throw refused(403, "forbidden");
+  };
+  await assert.rejects(f.run("prepare"), /forbidden/u);
+  f.actions.searchChatsOnServer = () => ({ chat_ids: [-71, -100080] });
+  assert.equal((await f.run("cleanup")).status, "uncertain-creation");
+  f.actions.searchChatsOnServer = () => ({ chat_ids: [] });
+  const pending = await f.run("cleanup");
+  assert.equal(pending.ok, false);
+  assert.equal(pending.status, "uncertain-creation");
+  assert.equal(pending.testerUserId, "100");
+  assert.equal(f.count("deleteChat"), 0);
+});
+
+test("only a clean search after a definite refusal confirms no forum exists", async (t) => {
+  for (const code of [400, 500]) {
+    const f = forum(t);
+    f.actions.createNewBasicGroupChat = () => {
+      throw refused(code, "denied");
+    };
+    await assert.rejects(f.run("prepare"), /denied/u);
+    f.actions.searchChatsOnServer = () => ({ chat_ids: [] });
+    assert.equal(
+      (await f.run("cleanup")).status,
+      code === 400 ? "not-created" : "uncertain-creation",
+    );
+  }
+});
+
+function direct(t) {
+  const f = lease(t, "dm-topic");
+  const modes = [];
+  let current = false;
+  Object.assign(f.actions, {
+    setThreadedMode: async ({ enabled, username }) => {
+      assert.equal(username, "target");
+      modes.push(enabled);
+      const before = current;
+      current = enabled;
+      return { before, after: current };
+    },
+    getUserFullInfo: (q) => {
+      assert.equal(q.user_id, 42);
+      return { _: "userFullInfo" };
+    },
+    createForumTopic: (q) => {
+      assert.equal(q.chat_id, 42);
+      assert.equal(q.name, f.read().topicTitle);
+      return { _: "forumTopicInfo", forum_topic_id: 37 };
+    },
+    deleteForumTopic: (q) => {
+      assert.equal(q.chat_id, 42);
+      assert.equal(q.forum_topic_id, 37);
+      assert.equal(current, true);
+      return ok;
+    },
+  });
+  return { ...f, modes };
+}
+
+test("direct topic cleanup disables threaded mode and is idempotent", async (t) => {
+  const f = direct(t);
+  const setup = await f.run("prepare");
+  assert.equal(setup.chatId, "42");
+  assert.equal(setup.forumTopicId, 37);
+  assert.equal(setup.status, "ready");
+  f.env.TELEGRAM_USER_DRIVER_SUT_ID = "43";
+  await assert.rejects(f.run("cleanup"), /different lease/u);
+  f.env.TELEGRAM_USER_DRIVER_SUT_ID = "42";
+  const result = await f.run("cleanup");
+  assert.equal(result.status, "restored");
+  assert.deepEqual(result.threadedMode, { before: true, after: false });
+  await f.run("cleanup");
+  assert.deepEqual(f.modes, [true, false]);
+  assert.equal(f.count("deleteForumTopic"), 1);
+});
+
+test("only pending deletion re-enables threaded mode during recovery", async (t) => {
+  for (const failure of ["delete", "disable"]) {
+    const f = direct(t);
+    await f.run("prepare");
+    const key = failure === "delete" ? "deleteForumTopic" : "setThreadedMode";
+    const original = f.actions[key];
+    f.actions[key] = () => {
+      throw new Error("interrupted");
+    };
+    await assert.rejects(f.run("cleanup"), /interrupted/u);
+    f.actions[key] = original;
+    assert.equal(f.read().topicDeleted === true, failure === "disable");
+    assert.equal((await f.run("cleanup")).status, "restored");
+    assert.deepEqual(f.modes, failure === "delete" ? [true, false, true, false] : [true, false]);
+    assert.equal(f.count("deleteForumTopic"), failure === "delete" ? 2 : 1);
+  }
+});
+
+test("reconcile exactly the recorded topic before releasing a refused or interrupted creation", async (t) => {
+  for (const [code, ids, expected] of [
+    [400, [], 0],
+    [403, [], 0],
+    [429, [37], 1],
+    [500, [37], 1],
+    [500, [], 0],
+    [429, [37, 38], 0],
+  ]) {
+    const f = direct(t);
+    f.actions.createForumTopic = () => {
+      throw refused(code, code === 429 ? "retry after 60" : "unavailable");
+    };
+    await assert.rejects(f.run("prepare"));
+    f.actions.getForumTopics = (q) => ({
+      topics: ids.map((id) => ({ info: { name: q.query, forum_topic_id: id } })),
+    });
+    if (ids.length > 1 || (code === 500 && !ids.length)) {
+      await assert.rejects(f.run("cleanup"), /uncertain/u);
+      f.actions.getForumTopics = () => ({ topics: [] });
+      await assert.rejects(f.run("cleanup"), /uncertain/u);
+    } else {
+      assert.equal((await f.run("cleanup")).status, "restored");
+    }
+    assert.equal(f.count("deleteForumTopic"), expected);
+    assert.equal(f.count("getForumTopics") === 0, code === 400);
+    assert.equal(f.modes.at(-1), false);
+  }
+});
+
+test("failure before topic creation still restores the verified bot without a second chat lookup", async (t) => {
+  const f = direct(t);
+  f.actions.getUserFullInfo = () => {
+    throw new Error("capability refresh failed");
+  };
+  await assert.rejects(f.run("prepare"), /refresh failed/u);
+  assert.equal(f.read().status, "enabling");
+  f.actions.searchPublicChat = () => {
+    throw new Error("chat lookup unavailable");
+  };
+  assert.equal((await f.run("cleanup")).status, "restored");
+  assert.equal(f.count("searchPublicChat"), 1);
+  assert.equal(f.count("deleteForumTopic"), 0);
+  assert.deepEqual(f.modes, [true, false]);
+});
+
+test("a renamed lease cannot silently change which bot is restored", async (t) => {
+  const f = direct(t);
+  await f.run("prepare");
+  f.env.TELEGRAM_USER_DRIVER_SUT_USERNAME = "other";
+  await assert.rejects(f.run("cleanup"), /lease/u);
+  assert.equal(f.count("deleteForumTopic"), 0);
+  assert.deepEqual(f.modes, [true]);
+  assert.equal(f.read().status, "ready");
+});
+
+test("a mismatched selected SUT cannot change any threaded settings", async (t) => {
+  const f = direct(t);
+  f.actions.searchPublicChat = () => ({ ...privateSut, id: 88 });
+  await assert.rejects(f.run("prepare"), /leased SUT/u);
+  assert.equal(existsSync(f.manifest), false);
+  assert.deepEqual(f.modes, []);
+});
