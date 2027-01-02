@@ -483,6 +483,7 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
             { ...question, channelData: { ...question.channelData, telegram: { buttons } } },
             { kind: "tool" },
           );
+          await vi.advanceTimersByTimeAsync(5_000);
           visibleWhileWaiting = [...messages.values()];
           await replyOptions?.onAssistantMessageStart?.();
           await dispatcherOptions.deliver({ text: settled }, { kind: "final" });
