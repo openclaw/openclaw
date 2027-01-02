@@ -41,7 +41,7 @@ import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-cla
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptInternalResult, EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
@@ -68,7 +68,7 @@ export function createAttemptCarryover() {
   };
 }
 
-export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptInternalResult & {
   toolVoiceMediaUrls?: readonly string[];
   toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];

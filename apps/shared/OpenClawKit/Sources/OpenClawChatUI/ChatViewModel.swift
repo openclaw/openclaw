@@ -60,6 +60,7 @@ public final class OpenClawChatViewModel {
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
+    public var onCurrentSessionArchived: (@MainActor () -> Void)?
     @ObservationIgnored var openingNewChatMessage = ""
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
@@ -269,6 +270,7 @@ public final class OpenClawChatViewModel {
         didSet {
             syncContextUsageFraction()
             syncActiveSessionMetadata()
+            if self.openedMessage?.sessionKey != self.sessionKey { self.openedMessage = nil }
         }
     }
 
@@ -385,7 +387,10 @@ public final class OpenClawChatViewModel {
     }
 
     /// Explicit local admission, not received transcript rows or outbox restoration.
-    var localSendRevision: UInt64 = 0
+    var localSendRevision: UInt64 = 0 {
+        didSet { if self.openedMessage != nil { self.openedMessage = nil } }
+    }
+
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
     @ObservationIgnored private var rosterReadsInFlight = 0
@@ -393,6 +398,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored public var openedRow: OpenClawChatSessionEntry? {
         didSet { self.adoptOpenedRow() }
     }
+
+    public var openedMessage: (sessionKey: String, messageID: String)?
 
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
@@ -643,8 +650,8 @@ public final class OpenClawChatViewModel {
     var lastIssuedHistoryRequestID: UInt64 = 0
     var latestAppliedHistoryRequestID: UInt64 = 0
     var historyMutationGeneration: UInt64 = 0
-    private var nextSessionsFetchRequestID: UInt64 = 0
-    private var latestAppliedSessionsFetchRequestID: UInt64 = 0
+    private(set) var nextSessionsFetchRequestID: UInt64 = 0
+    private(set) var latestAppliedSessionsFetchRequestID: UInt64 = 0
     /// Outbox replay waits for a sessions list from the current connection generation.
     var sessionMetadataGeneration: UInt64 = 0
     var readySessionMetadataGeneration: UInt64?
@@ -971,6 +978,8 @@ public final class OpenClawChatViewModel {
         self.invalidateProgressCardTarget()
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
+        self.composerCapabilityState.inFlightLoad = nil
         self.resetOlderHistory()
         self.clearCachedFullMessages()
         self.sidebarData?.invalidate(clear: true)
