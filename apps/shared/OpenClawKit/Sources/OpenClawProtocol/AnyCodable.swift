@@ -91,11 +91,11 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
     private var canonicalValue: Any {
         switch self.value {
         // Equal integer magnitudes share one hash domain, including Int on 32-bit watchOS.
-        case let int as Int:
-            return Int64(int)
-        case let uint as UInt64:
-            if let int64 = Int64(exactly: uint) { return int64 }
-            return uint
+        case let integer as any BinaryInteger:
+            if let signed = Int64(exactly: integer) { return signed }
+            return UInt64(exactly: integer) ?? self.value
+        case let number as any BinaryFloatingPoint:
+            return Double(exactly: number) ?? self.value
         case is [String: AnyCodable], is [AnyCodable]:
             return self.value
         case let dict as [String: Any]:
