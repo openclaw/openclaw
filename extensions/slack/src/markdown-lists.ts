@@ -13,7 +13,9 @@ import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
 const SLACK_INLINE_TOKEN =
-  /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
+  /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@(?!\d+\.\d)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
+
+const SLACK_EMOJI_SHORTCODE = /:[a-z0-9_+-]+:/iu;
 
 const SLACK_NATIVE_LIST_BLOCK_ID_PREFIX = "openclaw_text_";
 
@@ -111,7 +113,7 @@ function slackInlineToken(
   if (target.startsWith("!") && (range === "here" || range === "channel" || range === "everyone")) {
     return { type: "broadcast", range, style };
   }
-  if (isSlackRichTextUrl(target)) {
+  if (isSlackRichTextUrl(target) && !SLACK_EMOJI_SHORTCODE.test(label ?? "")) {
     return { type: "link", url: target, ...(label ? { text: label } : {}), style };
   }
   return undefined;
@@ -265,7 +267,7 @@ function renderListItem(
     const elementStyle = Object.keys(style).length ? style : undefined;
     const link = links.find((span) => span.start <= start && span.end >= end);
     start = end;
-    if (link && (!isSlackRichTextUrl(link.href) || /:[a-z0-9_+-]+:/iu.test(text))) {
+    if (link && (!isSlackRichTextUrl(link.href) || SLACK_EMOJI_SHORTCODE.test(text))) {
       return undefined;
     }
     if (link) {

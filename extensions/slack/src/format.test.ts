@@ -573,12 +573,13 @@ describe("Slack Markdown message lists", () => {
 
   it("does not turn a package version into an email link", () => {
     const [message] = markdownToSlackMessages(
-      "Use @slack/types@3.3.1\n\n- Bump lodash@4.17.21\n- Ask ops@example.com",
+      "Use @slack/types@3.3.1-beta.rc1\n\n- Bump lodash@4.17.21\n- Try zod@4.0.0-beta.rc1\n- Ask ops@example.com",
       4000,
     );
     const sent = JSON.stringify(message?.blocks);
     expect(sent.match(/mailto:[^"|]+/gu)).toEqual(["mailto:ops@example.com"]);
     expect(sent).toContain("Bump lodash@4.17.21");
+    expect(sent).toContain("Try zod@4.0.0-beta.rc1");
   });
 
   it("links a bare URL that follows a colon", () => {
@@ -633,6 +634,11 @@ describe("Slack Markdown message lists", () => {
     [
       "an emoji in a link label",
       "- [:rocket: Deploy](https://example.com)",
+      "• <https://example.com|:rocket: Deploy>",
+    ],
+    [
+      "an emoji in a Slack link label",
+      "- <https://example.com|:rocket: Deploy>",
       "• <https://example.com|:rocket: Deploy>",
     ],
     ["an empty ordered item", "1. First\n2.\n3. Third", "1. First\n2. \n3. Third"],
